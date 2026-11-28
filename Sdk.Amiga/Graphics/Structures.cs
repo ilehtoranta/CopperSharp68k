@@ -112,6 +112,17 @@ public struct RasInfo
 	public short YOffset;
 }
 
+/// <summary>The stable prefix of the classic graphics.library base.</summary>
+[StructLayout(LayoutKind.Sequential, Pack = 2)]
+public struct GfxBasePrefix
+{
+	public const uint Size = 42;
+
+	public Library Library;
+	public APTR ActiveView;
+	public APTR CopperInit;
+}
+
 [StructLayout(LayoutKind.Sequential, Pack = 2)]
 public struct View
 {

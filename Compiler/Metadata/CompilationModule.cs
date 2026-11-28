@@ -1181,6 +1181,12 @@ internal sealed partial class CompilationModule : IDisposable
 
 		var definition = Reader.GetTypeDefinition(handle);
 		var isValueType = IsValueTypeDefinition(definition);
+		if (isValueType && definition.GetLayout().PackingSize == 2 && definition.GetGenericParameters().Count == 0)
+		{
+			var packedLayout = GetWordPackedLayout(handle, definition);
+			_layoutCache.Add(handle, packedLayout);
+			return packedLayout;
+		}
 		var inheritedSize = isValueType ? 0 : 8;
 		var inheritedBitmap = 0u;
 		var additionalBitmaps = new List<uint>();
@@ -10832,9 +10838,11 @@ internal sealed record CilTypeLayout(
 {
 	// Class payload words 32 and above. Value-type transport still uses one word.
 	public IReadOnlyList<uint> AdditionalReferenceBitmaps { get; init; } = Array.Empty<uint>();
+	public int FieldAlignment { get; init; } = 4;
+	public bool IsPackedAggregate { get; init; }
 	// Reference-bearing single-word structs use the same address-based value
 	// representation and stack ABI as larger aggregates, including return buffers.
-	public bool UsesAggregateTransport => Size > 4 || ReferenceBitmap != 0;
+	public bool UsesAggregateTransport => Size > 4 || ReferenceBitmap != 0 || IsPackedAggregate;
 
 	public CilTypeIdentity Identity => new(
 		ModuleName,
