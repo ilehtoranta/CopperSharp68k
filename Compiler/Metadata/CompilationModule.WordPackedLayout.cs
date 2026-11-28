@@ -25,7 +25,7 @@ internal sealed partial class CompilationModule
 			var (fieldSize, fieldAlignment) = GetWordPackedFieldStorage(field);
 			int offset = explicitLayout
 				? Reader.GetFieldDefinition(fieldHandle).GetOffset()
-				: AlignPackedField(size, fieldAlignment);
+				: AlignFieldStorage(size, fieldAlignment);
 			if (offset < 0 || offset % fieldAlignment != 0)
 				throw new M68kCompilationException(M68kDiagnosticIds.InvalidMetadata,
 					$"Packed field '{field.DisplayName}' has an invalid 68000 offset {offset}.");
@@ -35,12 +35,11 @@ internal sealed partial class CompilationModule
 			alignment = Math.Max(alignment, fieldAlignment);
 		}
 
-		size = Math.Max(Math.Max(1, definition.GetLayout().Size), AlignPackedField(size, alignment));
+		size = Math.Max(Math.Max(1, definition.GetLayout().Size), AlignFieldStorage(size, alignment));
 		return new CilTypeLayout(handle, GetTypeName(definition), size, 0, offsets, _assemblyName)
 		{
 			FieldAlignment = alignment,
-			IsPackedAggregate = size != 4 || offsets.Count != 1 || offsets.Values.Single() != 0 ||
-				!IsTransparentScalarType(definition)
+			IsPackedAggregate = size != 4 || !IsTransparentScalarType(definition)
 		};
 	}
 
@@ -72,6 +71,6 @@ internal sealed partial class CompilationModule
 			$"Packed field '{field.DisplayName}' has unsupported type '{type.DisplayName}'.");
 	}
 
-	private static int AlignPackedField(int size, int alignment) =>
+	private static int AlignFieldStorage(int size, int alignment) =>
 		checked((size + alignment - 1) & -alignment);
 }

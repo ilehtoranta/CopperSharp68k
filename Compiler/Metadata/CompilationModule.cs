@@ -1243,6 +1243,9 @@ internal sealed partial class CompilationModule : IDisposable
 					out var aggregateLayout) &&
 				aggregateLayout.UsesAggregateTransport)
 			{
+				var wordPacked = aggregateLayout.FieldAlignment < 4;
+				if (wordPacked)
+					size = AlignFieldStorage(size, aggregateLayout.FieldAlignment);
 				fieldOffsets.Add(fieldHandle, size);
 				if (IsInterpolatedHandlerStorageType(GetTypeName(definition)) || FrameworkImplementationPack?.EnableUnlistedManagedBodies == true ||
 					FrameworkImplementationPack?.IsPinnedStringBuilderInput == true &&
@@ -1254,6 +1257,8 @@ internal sealed partial class CompilationModule : IDisposable
 					MergeReferenceBitmap(ref bitmap, additionalBitmaps, aggregateLayout.ReferenceBitmap, word, isValueType, field.DisplayName);
 				}
 				size = checked(size + aggregateLayout.Size);
+				if (wordPacked)
+					size = AlignFieldStorage(size, 4);
 				continue;
 			}
 
@@ -4714,8 +4719,15 @@ internal sealed partial class CompilationModule : IDisposable
 			.Select(GetField)
 			.Where(static field => !field.IsStatic)
 			.ToArray();
-		return fields.Length == 1 &&
-			IsTransparentScalarPayload(fields[0].Type);
+		if (fields.Length != 1 || !IsTransparentScalarPayload(fields[0].Type))
+			return false;
+
+		var metadataLayout = definition.GetLayout();
+		if (metadataLayout.PackingSize != 2)
+			return true;
+		return metadataLayout.Size <= 4 &&
+			((definition.Attributes & TypeAttributes.LayoutMask) != TypeAttributes.ExplicitLayout ||
+			 Reader.GetFieldDefinition(fields[0].Handle).GetOffset() == 0);
 	}
 
 	private bool TypeNameMatches(TypeDefinition definition, string displayName)
@@ -5229,6 +5241,9 @@ internal sealed partial class CompilationModule : IDisposable
 					out var aggregateLayout) &&
 				aggregateLayout.UsesAggregateTransport)
 			{
+				var wordPacked = aggregateLayout.FieldAlignment < 4;
+				if (wordPacked)
+					size = AlignFieldStorage(size, aggregateLayout.FieldAlignment);
 				fieldOffsets.Add(fieldHandle, size);
 				if (IsIntegerValueListBuilder(constructedType) || FrameworkImplementationPack?.EnableUnlistedManagedBodies == true ||
 					FrameworkImplementationPack?.IsPinnedStringBuilderInput == true &&
@@ -5238,6 +5253,8 @@ internal sealed partial class CompilationModule : IDisposable
 					MergeReferenceBitmap(ref bitmap, additionalBitmaps, aggregateLayout.ReferenceBitmap, word, isValueType, constructedType.DisplayName);
 				}
 				size = checked(size + aggregateLayout.Size);
+				if (wordPacked)
+					size = AlignFieldStorage(size, 4);
 				continue;
 			}
 			if ((!fieldType.IsSupportedScalar && !IsTransparentScalarType(fieldType)) ||

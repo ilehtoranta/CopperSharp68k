@@ -70,7 +70,13 @@ public sealed class AmigaDisplayDmaLayoutTests
 		Assert.Equal(0x5a5aa55au, bus.ReadLong(0x5308));
 		Assert.Equal(0xa5045008u, bus.ReadLong(0x5314));
 		Assert.Equal(0xa5a5u, (uint)bus.ReadWord(0x5318));
-		Assert.Equal(0u, cpu.State.D[0]); // Sprite position and control were read through the union.
+		Assert.Equal((ushort)0xa5a5, bus.ReadWord(0x531a));
+		Assert.Equal(0x3c3c5555u, bus.ReadLong(0x531c));
+		Assert.Equal(0xa5bba5a5u, bus.ReadLong(0x5320));
+		Assert.Equal(0x12344321u, bus.ReadLong(0x5324));
+		Assert.Equal(0xa5a5cca5u, bus.ReadLong(0x5328));
+		Assert.Equal(0x56788765u, bus.ReadLong(0x532c));
+		Assert.Equal(0u, cpu.State.D[0]);
 	}
 
 	public static unsafe uint WritePackedFields()
@@ -94,7 +100,15 @@ public sealed class AmigaDisplayDmaLayoutTests
 		var sprite = (SpriteDmaControl*)0x5310;
 		sprite->Words = 0x12345678u;
 		*(ByteTriple*)0x5315 = new ByteTriple { First = port->Node.Type, Middle = 0x50, Last = 8 };
-		return (uint)((sprite->Position ^ 0x1234) | (sprite->Control ^ 0x5678));
+		var shifted = (ShiftedScalar*)0x531a;
+		shifted->Value = 0x3c3c5555;
+		var envelope = (Envelope*)0x5320;
+		envelope->Triple.Middle = 0xbb;
+		envelope->Value = 0x12344321;
+		var generic = (GenericEnvelope<ByteTriple>*)0x5328;
+		generic->Payload.Last = 0xcc;
+		generic->Value = 0x56788765;
+		return (uint)((sprite->Position ^ 0x1234) | (sprite->Control ^ 0x5678)) | (shifted->Value ^ 0x3c3c5555);
 	}
 
 	[StructLayout(LayoutKind.Sequential, Pack = 2)]
@@ -103,5 +117,23 @@ public sealed class AmigaDisplayDmaLayoutTests
 		public byte First;
 		public byte Middle;
 		public byte Last;
+	}
+
+	[StructLayout(LayoutKind.Explicit, Pack = 2)]
+	private struct ShiftedScalar
+	{
+		[FieldOffset(2)] public uint Value;
+	}
+
+	private struct Envelope
+	{
+		public ByteTriple Triple;
+		public uint Value;
+	}
+
+	private struct GenericEnvelope<T> where T : unmanaged
+	{
+		public T Payload;
+		public uint Value;
 	}
 }
