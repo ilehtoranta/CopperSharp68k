@@ -1943,16 +1943,16 @@ internal sealed partial class M68kCodeGenerator
 					var destination = AllocatedFrameOffset(
 						allocated,
 						allocated.Frame.LocalOffsets[localHome.Index]);
-					for (var offset = 0; offset < storedLayout!.Size; offset += 4)
+					foreach (var (offset, width) in AggregateTransfers(storedLayout!))
 					{
 						EmitAllocatedBaseLoad(
 							source,
 							M68kRegister.D0,
-							M68kMachineValueWidth.Long,
+							width,
 							checked((short)offset));
 						EmitAllocatedFrameStore(
 							M68kRegister.D0,
-							M68kMachineValueWidth.Long,
+							width,
 							checked(destination + offset));
 					}
 					return;
@@ -2778,17 +2778,17 @@ internal sealed partial class M68kCodeGenerator
 					EmitAllocatedStackLoad(
 						destination,
 						checked(savedBytes + 4 + returnBufferOffset));
-					for (var offset = 0; offset < returnLayout.Size; offset += 4)
+					foreach (var (offset, width) in AggregateTransfers(returnLayout))
 					{
 						EmitAllocatedBaseLoad(
 							source,
 							M68kRegister.D0,
-							M68kMachineValueWidth.Long,
+							width,
 							checked((short)offset));
 						EmitAllocatedBaseStore(
 							M68kRegister.D0,
 							destination,
-							M68kMachineValueWidth.Long,
+							width,
 							checked((short)offset));
 					}
 				}
@@ -2937,16 +2937,16 @@ internal sealed partial class M68kCodeGenerator
 		var destination = AllocatedFrameOffset(
 			allocated,
 			allocated.Frame.LocalOffsets[instruction.ArgumentIndex!.Value]);
-		for (var offset = 0; offset < layout.Size; offset += 4)
+		foreach (var (offset, width) in AggregateTransfers(layout))
 		{
 			EmitAllocatedBaseLoad(
 				fieldBase,
 				M68kRegister.D0,
-				M68kMachineValueWidth.Long,
+				width,
 				checked((short)(fieldDisplacement + offset)));
 			EmitAllocatedFrameStore(
 				M68kRegister.D0,
-				M68kMachineValueWidth.Long,
+				width,
 				checked(destination + offset));
 		}
 		if (instruction.Definitions.Length == 1)
@@ -3383,17 +3383,17 @@ internal sealed partial class M68kCodeGenerator
 				M68kRegister.D2,
 				M68kRegister.A1,
 				M68kMachineValueWidth.Long);
-			for (var offset = 0; offset < structLayout.Size; offset += 4)
+			foreach (var (offset, width) in AggregateTransfers(structLayout))
 			{
 				EmitAllocatedBaseLoad(
 					M68kRegister.A1,
 					M68kRegister.D1,
-					M68kMachineValueWidth.Long,
+					width,
 					checked((short)offset));
 				EmitAllocatedBaseStore(
 					M68kRegister.D1,
 					M68kRegister.A0,
-					M68kMachineValueWidth.Long,
+					width,
 					checked((short)(8 + offset)));
 			}
 		}
@@ -3485,16 +3485,16 @@ internal sealed partial class M68kCodeGenerator
 			var localOffset = AllocatedFrameOffset(
 				allocated,
 				allocated.Frame.LocalOffsets[instruction.ArgumentIndex!.Value]);
-			for (var offset = 0; offset < structLayout.Size; offset += 4)
+			foreach (var (offset, width) in AggregateTransfers(structLayout))
 			{
 				EmitAllocatedBaseLoad(
 					M68kRegister.A0,
 					M68kRegister.D1,
-					M68kMachineValueWidth.Long,
+					width,
 					checked((short)(8 + offset)));
 				EmitAllocatedFrameStore(
 					M68kRegister.D1,
-					M68kMachineValueWidth.Long,
+					width,
 					checked(localOffset + offset));
 			}
 			return;
@@ -3799,17 +3799,17 @@ internal sealed partial class M68kCodeGenerator
 				throw new InvalidOperationException(
 					"Aggregate array-store source does not satisfy its fixed ABI.");
 			}
-			for (var offset = 0; offset < layout.Size; offset += 4)
+			foreach (var (offset, width) in AggregateTransfers(layout))
 			{
 				EmitAllocatedBaseLoad(
 					source,
 					M68kRegister.D0,
-					M68kMachineValueWidth.Long,
+					width,
 					checked((short)offset));
 				EmitAllocatedBaseStore(
 					M68kRegister.D0,
 					M68kRegister.A0,
-					M68kMachineValueWidth.Long,
+					width,
 					checked((short)offset));
 			}
 			return;
@@ -3818,16 +3818,16 @@ internal sealed partial class M68kCodeGenerator
 		var destination = AllocatedFrameOffset(
 			allocated,
 			allocated.Frame.LocalOffsets[instruction.ArgumentIndex!.Value]);
-		for (var offset = 0; offset < layout.Size; offset += 4)
+		foreach (var (offset, width) in AggregateTransfers(layout))
 		{
 			EmitAllocatedBaseLoad(
 				M68kRegister.A0,
 				M68kRegister.D0,
-				M68kMachineValueWidth.Long,
+				width,
 				checked((short)offset));
 			EmitAllocatedFrameStore(
 				M68kRegister.D0,
-				M68kMachineValueWidth.Long,
+				width,
 				checked(destination + offset));
 		}
 		if (instruction.Definitions.Length == 1)
@@ -3860,9 +3860,7 @@ internal sealed partial class M68kCodeGenerator
 					type,
 					method.ModuleName,
 					out layout);
-		if (!hasLayout ||
-			layout.Size <= 0 ||
-			(layout.Size & 3) != 0)
+		if (!hasLayout || layout.Size <= 0)
 		{
 			throw new InvalidOperationException(
 				"Aggregate indirect operation resolved an invalid layout.");
@@ -3874,18 +3872,18 @@ internal sealed partial class M68kCodeGenerator
 		if (instruction.Operation ==
 			M68kMachineOperation.AggregateIndirectInitialize)
 		{
-			if (layout.Size >= 32)
+			var bulkSize = layout.Size >= 32 && layout.FieldAlignment >= 2 ? layout.Size & ~3 : 0;
+			if (bulkSize != 0)
 			{
-				EmitAllocatedAggregateZero(destination, layout.Size);
-				return;
+				EmitAllocatedAggregateZero(destination, bulkSize);
 			}
-			if (!UseClr)
+			else if (!UseClr || layout.FieldAlignment == 1 || (layout.Size & 3) != 0)
 			{
 				EmitAllocatedImmediate(0, M68kRegister.D0);
 			}
-			for (var offset = 0; offset < layout.Size; offset += 4)
+			foreach (var (offset, width) in AggregateTransfers(layout, bulkSize))
 			{
-				if (UseClr)
+				if (UseClr && width == M68kMachineValueWidth.Long)
 				{
 					EmitAllocatedBaseClearLong(
 						destination,
@@ -3896,7 +3894,7 @@ internal sealed partial class M68kCodeGenerator
 					EmitAllocatedBaseStore(
 						M68kRegister.D0,
 						destination,
-						M68kMachineValueWidth.Long,
+						width,
 						checked((short)offset));
 				}
 			}
@@ -3908,16 +3906,16 @@ internal sealed partial class M68kCodeGenerator
 			var frameDestination = AllocatedFrameOffset(
 				allocated,
 				allocated.Frame.LocalOffsets[instruction.ArgumentIndex!.Value]);
-			for (var offset = 0; offset < layout.Size; offset += 4)
+			foreach (var (offset, width) in AggregateTransfers(layout))
 			{
 				EmitAllocatedBaseLoad(
 					destination,
 					M68kRegister.D0,
-					M68kMachineValueWidth.Long,
+					width,
 					checked((short)offset));
 				EmitAllocatedFrameStore(
 					M68kRegister.D0,
-					M68kMachineValueWidth.Long,
+					width,
 					checked(frameDestination + offset));
 			}
 			if (instruction.Definitions.Length == 1)
@@ -3938,45 +3936,61 @@ internal sealed partial class M68kCodeGenerator
 			var temporary = AllocatedFrameOffset(
 				allocated,
 				allocated.Frame.LocalOffsets[instruction.ArgumentIndex!.Value]);
-			for (var offset = 0; offset < layout.Size; offset += 4)
+			foreach (var (offset, width) in AggregateTransfers(layout))
 			{
 				EmitAllocatedBaseLoad(
 					source,
 					M68kRegister.D0,
-					M68kMachineValueWidth.Long,
+					width,
 					checked((short)offset));
 				EmitAllocatedFrameStore(
 					M68kRegister.D0,
-					M68kMachineValueWidth.Long,
+					width,
 					checked(temporary + offset));
 			}
-			for (var offset = 0; offset < layout.Size; offset += 4)
+			foreach (var (offset, width) in AggregateTransfers(layout))
 			{
 				EmitAllocatedFrameLoad(
 					M68kRegister.D0,
-					M68kMachineValueWidth.Long,
+					width,
 					checked(temporary + offset));
 				EmitAllocatedBaseStore(
 					M68kRegister.D0,
 					destination,
-					M68kMachineValueWidth.Long,
+					width,
 					checked((short)offset));
 			}
 			return;
 		}
 
-		for (var offset = 0; offset < layout.Size; offset += 4)
+		foreach (var (offset, width) in AggregateTransfers(layout))
 		{
 			EmitAllocatedBaseLoad(
 				source,
 				M68kRegister.D0,
-				M68kMachineValueWidth.Long,
+				width,
 				checked((short)offset));
 			EmitAllocatedBaseStore(
 				M68kRegister.D0,
 				destination,
-				M68kMachineValueWidth.Long,
+				width,
 				checked((short)offset));
+		}
+	}
+
+	private static IEnumerable<(int Offset, M68kMachineValueWidth Width)> AggregateTransfers(CilTypeLayout layout, int offset = 0)
+	{
+		while (offset < layout.Size)
+		{
+			int remaining = layout.Size - offset;
+			var width = layout.FieldAlignment == 1 ? M68kMachineValueWidth.Byte : remaining switch
+			{
+				>= 4 => M68kMachineValueWidth.Long,
+				>= 2 => M68kMachineValueWidth.Word,
+				_ => M68kMachineValueWidth.Byte
+			};
+			yield return (offset, width);
+			offset += (int)width;
 		}
 	}
 
@@ -4483,17 +4497,17 @@ internal sealed partial class M68kCodeGenerator
 				throw new InvalidOperationException(
 					"Aggregate instance-field source is not an address register.");
 			}
-			for (var offset = 0; offset < aggregateLayout.Size; offset += 4)
+			foreach (var (offset, transferWidth) in AggregateTransfers(aggregateLayout))
 			{
 				EmitAllocatedBaseLoad(
 					aggregateSource,
 					M68kRegister.D0,
-					M68kMachineValueWidth.Long,
+					transferWidth,
 					checked((short)offset));
 				EmitAllocatedBaseStore(
 					M68kRegister.D0,
 					objectRegister,
-					M68kMachineValueWidth.Long,
+					transferWidth,
 					checked((short)(displacement + offset)));
 			}
 			return;
@@ -6338,17 +6352,17 @@ internal sealed partial class M68kCodeGenerator
 			EmitAllocatedAbsoluteAddress(
 				M68kRegister.A1,
 				StaticFieldLabel(field));
-			for (var offset = 0; offset < aggregateLayout.Size; offset += 4)
+			foreach (var (offset, width) in AggregateTransfers(aggregateLayout))
 			{
 				EmitAllocatedBaseLoad(
 					sourceRegister,
 					M68kRegister.D0,
-					M68kMachineValueWidth.Long,
+					width,
 					checked((short)offset));
 				EmitAllocatedBaseStore(
 					M68kRegister.D0,
 					M68kRegister.A1,
-					M68kMachineValueWidth.Long,
+					width,
 					checked((short)offset));
 			}
 			return;

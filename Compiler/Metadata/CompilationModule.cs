@@ -1181,6 +1181,12 @@ internal sealed partial class CompilationModule : IDisposable
 
 		var definition = Reader.GetTypeDefinition(handle);
 		var isValueType = IsValueTypeDefinition(definition);
+		if (isValueType && definition.GetLayout().PackingSize == 2 && definition.GetGenericParameters().Count == 0)
+		{
+			var packedLayout = GetWordPackedLayout(handle, definition);
+			_layoutCache.Add(handle, packedLayout);
+			return packedLayout;
+		}
 		var inheritedSize = isValueType ? 0 : 8;
 		var inheritedBitmap = 0u;
 		var additionalBitmaps = new List<uint>();
@@ -1237,6 +1243,9 @@ internal sealed partial class CompilationModule : IDisposable
 					out var aggregateLayout) &&
 				aggregateLayout.UsesAggregateTransport)
 			{
+				var wordPacked = aggregateLayout.FieldAlignment < 4;
+				if (wordPacked)
+					size = AlignFieldStorage(size, aggregateLayout.FieldAlignment);
 				fieldOffsets.Add(fieldHandle, size);
 				if (IsInterpolatedHandlerStorageType(GetTypeName(definition)) || FrameworkImplementationPack?.EnableUnlistedManagedBodies == true ||
 					FrameworkImplementationPack?.IsPinnedStringBuilderInput == true &&
@@ -1248,6 +1257,8 @@ internal sealed partial class CompilationModule : IDisposable
 					MergeReferenceBitmap(ref bitmap, additionalBitmaps, aggregateLayout.ReferenceBitmap, word, isValueType, field.DisplayName);
 				}
 				size = checked(size + aggregateLayout.Size);
+				if (wordPacked)
+					size = AlignFieldStorage(size, 4);
 				continue;
 			}
 
@@ -4708,8 +4719,15 @@ internal sealed partial class CompilationModule : IDisposable
 			.Select(GetField)
 			.Where(static field => !field.IsStatic)
 			.ToArray();
-		return fields.Length == 1 &&
-			IsTransparentScalarPayload(fields[0].Type);
+		if (fields.Length != 1 || !IsTransparentScalarPayload(fields[0].Type))
+			return false;
+
+		var metadataLayout = definition.GetLayout();
+		if (metadataLayout.PackingSize != 2)
+			return true;
+		return metadataLayout.Size <= 4 &&
+			((definition.Attributes & TypeAttributes.LayoutMask) != TypeAttributes.ExplicitLayout ||
+			 Reader.GetFieldDefinition(fields[0].Handle).GetOffset() == 0);
 	}
 
 	private bool TypeNameMatches(TypeDefinition definition, string displayName)
@@ -5223,6 +5241,9 @@ internal sealed partial class CompilationModule : IDisposable
 					out var aggregateLayout) &&
 				aggregateLayout.UsesAggregateTransport)
 			{
+				var wordPacked = aggregateLayout.FieldAlignment < 4;
+				if (wordPacked)
+					size = AlignFieldStorage(size, aggregateLayout.FieldAlignment);
 				fieldOffsets.Add(fieldHandle, size);
 				if (IsIntegerValueListBuilder(constructedType) || FrameworkImplementationPack?.EnableUnlistedManagedBodies == true ||
 					FrameworkImplementationPack?.IsPinnedStringBuilderInput == true &&
@@ -5232,6 +5253,8 @@ internal sealed partial class CompilationModule : IDisposable
 					MergeReferenceBitmap(ref bitmap, additionalBitmaps, aggregateLayout.ReferenceBitmap, word, isValueType, constructedType.DisplayName);
 				}
 				size = checked(size + aggregateLayout.Size);
+				if (wordPacked)
+					size = AlignFieldStorage(size, 4);
 				continue;
 			}
 			if ((!fieldType.IsSupportedScalar && !IsTransparentScalarType(fieldType)) ||
@@ -10832,9 +10855,11 @@ internal sealed record CilTypeLayout(
 {
 	// Class payload words 32 and above. Value-type transport still uses one word.
 	public IReadOnlyList<uint> AdditionalReferenceBitmaps { get; init; } = Array.Empty<uint>();
+	public int FieldAlignment { get; init; } = 4;
+	public bool IsPackedAggregate { get; init; }
 	// Reference-bearing single-word structs use the same address-based value
 	// representation and stack ABI as larger aggregates, including return buffers.
-	public bool UsesAggregateTransport => Size > 4 || ReferenceBitmap != 0;
+	public bool UsesAggregateTransport => Size > 4 || ReferenceBitmap != 0 || IsPackedAggregate;
 
 	public CilTypeIdentity Identity => new(
 		ModuleName,

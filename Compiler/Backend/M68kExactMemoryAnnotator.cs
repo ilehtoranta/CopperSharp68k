@@ -262,7 +262,7 @@ internal static class M68kExactMemoryAnnotator
 					}
 				}
 
-				if (layout is null || !layout.UsesAggregateTransport ||
+				if (layout is null || !layout.UsesAggregateTransport || layout.FieldAlignment == 1 ||
 					(layout.Size & 3) != 0 || layout.ReferenceBitmap != 0)
 				{
 					continue;
@@ -824,6 +824,7 @@ internal static class M68kExactMemoryAnnotator
 				sourceMethod.ModuleName,
 				out var layout) &&
 			layout.UsesAggregateTransport &&
+			layout.FieldAlignment >= 2 &&
 			(layout.Size & 3) == 0 &&
 			layout.ReferenceBitmap == 0;
 	}
