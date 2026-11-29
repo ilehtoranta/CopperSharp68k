@@ -104,7 +104,7 @@ public sealed class M68kIdenticalMethodMergerTests
 
 	[Theory]
 	[InlineData(false, 1)]
-	[InlineData(true, 0)]
+	[InlineData(true, 1)]
 	public void SharedInstructionTailsPreserveEntriesAndInteriorBranches(bool interiorEntry, int expectedCopies)
 	{
 		var assembler = new M68kAssembler();
@@ -129,6 +129,33 @@ public sealed class M68kIdenticalMethodMergerTests
 		Assert.Equal(8u, Execute(code, "first", 0));
 		Assert.Equal(13u, Execute(code, "second", 0));
 		if (interiorEntry) Assert.Equal(12u, Execute(code, "second_middle", 7));
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void SharedDirectCallTailsReturnThroughTheOriginalStack(bool sameCallee)
+	{
+		var assembler = new M68kAssembler();
+		assembler.Mark("plus1");
+		assembler.EmitWord(0x5280);
+		assembler.EmitWord(0x4e75);
+		assembler.Mark("plus2");
+		assembler.EmitWord(0x5480);
+		assembler.EmitWord(0x4e75);
+		foreach (var (name, value, callee) in new[] { ("first", 1, "plus1"), ("second", 5, sameCallee ? "plus1" : "plus2") })
+		{
+			assembler.Mark(name);
+			assembler.EmitWord((ushort)(0x7000 | value));
+			assembler.EmitJsr(callee, external: false);
+			assembler.EmitWord(0x4e75);
+			assembler.Mark(name + ":end");
+		}
+		assembler.GeneratedCodeSizeRanges = [("first", "first:end"), ("second", "second:end")];
+		Assert.Equal(sameCallee ? 1 : 0, M68kInstructionTailMerger.Run(assembler, Buffer(assembler)));
+		var code = assembler.Link(0x10000, new Dictionary<string, uint>());
+		Assert.Equal(2u, Execute(code, "first", 0));
+		Assert.Equal(sameCallee ? 6u : 7u, Execute(code, "second", 0));
 	}
 
 	[Theory]
