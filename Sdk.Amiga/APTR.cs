@@ -73,6 +73,12 @@ public readonly struct APTR
 	public static void OrUInt32(APTR address, int offset, uint bits) =>
 		throw new System.NotSupportedException("APTR.OrUInt32 is lowered by CopperSharp.");
 
+	/// <summary>ANDs bits into an even-aligned native RAM longword with one guest
+	/// AND.L instruction. Indivisible at CPU interrupt boundaries; not a host
+	/// interlocked operation or synchronization with DMA writes. Not for MMIO.</summary>
+	public static void AndUInt32(APTR address, int offset, uint bits) =>
+		throw new System.NotSupportedException("APTR.AndUInt32 is lowered by CopperSharp.");
+
 	public static byte ReadUInt8(APTR address, int offset) =>
 		throw new System.NotSupportedException(
 			"APTR.ReadUInt8 is lowered by CopperSharp.");

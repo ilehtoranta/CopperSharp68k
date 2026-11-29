@@ -4057,13 +4057,13 @@ internal static class FrameworkBindingRegistry
 						FrameworkFeature.NativeMemory));
 			}
 
-			if (typeName == "Amiga.APTR" && name == "OrUInt32" &&
+			if (typeName == "Amiga.APTR" && name is "OrUInt32" or "AndUInt32" &&
 				signature.ParameterTypes.Length == 3 &&
 				signature.ParameterTypes[0].DisplayName == typeName &&
 				signature.ParameterTypes[1].DisplayName == "int" &&
 				signature.ParameterTypes[2].DisplayName == "uint")
 			{
-				return Intrinsic(member, "intrinsic:aptr-or-uint32",
+				return Intrinsic(member, name == "OrUInt32" ? "intrinsic:aptr-or-uint32" : "intrinsic:aptr-and-uint32",
 					Effects(FrameworkEffects.ReadsNativeMemory | FrameworkEffects.WritesNativeMemory,
 						FrameworkFeature.NativeMemory));
 			}

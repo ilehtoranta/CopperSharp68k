@@ -9471,7 +9471,7 @@ internal sealed partial class M68kCodeGenerator
 				EmitAllocatedConditionResult(increment ? M68kCondition.Equal : M68kCondition.Minus, Definition());
 			return;
 		}
-		if (name == "intrinsic:aptr-or-uint32")
+		if (name is "intrinsic:aptr-or-uint32" or "intrinsic:aptr-and-uint32")
 		{
 			var address = Use(0);
 			var displacement = instruction.Immediate;
@@ -9481,7 +9481,7 @@ internal sealed partial class M68kCodeGenerator
 				displacement = 0;
 			}
 			var bits = Use(instruction.Immediate is null ? 2 : 1);
-			_assembler.EmitWord((ushort)(0x8180 | ((int)bits << 9) |
+			_assembler.EmitWord((ushort)((name == "intrinsic:aptr-or-uint32" ? 0x8180 : 0xC180) | ((int)bits << 9) |
 				(displacement == 0 ? 0x10 : 0x28) | ((int)address - (int)M68kRegister.A0)));
 			if (displacement != 0) _assembler.EmitWord(unchecked((ushort)displacement.Value));
 			return;
@@ -11366,6 +11366,7 @@ internal sealed partial class M68kCodeGenerator
 			"intrinsic:amiga-vararg-from-literal" or
 			"intrinsic:aptr-export-address" or
 			"intrinsic:aptr-or-uint32" or
+			"intrinsic:aptr-and-uint32" or
 			"intrinsic:aptr-bit-test-and-set8" or
 			"intrinsic:aptr-bit-test-and-clear8" or
 			"intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-decrement-word-negative" or "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-decrement-byte-negative" or

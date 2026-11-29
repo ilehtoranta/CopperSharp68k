@@ -71,7 +71,7 @@ internal static class CilMachineIrBuilder
 			optimizations);
 		var blockInstructions = PartitionBlocks(instructions, leaders);
 		var blocksByOffset = new Dictionary<int, M68kMachineBlock>();
-		var promotableByrefArguments = GetPromotableByrefArguments(method, module);
+		var promotableAssignedArguments = GetPromotableAssignedArguments(method, module);
 		var needsArgumentEntry = instructions.Any(instruction =>
 				instruction.OpCode.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch &&
 				(instruction.Operand is int target && target == instructions[0].Offset ||
@@ -134,7 +134,7 @@ internal static class CilMachineIrBuilder
 		var argumentHomeIndices = method.Instructions
 			.Select(instruction =>
 				TryGetLoadArgumentAddressIndex(instruction, out var index) ||
-				TryGetStoreArgumentIndex(instruction, out index) && !promotableByrefArguments[index]
+				TryGetStoreArgumentIndex(instruction, out index) && !promotableAssignedArguments[index]
 					? (int?)index
 					: null)
 			.OfType<int>()
@@ -188,9 +188,9 @@ internal static class CilMachineIrBuilder
 			block => block.Id == function.EntryBlockId);
 		for (var index = 0; index < method.ParameterCount; index++)
 		{
-			if (promotableByrefArguments[index])
+			if (promotableAssignedArguments[index])
 				_ = GetOrCreateArgumentValue(function, entryBlock, index,
-					[CilStackValueKind.ManagedPointer], argumentValues, argumentRegisters);
+					[CilStackAnalyzer.StackKindForType(ArgumentType(method, index, module))], argumentValues, argumentRegisters);
 		}
 		foreach (var block in function.Blocks)
 		{
@@ -233,7 +233,7 @@ internal static class CilMachineIrBuilder
 			var blockArguments = new int?[method.ParameterCount];
 			for (var index = 0; index < method.ParameterCount; index++)
 			{
-				if (promotableByrefArguments[index])
+				if (promotableAssignedArguments[index])
 					blockArguments[index] = block.Id == function.EntryBlockId ? argumentValues[index]
 						: CreateValueForType(function, ArgumentType(method, index, module), module).Id;
 			}
@@ -837,11 +837,11 @@ internal static class CilMachineIrBuilder
 		return result;
 	}
 
-	private static bool[] GetPromotableByrefArguments(CilMethod method, CompilationModule module)
+	private static bool[] GetPromotableAssignedArguments(CilMethod method, CompilationModule module)
 	{
 		var result = new bool[method.ParameterCount];
-		// Keep assignments in SSA so projected owners and readonly referent types
-		// follow the pointer through loops. Address-taken parameters and exception
+		// Keep scalar assignments in SSA so values, projected owners and readonly
+		// referent types follow assignments through loops. Address-taken parameters and exception
 		// handlers still require frame storage and remain outside this shape.
 		if (method.ExceptionRegions.Count != 0) return result;
 		var addressed = method.Instructions
@@ -850,7 +850,7 @@ internal static class CilMachineIrBuilder
 		foreach (var instruction in method.Instructions)
 		{
 			if (TryGetStoreArgumentIndex(instruction, out var index) &&
-				!addressed.Contains(index) && ArgumentType(method, index, module).Kind == CilTypeKind.ManagedPointer)
+				!addressed.Contains(index) && ArgumentType(method, index, module) is { IsSupportedScalar: true, Size: > 0 and <= 4 })
 				result[index] = true;
 		}
 		return result;
@@ -1755,7 +1755,7 @@ internal static class CilMachineIrBuilder
 				}
 				else if (function.ArgumentHomes.ContainsKey(loadedArgument))
 				{
-					// Address-taking and starg make the parameter's home authoritative.
+					// Address-taking and unpromoted starg make the parameter's home authoritative.
 					// Reload it so every path observes the most recent assignment.
 					uses = [];
 					operation = M68kMachineOperation.ArgumentLoad;
@@ -5185,7 +5185,7 @@ internal static class CilMachineIrBuilder
 		if (target.ImportName is
 				"intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-decrement-word-negative" or "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-decrement-byte-negative" or
 				"intrinsic:aptr-read-uint8" or "intrinsic:aptr-read-uint16" or "intrinsic:aptr-read-uint32" or
-				"intrinsic:aptr-or-uint32" or "intrinsic:aptr-write-uint8" or "intrinsic:aptr-write-uint16" or "intrinsic:aptr-write-uint32" &&
+				"intrinsic:aptr-or-uint32" or "intrinsic:aptr-and-uint32" or "intrinsic:aptr-write-uint8" or "intrinsic:aptr-write-uint16" or "intrinsic:aptr-write-uint32" &&
 			sourceUses.Count > 1 &&
 			TryGetMachineIntegerConstant(
 				block,
@@ -5201,7 +5201,7 @@ internal static class CilMachineIrBuilder
 			target.ImportName is
 				"intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-decrement-word-negative" or "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-decrement-byte-negative" or
 				"intrinsic:aptr-read-uint8" or "intrinsic:aptr-read-uint16" or "intrinsic:aptr-read-uint32" or
-				"intrinsic:aptr-or-uint32" or "intrinsic:aptr-write-uint8" or "intrinsic:aptr-write-uint16" or "intrinsic:aptr-write-uint32" &&
+				"intrinsic:aptr-or-uint32" or "intrinsic:aptr-and-uint32" or "intrinsic:aptr-write-uint8" or "intrinsic:aptr-write-uint16" or "intrinsic:aptr-write-uint32" &&
 			argumentConstraints.Count != 0)
 		{
 			argumentConstraints[0] = argumentConstraints[0] with
@@ -5210,7 +5210,7 @@ internal static class CilMachineIrBuilder
 			};
 		}
 		if (embeddedDisplacement is not null &&
-			target.ImportName is "intrinsic:aptr-or-uint32" or "intrinsic:aptr-write-uint8" or "intrinsic:aptr-write-uint16" or "intrinsic:aptr-write-uint32" &&
+			target.ImportName is "intrinsic:aptr-or-uint32" or "intrinsic:aptr-and-uint32" or "intrinsic:aptr-write-uint8" or "intrinsic:aptr-write-uint16" or "intrinsic:aptr-write-uint32" &&
 			argumentConstraints.Count != 0)
 		{
 			// A constant displacement leaves the value as a direct memory-store
@@ -6563,7 +6563,7 @@ internal static class CilMachineIrBuilder
 				CallArgumentConstraint.Fixed(M68kRegister.A2),
 				CallArgumentConstraint.Fixed(M68kRegister.A3)];
 		}
-		if (target.ImportName is "intrinsic:aptr-or-uint32" or "intrinsic:aptr-write-uint8" or "intrinsic:aptr-write-uint16" or "intrinsic:aptr-write-uint32")
+		if (target.ImportName is "intrinsic:aptr-or-uint32" or "intrinsic:aptr-and-uint32" or "intrinsic:aptr-write-uint8" or "intrinsic:aptr-write-uint16" or "intrinsic:aptr-write-uint32")
 		{
 			return [
 				CallArgumentConstraint.RegisterClass(M68kRegisterSet.Address),
@@ -7313,7 +7313,7 @@ internal static class CilMachineIrBuilder
 					"intrinsic:aptr-bit-test-and-clear8" or
 					"intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-decrement-word-negative" or "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-decrement-byte-negative" or
 				"intrinsic:aptr-read-uint8" or "intrinsic:aptr-read-uint16" or "intrinsic:aptr-read-uint32" or
-					"intrinsic:aptr-or-uint32" or "intrinsic:aptr-write-uint8" or "intrinsic:aptr-write-uint16" or "intrinsic:aptr-write-uint32" or
+					"intrinsic:aptr-or-uint32" or "intrinsic:aptr-and-uint32" or "intrinsic:aptr-write-uint8" or "intrinsic:aptr-write-uint16" or "intrinsic:aptr-write-uint32" or
 					"intrinsic:aptr-raw" or
 					"intrinsic:iff-handle-stream" or
 					"intrinsic:iff-handle-set-stream" or

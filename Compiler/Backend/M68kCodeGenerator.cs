@@ -6859,13 +6859,13 @@ internal sealed partial class M68kCodeGenerator
 				}
 				return;
 			}
-			if (target.ImportName == "intrinsic:aptr-or-uint32")
+			if (target.ImportName is "intrinsic:aptr-or-uint32" or "intrinsic:aptr-and-uint32")
 			{
 				EmitPopRegister(M68kRegister.D0);
 				EmitPopRegister(M68kRegister.D1);
 				EmitPopRegister(M68kRegister.A0);
 				_assembler.EmitWord(0xD1C1); // ADDA.L D1,A0
-				_assembler.EmitWord(0x8190); // OR.L D0,(A0)
+				_assembler.EmitWord((ushort)(target.ImportName == "intrinsic:aptr-or-uint32" ? 0x8190 : 0xC190)); // OR/AND.L D0,(A0)
 				return;
 			}
 			if (target.ImportName is "intrinsic:aptr-bit-test-and-set8" or "intrinsic:aptr-bit-test-and-clear8")

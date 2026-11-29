@@ -4,6 +4,7 @@
  */
 
 using System.Numerics;
+using CopperSharp.Compiler.Metadata;
 
 namespace CopperSharp.Compiler.Backend;
 
@@ -243,6 +244,10 @@ internal static class M68kAddressRegisterEligibility
 	public static void Apply(M68kMachineFunction function)
 	{
 		var candidates = new HashSet<int>();
+		// Limit this to the known integer D0 return ABI. Transparent structs
+		// have separate carrier and clobber decisions at their call boundaries.
+		var integerReturn = function.SourceMethod?.Signature.ReturnType is
+			{ Kind: CilTypeKind.SignedInteger or CilTypeKind.UnsignedInteger or CilTypeKind.NativeInteger, Size: 4 };
 		// A scalar transported in an address register need not be copied into
 		// a data register merely to forward it to address-compatible uses.
 		foreach (var copy in function.Blocks.SelectMany(block => block.Instructions))
@@ -306,7 +311,7 @@ internal static class M68kAddressRegisterEligibility
 				for (var index = 0; index < instruction.Uses.Length; index++)
 				{
 					if (candidates.Contains(instruction.Uses[index]) &&
-						!CanUseAddressRegister(instruction, index))
+						!CanUseAddressRegister(instruction, index, integerReturn))
 					{
 						candidates.Remove(instruction.Uses[index]);
 					}
@@ -359,10 +364,13 @@ internal static class M68kAddressRegisterEligibility
 
 	private static bool CanUseAddressRegister(
 		M68kMachineInstruction instruction,
-		int useIndex) =>
+		int useIndex, bool integerReturn) =>
 		instruction.Operation switch
 		{
+			// Long scalar returns already copy their allocated carrier into D0.
+			// MOVE.L An,D0 costs the same as MOVE.L Dn,D0 and needs no saved Dn.
 			M68kMachineOperation.Copy => true,
+			M68kMachineOperation.Return => integerReturn,
 			M68kMachineOperation.Add or M68kMachineOperation.Subtract =>
 				useIndex == 0 && IsFlagIndependentLongArithmetic(instruction),
 			M68kMachineOperation.LocalStore or
@@ -745,6 +753,15 @@ internal static class M68kInterferenceBuilder
 						// when the left pair is copied into the result first.
 						graph.RequireWholePairOverlap(instruction.Definitions[0], instruction.Uses[1]);
 					}
+				}
+				if (instruction.Operation is M68kMachineOperation.Not or M68kMachineOperation.Negate &&
+					instruction.Uses is [var unarySource] && instruction.Definitions is [var unaryResult] &&
+					!function.Values[unaryResult].IsRegisterPair)
+				{
+					// Native unary operations update one data register in place.
+					// Interference still keeps a source that remains live afterward
+					// separate from the result; a dying source needs no new register.
+					graph.AddCopyPreference(unaryResult, unarySource);
 				}
 				live.ExceptWith(instruction.Definitions);
 				live.UnionWith(instruction.Uses);
