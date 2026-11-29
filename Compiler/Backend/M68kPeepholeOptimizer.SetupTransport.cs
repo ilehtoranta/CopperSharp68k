@@ -131,9 +131,10 @@ internal sealed partial class M68kPeepholeOptimizer
         for (int i = 0; i + 1 < instructions.Count; i++) {
             var move = instructions[i]; var compare = instructions[i + 1];
             int constant = move.Opcode >> 9 & 7, destination = compare.Opcode >> 9 & 7;
+            int size = compare.Opcode & 0xC0;
             if (!move.IsDecoded || !compare.IsDecoded || move.Length != 6 ||
                 (move.Opcode & 0xF1FF) != 0x203C || compare.Length != 2 ||
-                (compare.Opcode & 0xF1F8) != 0xB080 || (compare.Opcode & 7) != constant ||
+                size == 0xC0 || (compare.Opcode & 0xF1F8) != (0xB000 | size) || (compare.Opcode & 7) != constant ||
                 destination == constant || compare.Offset != move.Offset + 6 ||
                 HasAddressFixup(move) || HasAddressFixup(compare) ||
                 HasInternalLabel(move) || HasInternalLabel(compare) ||
@@ -143,12 +144,18 @@ internal sealed partial class M68kPeepholeOptimizer
                 _assembler.TryGetInstructionEffects(compare.Offset, out _) ||
                 !dataflow.TryGetFacts(compare.Offset, out var facts) ||
                 (facts.LiveDataAfter & (1 << constant)) != 0) continue;
-            // Both forms compare the same 32-bit values and preserve X. Keep
-            // the immediate in place, eliminating its dead transport register.
-            _buffer.WriteWord(move.Offset, (ushort)(0x0C80 | destination));
+            // CMP consumes only its selected width; the dead transport's
+            // upper bits are unobservable. Both forms preserve X and produce
+            // the same N/Z/V/C, including byte/word overflow and borrow.
+            uint literal = _buffer.ReadLong(move.Offset + 2);
+            _buffer.WriteWord(move.Offset, (ushort)(0x0C00 | size | destination));
             MoveLabelsToOffset(move.Offset + 2, compare.Offset + 2, move.Offset);
-            _buffer.RemoveBytes(compare.Offset, 2);
-            RecordGeneratedTransportRewrite(2);
+            if (size == 0x80) _buffer.RemoveBytes(compare.Offset, 2);
+            else {
+                _buffer.WriteWord(move.Offset + 2, (ushort)(size == 0 ? literal & 0xFF : literal & 0xFFFF));
+                _buffer.RemoveBytes(move.Offset + 4, 4);
+            }
+            RecordGeneratedTransportRewrite(size == 0x80 ? 2 : 4);
             return true;
         }
         return false;

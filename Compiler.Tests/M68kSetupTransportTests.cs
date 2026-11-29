@@ -50,6 +50,38 @@ public sealed class M68kSetupTransportTests
 
     [Theory]
     [InlineData(0)]
+    [InlineData(0x40)]
+    public void NarrowImmediateComparesPreserveEveryFlagAndAvoidDeadLongwordLoads(int size)
+    {
+        foreach (uint constant in new uint[] { 0xFF, 0xFFFF, 0x1234FF80, 0x80000000, uint.MaxValue })
+        {
+            var before = Compare(false, constant, size: size);
+            var after = Compare(true, constant, size: size);
+            Assert.Equal(before.Length - 4, after.Length);
+            foreach (var model in new[] { M68kCpuModel.M68000, M68kCpuModel.M68020 })
+            foreach (uint value in new uint[] { 0, constant, constant - 1, constant + 1, 0x7FFFFFFF, 0x80000000, uint.MaxValue })
+            for (ushort ccr = 0; ccr < 32; ccr++)
+            {
+                var original = RunWithTiming(before, model, ccr, value);
+                var optimized = RunWithTiming(after, model, ccr, value);
+                Assert.Equal(original.State, optimized.State);
+                Assert.True(optimized.Cycles <= original.Cycles);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0, "value")]
+    [InlineData(0, "entry")]
+    [InlineData(0, "same")]
+    [InlineData(0x40, "value")]
+    [InlineData(0x40, "entry")]
+    [InlineData(0x40, "same")]
+    public void NarrowCompareKeepsLiveConstantsAndIndependentEntries(int size, string guard)
+        => Assert.Equal(Compare(false, 0x1234FF80, guard, size), Compare(true, 0x1234FF80, guard, size));
+
+    [Theory]
+    [InlineData(0)]
     [InlineData(3)]
     [InlineData(6)]
     public void CopiedArgumentBitTestKeepsTheOriginalSource(int bit)
@@ -149,12 +181,12 @@ public sealed class M68kSetupTransportTests
         return Finish(a);
     }
 
-    private static byte[] Compare(bool enabled, uint constant, string guard = "")
+    private static byte[] Compare(bool enabled, uint constant, string guard = "", int size = 0x80)
     {
         var a = Start(enabled); a.Mark("start");
         if (guard == "entry") a.EmitBranch(M68kCondition.Equal, "compare");
         a.EmitWord(0x203C); a.EmitLong(constant); // MOVE.L #constant,D0
-        if (guard == "entry") a.Mark("compare"); a.EmitWord((ushort)(guard == "same" ? 0xB080 : 0xB280)); // CMP.L D0,D1
+        if (guard == "entry") a.Mark("compare"); a.EmitWord((ushort)((guard == "same" ? 0xB000 : 0xB200) | size));
         int status = a.Offset;
         a.EmitWord(0x40C4); // MOVE SR,D4 observes N/Z/V/C/X before any overwrite
         a.SetInstructionEffects(status, new(16, 16, 0, 0, M68kConditionCodeSet.All,
@@ -180,6 +212,9 @@ public sealed class M68kSetupTransportTests
     }
 
     private static string Run(byte[] code, M68kCpuModel model, ushort ccr, uint value)
+        => RunWithTiming(code, model, ccr, value).State;
+
+    private static (string State, long Cycles) RunWithTiming(byte[] code, M68kCpuModel model, ushort ccr, uint value)
     {
         var bus = new TestBus(0x20000); code.CopyTo(bus.Memory, 0x10000); bus.WriteLong(0x18000, 0x1000);
         using var cpu = M68kCoreFactory.Default.Create(model, bus);
@@ -189,6 +224,7 @@ public sealed class M68kSetupTransportTests
         cpu.State.D[1] = value;
         for (int n = 0; n < 128 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
         Assert.Equal(0x1000u, cpu.State.ProgramCounter); Assert.Equal(0x18004u, cpu.State.A[7]);
-        return string.Join(',', cpu.State.D) + ":" + string.Join(',', cpu.State.A) + ":" + cpu.State.StatusRegister;
+        return (string.Join(',', cpu.State.D) + ":" + string.Join(',', cpu.State.A) + ":" + cpu.State.StatusRegister,
+            cpu.State.Cycles);
     }
 }
