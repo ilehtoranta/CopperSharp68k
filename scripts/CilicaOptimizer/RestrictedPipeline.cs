@@ -11,15 +11,14 @@ namespace CopperSharp.Tools;
 /// <summary>Explicitly selected scalar IL optimizations for CopperSharp inputs.</summary>
 public static class RestrictedPipeline
 {
-    public const string SourceRevision = "ca199fd583f492e156f2617dff43b5f28ff8684d";
-    public const string PackageVersion = "0.20.2-preview";
+    public const string SourceRevision = "ac83f571bf201a9951cb56d5df0fa89d3cd331d9";
+    public const string PackageVersion = "0.20.8-preview";
 
     public static CompilationSettings CreateSettings(bool enableInlining = true) => new() {
         VerifyEachPass = true,
         AssumeLittleEndian = false,
         AllowCrossAssemblyIPO = false,
-        EnableInlining = enableInlining,
-        EnableScalarReplacement = true
+        EnableInlining = enableInlining
     };
 
     public static PassManager Create(Compilation compilation)

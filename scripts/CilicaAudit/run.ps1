@@ -9,7 +9,7 @@ $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $results = if ([IO.Path]::IsPathRooted($ResultsDirectory)) { [IO.Path]::GetFullPath($ResultsDirectory) } else { [IO.Path]::GetFullPath((Join-Path $repo $ResultsDirectory)) }
 if (Test-Path -LiteralPath $results) { throw "Choose a fresh results directory: $results" }
 New-Item -ItemType Directory -Path $results | Out-Null
-$revision = 'ca199fd583f492e156f2617dff43b5f28ff8684d'
+$revision = 'ac83f571bf201a9951cb56d5df0fa89d3cd331d9'
 $source = Join-Path $results 'upstream'
 function Invoke-Dotnet {
     param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments)

@@ -67,7 +67,7 @@ try
         CilicaPackageVersion = RestrictedPipeline.PackageVersion,
         settings.AssumeLittleEndian, settings.AllowCrossAssemblyIPO, settings.VerifyEachPass,
         settings.EnableInlining,
-        settings.EnableScalarReplacement,
+        EnableScalarReplacement = true, // The restricted pipeline always schedules this pass.
         Input = input, Output = output,
         InputSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(input))),
         OutputSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(output))),

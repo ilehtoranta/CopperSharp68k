@@ -11,7 +11,7 @@ compiler does not reference CILica.
   -OutputAssembly ./artifacts/optimized/MyApp.dll
 ```
 
-The wrapper builds the standalone tool against `Cilica.Core` 0.20.2-preview
+The wrapper builds the standalone tool against `Cilica.Core` 0.20.8-preview
 and writes an optimization report alongside the output DLL
 (`MyApp.dll.cilica.json`). It uses the repository's pinned SDK by default;
 `-SdkVersion 10.0.401` explicitly selects the SDK used for the retained audit.

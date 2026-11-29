@@ -10,7 +10,7 @@ This directory contains the executable audit, its fixtures, and the retained
 reference CILica; the SDK bundles the restricted preprocessor.
 
 The retained results below describe the revisions named in each run. New runs
-use the pinned `Cilica.Core` 0.20.2-preview package; results are not expected
+use the pinned `Cilica.Core` 0.20.8-preview package; results are not expected
 to be byte-identical to historical runs.
 
 ## Restricted opt-in follow-up — 2026-11-07

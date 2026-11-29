@@ -467,7 +467,7 @@ try {
     if ($cilicaReport.Count -ne 1) { throw 'Expected one compatible consumer CILica report.' }
     $cilicaSettings = Get-Content -LiteralPath $cilicaReport[0].FullName -Raw | ConvertFrom-Json
     if (-not $cilicaSettings.EnableInlining -or -not $cilicaSettings.EnableScalarReplacement -or
-        $cilicaSettings.CilicaPackageVersion -ne '0.20.2-preview') {
+        $cilicaSettings.CilicaPackageVersion -ne '0.20.8-preview') {
         throw 'Application preprocessing did not use the expected CILica package and optimization settings.'
     }
 

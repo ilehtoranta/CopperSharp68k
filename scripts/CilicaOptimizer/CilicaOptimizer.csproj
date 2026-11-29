@@ -6,6 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Cilica.Core" Version="[0.20.2-preview]" />
+    <PackageReference Include="Cilica.Core" Version="[0.20.8-preview]" />
   </ItemGroup>
 </Project>
