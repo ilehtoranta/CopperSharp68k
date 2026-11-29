@@ -102,6 +102,35 @@ public sealed class M68kIdenticalMethodMergerTests
 
 	private sealed record Fixture(M68kAssembler Assembler, M68kAssemblyBuffer Buffer);
 
+	[Theory]
+	[InlineData(false, 1)]
+	[InlineData(true, 0)]
+	public void SharedInstructionTailsPreserveEntriesAndInteriorBranches(bool interiorEntry, int expectedCopies)
+	{
+		var assembler = new M68kAssembler();
+		foreach (var (name, initial) in new[] { ("first", 2), ("second", 7) })
+		{
+			assembler.Mark(name);
+			assembler.EmitWord((ushort)(0x7000 | initial)); // MOVEQ #initial,D0
+			assembler.EmitWord(0x5280);                     // ADDQ.L #1,D0
+			assembler.Mark(name + "_middle");
+			assembler.EmitWord(0x5480);                     // ADDQ.L #2,D0
+			assembler.EmitWord(0x5680);                     // ADDQ.L #3,D0
+			assembler.EmitWord(0x4e75);
+			assembler.Mark(name + ":end");
+		}
+		if (interiorEntry) assembler.EmitBranch(M68kCondition.True, "second_middle");
+		assembler.MarkDataStart();
+		assembler.EmitAddress("second");
+		assembler.GeneratedCodeSizeRanges = [("first", "first:end"), ("second", "second:end")];
+		Assert.Equal(expectedCopies, M68kInstructionTailMerger.Run(assembler, Buffer(assembler)));
+		var code = assembler.Link(0x10000, new Dictionary<string, uint>());
+		Assert.NotEqual(code.Labels["first"], code.Labels["second"]);
+		Assert.Equal(8u, Execute(code, "first", 0));
+		Assert.Equal(13u, Execute(code, "second", 0));
+		if (interiorEntry) Assert.Equal(12u, Execute(code, "second_middle", 7));
+	}
+
 	private static Fixture CreateConditionalMethods(bool addressTakenSecond = false)
 	{
 		var assembler = new M68kAssembler();
