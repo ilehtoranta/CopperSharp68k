@@ -507,6 +507,9 @@ internal sealed partial class M68kCodeGenerator
 			_request.EffectiveCodeSizeOptions!.ShareReturnSequences;
 		_assembler.EnableMethodLocalTerminalSuffixReuse = _assembler.EnableMethodLocalTerminalReuse;
 		_assembler.EnableRegionalTerminalReuse = _assembler.EnableMethodLocalTerminalReuse;
+		_assembler.ReuseRomImmediates = SupportsGeneratedCodeSizeProfile &&
+			_request.OutputFormat == M68kOutputFormat.KickstartRom &&
+			_request.CodeSizeOptimizations!.ReuseRomImmediates;
 		_assembler.EnableIdenticalMethodThunks =
 			enableWholeImageRomSizeOptimizations &&
 			_request.EffectiveCodeSizeOptions!.ShareIdenticalMethods;

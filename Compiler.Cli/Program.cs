@@ -84,6 +84,7 @@ static int Run(string[] args)
 				EliminateRedundantInitialization = selected.Contains(nameof(M68kCodeSizeOptions.EliminateRedundantInitialization)),
 				SizeFirstCosts = selected.Contains(nameof(M68kCodeSizeOptions.SizeFirstCosts)),
 				ShareInstructionTails = selected.Contains(nameof(M68kCodeSizeOptions.ShareInstructionTails)),
+				ReuseRomImmediates = selected.Contains(nameof(M68kCodeSizeOptions.ReuseRomImmediates)),
 				InlineMemoryHelpers = selected.Contains(nameof(M68kCodeSizeOptions.InlineMemoryHelpers)),
 				ShareArithmeticCores = selected.Contains(nameof(M68kCodeSizeOptions.ShareArithmeticCores)),
 				ElideUnusedRegisterArguments = selected.Contains(nameof(M68kCodeSizeOptions.ElideUnusedRegisterArguments)),

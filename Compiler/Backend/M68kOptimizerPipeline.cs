@@ -208,6 +208,8 @@ internal sealed class M68kOptimizerPipeline
 		if (_assembler.GeneratedCodeSizeOptions?.ShareInstructionTails == true &&
 			_assembler.EnableRegionalTerminalReuse && !_assembler.MethodLocalTerminalReuseOnly)
 			rewrites += M68kInstructionTailMerger.Run(_assembler, _buffer);
+		if (_assembler.ReuseRomImmediates)
+			rewrites += M68kRomImmediateReuse.Run(_assembler, _buffer);
 		_assembler.PeepholeOptimizationStatistics = CreateStatistics(
 			_assembler.InstructionAnalysisBytes,
 			batches,

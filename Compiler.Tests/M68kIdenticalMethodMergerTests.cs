@@ -131,6 +131,47 @@ public sealed class M68kIdenticalMethodMergerTests
 		if (interiorEntry) Assert.Equal(12u, Execute(code, "second_middle", 7));
 	}
 
+	[Theory]
+	[InlineData(0x203c, 0x12345678u)] // MOVE.L
+	[InlineData(0x0680, 0x2468acf0u)] // ADDI.L
+	[InlineData(0x0280, 0x12345678u)] // ANDI.L
+	[InlineData(0x0080, 0x12345678u)] // ORI.L
+	[InlineData(0x0c80, 0x12345678u)] // CMPI.L
+	public void ReusedRomImmediatePreservesResultAndZeroFlag(int operation, uint expected)
+	{
+		var assembler = new M68kAssembler();
+		assembler.Mark("entry");
+		assembler.EmitWord(0x203c);
+		assembler.EmitLong(0x12345678);
+		assembler.EmitWord((ushort)operation);
+		assembler.EmitLong(0x12345678);
+		assembler.EmitBranch(operation == 0x0c80 ? M68kCondition.Equal : M68kCondition.NotEqual, "done");
+		assembler.EmitWord(0x70ff);
+		assembler.Mark("done");
+		assembler.EmitWord(0x4e75);
+		assembler.Mark("entry:end");
+		assembler.GeneratedCodeSizeRanges = [("entry", "entry:end")];
+		Assert.Equal(1, M68kRomImmediateReuse.Run(assembler, Buffer(assembler)));
+		Assert.Equal(expected, Execute(assembler.Link(0x10000, new Dictionary<string, uint>()), "entry", 0));
+	}
+
+	[Fact]
+	public void RawBranchOverAnImmediatePreservesItsDisplacement()
+	{
+		var assembler = new M68kAssembler();
+		assembler.Mark("entry");
+		assembler.EmitWord(0x203c);
+		assembler.EmitLong(0x12345678);
+		assembler.EmitWord(0x6006); // BRA.S past the next six bytes.
+		assembler.EmitWord(0x203c);
+		assembler.EmitLong(0x12345678);
+		assembler.EmitWord(0x4e75);
+		assembler.Mark("entry:end");
+		assembler.GeneratedCodeSizeRanges = [("entry", "entry:end")];
+		Assert.Equal(0, M68kRomImmediateReuse.Run(assembler, Buffer(assembler)));
+		Assert.Equal(0x12345678u, Execute(assembler.Link(0x10000, new Dictionary<string, uint>()), "entry", 0));
+	}
+
 	private static Fixture CreateConditionalMethods(bool addressTakenSecond = false)
 	{
 		var assembler = new M68kAssembler();

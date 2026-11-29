@@ -662,6 +662,8 @@ public sealed record M68kCodeSizeOptions
 	public bool SizeFirstCosts { get; init; }
 	/// <summary>Share identical position-independent instruction tails ending in a return or a direct jump.</summary>
 	public bool ShareInstructionTails { get; init; }
+	/// <summary>Read repeated longword immediates from nearby immutable ROM instructions.</summary>
+	public bool ReuseRomImmediates { get; init; }
 	/// <summary>Consider additional private memory helpers for size inlining.</summary>
 	public bool InlineMemoryHelpers { get; init; }
 	/// <summary>Share repeated software arithmetic cores when encoded bytes decrease.</summary>

@@ -406,6 +406,7 @@ internal sealed class M68kAssembler
 	internal bool EnableMethodLocalTerminalSuffixReuse { get; set; }
 
 	internal bool EnableRegionalTerminalReuse { get; set; }
+	internal bool ReuseRomImmediates { get; set; }
 
 	internal IReadOnlyList<(string StartLabel, string EndLabel)> MethodLocalTerminalRanges { get; set; } = [];
 
