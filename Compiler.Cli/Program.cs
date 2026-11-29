@@ -84,6 +84,7 @@ static int Run(string[] args)
 				EliminateRedundantInitialization = selected.Contains(nameof(M68kCodeSizeOptions.EliminateRedundantInitialization)),
 				SizeFirstCosts = selected.Contains(nameof(M68kCodeSizeOptions.SizeFirstCosts)),
 				ShareInstructionTails = selected.Contains(nameof(M68kCodeSizeOptions.ShareInstructionTails)),
+				ShareFarTransfers = selected.Contains(nameof(M68kCodeSizeOptions.ShareFarTransfers)),
 				ReuseRomImmediates = selected.Contains(nameof(M68kCodeSizeOptions.ReuseRomImmediates)),
 				InlineMemoryHelpers = selected.Contains(nameof(M68kCodeSizeOptions.InlineMemoryHelpers)),
 				ShareArithmeticCores = selected.Contains(nameof(M68kCodeSizeOptions.ShareArithmeticCores)),
@@ -731,6 +732,7 @@ static void PrintUsage()
 		    New generated-code passes default off: RemoveRedundantTransport,
 		    CompactGuestMemory, NarrowOperations, EliminateRedundantInitialization,
 		    SizeFirstCosts, InlineMemoryHelpers, ShareArithmeticCores, CompactPrivateStackCopies, SimplifyLoopPhis, ValidateLiteralOperands.
+		    ShareFarTransfers shares long calls and tail jumps in 68000 ROMs.
 		  [--resident-stack-context-threshold bytes; default 512]
 		  [--bulk-copy-provider <Assembly::Namespace.Type::Method>]
 		  [--bulk-copy-min-bytes <positive bytes; default 64 with provider>]

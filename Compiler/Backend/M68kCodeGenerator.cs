@@ -414,6 +414,9 @@ internal sealed partial class M68kCodeGenerator
 				continue;
 			}
 			CompileMethod(method, rawFunctions[method.Identity]);
+			if (SupportsGeneratedCodeSizeProfile && _request.OutputFormat == M68kOutputFormat.KickstartRom &&
+				_request.CodeSizeOptimizations!.ShareFarTransfers)
+				_assembler.RomBranchIslands.ReserveAfterMethod(_assembler);
 		}
 		foreach (var export in exports)
 		{

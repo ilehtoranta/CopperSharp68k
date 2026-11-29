@@ -1,0 +1,58 @@
+/*
+- Copyright (C) 2026 Ilkka Lehtoranta
+- SPDX-License-Identifier: MIT
+*/
+
+using Copper68k;
+using CopperSharp.Compiler.Backend;
+
+namespace CopperSharp.Compiler.Tests;
+
+public sealed class M68kRomBranchIslandTests
+{
+	[Theory]
+	[InlineData(3, false)]
+	[InlineData(4, true)]
+	public void ShareOnlyProfitableFarTransfers(int count, bool expectIsland)
+	{
+		var assembler = new M68kAssembler();
+		for (int i = 0; i < count; i++)
+		{
+			assembler.Mark("entry" + i);
+			if ((i & 1) == 0)
+			{
+				assembler.EmitJsr("callee", external: false);
+				assembler.EmitWord(0x4e75);
+			}
+			else assembler.EmitJmp("callee", external: false);
+		}
+		while (assembler.Offset < 25000) assembler.EmitWord(0x4e75);
+		assembler.RomBranchIslands.ReserveAfterMethod(assembler);
+		while (assembler.Offset < 74000) assembler.EmitWord(0x4e75);
+		assembler.Mark("callee");
+		assembler.EmitWord(0x40c0); // MOVE SR,D0
+		assembler.EmitWord(0x4e75);
+		assembler.MarkDataStart();
+		var linked = assembler.Link(0x10000, new Dictionary<string, uint>());
+		Assert.Equal(expectIsland ? 1 : 0, linked.Labels.Keys.Count(l => l.StartsWith("__rom_far_jump_")));
+		Assert.Equal(74000 - 384 + (expectIsland ? 6 - 2 * count : 0), linked.Labels["callee"]);
+
+		const uint stack = 0x80000, done = 0x1000;
+		var bus = new TestBus(0x100000);
+		linked.Bytes.CopyTo(bus.Memory.AsSpan(0x10000));
+		for (int i = 0; i < count; i++)
+		{
+			bus.WriteLong(stack, done);
+			using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+			cpu.Reset(0x10000u + (uint)linked.Labels["entry" + i], stack);
+			cpu.State.StatusRegister = 0x2715;
+			cpu.State.A[0] = 0x314159;
+			for (int step = 0; step < 8 && cpu.State.ProgramCounter != done; step++)
+				cpu.ExecuteInstruction();
+			Assert.Equal(done, cpu.State.ProgramCounter);
+			Assert.Equal(stack + 4, cpu.State.A[7]);
+			Assert.Equal(0x314159u, cpu.State.A[0]);
+			Assert.Equal(0x2715u, cpu.State.D[0] & 0xffff);
+		}
+	}
+}

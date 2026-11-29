@@ -407,6 +407,7 @@ internal sealed class M68kAssembler
 
 	internal bool EnableRegionalTerminalReuse { get; set; }
 	internal bool ReuseRomImmediates { get; set; }
+	internal M68kRomBranchIslands RomBranchIslands { get; } = new();
 
 	internal IReadOnlyList<(string StartLabel, string EndLabel)> MethodLocalTerminalRanges { get; set; } = [];
 
@@ -887,6 +888,7 @@ internal sealed class M68kAssembler
 
 	internal void RelaxFinalLayout()
 	{
+		RomBranchIslands.Apply(this, _buffer);
 		ValidateStaticAddressInstructionBoundaries();
 		// Every shortening can move a later hot-loop header off its requested
 		// boundary. Re-apply padding after each individual relaxation so branch
