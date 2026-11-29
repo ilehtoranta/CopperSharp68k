@@ -82,7 +82,7 @@ internal static class M68kBulkCopyLowering
 							M68kMemoryObjectKind.FrameSlot, localIndex, home, size: bytes);
 						break;
 					case M68kMachineOperation.OutgoingArgumentPush when instruction.ArgumentIndex is > 4 and var pushedBytes:
-						bytes = pushedBytes;
+						bytes = instruction.CopiesAggregateArgument ? instruction.AggregateArgumentBytes : pushedBytes;
 						addressOperation = M68kMachineOperation.OutgoingArgumentReserve;
 						break;
 					case M68kMachineOperation.Return when !instruction.ReturnBufferWritten &&
@@ -107,7 +107,7 @@ internal static class M68kBulkCopyLowering
 					M68kMachineValueWidth.Long, M68kRegisterSet.Address);
 				rewritten.Add(function.CreateInstruction(addressOperation, instruction.IlOffset,
 					definitions: [destination.Id],
-					argumentIndex: addressOperation == M68kMachineOperation.OutgoingArgumentReserve ? bytes : homeIndex,
+					argumentIndex: addressOperation == M68kMachineOperation.OutgoingArgumentReserve ? instruction.ArgumentIndex : homeIndex,
 					memoryEffect: addressOperation switch
 					{
 						M68kMachineOperation.OutgoingArgumentReserve => M68kMachineMemoryEffect.Write,

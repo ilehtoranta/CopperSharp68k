@@ -460,7 +460,9 @@ internal sealed record M68kMachineInstruction(
 
 	// A stack argument copies a struct payload, rather than transporting an
 	// address such as the hidden return buffer. These differ even at four bytes.
-	public bool CopiesAggregateArgument { get; init; }
+	public int AggregateArgumentBytes { get; init; }
+	public bool ByteAlignedAggregateArgument { get; init; }
+	public bool CopiesAggregateArgument => AggregateArgumentBytes > 0;
 
 	public static M68kMachineInstruction Create(
 		int id,

@@ -108,8 +108,13 @@ public sealed class AmigaDisplayDmaLayoutTests
 		var generic = (GenericEnvelope<ByteTriple>*)0x5328;
 		generic->Payload.Last = 0xcc;
 		generic->Value = 0x56788765;
-		return (uint)((sprite->Position ^ 0x1234) | (sprite->Control ^ 0x5678)) | (shifted->Value ^ 0x3c3c5555);
+		return (uint)((sprite->Position ^ 0x1234) | (sprite->Control ^ 0x5678)) |
+			(shifted->Value ^ 0x3c3c5555) | CheckPackedArguments(*(ByteTriple*)0x5315, *shifted);
 	}
+
+	[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+	private static uint CheckPackedArguments(ByteTriple triple, ShiftedScalar scalar) =>
+		(uint)((triple.First ^ 4) | (triple.Middle ^ 0x50) | (triple.Last ^ 8)) | (scalar.Value ^ 0x3c3c5555);
 
 	[StructLayout(LayoutKind.Sequential, Pack = 2)]
 	private struct ByteTriple

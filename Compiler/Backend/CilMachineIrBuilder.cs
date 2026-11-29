@@ -5097,7 +5097,7 @@ internal static class CilMachineIrBuilder
 			definitions.ToImmutableArray(),
 			instruction.OpCode == OpCodes.Callvirt,
 			logicalOrigin);
-		var multiwordArgumentBytes = RewriteMultiwordCallArguments(
+		var aggregateArguments = RewriteMultiwordCallArguments(
 			function,
 			block,
 			caller,
@@ -5139,7 +5139,7 @@ internal static class CilMachineIrBuilder
 						 target.ImportName?.StartsWith(
 						"intrinsic:nullable-ctor:",
 						StringComparison.Ordinal) == true)),
-				multiwordArgumentBytes.Keys.ToHashSet()))
+				aggregateArguments.Keys.ToHashSet()))
 			.ToList();
 		if (IsCompactNullableIntrinsic(module, target) &&
 			target.ImportName?.StartsWith(
@@ -5320,15 +5320,16 @@ internal static class CilMachineIrBuilder
 				continue;
 			}
 			var source = function.Values[constrainedUses[index]];
-			var bytes = multiwordArgumentBytes.TryGetValue(index, out var aggregateBytes)
-				? aggregateBytes
+			var bytes = aggregateArguments.TryGetValue(index, out var aggregate)
+				? checked((aggregate.Size + 3) & ~3)
 				: source.Width == M68kMachineValueWidth.LongPair ? 8 : 4;
 			block.Instructions.Add(function.CreateInstruction(
 				M68kMachineOperation.OutgoingArgumentPush,
 				instruction.Offset,
 				uses: [source.Id],
 				memoryEffect: M68kMachineMemoryEffect.Write,
-				argumentIndex: bytes) with { CopiesAggregateArgument = multiwordArgumentBytes.ContainsKey(index) });
+				argumentIndex: bytes) with { AggregateArgumentBytes = aggregate?.Size ?? 0,
+					ByteAlignedAggregateArgument = aggregate?.FieldAlignment == 1 });
 			stackArgumentBytes = checked(stackArgumentBytes + bytes);
 		}
 		for (var index = 0;
@@ -5964,7 +5965,7 @@ internal static class CilMachineIrBuilder
 			"intrinsic:nullable-get-value-or-default-no-argument:",
 			StringComparison.Ordinal) == true;
 
-	private static IReadOnlyDictionary<int, int> RewriteMultiwordCallArguments(
+	private static IReadOnlyDictionary<int, CilTypeLayout> RewriteMultiwordCallArguments(
 		M68kMachineFunction function,
 		M68kMachineBlock block,
 		CilMethod caller,
@@ -5974,7 +5975,7 @@ internal static class CilMachineIrBuilder
 		List<int> uses,
 		bool hasInstanceArgument)
 	{
-		var result = new Dictionary<int, int>();
+		var result = new Dictionary<int, CilTypeLayout>();
 		var admitsImportedSpanValue =
 			target.ImportName is "intrinsic:corelib-char-span-data" or "intrinsic:corelib-byte-span-data" ||
 			target.ImportName?.StartsWith(
@@ -6034,7 +6035,7 @@ internal static class CilMachineIrBuilder
 					CilStackValueKind.AggregateAddress &&
 				(!admitsImportedSpanValue || addressOperation is null))
 			{
-				result.Add(useIndex, layout.Size);
+				result.Add(useIndex, layout);
 				continue;
 			}
 			if (addressOperation is null || producer!.ArgumentIndex is null)
@@ -6056,7 +6057,7 @@ internal static class CilMachineIrBuilder
 				definitions: [address.Id],
 				argumentIndex: producer.ArgumentIndex));
 			uses[useIndex] = address.Id;
-			result.Add(useIndex, layout.Size);
+			result.Add(useIndex, layout);
 		}
 		return result;
 	}

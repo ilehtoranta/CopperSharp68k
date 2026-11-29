@@ -2253,8 +2253,23 @@ internal sealed partial class M68kCodeGenerator
 					}
 					var addressRegister =
 						(int)location.Register - (int)M68kRegister.A0;
+					var payloadBytes = instruction.CopiesAggregateArgument ? instruction.AggregateArgumentBytes : bytes;
 					for (var offset = bytes - 4; offset >= 0; offset -= 4)
 					{
+						var count = Math.Min(4, payloadBytes - offset);
+						if (count != 4 || instruction.ByteAlignedAggregateArgument)
+						{
+							// Reserve a full ABI slot. Copy only declared bytes and avoid
+							// word reads through a possibly odd packed source address.
+							_assembler.EmitWord(0x598f); // SUBQ.L #4,SP
+							for (var b = 0; b < count; b++)
+							{
+								_assembler.EmitWord((ushort)((b == 0 ? 0x1ea8 : 0x1f68) | addressRegister));
+								_assembler.EmitWord((ushort)checked((short)(offset + b)));
+								if (b != 0) _assembler.EmitWord((ushort)b);
+							}
+							continue;
+						}
 						_assembler.EmitWord((ushort)(
 							0x2F28 | addressRegister)); // MOVE.L d16(An),-(A7)
 						_assembler.EmitWord(unchecked((ushort)(short)offset));
