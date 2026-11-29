@@ -1083,7 +1083,7 @@ internal sealed class M68kInstructionDataflow
 				return;
 			}
 
-			AddEffectiveAddress((ushort)(destination | (destinationMode << 3)), EffectiveAddressAccess.ReadWrite);
+			AddEffectiveAddress(opcode, EffectiveAddressAccess.ReadWrite);
 			WriteArithmeticConditions();
 		}
 
@@ -1331,6 +1331,9 @@ internal sealed class M68kInstructionDataflow
 
 		private static int EffectiveAddressSize(ushort opcode) => (opcode & 0xF000) switch
 		{
+			// This size is consumed for A7 postincrement/predecrement. Byte
+			// accesses advance the stack by two bytes on every supported CPU.
+			0x5000 when (opcode & 0xC0) != 0xC0 => (opcode & 0xC0) == 0x80 ? 4 : 2,
 			0x2000 => 4,
 			0x3000 => 2,
 			0x4000 => ((opcode >> 6) & 3) == 2 ? 4 : 2,

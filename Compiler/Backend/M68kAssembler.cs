@@ -391,6 +391,8 @@ internal sealed class M68kAssembler
 	internal bool GeneratedTransportRegistersOnly { get; set; }
 	internal IReadOnlyList<(string StartLabel, string EndLabel)> GeneratedCodeSizeRanges { get; set; } = [];
 	internal IReadOnlyList<(string StartLabel, string EndLabel)> GeneratedPrivateHelperRanges { get; set; } = [];
+	internal IReadOnlyList<(string StartLabel, string EndLabel)> AggressiveLeafHelperRanges { get; set; } = [];
+	internal IReadOnlyList<(string StartLabel, string EndLabel)> AggressiveLeafCallerRanges { get; set; } = [];
 	internal Dictionary<string, (int Rewrites, int Bytes)> GeneratedCodeSizeStatistics { get; } = new(StringComparer.Ordinal);
 	internal void RecordCodeSizeRewrite(string pass, int bytes)
 	{
@@ -2132,7 +2134,7 @@ internal sealed class M68kAssembler
 			TryRenderMemoryDestinationArithmetic(context, out rendered) ||
 			TryRenderSimpleInstruction(context.Opcode, out rendered, renderText) ||
 			TryRenderImmediateInstruction(context.Offset, context.Opcode, out rendered, renderText) ||
-			TryRenderStackAdjustment(context, out rendered) ||
+			TryRenderQuickMemoryArithmetic(context, out rendered) ||
 			TryRenderLea(context, out rendered) ||
 			TryRenderDisplacementInstruction(context.Offset, context.Opcode, out rendered, renderText) ||
 			TryRenderGeneratedArithmetic(context, out rendered))
@@ -2510,18 +2512,19 @@ internal sealed class M68kAssembler
 		return false;
 	}
 
-	private bool TryRenderStackAdjustment(in InstructionRenderContext context, out RenderedInstruction instruction)
+	private bool TryRenderQuickMemoryArithmetic(in InstructionRenderContext context, out RenderedInstruction instruction)
 	{
-		if ((context.Opcode & 0xF1FF) == 0x50AF &&
-			TryReadWord(context.Offset + 2, out var addDisplacement))
+		var opcode = context.Opcode;
+		var size = (opcode >> 6) & 3;
+		var mode = (opcode >> 3) & 7;
+		if ((opcode & 0xF000) == 0x5000 && size != 3 &&
+			(mode is >= 2 and <= 6 || mode == 7 && (opcode & 7) <= 1) &&
+			TryDecodeEffectiveAddress(context.Offset + 2, mode, opcode & 7, 1 << size,
+				out var memory, context.RenderText))
 		{
-			instruction = new((context.RenderText ? $"addq.l\t#{QuickCount(context.Opcode)},{unchecked((short)addDisplacement)}(a7)" : string.Empty), 4);
-			return true;
-		}
-		if ((context.Opcode & 0xF1FF) == 0x51AF &&
-			TryReadWord(context.Offset + 2, out var subDisplacement))
-		{
-			instruction = new((context.RenderText ? $"subq.l\t#{QuickCount(context.Opcode)},{unchecked((short)subDisplacement)}(a7)" : string.Empty), 4);
+			instruction = new(context.RenderText ?
+				$"{((opcode & 0x100) == 0 ? "addq" : "subq")}.{(size == 0 ? "b" : size == 1 ? "w" : "l")}\t#{QuickCount(opcode)},{memory.Text}"
+				: string.Empty, 2 + memory.ExtensionBytes);
 			return true;
 		}
 

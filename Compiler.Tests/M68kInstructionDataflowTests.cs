@@ -11,6 +11,35 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class M68kInstructionDataflowTests
 {
+	[Theory]
+	[InlineData(1)] [InlineData(2)] [InlineData(4)]
+	public void QuickMemoryArithmeticDecodesItsExtensionsAndExactStackEffects(int width)
+	{
+		foreach (bool subtract in new[] { false, true })
+		foreach (int mode in new[] { 2, 3, 4, 5, 6, 7 })
+		foreach (int register in mode == 7 ? new[] { 0, 1 } : new[] { 0, 6, 7 })
+		{
+			var assembler = new M68kAssembler();
+			var opcode = (ushort)(0x5000 | (subtract ? 0x100 : 0) |
+				(width == 1 ? 0 : width == 2 ? 0x40 : 0x80) | mode << 3 | register);
+			assembler.EmitWord(opcode);
+			if (mode is 5 or 6 || mode == 7 && register == 0) assembler.EmitWord(mode == 6 ? (ushort)0x1802 : (ushort)0x1234);
+			if (mode == 7 && register == 1) assembler.EmitLong(0x50000);
+			assembler.EmitWord(0x4E75);
+			var instructions = assembler.GetInstructionStream();
+			Assert.Equal(2, instructions.Count); Assert.True(instructions[0].IsDecoded);
+			Assert.Equal(mode == 7 && register == 1 ? 6 : mode is 5 or 6 || mode == 7 ? 4 : 2, instructions[0].Length);
+			var effects = M68kInstructionDataflow.GetEffects(instructions[0]);
+			Assert.False(effects.IsBarrier);
+			Assert.Equal(M68kConditionCodeSet.All, effects.WritesConditions);
+			Assert.Equal(mode == 7 ? M68kMemorySet.Known : register == 7 ? M68kMemorySet.Stack : M68kMemorySet.Indirect, effects.ReadsMemory);
+			Assert.Equal(effects.ReadsMemory, effects.WritesMemory);
+			Assert.Equal(mode != 7 && register == 7 && mode is 3 or 4 ?
+				(mode == 3 ? 1 : -1) * Math.Max(width, 2) : 0, effects.StackDelta);
+			Assert.Equal(mode is 3 or 4 ? (ushort)(1 << register) : (ushort)0, effects.DefinesAddress);
+		}
+	}
+
 	[Fact]
 	public void StatusRegisterImmediateCannotBeRemovedWhenFollowingCodeOverwritesTheConditionCodes()
 	{

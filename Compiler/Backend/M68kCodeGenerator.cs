@@ -503,6 +503,21 @@ internal sealed partial class M68kCodeGenerator
 				_assembler.GeneratedCodeSizeRanges.Any(range => range.StartLabel == MethodLabel(method)))
 				.Select(method => (MethodLabel(method), MethodEndLabel(method))).ToArray();
 		}
+		if (_memoryManagement == M68kMemoryManagement.None && !_usesExceptionRuntime &&
+			_request.ExceptionMode == M68kExceptionMode.Yolo)
+		{
+			var leafInlineMethods = methods.Where(method =>
+				rawFunctions.TryGetValue(method.Identity, out var function) &&
+				!function.HasExceptionHandlers && !function.HasDynamicStackAllocation &&
+				!function.Values.Values.Any(value => value.IsGcReference)).ToArray();
+			_assembler.AggressiveLeafCallerRanges = leafInlineMethods
+				.Select(method => (MethodLabel(method), MethodEndLabel(method))).ToArray();
+			_assembler.AggressiveLeafHelperRanges = leafInlineMethods.Where(method =>
+				(method.ImplAttributes & MethodImplAttributes.AggressiveInlining) != 0 &&
+				(method.ImplAttributes & MethodImplAttributes.NoInlining) == 0 &&
+				!optimizerRoots.Contains(method.Identity))
+				.Select(method => (MethodLabel(method), MethodEndLabel(method))).ToArray();
+		}
 		// Shared tails use only exact, self-contained terminal blocks. Managed
 		// memory, exception-runtime and dynamic-stack methods retain their exits.
 		_assembler.EnableMethodLocalTerminalReuse =
