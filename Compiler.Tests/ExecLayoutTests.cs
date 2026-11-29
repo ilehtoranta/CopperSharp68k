@@ -7,6 +7,36 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class ExecLayoutTests
 {
+	[Fact]
+	public void NamedTaskFrameOffsetsMatchTheSdkStructure()
+	{
+		AssertOffsets<TaskFrame68k>(
+			(nameof(TaskFrame68k.ProgramCounter), ExecLayout.TaskFrame68k.ProgramCounter),
+			(nameof(TaskFrame68k.StatusRegister), ExecLayout.TaskFrame68k.StatusRegister),
+			(nameof(TaskFrame68k.Registers), ExecLayout.TaskFrame68k.Registers));
+	}
+
+	[Fact]
+	public void NamedSchedulingOffsetsMatchTheSdkStructure()
+	{
+		AssertOffsets<Amiga.ExecBase>(
+			(nameof(Amiga.ExecBase.Quantum), ExecLayout.ExecBase.Quantum),
+			(nameof(Amiga.ExecBase.Elapsed), ExecLayout.ExecBase.Elapsed),
+			(nameof(Amiga.ExecBase.AttentionFlags), ExecLayout.ExecBase.AttentionFlags));
+	}
+
+	[Fact]
+	public void NamedBootstrapOffsetsMatchTheSdkStructure()
+	{
+		AssertOffsets<Amiga.ExecBase>(
+			(nameof(Amiga.ExecBase.SysStkUpper), ExecLayout.ExecBase.SysStkUpper),
+			(nameof(Amiga.ExecBase.SysStkLower), ExecLayout.ExecBase.SysStkLower),
+			(nameof(Amiga.ExecBase.MaxLocMem), ExecLayout.ExecBase.MaxLocMem),
+			(nameof(Amiga.ExecBase.MaxExtMem), ExecLayout.ExecBase.MaxExtMem),
+			(nameof(Amiga.ExecBase.ChkSum), ExecLayout.ExecBase.ChkSum),
+			(nameof(Amiga.ExecBase.VBlankFrequency), ExecLayout.ExecBase.VBlankFrequency));
+	}
+
 	[Theory]
 	[InlineData(typeof(Amiga.List), 14u)]
 	[InlineData(typeof(Library), 34u)]

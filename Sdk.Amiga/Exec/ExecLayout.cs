@@ -151,6 +151,13 @@ public static class ExecLayout
 		public const int UserData = 88;
 	}
 
+	public static class TaskFrame68k
+	{
+		public const int ProgramCounter = 0;
+		public const int StatusRegister = 4;
+		public const int Registers = 6;
+	}
+
 	public static class MorphOSTask
 	{
 		public const int ETask = 34;
@@ -270,12 +277,20 @@ public static class ExecLayout
 	{
 		public const int LibNode = 0;
 		public const int SoftVer = 34;
+		public const int SysStkUpper = 54;
+		public const int SysStkLower = 58;
+		public const int MaxLocMem = 62;
+		public const int MaxExtMem = 78;
+		public const int ChkSum = 82;
 		public const int IntVector0 = 84;
 		public const int IntVector15 = 264;
 		public const int ThisTask = 276;
+		public const int Quantum = 288;
+		public const int Elapsed = 290;
 		public const int SysFlags = 292;
 		public const int IDNestCount = 294;
 		public const int TaskDisableNestCount = 295;
+		public const int AttentionFlags = 296;
 		public const int AttentionReschedule = 298;
 		public const int ResModules = 300;
 		public const int MemList = 322;
@@ -289,6 +304,7 @@ public static class ExecLayout
 		public const int SoftInt0 = 434;
 		public const int SoftInt4 = 498;
 		public const int LastAlert = 514;
+		public const int VBlankFrequency = 530;
 		public const int SemaphoreList = 532;
 		public const int KickMemPtr = 546;
 		public const int KickTagPtr = 550;
