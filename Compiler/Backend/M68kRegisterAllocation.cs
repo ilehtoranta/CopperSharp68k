@@ -736,6 +736,8 @@ internal static class M68kInterferenceBuilder
 						M68kMachineOperation.Subtract or
 						M68kMachineOperation.And or
 						M68kMachineOperation.Or or
+						M68kMachineOperation.NativeMemoryAnd or
+						M68kMachineOperation.NativeMemoryOr or
 						M68kMachineOperation.Xor &&
 					instruction.Uses.Length != 0 &&
 					instruction.Definitions.Length == 1)

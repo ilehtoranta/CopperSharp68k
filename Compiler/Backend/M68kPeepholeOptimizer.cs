@@ -10055,12 +10055,17 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				_assembler.RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.NarrowOperations), 2);
 				return true;
 			}
-			if ((and.Opcode & 0xF1C0) != 0xC080 ||
-				and.Length != 2 ||
+			// AND/OR <ea>,Dn set the same NZVC as TST.L Dn and retain X.
+			// Keep the memory read (including MMIO); remove only the repeated test.
+			if ((and.Opcode & 0xF1C0) is not (0xC080 or 0x8080) ||
+				!and.IsDecoded || !test.IsDecoded || test.Offset != and.Offset + and.Length ||
 				(test.Opcode & 0xFFF8) != 0x4A80 ||
 				test.Length != 2 ||
 				(test.Opcode & 7) != ((and.Opcode >> 9) & 7) ||
-				IsReferencedLabelAt(test.Offset))
+				IsReferencedLabelAt(test.Offset) || HasInternalLabel(test) ||
+				!CanFoldAcrossUnreferencedIlLabels(and.Offset, test.Offset + test.Length, allowUnreferencedMarkers: true) ||
+				_assembler.TryGetInstructionEffects(and.Offset, out _) ||
+				_assembler.TryGetInstructionEffects(test.Offset, out _))
 			{
 				continue;
 			}

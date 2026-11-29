@@ -1826,6 +1826,7 @@ internal sealed partial class M68kCodeGenerator
 		var ilOptimizations = CilOptimizer.Optimize(method, _module);
 		var internalAbi = GetInternalCallAbi(method);
 		M68kCallAbiLowering.FinalizeLogicalCalls(machineFunction);
+		FoldNativeMemoryLogicalOperands(method, machineFunction);
 		_integerArithmeticPlans = M68kMachineArithmeticOptimizer.Run(machineFunction, _request.Cpu, _module,
 			SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.ShareArithmeticCores &&
 			!machineFunction.HasExceptionHandlers && !machineFunction.HasDynamicStackAllocation,

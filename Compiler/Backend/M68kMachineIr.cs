@@ -69,6 +69,8 @@ internal enum M68kMachineOperation
 	Remainder,
 	And,
 	Or,
+	NativeMemoryAnd,
+	NativeMemoryOr,
 	Xor,
 	Negate,
 	Not,

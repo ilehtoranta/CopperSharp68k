@@ -1508,6 +1508,8 @@ internal sealed partial class M68kCodeGenerator
 			M68kMachineOperation.ReturnBufferAddress or
 			M68kMachineOperation.BulkCopy or
 			M68kMachineOperation.OutgoingArgumentCleanup or
+			M68kMachineOperation.NativeMemoryAnd or
+			M68kMachineOperation.NativeMemoryOr or
 			M68kMachineOperation.Add or
 			M68kMachineOperation.Subtract or
 			M68kMachineOperation.Multiply or
@@ -1734,6 +1736,19 @@ internal sealed partial class M68kCodeGenerator
 
 		switch (instruction.Operation)
 		{
+			case M68kMachineOperation.NativeMemoryAnd:
+			case M68kMachineOperation.NativeMemoryOr:
+			{
+				var destination = Location(instruction.Definitions[0]).Register;
+				var address = Location(instruction.Uses[1]).Register;
+				EmitAllocatedMove(Location(instruction.Uses[0]).Register, destination, M68kMachineValueWidth.Long);
+				if (destination >= M68kRegister.A0 || address is < M68kRegister.A0 or > M68kRegister.A6)
+					throw new InvalidOperationException("Native memory logical operand has incompatible registers.");
+				_assembler.EmitWord((ushort)((instruction.Operation == M68kMachineOperation.NativeMemoryAnd ? 0xC080 : 0x8080) |
+					((int)destination << 9) | (instruction.MemoryOffset == 0 ? 0x10 : 0x28) | ((int)address - (int)M68kRegister.A0)));
+				if (instruction.MemoryOffset != 0) _assembler.EmitWord(unchecked((ushort)instruction.MemoryOffset));
+				return;
+			}
 			case M68kMachineOperation.Other:
 				if (instruction.SourceInstruction?.OpCode == OpCodes.Initobj)
 				{

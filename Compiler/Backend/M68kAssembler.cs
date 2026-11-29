@@ -2584,6 +2584,7 @@ internal sealed class M68kAssembler
 			0x9080 => "sub.l",
 			0xB080 => "cmp.l",
 			0xC080 => "and.l",
+			0x8080 when ((opcode >> 3) & 7) != 1 => "or.l",
 			_ => null
 		};
 
