@@ -1827,7 +1827,7 @@ internal sealed partial class M68kCodeGenerator
 					{
 						var address = Location(instruction.Uses[0]).Register;
 						var destination = Location(instruction.Definitions[0]);
-						EmitAllocatedRequireNonNull(instruction.Uses[0], address);
+						EmitAllocatedManagedAddressCheck(allocated, instruction.Uses[0], address);
 						if (destination.IsPair)
 						{
 							EmitAllocatedBaseLoad(
@@ -1880,7 +1880,7 @@ internal sealed partial class M68kCodeGenerator
 				{
 					var address = Location(instruction.Uses[0]).Register;
 					var source = Location(instruction.Uses[1]);
-					EmitAllocatedRequireNonNull(instruction.Uses[0], address);
+					EmitAllocatedManagedAddressCheck(allocated, instruction.Uses[0], address);
 						EmitAllocatedBaseStore(
 							source.Register,
 							address,
@@ -4851,7 +4851,8 @@ internal sealed partial class M68kCodeGenerator
 				foreach (var definition in instruction.Definitions)
 					yield return definition;
 			}
-			else if (IsIndirectLoad(load.OpCode))
+			else if (IsIndirectLoad(load.OpCode) &&
+				RequiresManagedAddressCheck(allocated.Function.Values[instruction.Uses[0]]))
 			{
 				yield return instruction.Uses[0];
 			}
@@ -4871,7 +4872,8 @@ internal sealed partial class M68kCodeGenerator
 		else if (instruction.Operation == M68kMachineOperation.Store &&
 			instruction.SourceInstruction is { } store)
 		{
-			if (IsIndirectStore(store.OpCode))
+			if (IsIndirectStore(store.OpCode) &&
+				RequiresManagedAddressCheck(allocated.Function.Values[instruction.Uses[0]]))
 			{
 				yield return instruction.Uses[0];
 			}
@@ -5043,11 +5045,13 @@ internal sealed partial class M68kCodeGenerator
 
 	private void EmitAllocatedManagedAddressCheck(M68kAllocatedFunction allocated, int value, M68kRegister register)
 	{
-		// An unmanaged address has neither managed reference nor managed byref semantics.
-		var receiver = allocated.Function.Values[value];
-		if (receiver.Kind != CilStackValueKind.Int32 || receiver.IsGcReference)
+		if (RequiresManagedAddressCheck(allocated.Function.Values[value]))
 			EmitAllocatedRequireNonNull(value, register);
 	}
+
+	// An unmanaged address has neither managed reference nor managed byref semantics.
+	private static bool RequiresManagedAddressCheck(M68kMachineValue receiver) =>
+		receiver.Kind != CilStackValueKind.Int32 || receiver.IsGcReference;
 
 	private void EmitAllocatedRequireNonNull(
 		int value,

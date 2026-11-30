@@ -188,6 +188,17 @@ public sealed class PointerIdentityInliningTests
 		Assert.Equal(0x8765_4321u, Execute(result, M68kCpuModel.M68000, 0x4000));
 	}
 
+	[Theory]
+	[InlineData(M68kPeepholeOptimizationMode.Disabled)]
+	[InlineData(M68kPeepholeOptimizationMode.FixedPoint)]
+	public void UnsafeIndexedByteLoadAndStoreUseNativeAddresses(M68kPeepholeOptimizationMode peephole)
+	{
+		var result = Compile(nameof(PointerIdentityFixtures.IndexedByteEntry), peephole: peephole);
+		Assert.Equal(0, result.NativeCompatibility.FatalMachineFaultSiteCount);
+		Assert.Equal(0x655au, Execute(result, M68kCpuModel.M68000, 1));
+		Assert.Equal(0x005au, Execute(result, M68kCpuModel.M68000, unchecked(0u - 0x4000u)));
+	}
+
 	[Fact]
 	public void AddressTakenPointerHelperRemainsRelocatable()
 	{
@@ -271,6 +282,14 @@ public static class PointerIdentityFixtures
 	public static uint RoundTripEntry() => RoundTrip(ReadInput());
 	public static uint NoInlineRoundTripEntry() => NoInlinePointer(ReadInput()).Raw;
 	public static uint ReadEntry() => APTR.ReadUInt32(Pointer(ReadInput()), 0);
+	public static unsafe uint IndexedByteEntry()
+	{
+		var index = ReadInput();
+		var bytes = (byte*)0x4000;
+		var previous = bytes[index];
+		bytes[index] = 0x5a;
+		return ((uint)previous << 8) | APTR.ReadUInt8(APTR.FromPointer(0x4000), unchecked((int)index));
+	}
 	public static uint ReadDisplacementEntry() => ReadWithDisplacement(ReadInput());
 	public static unsafe uint PointerAddress() =>
 		unchecked((uint)(nuint)(delegate*<uint, APTR>)&Pointer);
