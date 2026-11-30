@@ -112,6 +112,45 @@ public sealed class AmigaDisplayDmaLayoutTests
 			(shifted->Value ^ 0x3c3c5555) | CheckPackedArguments(*(ByteTriple*)0x5315, *shifted);
 	}
 
+	[Theory]
+	[InlineData(0u)]
+	[InlineData(0x5000u)]
+	public void NativeCliFieldsUseTheSuppliedAddressWithoutManagedNullChecks(uint address)
+	{
+		const uint codeAddress = 0x10000, stack = 0x80000, stop = 0x1000;
+		var compiled = AmigaM68kCompiler.Compile(new M68kCompilationRequest
+		{
+			AssemblyPath = Assembly.GetExecutingAssembly().Location,
+			EntryPoint = "CopperSharp.Compiler.Tests.AmigaDisplayDmaLayoutTests::UpdateCliFields",
+			Cpu = M68kCpuTarget.M68000,
+			OutputFormat = M68kOutputFormat.Hunk,
+			RuntimeProfile = M68kRuntimeProfile.Freestanding,
+			MemoryManagement = M68kMemoryManagement.None,
+			ExceptionMode = M68kExceptionMode.Yolo,
+		});
+		Assert.Equal(0, compiled.NativeCompatibility.FatalMachineFaultSiteCount);
+		var bus = new TestBus();
+		compiled.Code.CopyTo(bus.Memory.AsSpan((int)codeAddress));
+		bus.WriteLong(0x4000, address);
+		bus.WriteLong(stack, stop);
+		using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+		cpu.Reset(codeAddress + compiled.EntryPoint, stack);
+		for (var i = 0; i < 100 && cpu.State.ProgramCounter != stop; i++)
+			cpu.ExecuteInstruction();
+		Assert.Equal(stop, cpu.State.ProgramCounter);
+		Assert.Equal(1024u, bus.ReadLong(address + DosLayout.CommandLineInterface.DefaultStack));
+		Assert.Equal(42u, bus.ReadLong(address + DosLayout.CommandLineInterface.Module));
+		Assert.Equal(1066u, cpu.State.D[0]);
+	}
+
+	public static unsafe uint UpdateCliFields()
+	{
+		var cli = (CommandLineInterface*)APTR.ReadUInt32(APTR.FromPointer(0x4000), 0);
+		cli->DefaultStack = 1024;
+		cli->Module = BPTR.FromRaw(42);
+		return cli->Module.Raw + (uint)cli->DefaultStack;
+	}
+
 	[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
 	private static uint CheckPackedArguments(ByteTriple triple, ShiftedScalar scalar) =>
 		(uint)((triple.First ^ 4) | (triple.Middle ^ 0x50) | (triple.Last ^ 8)) | (scalar.Value ^ 0x3c3c5555);

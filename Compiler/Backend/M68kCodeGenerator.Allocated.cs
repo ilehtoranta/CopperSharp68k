@@ -2888,7 +2888,7 @@ internal sealed partial class M68kCodeGenerator
 		displacement = checked((short)(displacement + instruction.MemoryOffset));
 		if (!_module.IsTransparentScalarField(field))
 		{
-			EmitAllocatedRequireNonNull(instruction.Uses[0], objectRegister);
+			EmitAllocatedFieldReceiverCheck(allocated, instruction.Uses[0], objectRegister);
 		}
 		var destination =
 			allocated.Allocation.Registers[instruction.Definitions[0]];
@@ -2961,7 +2961,7 @@ internal sealed partial class M68kCodeGenerator
 			fieldBase = allocated.Allocation.Registers[
 				instruction.Uses[0]].Register;
 			fieldDisplacement = FieldDisplacement(field);
-			EmitAllocatedRequireNonNull(instruction.Uses[0], fieldBase);
+			EmitAllocatedFieldReceiverCheck(allocated, instruction.Uses[0], fieldBase);
 		}
 
 		var destination = AllocatedFrameOffset(
@@ -4510,7 +4510,7 @@ internal sealed partial class M68kCodeGenerator
 		if (!_module.IsTransparentScalarField(field) &&
 			!IsConstructorReceiver(method, allocated.Function, instruction.Uses[0]))
 		{
-			EmitAllocatedRequireNonNull(instruction.Uses[0], objectRegister);
+			EmitAllocatedFieldReceiverCheck(allocated, instruction.Uses[0], objectRegister);
 		}
 		var hasAggregateLayout = _module.TryGetReferenceFreeStructLayout(
 				field.Type,
@@ -4995,6 +4995,15 @@ internal sealed partial class M68kCodeGenerator
 		kind is CilStackValueKind.Reference or
 			CilStackValueKind.ManagedPointer or
 			CilStackValueKind.AggregateAddress;
+
+	private void EmitAllocatedFieldReceiverCheck(M68kAllocatedFunction allocated, int value, M68kRegister register)
+	{
+		// CIL field instructions can take an unmanaged address. Its scalar
+		// representation has neither managed reference nor managed byref semantics.
+		var receiver = allocated.Function.Values[value];
+		if (receiver.Kind != CilStackValueKind.Int32 || receiver.IsGcReference)
+			EmitAllocatedRequireNonNull(value, register);
+	}
 
 	private void EmitAllocatedRequireNonNull(
 		int value,
