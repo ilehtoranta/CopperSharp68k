@@ -151,6 +151,53 @@ public sealed class AmigaDisplayDmaLayoutTests
 		return cli->Module.Raw + (uint)cli->DefaultStack;
 	}
 
+	[Theory]
+	[InlineData(0u, 0x5000u)]
+	[InlineData(0x5000u, 0u)]
+	public void NativeCliSnapshotsCopyAtUnmanagedAddresses(uint source, uint destination)
+	{
+		const uint codeAddress = 0x10000, stack = 0x80000, stop = 0x1000;
+		var compiled = AmigaM68kCompiler.Compile(new M68kCompilationRequest
+		{
+			AssemblyPath = Assembly.GetExecutingAssembly().Location,
+			EntryPoint = "CopperSharp.Compiler.Tests.AmigaDisplayDmaLayoutTests::CopyCliSnapshot",
+			Cpu = M68kCpuTarget.M68000,
+			OutputFormat = M68kOutputFormat.Hunk,
+			RuntimeProfile = M68kRuntimeProfile.Freestanding,
+			MemoryManagement = M68kMemoryManagement.None,
+			ExceptionMode = M68kExceptionMode.Yolo,
+		});
+		Assert.Equal(0, compiled.NativeCompatibility.FatalMachineFaultSiteCount);
+		var bus = new TestBus();
+		compiled.Code.CopyTo(bus.Memory.AsSpan((int)codeAddress));
+		bus.WriteLong(0x4000, source);
+		bus.WriteLong(0x4004, destination);
+		bus.WriteLong(stack, stop);
+		for (uint offset = 0; offset < CommandLineInterface.Size; offset += 4)
+			bus.WriteLong(source + offset, 0x1234_5600u | offset);
+		using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+		cpu.Reset(codeAddress + compiled.EntryPoint, stack);
+		for (var i = 0; i < 400 && cpu.State.ProgramCounter != stop; i++)
+			cpu.ExecuteInstruction();
+		Assert.Equal(stop, cpu.State.ProgramCounter);
+		for (uint offset = 0; offset < CommandLineInterface.Size; offset += 4)
+		{
+			uint expected = 0x1234_5600u | offset;
+			Assert.Equal(expected, bus.ReadLong(source + offset));
+			Assert.Equal(offset == DosLayout.CommandLineInterface.ReturnCode ? 20u : expected,
+				bus.ReadLong(destination + offset));
+		}
+	}
+
+	private static unsafe void CopyCliSnapshot()
+	{
+		var source = (CommandLineInterface*)APTR.ReadUInt32(APTR.FromPointer(0x4000), 0);
+		var destination = (CommandLineInterface*)APTR.ReadUInt32(APTR.FromPointer(0x4000), 4);
+		var cli = *source;
+		cli.ReturnCode = 20;
+		*destination = cli;
+	}
+
 	[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
 	private static uint CheckPackedArguments(ByteTriple triple, ShiftedScalar scalar) =>
 		(uint)((triple.First ^ 4) | (triple.Middle ^ 0x50) | (triple.Last ^ 8)) | (scalar.Value ^ 0x3c3c5555);
