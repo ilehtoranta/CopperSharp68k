@@ -2162,6 +2162,15 @@ public static class DosLocalVarCodec
 		where TMemory : struct, IAmigaGuestMemory =>
 		DosDateStampCodec.Valid(ref memory, address, Size, 2);
 
+
+	public static APTR ReadValue<TMemory>(ref TMemory memory, APTR address)
+		where TMemory : struct, IAmigaGuestMemory =>
+		APTR.FromPointer(memory.ReadUInt32(address, DosLayout.LocalVar.Value));
+
+	public static uint ReadLength<TMemory>(ref TMemory memory, APTR address)
+		where TMemory : struct, IAmigaGuestMemory =>
+		memory.ReadUInt32(address, DosLayout.LocalVar.Length);
+
 	public static LocalVar Read<TMemory>(ref TMemory memory, APTR address)
 		where TMemory : struct, IAmigaGuestMemory => new()
 	{
