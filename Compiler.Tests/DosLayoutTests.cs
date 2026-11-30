@@ -29,6 +29,7 @@ public sealed class DosLayoutTests
 	[InlineData(typeof(DosAttrBuffer), typeof(DosLayout.DosAttrBuffer), 8)]
 	[InlineData(typeof(CommandLineInterface), typeof(DosLayout.CommandLineInterface), 64)]
 	[InlineData(typeof(Process), typeof(DosLayout.Process), 228)]
+	[InlineData(typeof(DosClassicProcessSegments), typeof(DosLayout.ClassicProcessSegments), 20)]
 	[InlineData(typeof(LocalVar), typeof(DosLayout.LocalVar), 24)]
 	[InlineData(typeof(RootNode), typeof(DosLayout.RootNode), 56)]
 	[InlineData(typeof(DosInfo), typeof(DosLayout.DosInfo), 158)]

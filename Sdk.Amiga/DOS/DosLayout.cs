@@ -228,6 +228,13 @@ public static class DosLayout
 		public const int Size = 24;
 	}
 
+	public static class ClassicProcessSegments
+	{
+		public const int BcplBindingCount = 0, KernelSegment = 4, LibrarySegment = 8,
+			ProgramSegment = 12, ShellSegment = 16;
+		public const int Size = 20;
+	}
+
 	public static class CLIDataItem
 	{
 		public const int CLINumber = 0, DefaultStack = 4, GlobalVector = 8,

@@ -655,6 +655,18 @@ public struct Process
 	public BPTR CurrentError;
 }
 
+/// <summary>The classic five-longword process segment array used by DOS shell startup.</summary>
+[StructLayout(LayoutKind.Sequential, Pack = 2, Size = 20)]
+public struct DosClassicProcessSegments
+{
+	public const uint Size = 20;
+	public uint BcplBindingCount;
+	public BPTR KernelSegment;
+	public BPTR LibrarySegment;
+	public BPTR ProgramSegment;
+	public BPTR ShellSegment;
+}
+
 [StructLayout(LayoutKind.Sequential, Pack = 2, Size = 24)]
 public struct LocalVar
 {
