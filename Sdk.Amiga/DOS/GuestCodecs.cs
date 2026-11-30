@@ -1628,14 +1628,26 @@ public static class DosPathLockCodec
 	public static PathLock Read<TMemory>(ref TMemory memory, APTR address)
 		where TMemory : struct, IAmigaGuestMemory => new()
 	{
-		Next = BPTR.FromRaw(memory.ReadUInt32(address, DosLayout.PathLock.Next)),
-		Lock = BPTR.FromRaw(memory.ReadUInt32(address, DosLayout.PathLock.Lock)),
+		Next = ReadNext(ref memory, address),
+		Lock = ReadLock(ref memory, address),
 	};
+
+	public static BPTR ReadNext<TMemory>(ref TMemory memory, APTR address)
+		where TMemory : struct, IAmigaGuestMemory =>
+		BPTR.FromRaw(memory.ReadUInt32(address, DosLayout.PathLock.Next));
+
+	public static BPTR ReadLock<TMemory>(ref TMemory memory, APTR address)
+		where TMemory : struct, IAmigaGuestMemory =>
+		BPTR.FromRaw(memory.ReadUInt32(address, DosLayout.PathLock.Lock));
+
+	public static void WriteNext<TMemory>(ref TMemory memory, APTR address, BPTR next)
+		where TMemory : struct, IAmigaGuestMemory =>
+		memory.WriteUInt32(address, DosLayout.PathLock.Next, next.Raw);
 
 	public static void Write<TMemory>(ref TMemory memory, APTR address,
 		in PathLock value) where TMemory : struct, IAmigaGuestMemory
 	{
-		memory.WriteUInt32(address, DosLayout.PathLock.Next, value.Next.Raw);
+		WriteNext(ref memory, address, value.Next);
 		memory.WriteUInt32(address, DosLayout.PathLock.Lock, value.Lock.Raw);
 	}
 }
