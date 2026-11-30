@@ -3936,17 +3936,28 @@ internal sealed partial class M68kCodeGenerator
 			var frameDestination = AllocatedFrameOffset(
 				allocated,
 				allocated.Frame.LocalOffsets[instruction.ArgumentIndex!.Value]);
-			foreach (var (offset, width) in AggregateTransfers(layout))
+			if (allocated.Function.UseCompactIndirectAggregateCopy(layout))
 			{
-				EmitAllocatedBaseLoad(
-					destination,
-					M68kRegister.D0,
-					width,
-					checked((short)offset));
-				EmitAllocatedFrameStore(
-					M68kRegister.D0,
-					width,
-					checked(frameDestination + offset));
+				var sourceAddress = destination == M68kRegister.A1 ? M68kRegister.A1 : M68kRegister.A0;
+				var destinationAddress = sourceAddress == M68kRegister.A0 ? M68kRegister.A1 : M68kRegister.A0;
+				EmitAllocatedMove(destination, sourceAddress, M68kMachineValueWidth.Long);
+				EmitAllocatedFrameAddress(destinationAddress, frameDestination, trackNonNull: false);
+				EmitAllocatedCompactIndirectCopy(sourceAddress, destinationAddress, layout.Size);
+			}
+			else
+			{
+				foreach (var (offset, width) in AggregateTransfers(layout))
+				{
+					EmitAllocatedBaseLoad(
+						destination,
+						M68kRegister.D0,
+						width,
+						checked((short)offset));
+					EmitAllocatedFrameStore(
+						M68kRegister.D0,
+						width,
+						checked(frameDestination + offset));
+				}
 			}
 			if (instruction.Definitions.Length == 1)
 			{
@@ -3993,6 +4004,18 @@ internal sealed partial class M68kCodeGenerator
 			return;
 		}
 
+		if (allocated.Function.UseCompactIndirectAggregateCopy(layout))
+		{
+			// Preserve both operands even when they arrive in opposite scratch registers.
+			var sourceAddress = source == M68kRegister.A1 ||
+				(source != M68kRegister.A0 && destination == M68kRegister.A0) ? M68kRegister.A1 : M68kRegister.A0;
+			var destinationAddress = sourceAddress == M68kRegister.A0 ? M68kRegister.A1 : M68kRegister.A0;
+			EmitAllocatedMove(destination, destinationAddress, M68kMachineValueWidth.Long);
+			EmitAllocatedMove(source, sourceAddress, M68kMachineValueWidth.Long);
+			EmitAllocatedCompactIndirectCopy(sourceAddress, destinationAddress, layout.Size);
+			return;
+		}
+
 		foreach (var (offset, width) in AggregateTransfers(layout))
 		{
 			EmitAllocatedBaseLoad(
@@ -4006,6 +4029,28 @@ internal sealed partial class M68kCodeGenerator
 				width,
 				checked((short)offset));
 		}
+	}
+
+	private void EmitAllocatedCompactIndirectCopy(M68kRegister source, M68kRegister destination, int size)
+	{
+		// The IR reserves both address cursors and D0. Use four longwords per
+		// iteration to amortize the branch on MC68000 without widening the tail.
+		var operands = (((int)destination - (int)M68kRegister.A0) << 9) |
+			(3 << 6) | (3 << 3) | ((int)source - (int)M68kRegister.A0);
+		var moveLong = (ushort)(0x2000 | operands);
+		const int bytesPerIteration = 16;
+		for (var index = 0; index < size % bytesPerIteration / 4; index++)
+			_assembler.EmitWord(moveLong);
+		EmitAllocatedImmediate(size / bytesPerIteration - 1, M68kRegister.D0);
+		var loop = UniqueLabel("allocated_indirect_aggregate_copy");
+		_assembler.Mark(loop);
+		for (var index = 0; index < bytesPerIteration / 4; index++)
+			_assembler.EmitWord(moveLong);
+		_assembler.EmitDbra((int)M68kRegister.D0, loop);
+		if ((size & 2) != 0)
+			_assembler.EmitWord((ushort)(0x3000 | operands));
+		if ((size & 1) != 0)
+			_assembler.EmitWord((ushort)(0x1000 | operands));
 	}
 
 	private static IEnumerable<(int Offset, M68kMachineValueWidth Width)> AggregateTransfers(CilTypeLayout layout, int offset = 0)

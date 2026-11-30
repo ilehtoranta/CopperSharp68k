@@ -46,7 +46,8 @@ internal static class CilMachineIrBuilder
 		bool hasRuntimeFrame = false,
 		CilOptimizationPlan? optimizations = null,
 		IReadOnlyList<M68kRegister?>? argumentRegisters = null,
-		bool simplifyLoopPhis = false)
+		bool simplifyLoopPhis = false,
+		bool compactIndirectAggregateCopies = false)
 	{
 		ValidateVolatileAccesses(method, module);
 		optimizations ??= CilOptimizer.Optimize(method, module);
@@ -81,6 +82,7 @@ internal static class CilMachineIrBuilder
 		{
 			ReservedRegisters = M68kRegisterSet.None,
 			SimplifyLoopPhis = simplifyLoopPhis,
+			CompactIndirectAggregateCopies = compactIndirectAggregateCopies,
 			HasExceptionHandlers = method.ExceptionRegions.Count != 0
 		};
 		for (var index = 0; index < blockInstructions.Count; index++)
@@ -2010,7 +2012,7 @@ internal static class CilMachineIrBuilder
 				var home = AllocateAggregateTemporaryHome(function, method, snapshotLayout.Size,
 					GcReferenceOffsets(module, snapshotType, method.ModuleName));
 				state.Block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.AggregateIndirectLoad, instruction.Offset,
-					uses: [source.Id], definitions: definitions, clobbers: M68kRegisterSet.From(M68kRegister.D0),
+					uses: [source.Id], definitions: definitions, clobbers: function.IndirectAggregateCopyClobbers(snapshotLayout),
 					memoryEffect: M68kMachineMemoryEffect.Read | M68kMachineMemoryEffect.Write,
 					argumentIndex: home, sourceInstruction: instruction));
 			}
@@ -2627,7 +2629,7 @@ internal static class CilMachineIrBuilder
 				instruction.Offset,
 				uses,
 				definitions,
-				M68kRegisterSet.From(M68kRegister.D0),
+				function.IndirectAggregateCopyClobbers(layout),
 				M68kMachineMemoryEffect.Read | M68kMachineMemoryEffect.Write,
 				mayThrow: true,
 				sourceInstruction: instruction,
@@ -2694,7 +2696,9 @@ internal static class CilMachineIrBuilder
 			operation = M68kMachineOperation.AggregateIndirectInitialize;
 		}
 
-		var clobbers = M68kRegisterSet.From(M68kRegister.D0);
+		var clobbers = operation == M68kMachineOperation.AggregateIndirectStore
+			? function.IndirectAggregateCopyClobbers(layout)
+			: M68kRegisterSet.From(M68kRegister.D0);
 		if (operation == M68kMachineOperation.AggregateIndirectInitialize &&
 			layout.Size >= 32)
 		{

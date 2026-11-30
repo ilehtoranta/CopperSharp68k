@@ -1720,7 +1720,10 @@ internal sealed partial class M68kCodeGenerator
 					.Select(static argument => argument.Register)
 					.ToArray(),
 				simplifyLoopPhis: SupportsGeneratedCodeSizeProfile &&
-					_request.CodeSizeOptimizations!.SimplifyLoopPhis);
+					_request.CodeSizeOptimizations!.SimplifyLoopPhis,
+				compactIndirectAggregateCopies: SupportsGeneratedCodeSizeProfile &&
+					_request.OutputFormat == M68kOutputFormat.Hunk &&
+					_request.CodeSizeOptimizations!.SizeFirstCosts);
 			machineFunction.PreserveCalleeSavedRegisters =
 				!_rootOnlyMethods.Contains(method.Identity);
 			machineFunction.OptimizeCallArguments = UsesApplicationSizeOptimizations &&

@@ -152,12 +152,14 @@ public sealed class AmigaDisplayDmaLayoutTests
 	}
 
 	[Theory]
-	[InlineData(0u, 0x5000u)]
-	[InlineData(0x5000u, 0u)]
-	public void NativeCliSnapshotsCopyAtUnmanagedAddresses(uint source, uint destination)
+	[InlineData(0u, 0x5000u, false)]
+	[InlineData(0x5000u, 0u, false)]
+	[InlineData(0u, 0x5000u, true)]
+	[InlineData(0x5000u, 0u, true)]
+	public void NativeCliSnapshotsCopyAtUnmanagedAddresses(uint source, uint destination, bool compact)
 	{
 		const uint codeAddress = 0x10000, stack = 0x80000, stop = 0x1000;
-		var compiled = AmigaM68kCompiler.Compile(new M68kCompilationRequest
+		var request = new M68kCompilationRequest
 		{
 			AssemblyPath = Assembly.GetExecutingAssembly().Location,
 			EntryPoint = "CopperSharp.Compiler.Tests.AmigaDisplayDmaLayoutTests::CopyCliSnapshot",
@@ -166,7 +168,15 @@ public sealed class AmigaDisplayDmaLayoutTests
 			RuntimeProfile = M68kRuntimeProfile.Freestanding,
 			MemoryManagement = M68kMemoryManagement.None,
 			ExceptionMode = M68kExceptionMode.Yolo,
-		});
+			CodeSizeOptimizations = new M68kCodeSizeOptions(),
+		};
+		var unrolled = AmigaM68kCompiler.Compile(request);
+		var compiled = compact ? AmigaM68kCompiler.Compile(request with
+		{
+			CodeSizeOptimizations = request.CodeSizeOptimizations with { SizeFirstCosts = true }
+		}) : unrolled;
+		if (compact)
+			Assert.True(compiled.Code.Length < unrolled.Code.Length - 64);
 		Assert.Equal(0, compiled.NativeCompatibility.FatalMachineFaultSiteCount);
 		var bus = new TestBus();
 		compiled.Code.CopyTo(bus.Memory.AsSpan((int)codeAddress));
@@ -175,6 +185,8 @@ public sealed class AmigaDisplayDmaLayoutTests
 		bus.WriteLong(stack, stop);
 		for (uint offset = 0; offset < CommandLineInterface.Size; offset += 4)
 			bus.WriteLong(source + offset, 0x1234_5600u | offset);
+		bus.WriteLong(source + CommandLineInterface.Size, 0x3939_5a5au);
+		bus.WriteWord(destination + CommandLineInterface.Size + 2, 0xcccc);
 		using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
 		cpu.Reset(codeAddress + compiled.EntryPoint, stack);
 		for (var i = 0; i < 400 && cpu.State.ProgramCounter != stop; i++)
@@ -187,15 +199,26 @@ public sealed class AmigaDisplayDmaLayoutTests
 			Assert.Equal(offset == DosLayout.CommandLineInterface.ReturnCode ? 20u : expected,
 				bus.ReadLong(destination + offset));
 		}
+		Assert.Equal((ushort)0x3939, bus.ReadWord(destination + CommandLineInterface.Size));
+		Assert.Equal((ushort)0xcccc, bus.ReadWord(destination + CommandLineInterface.Size + 2));
+		Assert.Equal(source, cpu.State.D[0]);
 	}
 
-	private static unsafe void CopyCliSnapshot()
+	[StructLayout(LayoutKind.Sequential, Pack = 2)]
+	private struct CliSnapshot
 	{
-		var source = (CommandLineInterface*)APTR.ReadUInt32(APTR.FromPointer(0x4000), 0);
-		var destination = (CommandLineInterface*)APTR.ReadUInt32(APTR.FromPointer(0x4000), 4);
-		var cli = *source;
-		cli.ReturnCode = 20;
-		*destination = cli;
+		public CommandLineInterface Cli;
+		public ushort Sequence;
+	}
+
+	private static unsafe uint CopyCliSnapshot()
+	{
+		var source = (CliSnapshot*)APTR.ReadUInt32(APTR.FromPointer(0x4000), 0);
+		var destination = (CliSnapshot*)APTR.ReadUInt32(APTR.FromPointer(0x4000), 4);
+		var snapshot = *source;
+		snapshot.Cli.ReturnCode = 20;
+		*destination = snapshot;
+		return (uint)source;
 	}
 
 	[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]

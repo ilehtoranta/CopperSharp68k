@@ -608,6 +608,16 @@ internal sealed class M68kMachineFunction
 	public bool HasExceptionHandlers { get; set; }
 
 	public bool SimplifyLoopPhis { get; init; }
+	public bool CompactIndirectAggregateCopies { get; init; }
+
+	public bool UseCompactIndirectAggregateCopy(CilTypeLayout layout) =>
+		CompactIndirectAggregateCopies && layout.FieldAlignment >= 2 &&
+		layout.Size is >= 64 and <= 16 * 65_536;
+
+	public M68kRegisterSet IndirectAggregateCopyClobbers(CilTypeLayout layout) =>
+		UseCompactIndirectAggregateCopy(layout)
+			? M68kRegisterSet.From(M68kRegister.D0, M68kRegister.A0, M68kRegister.A1)
+			: M68kRegisterSet.From(M68kRegister.D0);
 
 	public bool OptimizeRegisterCopies { get; set; }
 
