@@ -598,7 +598,7 @@ public static class M68kCompiler
 		IReadOnlyList<M68kReachableAssemblyIdentity> reachableAssemblies,
 		M68kFrameworkAnalysisResult frameworkAnalysis)
 	{
-		var linked = program.Assembler.Link(0, request.Imports);
+		var linked = program.Assembler.Link(0, request.Imports, accountForRelocations: true);
 		var symbols = CreateSymbols(program, linked, 0);
 		var loopFootprints = M68kLoopFootprintAnalysis.Measure(
 			program.LoopLayouts,

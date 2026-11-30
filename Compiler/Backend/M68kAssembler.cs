@@ -888,9 +888,9 @@ internal sealed class M68kAssembler
 		}
 	}
 
-	internal void RelaxFinalLayout()
+	internal void RelaxFinalLayout(bool accountForRelocations = false)
 	{
-		RomBranchIslands.Apply(this, _buffer);
+		RomBranchIslands.Apply(this, _buffer, accountForRelocations);
 		ValidateStaticAddressInstructionBoundaries();
 		// Every shortening can move a later hot-loop header off its requested
 		// boundary. Re-apply padding after each individual relaxation so branch
@@ -1737,9 +1737,10 @@ internal sealed class M68kAssembler
 
 	public LinkedCode Link(
 		uint origin,
-		IReadOnlyDictionary<string, uint> imports)
+		IReadOnlyDictionary<string, uint> imports,
+		bool accountForRelocations = false)
 	{
-		RelaxFinalLayout();
+		RelaxFinalLayout(accountForRelocations);
 		OptimizeWordBranchFallthroughs();
 		EnsureBssLongAlignment();
 		var code = _bytes.ToArray();

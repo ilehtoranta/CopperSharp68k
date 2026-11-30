@@ -6,8 +6,8 @@
 namespace CopperSharp.Compiler.Backend;
 
 // A 68000 BSR.W or BRA.W can reach a nearby JMP abs.l in four bytes.
-// Four callers pay for the six-byte jump. Its JMP preserves the caller's
-// return address, registers and CCR for both ordinary calls and tail calls.
+// A shared JMP preserves the caller's return address, registers and CCR
+// for both ordinary calls and tail calls.
 internal sealed class M68kRomBranchIslands
 {
 	private sealed class Pool(string start, string end)
@@ -36,7 +36,7 @@ internal sealed class M68kRomBranchIslands
 		_pools.Add(pool);
 	}
 
-	internal void Apply(M68kAssembler assembler, M68kAssemblyBuffer buffer)
+	internal void Apply(M68kAssembler assembler, M68kAssemblyBuffer buffer, bool accountForRelocations)
 	{
 		if (_pools.Count == 0) return;
 		foreach (var pool in _pools)
@@ -61,12 +61,16 @@ internal sealed class M68kRomBranchIslands
 			sites.Add(i);
 		}
 
+		// Three sites make the six-byte jump neutral in code size and replace
+		// three relocation entries with one in a Hunk. A ROM needs four sites
+		// to save code bytes.
+		var minimumSites = accountForRelocations ? 3 : 4;
 		foreach (var (target, sites) in targets.OrderByDescending(t => t.Value.Count).ThenBy(t => t.Key, StringComparer.Ordinal))
 		{
-			while (sites.Count >= 4)
+			while (sites.Count >= minimumSites)
 			{
 				Pool? best = null;
-				int most = 3;
+				int most = minimumSites - 1;
 				foreach (var pool in _pools)
 				{
 					if (pool.Next + 6 > pool.End) continue;
