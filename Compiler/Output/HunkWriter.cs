@@ -13,6 +13,7 @@ internal static class HunkWriter
 	private const uint HunkCode = 0x0000_03E9;
 	private const uint HunkBss = 0x0000_03EB;
 	private const uint HunkReloc32 = 0x0000_03EC;
+	private const uint HunkReloc32Short = 0x0000_03FC;
 	private const uint HunkSymbol = 0x0000_03F0;
 	private const uint HunkEnd = 0x0000_03F2;
 	private const uint HunkHeader = 0x0000_03F3;
@@ -67,7 +68,7 @@ internal static class HunkWriter
 
 		if (relocations.Count != 0)
 		{
-			WriteRelocations(writer, [(0, relocations)]);
+			WriteRelocations(writer, [(0, relocations)], options.CompactRelocations);
 		}
 
 		if (options.IncludeSymbols && symbols.Count != 0)
@@ -167,7 +168,7 @@ internal static class HunkWriter
 			{
 				groups.Add((1, bssRelocations));
 			}
-			WriteRelocations(writer, groups);
+			WriteRelocations(writer, groups, options.CompactRelocations);
 		}
 		if (options.IncludeSymbols && symbols.Count != 0)
 		{
@@ -189,19 +190,69 @@ internal static class HunkWriter
 
 	private static void WriteRelocations(
 		BigEndianWriter writer,
-		IReadOnlyList<(uint TargetHunk, IReadOnlyList<M68kRelocation> Relocations)> groups)
+		IReadOnlyList<(uint TargetHunk, IReadOnlyList<M68kRelocation> Relocations)> groups,
+		bool compactRelocations)
 	{
-		writer.WriteUInt32(HunkReloc32);
-		foreach (var group in groups)
+		var sorted = groups.Select(group => (group.TargetHunk, Offsets: group.Relocations
+			.Select(item => checked((uint)item.Offset)).Order().ToArray())).ToArray();
+		var compact = compactRelocations ? PlanCompactRelocations(sorted) : null;
+		if (compact is { } plan)
 		{
-			writer.WriteUInt32(checked((uint)group.Relocations.Count));
-			writer.WriteUInt32(group.TargetHunk);
-			foreach (var relocation in group.Relocations.OrderBy(item => item.Offset))
+			writer.WriteUInt32(HunkReloc32Short);
+			for (var index = 0; index < sorted.Length; index++)
 			{
-				writer.WriteUInt32(checked((uint)relocation.Offset));
+				var count = plan.Counts[index];
+				if (count == 0) continue;
+				var group = sorted[index];
+				writer.WriteUInt16((ushort)count);
+				writer.WriteUInt16((ushort)group.TargetHunk);
+				foreach (var offset in group.Offsets.AsSpan(0, count))
+					writer.WriteUInt16((ushort)offset);
 			}
+			writer.WriteUInt16(0);
+			writer.PadToLong();
+			if (!plan.HasLongGroups)
+				return;
+		}
+
+		writer.WriteUInt32(HunkReloc32);
+		for (var index = 0; index < sorted.Length; index++)
+		{
+			var group = sorted[index];
+			var offsets = group.Offsets.AsSpan(compact?.Counts[index] ?? 0);
+			if (offsets.IsEmpty) continue;
+			writer.WriteUInt32((uint)offsets.Length);
+			writer.WriteUInt32(group.TargetHunk);
+			foreach (var offset in offsets)
+				writer.WriteUInt32(offset);
 		}
 		writer.WriteUInt32(0);
+	}
+
+	private static (int[] Counts, bool HasLongGroups)? PlanCompactRelocations((uint TargetHunk, uint[] Offsets)[] groups)
+	{
+		var compactCounts = new int[groups.Length];
+		long allLongBytes = 8; // Tag and terminator.
+		long compactBytes = 6;
+		long remainingGroupBytes = 0;
+		for (var index = 0; index < groups.Length; index++)
+		{
+			var (target, offsets) = groups[index];
+			var count = 0;
+			if (target <= ushort.MaxValue)
+			{
+				while (count < offsets.Length && count < ushort.MaxValue && offsets[count] <= ushort.MaxValue)
+					count++;
+			}
+			// A split group has an additional count and target in the short record.
+			if (count < offsets.Length && count <= 2) count = 0;
+			compactCounts[index] = count;
+			allLongBytes += 8 + 4L * offsets.Length;
+			if (count != 0) compactBytes += 4 + 2L * count;
+			if (count < offsets.Length) remainingGroupBytes += 8 + 4L * (offsets.Length - count);
+		}
+		var mixedBytes = ((compactBytes + 3) & ~3L) + (remainingGroupBytes == 0 ? 0 : 8 + remainingGroupBytes);
+		return mixedBytes < allLongBytes ? (compactCounts, remainingGroupBytes != 0) : null;
 	}
 
 	private static void WriteSymbol(BigEndianWriter writer, M68kSymbol symbol)

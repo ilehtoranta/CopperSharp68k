@@ -102,6 +102,60 @@ public sealed class HunkWriterTests
 		Assert.DoesNotContain(HunkBss, words);
 	}
 
+	[Theory]
+	[InlineData(6, false)]
+	[InlineData(7, true)]
+	[InlineData(8, true)]
+	public void MixesShortAndLongRelocationsOnlyWhenSmaller(int shortCount, bool expectCompact)
+	{
+		var code = new byte[0x10008];
+		var offsets = Enumerable.Range(0, shortCount - 1).Select(index => index * 4)
+			.Append(0xfffe).Append(0x10002).ToArray();
+		var relocations = offsets.Reverse().Select(offset => new M68kRelocation(offset, "entry")).ToArray();
+		var labels = new Dictionary<string, int> { ["entry"] = 0 };
+		var compact = HunkWriter.Write(code, relocations, [], labels, null, new HashSet<string>(),
+			new HunkOutputOptions { IncludeSymbols = false, CompactRelocations = true });
+		var regular = HunkWriter.Write(code, relocations, [], labels, null, new HashSet<string>(),
+			new HunkOutputOptions { IncludeSymbols = false });
+		if (!expectCompact)
+		{
+			Assert.Equal(regular, compact);
+			return;
+		}
+
+		var position = 32 + code.Length;
+		Assert.Equal(0x3fcu, BinaryPrimitives.ReadUInt32BigEndian(compact.AsSpan(position)));
+		position += 4;
+		foreach (var value in new[] { shortCount, 0 }.Concat(offsets.Take(shortCount)).Append(0))
+		{
+			Assert.Equal((ushort)value, BinaryPrimitives.ReadUInt16BigEndian(compact.AsSpan(position)));
+			position += 2;
+		}
+		if ((position & 3) != 0)
+		{
+			Assert.Equal((ushort)0, BinaryPrimitives.ReadUInt16BigEndian(compact.AsSpan(position)));
+			position += 2;
+		}
+		Assert.Equal(new uint[] { 0x3ec, 1, 0, 0x10002, 0, 0x3f2 },
+			EnumerateLongWords(compact[position..]));
+		Assert.True(compact.Length < regular.Length);
+	}
+
+	[Fact]
+	public void CompactRelocationsPreserveSeparateCodeAndBssTargets()
+	{
+		var code = new byte[128];
+		BinaryPrimitives.WriteUInt32BigEndian(code.AsSpan(4), 32);
+		var image = HunkWriter.Write(code,
+			[new M68kRelocation(0, "entry"), new M68kRelocation(4, "bss:value")], [],
+			new Dictionary<string, int> { ["entry"] = 0, ["bss:value"] = 32 }, 32, new HashSet<string>(),
+			new HunkOutputOptions { IncludeSymbols = false, CompactRelocations = true });
+		var words = EnumerateLongWords(image).ToArray();
+		Assert.Equal(2u, words[2]);
+		Assert.Equal(0u, words[10]); // Rebasing the BSS addend to the second hunk.
+		Assert.Equal(new uint[] { 0x3fc, 0x0001_0000, 0x0000_0001, 0x0001_0004, 0, 0x3f2, HunkBss, 24, 0x3f2 }, words[17..]);
+	}
+
 	[Fact]
 	public void AbsoluteFarMethodCallRelocatesEquallyAtDistinctHunkLoadBases()
 	{

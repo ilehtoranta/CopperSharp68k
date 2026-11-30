@@ -407,6 +407,9 @@ public sealed record HunkOutputOptions
 {
 	/// <summary>Include HUNK_SYMBOL records for compiled methods.</summary>
 	public bool IncludeSymbols { get; init; } = true;
+
+	/// <summary>Use HUNK_RELOC32SHORT where it reduces file size. Requires a loader that supports the record.</summary>
+	public bool CompactRelocations { get; init; }
 }
 
 /// <summary>Options for a Kickstart-compatible ROM image.</summary>

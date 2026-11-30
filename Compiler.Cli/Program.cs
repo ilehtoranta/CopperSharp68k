@@ -103,6 +103,12 @@ static int Run(string[] args)
 		var exceptionMode = ParseExceptionMode(GetOptional(args, "--exceptions") ?? "full");
 		var format = ParseFormat(GetOptional(args, "--format") ?? "hunk");
 		var includeHunkSymbols = ParseSymbolMode(GetOptional(args, "--symbols") ?? "on");
+		var compactHunkRelocations = (GetOptional(args, "--hunk-compact-relocations") ?? "off").ToLowerInvariant() switch
+		{
+			"on" => true,
+			"off" => false,
+			_ => throw new ArgumentException("--hunk-compact-relocations expects on or off.")
+		};
 		var runtimeProfile = ParseRuntimeProfile(
 			GetOptional(args, "--runtime") ??
 			format switch
@@ -170,7 +176,7 @@ static int Run(string[] args)
 				BaseAddress = romBase,
 				InitialStackPointer = stack
 			},
-			Hunk = new HunkOutputOptions { IncludeSymbols = includeHunkSymbols },
+			Hunk = new HunkOutputOptions { IncludeSymbols = includeHunkSymbols, CompactRelocations = compactHunkRelocations },
 			Heap = new M68kHeapOptions { Size = heapSize }
 		};
 
@@ -316,6 +322,7 @@ static string[] ExpandResponseManifest(string[] args)
 			"exceptions" => "--exceptions",
 			"format" => "--format",
 			"symbols" => "--symbols",
+			"hunk-compact-relocations" => "--hunk-compact-relocations",
 			"exports" => "--exports",
 			"runtime" => "--runtime",
 			"memory" => "--memory",
@@ -737,6 +744,7 @@ static void PrintUsage()
 		  [--bulk-copy-provider <Assembly::Namespace.Type::Method>]
 		  [--bulk-copy-min-bytes <positive bytes; default 64 with provider>]
 		  [--exceptions full|yolo] [--format hunk|rom|asm] [--symbols on|off]
+		  [--hunk-compact-relocations on|off]
 		  [--exports all|none] [--include-export <symbol> ...]
 		  [--runtime freestanding|application|resident|rom]
 		  [--memory default|none|external|managed-pool|exec-pool] [--heap-size <bytes>]
