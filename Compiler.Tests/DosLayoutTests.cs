@@ -85,6 +85,27 @@ public sealed class DosLayoutTests
 	}
 
 	[Fact]
+	public void CliFieldReadersDoNotRequireTheRemainingCliFields()
+	{
+		var address = APTR.FromPointer(4);
+		var memory = new Memory(60); // The allocation ends after cli_DefaultStack.
+		memory.WriteUInt32(address, 0, unchecked((uint)-103));
+		memory.WriteUInt32(address, 4, 0x201);
+		memory.WriteUInt32(address, 12, 20);
+		memory.WriteUInt32(address, 20, unchecked((uint)-1));
+		memory.WriteUInt32(address, 24, 0x301);
+		memory.WriteUInt32(address, 36, 0x401);
+		memory.WriteUInt32(address, 52, 4096);
+		Assert.Equal(-103, DosCommandLineInterfaceCodec.ReadResult2(ref memory, address));
+		Assert.Equal(BPTR.FromRaw(0x201), DosCommandLineInterfaceCodec.ReadCurrentDirectoryName(ref memory, address));
+		Assert.Equal(20, DosCommandLineInterfaceCodec.ReadReturnCode(ref memory, address));
+		Assert.Equal(-1, DosCommandLineInterfaceCodec.ReadFailLevel(ref memory, address));
+		Assert.Equal(BPTR.FromRaw(0x301), DosCommandLineInterfaceCodec.ReadPrompt(ref memory, address));
+		Assert.Equal(BPTR.FromRaw(0x401), DosCommandLineInterfaceCodec.ReadCommandFile(ref memory, address));
+		Assert.Equal(4096, DosCommandLineInterfaceCodec.ReadDefaultStack(ref memory, address));
+	}
+
+	[Fact]
 	public void StandardPacketEmbedsMessageThenPacketWithoutHostPadding()
 	{
 		Assert.Equal(0, DosLayout.StandardPacket.Message);

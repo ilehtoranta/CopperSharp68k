@@ -1714,9 +1714,15 @@ public static class DosCommandLineInterfaceCodec
 		WB(ref memory, address, DosLayout.CommandLineInterface.Module, value.Module);
 	}
 
+	public static int ReadResult2<TMemory>(ref TMemory memory, APTR address)
+		where TMemory : struct, IAmigaGuestMemory =>
+		S(ref memory, address, DosLayout.CommandLineInterface.Result2);
 	public static void WriteResult2<TMemory>(ref TMemory memory, APTR address,
 		int value) where TMemory : struct, IAmigaGuestMemory =>
 		W(ref memory, address, DosLayout.CommandLineInterface.Result2, value);
+	public static BPTR ReadCurrentDirectoryName<TMemory>(ref TMemory memory,
+		APTR address) where TMemory : struct, IAmigaGuestMemory =>
+		B(ref memory, address, DosLayout.CommandLineInterface.CurrentDirectoryName);
 	public static void WriteCurrentDirectoryName<TMemory>(ref TMemory memory,
 		APTR address, BPTR value) where TMemory : struct, IAmigaGuestMemory =>
 		WB(ref memory, address, DosLayout.CommandLineInterface.CurrentDirectoryName,
@@ -1728,15 +1734,24 @@ public static class DosCommandLineInterfaceCodec
 		APTR address, BPTR value) where TMemory : struct, IAmigaGuestMemory =>
 		WB(ref memory, address, DosLayout.CommandLineInterface.CommandDirectory,
 			value);
+	public static int ReadReturnCode<TMemory>(ref TMemory memory, APTR address)
+		where TMemory : struct, IAmigaGuestMemory =>
+		S(ref memory, address, DosLayout.CommandLineInterface.ReturnCode);
 	public static void WriteReturnCode<TMemory>(ref TMemory memory, APTR address,
 		int value) where TMemory : struct, IAmigaGuestMemory =>
 		W(ref memory, address, DosLayout.CommandLineInterface.ReturnCode, value);
 	public static void WriteCommandName<TMemory>(ref TMemory memory, APTR address,
 		BPTR value) where TMemory : struct, IAmigaGuestMemory =>
 		WB(ref memory, address, DosLayout.CommandLineInterface.CommandName, value);
+	public static int ReadFailLevel<TMemory>(ref TMemory memory, APTR address)
+		where TMemory : struct, IAmigaGuestMemory =>
+		S(ref memory, address, DosLayout.CommandLineInterface.FailLevel);
 	public static void WriteFailLevel<TMemory>(ref TMemory memory, APTR address,
 		int value) where TMemory : struct, IAmigaGuestMemory =>
 		W(ref memory, address, DosLayout.CommandLineInterface.FailLevel, value);
+	public static BPTR ReadPrompt<TMemory>(ref TMemory memory, APTR address)
+		where TMemory : struct, IAmigaGuestMemory =>
+		B(ref memory, address, DosLayout.CommandLineInterface.Prompt);
 	public static void WritePrompt<TMemory>(ref TMemory memory, APTR address,
 		BPTR value) where TMemory : struct, IAmigaGuestMemory =>
 		WB(ref memory, address, DosLayout.CommandLineInterface.Prompt, value);
@@ -1746,6 +1761,9 @@ public static class DosCommandLineInterfaceCodec
 	public static void WriteCurrentInput<TMemory>(ref TMemory memory,
 		APTR address, BPTR value) where TMemory : struct, IAmigaGuestMemory =>
 		WB(ref memory, address, DosLayout.CommandLineInterface.CurrentInput, value);
+	public static BPTR ReadCommandFile<TMemory>(ref TMemory memory, APTR address)
+		where TMemory : struct, IAmigaGuestMemory =>
+		B(ref memory, address, DosLayout.CommandLineInterface.CommandFile);
 	public static void WriteCommandFile<TMemory>(ref TMemory memory, APTR address,
 		BPTR value) where TMemory : struct, IAmigaGuestMemory =>
 		WB(ref memory, address, DosLayout.CommandLineInterface.CommandFile, value);
@@ -1758,6 +1776,9 @@ public static class DosCommandLineInterfaceCodec
 	public static void WriteCurrentOutput<TMemory>(ref TMemory memory,
 		APTR address, BPTR value) where TMemory : struct, IAmigaGuestMemory =>
 		WB(ref memory, address, DosLayout.CommandLineInterface.CurrentOutput, value);
+	public static int ReadDefaultStack<TMemory>(ref TMemory memory, APTR address)
+		where TMemory : struct, IAmigaGuestMemory =>
+		S(ref memory, address, DosLayout.CommandLineInterface.DefaultStack);
 	public static void WriteDefaultStack<TMemory>(ref TMemory memory, APTR address,
 		int value) where TMemory : struct, IAmigaGuestMemory =>
 		W(ref memory, address, DosLayout.CommandLineInterface.DefaultStack, value);
