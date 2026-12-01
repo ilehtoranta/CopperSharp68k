@@ -7,6 +7,55 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class NativeExportAdapterTests
 {
     [Theory]
+    [InlineData(M68kPeepholeOptimizationMode.Disabled)]
+    [InlineData(M68kPeepholeOptimizationMode.FixedPoint)]
+    public void ScalarExportPreservesScratchAcrossLongCounterUpdates(M68kPeepholeOptimizationMode peephole)
+    {
+        const uint load = 0x10000, stack = 0x80000, counter = 0x3002;
+        var image = AmigaM68kCompiler.Compile(new()
+        {
+            AssemblyPath = typeof(NativeExportFixtures).Assembly.Location,
+            EntryPoint = typeof(NativeExportFixtures).FullName + "::Empty",
+            ManagedAssemblyPaths = [typeof(APTR).Assembly.Location],
+            IncludedExportNames = ["native.test.counter"],
+            RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
+            ExceptionMode = M68kExceptionMode.Yolo, PeepholeOptimization = peephole, OutputFormat = M68kOutputFormat.Hunk,
+            Hunk = new() { IncludeSymbols = false },
+        });
+        var entry = load + image.Symbols.Single(symbol => symbol.Name == "native.test.counter").Address;
+        foreach (var (before, increment, after, result) in new (uint, uint, uint, uint)[]
+        {
+            (65535, 1, 65536, 0), (uint.MaxValue, 1, 0, 0x1234),
+            (65536, 0, 65535, 0), (0, 0, uint.MaxValue, 0x1234),
+        })
+        {
+            var bus = new TestBus();
+            ResidentCodeSizeExecutionTests.LoadImage(image.Image, load).CopyTo(bus.Memory, (int)load);
+            bus.WriteLong(stack, 0x1000);
+            bus.WriteWord(counter - 2, 0xAAAA);
+            bus.WriteWord(counter + 4, 0xBBBB);
+            bus.WriteLong(counter, before);
+            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            cpu.Reset(entry, stack);
+            cpu.State.D[0] = increment;
+            cpu.State.D[1] = 0x11223344;
+            cpu.State.A[0] = 0x22334455;
+            cpu.State.A[1] = counter - 2;
+            for (var i = 0; i < 1000 && cpu.State.ProgramCounter != 0x1000; i++) cpu.ExecuteInstruction();
+            Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+            Assert.Equal(stack + 4, cpu.State.A[7]);
+            Assert.Equal(result, cpu.State.D[0]);
+            Assert.Equal(result == 0, (cpu.State.StatusRegister & 4) != 0);
+            Assert.Equal(0x11223344u, cpu.State.D[1]);
+            Assert.Equal(0x22334455u, cpu.State.A[0]);
+            Assert.Equal(counter - 2, cpu.State.A[1]);
+            Assert.Equal(after, bus.ReadLong(counter));
+            Assert.Equal(0xAAAA, bus.ReadWord(counter - 2));
+            Assert.Equal(0xBBBB, bus.ReadWord(counter + 4));
+        }
+    }
+
+    [Theory]
     [InlineData(M68kRuntimeProfile.Freestanding)]
     [InlineData(M68kRuntimeProfile.Resident)]
     public void MatchingScalarExportsPublishTheCallableBody(M68kRuntimeProfile profile)
@@ -100,6 +149,12 @@ public sealed class NativeExportAdapterTests
 
 public static class NativeExportFixtures
 {
+    [M68kExport("native.test.counter", PreserveScratchRegisters = true)]
+    [return: M68kRegister(M68kRegister.D0)]
+    public static APTR UpdateCounter([M68kRegister(M68kRegister.A1)] APTR address,
+        [M68kRegister(M68kRegister.D0)] uint increment) => APTR.FromPointer(
+        (increment != 0 ? APTR.IncrementLongIsZero(address, 2) : APTR.DecrementLongIsNegative(address, 2)) ? 0x1234u : 0u);
+
     public static uint ReadFromManagedCaller() => ReadByte(0x3000u);
     [M68kExport("native.test.byte")]
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]

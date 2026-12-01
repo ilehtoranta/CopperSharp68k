@@ -6865,13 +6865,13 @@ internal sealed partial class M68kCodeGenerator
 				return;
 			}
 
-			if (target.ImportName is "intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-decrement-word-negative" or "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-decrement-byte-negative")
+			if (target.ImportName is "intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-decrement-word-negative" or "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-decrement-byte-negative" or "intrinsic:aptr-increment-long-zero" or "intrinsic:aptr-decrement-long-negative")
 			{
 				EmitPopRegister(M68kRegister.D0);
 				EmitPopRegister(M68kRegister.A0);
 				_assembler.EmitWord(0xD1C0); // ADDA.L D0,A0
-				bool increment = target.ImportName is "intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-increment-byte-zero";
-				int sizeBits = target.ImportName.Contains("-byte-", StringComparison.Ordinal) ? 0 : 0x40;
+				bool increment = target.ImportName is "intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-increment-long-zero";
+				int sizeBits = CounterOperandSizeBits(target.ImportName);
 				_assembler.EmitWord((ushort)((increment ? 0x5210 : 0x5310) | sizeBits));
 				if (pushResult) {
 					EmitAllocatedConditionResult(increment ? M68kCondition.Equal : M68kCondition.Minus, M68kRegister.D0);
@@ -10741,7 +10741,14 @@ internal sealed partial class M68kCodeGenerator
 		if (_directScalarExports.Contains(export.Name)) return;
 		_assembler.AlignWord();
 		_assembler.Mark(ExportLabel(export.Name));
-		if (TryEmitScalarExportAdapter(export, initializesPlatformBase)) return;
+		var result = export.Method.Signature.ReturnType;
+		M68kRegister[] savedScratch = export.PreserveScratchRegisters
+			? new[] { M68kRegister.D0, M68kRegister.D1, M68kRegister.A0, M68kRegister.A1 }
+				.Where(register => (result.IsVoid || register != export.ReturnRegister) &&
+					(!Is64BitScalar(result) || register != M68kRegister.D1)).ToArray()
+			: [];
+		EmitPushRegisters(savedScratch);
+		if (TryEmitScalarExportAdapter(export, initializesPlatformBase, savedScratch)) return;
 		var residentAllocationFailed = UsesResidentHeapInvocationContext
 			? UniqueLabel("resident_context_allocation_failed")
 			: null;
@@ -10882,6 +10889,7 @@ internal sealed partial class M68kCodeGenerator
 		{
 			EmitMoveReturnFromD0(export.ReturnRegister);
 		}
+		EmitPopRegisters(savedScratch);
 		_assembler.EmitWord(0x4E75); // RTS
 		if (residentAllocationFailed is not null)
 		{
@@ -10913,6 +10921,7 @@ internal sealed partial class M68kCodeGenerator
 			{
 				EmitMoveReturnFromD0(export.ReturnRegister);
 			}
+			EmitPopRegisters(savedScratch);
 			_assembler.EmitWord(0x4E75); // RTS
 		}
 	}

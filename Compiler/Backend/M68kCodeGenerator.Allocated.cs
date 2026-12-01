@@ -9525,7 +9525,7 @@ internal sealed partial class M68kCodeGenerator
 			EmitAllocatedAddress(ExportLabel(exportName), Definition());
 			return;
 		}
-		if (name is "intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-decrement-word-negative" or "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-decrement-byte-negative")
+		if (name is "intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-decrement-word-negative" or "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-decrement-byte-negative" or "intrinsic:aptr-increment-long-zero" or "intrinsic:aptr-decrement-long-negative")
 		{
 			var baseRegister = Use(0);
 			var displacement = instruction.Immediate;
@@ -9534,8 +9534,8 @@ internal sealed partial class M68kCodeGenerator
 				displacement = 0;
 			}
 			int address = (int)baseRegister - (int)M68kRegister.A0;
-			bool increment = name is "intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-increment-byte-zero";
-			int sizeBits = name.Contains("-byte-", StringComparison.Ordinal) ? 0 : 0x40;
+			bool increment = name is "intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-increment-long-zero";
+			int sizeBits = CounterOperandSizeBits(name);
 			_assembler.EmitWord((ushort)((increment ? 0x5200 : 0x5300) | sizeBits |
 				(displacement == 0 ? 0x10 : 0x28) | address));
 			if (displacement != 0) _assembler.EmitWord(unchecked((ushort)displacement.Value));
@@ -11441,7 +11441,7 @@ internal sealed partial class M68kCodeGenerator
 			"intrinsic:aptr-and-uint32" or
 			"intrinsic:aptr-bit-test-and-set8" or
 			"intrinsic:aptr-bit-test-and-clear8" or
-			"intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-decrement-word-negative" or "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-decrement-byte-negative" or
+			"intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-decrement-word-negative" or "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-decrement-byte-negative" or "intrinsic:aptr-increment-long-zero" or "intrinsic:aptr-decrement-long-negative" or
 			"intrinsic:aptr-read-uint8" or
 			"intrinsic:aptr-read-uint16" or
 			"intrinsic:aptr-read-uint32" or

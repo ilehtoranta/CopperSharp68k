@@ -17,7 +17,7 @@ internal sealed partial class M68kCodeGenerator
     {
         foreach (var export in _exports)
         {
-            if (!CanUseScalarExportBody(export, initializesPlatformBase)) continue;
+            if (export.PreserveScratchRegisters || !CanUseScalarExportBody(export, initializesPlatformBase)) continue;
             var abi = GetInternalCallAbi(export.Method);
             if (abi.ReturnBufferStackOffset is not null || abi.StackBytes != 0 ||
                 abi.Arguments.Length != export.ParameterRegisters.Count ||
@@ -32,7 +32,8 @@ internal sealed partial class M68kCodeGenerator
         }
     }
 
-    private bool TryEmitScalarExportAdapter(CilExport export, bool initializesPlatformBase)
+    private bool TryEmitScalarExportAdapter(CilExport export, bool initializesPlatformBase,
+        ReadOnlySpan<M68kRegister> savedScratch)
     {
         if (!CanUseScalarExportBody(export, initializesPlatformBase)) return false;
         var abi = GetInternalCallAbi(export.Method);
@@ -58,6 +59,7 @@ internal sealed partial class M68kCodeGenerator
                 EmitMoveRegister(M68kRegister.A0, export.ReturnRegister);
             else EmitMoveReturnFromD0(export.ReturnRegister);
         }
+        EmitPopRegisters(savedScratch);
         _assembler.EmitWord(0x4E75);
         return true;
     }

@@ -57,6 +57,16 @@ public readonly struct APTR
 	public static bool DecrementWordIsNegative(APTR address, int offset) =>
 		throw new System.NotSupportedException("APTR.DecrementWordIsNegative is lowered by CopperSharp.");
 
+	/// <summary>Atomically increments an even-aligned native RAM longword and reports
+	/// whether it wrapped to zero. One guest ADDQ.L at CPU interrupt boundaries.</summary>
+	public static bool IncrementLongIsZero(APTR address, int offset) =>
+		throw new System.NotSupportedException("APTR.IncrementLongIsZero is lowered by CopperSharp.");
+
+	/// <summary>Atomically decrements an even-aligned native RAM longword and reports
+	/// whether the signed result is negative. One guest SUBQ.L at CPU interrupt boundaries.</summary>
+	public static bool DecrementLongIsNegative(APTR address, int offset) =>
+		throw new System.NotSupportedException("APTR.DecrementLongIsNegative is lowered by CopperSharp.");
+
 	/// <summary>Atomically increments a native RAM byte modulo 256 and reports
 	/// a zero result. One guest ADDQ.B; no synchronization with DMA writes.</summary>
 	public static bool IncrementByteIsZero(APTR address, int offset) =>

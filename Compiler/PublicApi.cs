@@ -309,6 +309,9 @@ public sealed class M68kExportAttribute : Attribute
 	}
 
 	public string? Name { get; }
+
+	/// <summary>Preserves D0, D1, A0 and A1 at the export except registers carrying its result.</summary>
+	public bool PreserveScratchRegisters { get; set; }
 }
 
 /// <summary>Declares a method whose implementation is supplied by the link environment.</summary>

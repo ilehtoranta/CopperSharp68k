@@ -363,7 +363,7 @@ internal sealed partial class CompilationModule : IDisposable
 		foreach (var handle in Reader.MethodDefinitions)
 		{
 			var definition = Reader.GetMethodDefinition(handle);
-			var exportName = TryGetExportName(definition.GetCustomAttributes());
+			var (exportName, preserveScratchRegisters) = GetExportOptions(definition.GetCustomAttributes());
 			var boopsiDispatcherName = TryGetBoopsiDispatcherName(definition.GetCustomAttributes());
 			var muiListDisplayCallbackName = TryGetMuiListDisplayCallbackName(definition.GetCustomAttributes());
 			if (exportName is null && boopsiDispatcherName is null && muiListDisplayCallbackName is null)
@@ -465,7 +465,8 @@ internal sealed partial class CompilationModule : IDisposable
 					? method.DisplayName
 					: (exportName ?? boopsiDispatcherName ?? muiListDisplayCallbackName)!,
 				parameterRegisters,
-				returnRegister));
+				returnRegister,
+				preserveScratchRegisters));
 		}
 
 		return exports;
@@ -10269,7 +10270,7 @@ internal sealed partial class CompilationModule : IDisposable
 		return null;
 	}
 
-	private string? TryGetExportName(CustomAttributeHandleCollection handles)
+	private (string? Name, bool PreserveScratchRegisters) GetExportOptions(CustomAttributeHandleCollection handles)
 	{
 		foreach (var handle in handles)
 		{
@@ -10283,12 +10284,14 @@ internal sealed partial class CompilationModule : IDisposable
 
 			var attribute = Reader.GetCustomAttribute(handle);
 			var value = attribute.DecodeValue(new AttributeTypeProvider(Reader));
-			return value.FixedArguments.Length == 0
+			var name = value.FixedArguments.Length == 0
 				? string.Empty
 				: value.FixedArguments[0].Value as string ?? string.Empty;
+			return (name, value.NamedArguments.Any(argument =>
+				argument.Name == nameof(M68kExportAttribute.PreserveScratchRegisters) && argument.Value is true));
 		}
 
-		return null;
+		return default;
 	}
 
 	private string? TryGetBoopsiDispatcherName(CustomAttributeHandleCollection handles)
@@ -10917,7 +10920,8 @@ internal sealed record CilExport(
 	CilMethod Method,
 	string Name,
 	IReadOnlyList<M68kRegister> ParameterRegisters,
-	M68kRegister ReturnRegister);
+	M68kRegister ReturnRegister,
+	bool PreserveScratchRegisters = false);
 
 internal sealed record CilRegisterAbi(
 	IReadOnlyList<M68kRegister> ParameterRegisters,

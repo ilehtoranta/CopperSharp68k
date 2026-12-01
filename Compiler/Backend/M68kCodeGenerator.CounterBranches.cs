@@ -12,6 +12,13 @@ internal sealed partial class M68kCodeGenerator
     private readonly Dictionary<int, (int Base, short Offset, bool Increment, int SizeBits, M68kCondition Condition, int? Bit)> _allocatedCounterBranches = new();
     private readonly HashSet<int> _allocatedDiscardedCounterResults = new();
 
+    private static int CounterOperandSizeBits(string intrinsic) => intrinsic switch
+    {
+        "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-decrement-byte-negative" => 0,
+        "intrinsic:aptr-increment-long-zero" or "intrinsic:aptr-decrement-long-negative" => 0x80,
+        _ => 0x40,
+    };
+
     private void PrepareAllocatedCounterBranches(CilMethod method, M68kAllocatedFunction allocated)
     {
         _allocatedCounterBranches.Clear();
@@ -30,7 +37,7 @@ internal sealed partial class M68kCodeGenerator
                 uses.ContainsKey(result)) continue;
             var name = ResolveAllocatedMachineMethod(method, call).ImportName;
             if (name is not ("intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-decrement-word-negative" or
-                "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-decrement-byte-negative")) continue;
+                "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-decrement-byte-negative" or "intrinsic:aptr-increment-long-zero" or "intrinsic:aptr-decrement-long-negative")) continue;
             // Retain the atomic memory effect, but do not manufacture an unused boolean.
             _allocatedDiscardedCounterResults.Add(call.Id);
             _allocatedBitBranchDeadValues.Add(result);
@@ -48,7 +55,7 @@ internal sealed partial class M68kCodeGenerator
                 allocated.Allocation.Registers[address].Register is < M68kRegister.A0 or > M68kRegister.A6) continue;
             var name = ResolveAllocatedMachineMethod(method, call).ImportName;
             var bitUpdate = name is "intrinsic:aptr-bit-test-and-set8" or "intrinsic:aptr-bit-test-and-clear8";
-            if (!bitUpdate && name is not ("intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-decrement-word-negative" or "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-decrement-byte-negative")) continue;
+            if (!bitUpdate && name is not ("intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-decrement-word-negative" or "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-decrement-byte-negative" or "intrinsic:aptr-increment-long-zero" or "intrinsic:aptr-decrement-long-negative")) continue;
             M68kCondition testCondition;
             if (branch.BranchCondition is { } test) {
                 if (test.SourceKind != M68kMachineConditionSourceKind.Test ||
@@ -56,8 +63,8 @@ internal sealed partial class M68kCodeGenerator
                 testCondition = test.Condition;
             } else if (branch.SourceInstruction is not { } cil ||
                 !TryGetBooleanBranchCondition(cil.OpCode, out testCondition)) continue;
-            bool increment = name is "intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-increment-byte-zero";
-            int sizeBits = name!.Contains("-byte-", StringComparison.Ordinal) ? 0 : 0x40;
+            bool increment = name is "intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-increment-long-zero";
+            int sizeBits = CounterOperandSizeBits(name!);
             var condition = bitUpdate ? M68kCondition.NotEqual : increment ? M68kCondition.Equal : M68kCondition.Minus;
             if (testCondition == M68kCondition.Equal) condition = InvertCondition(condition);
             // Consume the atomic counter update's flags directly. Its boolean

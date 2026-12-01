@@ -4043,7 +4043,7 @@ internal static class FrameworkBindingRegistry
 			}
 
 			if (typeName == "Amiga.APTR" && name is "IncrementWordIsZero" or "DecrementWordIsNegative" or
-				"IncrementByteIsZero" or "DecrementByteIsNegative" &&
+				"IncrementByteIsZero" or "DecrementByteIsNegative" or "IncrementLongIsZero" or "DecrementLongIsNegative" &&
 				signature.ParameterTypes.Length == 2 &&
 				signature.ParameterTypes[0].DisplayName == typeName &&
 				signature.ParameterTypes[1].DisplayName == "int")
@@ -4052,6 +4052,8 @@ internal static class FrameworkBindingRegistry
 					"IncrementWordIsZero" => "intrinsic:aptr-increment-word-zero",
 					"DecrementWordIsNegative" => "intrinsic:aptr-decrement-word-negative",
 					"IncrementByteIsZero" => "intrinsic:aptr-increment-byte-zero",
+					"IncrementLongIsZero" => "intrinsic:aptr-increment-long-zero",
+					"DecrementLongIsNegative" => "intrinsic:aptr-decrement-long-negative",
 					_ => "intrinsic:aptr-decrement-byte-negative" },
 					Effects(FrameworkEffects.ReadsNativeMemory | FrameworkEffects.WritesNativeMemory,
 						FrameworkFeature.NativeMemory));
