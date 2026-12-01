@@ -36,6 +36,16 @@ public struct Library
 	public ushort OpenCount;
 }
 
+/// <summary>A classic 68000 library vector encoded as JMP absolute long.</summary>
+[StructLayout(LayoutKind.Sequential, Pack = 2)]
+public struct LibraryVector
+{
+	public const int Size = 6;
+	public const ushort JumpAbsoluteLong = 0x4EF9;
+	public ushort Opcode;
+	public APTR Target;
+}
+
 [StructLayout(LayoutKind.Sequential, Pack = 2)]
 public struct Device
 {
