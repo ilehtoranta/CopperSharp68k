@@ -6,6 +6,27 @@ internal sealed partial class M68kCodeGenerator
 {
     private readonly HashSet<string> _directScalarExports = new(StringComparer.Ordinal);
 
+    private static string ExportBodyLabel(CilExport export) =>
+        export.HunkResidentSegment ? $"resident-segment-body:{export.Name}" : ExportLabel(export.Name);
+
+    private void EmitHunkResidentSegment(CilExport export)
+    {
+        if (_request.OutputFormat != M68kOutputFormat.Hunk)
+            throw new M68kCompilationException(M68kDiagnosticIds.UnsupportedSignature,
+                "Linked DOS resident segments require HUNK output.", export.Method.DisplayName);
+
+        _assembler.AlignWord();
+        var header = $"resident-segment-header:{export.Name}";
+        _assembler.Mark(header);
+        _assembler.RequestLongAlignment(header);
+        _assembler.EmitLong(16); // Header, absolute JMP and padding.
+        _assembler.EmitLong(0); // No next segment.
+        _assembler.Mark(ExportLabel(export.Name));
+        _assembler.EmitWord(0x4EF9); // JMP abs.l
+        _assembler.EmitAddress(ExportBodyLabel(export));
+        _assembler.EmitWord(0x4E71); // Pad to a longword.
+    }
+
     private bool CanUseScalarExportBody(CilExport export, bool initializesPlatformBase)
         => !initializesPlatformBase && !UsesResidentInvocationContext && !_usesExceptionRuntime &&
             _request.ExceptionMode == M68kExceptionMode.Yolo && _memoryManagement == M68kMemoryManagement.None &&

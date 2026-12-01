@@ -420,9 +420,7 @@ internal sealed partial class M68kCodeGenerator
 				_assembler.RomBranchIslands.ReserveAfterMethod(_assembler);
 		}
 		foreach (var export in exports)
-		{
 			if (export.LibraryVectorCount == 0) EmitExportAdapter(export, initializesPlatformBase);
-		}
 		EmitTypeInitializationFailureThunks();
 		EmitBoxedInterfaceThunks();
 		EmitBoxedFormattingVirtuals(methods);
@@ -472,6 +470,9 @@ internal sealed partial class M68kCodeGenerator
 		// together with its dispatcher veneer outside instruction compaction.
 		foreach (var export in exports)
 			if (export.LibraryVectorCount != 0) EmitLibraryVectorTable(export, initializesPlatformBase);
+		// Keep DOS segment headers and their fixed-size jumps outside instruction compaction.
+		foreach (var export in exports)
+			if (export.HunkResidentSegment) EmitHunkResidentSegment(export);
 		EmitSwitchAddressTables();
 		var enableWholeImageRomSizeOptimizations =
 			_request.EffectiveCodeSizeOptions is not null &&
@@ -1880,7 +1881,7 @@ internal sealed partial class M68kCodeGenerator
 		}
 		_assembler.Mark(MethodLabel(method));
 		foreach (var export in _exports.Where(e => e.Method.Identity == method.Identity && _directScalarExports.Contains(e.Name)))
-			_assembler.Mark(ExportLabel(export.Name));
+			_assembler.Mark(ExportBodyLabel(export));
 		try
 		{
 			allocatedFunction = EmitAllocatedMethod(
@@ -10782,7 +10783,7 @@ internal sealed partial class M68kCodeGenerator
 	{
 		if (_directScalarExports.Contains(export.Name)) return;
 		_assembler.AlignWord();
-		_assembler.Mark(ExportLabel(export.Name));
+		_assembler.Mark(ExportBodyLabel(export));
 		var result = export.Method.Signature.ReturnType;
 		M68kRegister[] savedScratch = export.PreserveScratchRegisters
 			? new[] { M68kRegister.D0, M68kRegister.D1, M68kRegister.A0, M68kRegister.A1 }

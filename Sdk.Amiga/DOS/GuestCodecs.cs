@@ -2320,6 +2320,8 @@ public static class DosHunkSegmentHeaderCodec
 	public static APTR LinkAddress(BPTR segment) => segment.Address;
 	public static APTR DataAddress(BPTR segment) => APTR.FromPointer(
 		segment.Address.Raw + 4u);
+	public static BPTR FromDataAddress(APTR data) => BPTR.FromAddress(
+		APTR.FromPointer(data.Raw - 4u));
 	public static bool IsMapped<TMemory>(ref TMemory memory, BPTR segment)
 		where TMemory : struct, IAmigaGuestMemory
 	{

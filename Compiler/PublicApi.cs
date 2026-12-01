@@ -337,6 +337,10 @@ public sealed class M68kExportAttribute : Attribute
 
 	/// <summary>Bit N makes slot N take the 68000 divide trap if its D1 divisor is zero.</summary>
 	public ulong LibraryVectorDivideTrapMask { get; set; }
+
+	/// <summary>Prefixes the callable HUNK export with an aligned, linked DOS
+	/// segment header for system residents. The loaded image owns this segment.</summary>
+	public bool HunkResidentSegment { get; set; }
 }
 
 /// <summary>Declares a method whose implementation is supplied by the link environment.</summary>

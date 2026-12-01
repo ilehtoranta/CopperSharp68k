@@ -363,7 +363,7 @@ internal sealed partial class CompilationModule : IDisposable
 		foreach (var handle in Reader.MethodDefinitions)
 		{
 			var definition = Reader.GetMethodDefinition(handle);
-			var (exportName, preserveScratchRegisters, vectorCount, vectorMask, divideTrapMask) =
+			var (exportName, preserveScratchRegisters, vectorCount, vectorMask, divideTrapMask, hunkResidentSegment) =
 				GetExportOptions(definition.GetCustomAttributes());
 			var boopsiDispatcherName = TryGetBoopsiDispatcherName(definition.GetCustomAttributes());
 			var muiListDisplayCallbackName = TryGetMuiListDisplayCallbackName(definition.GetCustomAttributes());
@@ -469,6 +469,9 @@ internal sealed partial class CompilationModule : IDisposable
 				throw new M68kCompilationException(M68kDiagnosticIds.UnsupportedSignature,
 					"Library vector tables require up to 63 slots, divide traps on supported slots, and a uint slot, APTR frame and uint result in D0, A0 and D0.",
 					method.DisplayName);
+			if (hunkResidentSegment && vectorCount != 0)
+				throw new M68kCompilationException(M68kDiagnosticIds.UnsupportedSignature,
+					"A HUNK resident segment must have a callable export, not a library vector table.", method.DisplayName);
 
 			exports.Add(new CilExport(
 				method,
@@ -480,7 +483,8 @@ internal sealed partial class CompilationModule : IDisposable
 				preserveScratchRegisters,
 				vectorCount,
 				vectorMask,
-				divideTrapMask));
+				divideTrapMask,
+				hunkResidentSegment));
 		}
 
 		return exports;
@@ -10284,7 +10288,8 @@ internal sealed partial class CompilationModule : IDisposable
 		return null;
 	}
 
-	private (string? Name, bool PreserveScratchRegisters, int VectorCount, ulong VectorMask, ulong DivideTrapMask) GetExportOptions(
+	private (string? Name, bool PreserveScratchRegisters, int VectorCount, ulong VectorMask, ulong DivideTrapMask,
+		bool HunkResidentSegment) GetExportOptions(
 		CustomAttributeHandleCollection handles)
 	{
 		foreach (var handle in handles)
@@ -10312,7 +10317,10 @@ internal sealed partial class CompilationModule : IDisposable
 				argument.Name == nameof(M68kExportAttribute.LibraryVectorHighMask)).Value as uint? ?? 0;
 			var divideTrapMask = value.NamedArguments.FirstOrDefault(argument =>
 				argument.Name == nameof(M68kExportAttribute.LibraryVectorDivideTrapMask)).Value as ulong? ?? 0;
-			return (name, preserveScratch, vectorCount, ((ulong)vectorHighMask << 32) | vectorMask, divideTrapMask);
+			var hunkResidentSegment = value.NamedArguments.FirstOrDefault(argument =>
+				argument.Name == nameof(M68kExportAttribute.HunkResidentSegment)).Value as bool? ?? false;
+			return (name, preserveScratch, vectorCount, ((ulong)vectorHighMask << 32) | vectorMask, divideTrapMask,
+				hunkResidentSegment);
 		}
 
 		return default;
@@ -10948,7 +10956,8 @@ internal sealed record CilExport(
 	bool PreserveScratchRegisters = false,
 	int LibraryVectorCount = 0,
 	ulong LibraryVectorMask = 0,
-	ulong LibraryVectorDivideTrapMask = 0);
+	ulong LibraryVectorDivideTrapMask = 0,
+	bool HunkResidentSegment = false);
 
 internal sealed record CilRegisterAbi(
 	IReadOnlyList<M68kRegister> ParameterRegisters,

@@ -6,6 +6,49 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class NativeExportAdapterTests
 {
+    [Theory]
+    [InlineData(M68kPeepholeOptimizationMode.Disabled)]
+    [InlineData(M68kPeepholeOptimizationMode.FixedPoint)]
+    public void HunkResidentExportIsAlignedAndCallableAfterRelocation(M68kPeepholeOptimizationMode mode)
+    {
+        const uint load = 0x10000, stack = 0x80000, returned = 0x1000;
+        var image = AmigaM68kCompiler.Compile(new()
+        {
+            AssemblyPath = typeof(NativeExportFixtures).Assembly.Location,
+            EntryPoint = typeof(NativeExportFixtures).FullName + "::ResidentLink",
+            ManagedAssemblyPaths = [typeof(APTR).Assembly.Location, typeof(DosHunkSegmentHeaderCodec).Assembly.Location],
+            IncludedExportNames = ["native.test.resident-segment"],
+            RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
+            ExceptionMode = M68kExceptionMode.Yolo, PeepholeOptimization = mode,
+            OutputFormat = M68kOutputFormat.Hunk, Hunk = new() { IncludeSymbols = false },
+        });
+        var entry = load + image.Symbols.Single(symbol => symbol.Name == "native.test.resident-segment").Address;
+        var code = ResidentCodeSizeExecutionTests.LoadImage(image.Image, load);
+        var bus = new TestBus();
+        code.CopyTo(bus.Memory, (int)load);
+        Assert.Equal(0u, entry & 3u);
+        Assert.Equal(16u, bus.ReadLong(entry - 8));
+        Assert.Equal(0u, bus.ReadLong(entry - 4));
+        Assert.Equal(0x4EF9, bus.ReadWord(entry));
+
+        uint Invoke(uint target, uint argument)
+        {
+            bus.WriteLong(stack, returned);
+            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            cpu.Reset(target, stack);
+            cpu.State.D[0] = argument;
+            for (var i = 0; i < 1000 && cpu.State.ProgramCounter != returned; i++)
+                cpu.ExecuteInstruction();
+            Assert.Equal(returned, cpu.State.ProgramCounter);
+            Assert.Equal(stack + 4, cpu.State.A[7]);
+            return cpu.State.D[0];
+        }
+
+        Assert.Equal((entry - 4) >> 2, Invoke(load + image.EntryPoint, 0));
+        Assert.Equal(42u, Invoke(entry, 25));
+        Assert.Equal(code, bus.Memory.AsSpan((int)load, code.Length).ToArray());
+    }
+
     [Fact]
     public void BankedVectorTablesPreserveTheCallerStackOnAResumableDivideTrap()
     {
@@ -285,6 +328,12 @@ public sealed class NativeExportAdapterTests
 
 public static class NativeExportFixtures
 {
+    [M68kExport("native.test.resident-segment", HunkResidentSegment = true)]
+    public static uint ResidentSegment([M68kRegister(M68kRegister.D0)] uint input) => input + 17;
+
+    public static uint ResidentLink() => DosHunkSegmentHeaderCodec.FromDataAddress(
+        APTR.ExportAddress("native.test.resident-segment")).Raw;
+
     [M68kExport("native.test.banked-vectors", LibraryVectorCount = 63,
         LibraryVectorMask = (1u << 1) | (1u << 31), LibraryVectorHighMask = 1u | (1u << 31),
         LibraryVectorDivideTrapMask = (1UL << 31) | (1UL << 32))]
