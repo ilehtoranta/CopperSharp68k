@@ -8621,7 +8621,7 @@ internal sealed partial class M68kCodeGenerator
 
 	private bool TryEmitTailCall(CilMethod caller, CilInstruction instruction)
 	{
-		if (caller.PreserveScratchRegisters) return false;
+		if (caller.PreserveScratchRegisters || _directIntegerResultTests.Contains(caller.Identity)) return false;
 		if (CurrentFrameLayout.HasRuntimeFrame)
 		{
 			return false;
@@ -10932,7 +10932,7 @@ internal sealed partial class M68kCodeGenerator
 			EmitMoveReturnFromD0(export.ReturnRegister);
 		}
 		EmitPopRegisters(savedScratch);
-		_assembler.EmitWord(0x4E75); // RTS
+		EmitExportReturn(export);
 		if (residentAllocationFailed is not null)
 		{
 			_assembler.Mark(residentAllocationFailed);
@@ -10964,7 +10964,7 @@ internal sealed partial class M68kCodeGenerator
 				EmitMoveReturnFromD0(export.ReturnRegister);
 			}
 			EmitPopRegisters(savedScratch);
-			_assembler.EmitWord(0x4E75); // RTS
+			EmitExportReturn(export);
 		}
 	}
 

@@ -5,6 +5,11 @@ namespace CopperSharp.Compiler.Backend;
 internal sealed partial class M68kCodeGenerator
 {
     private readonly HashSet<string> _directScalarExports = new(StringComparer.Ordinal);
+    private readonly HashSet<CilMethodIdentity> _directIntegerResultTests = [];
+
+    private const M68kConditionCodeSet IntegerResultConditions =
+        M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero |
+        M68kConditionCodeSet.Overflow | M68kConditionCodeSet.Carry;
 
     private bool CanUseScalarExportBody(CilExport export, bool initializesPlatformBase)
         => !initializesPlatformBase && !UsesResidentInvocationContext && !_usesExceptionRuntime &&
@@ -30,6 +35,7 @@ internal sealed partial class M68kCodeGenerator
             // The complete native ABI already matches. Publish the body itself;
             // its ordinary callee-save frame also protects native callers.
             _directScalarExports.Add(export.Name);
+            if (export.TestIntegerResult) _directIntegerResultTests.Add(export.Method.Identity);
         }
     }
 
@@ -163,8 +169,26 @@ internal sealed partial class M68kCodeGenerator
             else EmitMoveReturnFromD0(export.ReturnRegister);
         }
         EmitPopRegisters(savedRegisters);
-        _assembler.EmitWord(0x4E75);
+        EmitExportReturn(export);
         return true;
+    }
+
+    private void EmitExportReturn(CilExport export)
+    {
+        if (!export.TestIntegerResult)
+        {
+            _assembler.EmitWord(0x4E75); // RTS
+            return;
+        }
+
+        _assembler.EmitWord((ushort)(0x4A80 | (int)export.ReturnRegister)); // TST.L Dn
+        var offset = _assembler.Offset;
+        _assembler.EmitWord(0x4E75); // RTS
+        var saved = export.PreserveScratchRegisters ? 0x00FF : 0x00FC;
+        _assembler.SetInstructionEffects(offset, new M68kInstructionEffects(
+            (ushort)(saved | (1 << (int)export.ReturnRegister)), 0, (ushort)saved, 0x0080,
+            IntegerResultConditions, M68kConditionCodeSet.None,
+            M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
     }
 
     private void EmitParallelExportMoves(List<(M68kRegister Source, M68kRegister Destination)> moves)

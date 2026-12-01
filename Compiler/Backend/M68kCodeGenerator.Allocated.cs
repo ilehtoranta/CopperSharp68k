@@ -5769,7 +5769,7 @@ internal sealed partial class M68kCodeGenerator
 		M68kMachineBlock block,
 		M68kMachineInstruction call)
 	{
-		if (caller.PreserveScratchRegisters) return false;
+		if (caller.PreserveScratchRegisters || _directIntegerResultTests.Contains(caller.Identity)) return false;
 		var callIndex = block.Instructions.IndexOf(call);
 		if (callIndex < 0 ||
 			block.Successors.Count != 0 ||
@@ -13169,6 +13169,12 @@ internal sealed partial class M68kCodeGenerator
 				}
 			}
 		}
+		var readsConditions = M68kConditionCodeSet.None;
+		if (_directIntegerResultTests.Contains(method.Identity))
+		{
+			_assembler.EmitWord(0x4A80); // TST.L D0 after restoring the native caller's registers.
+			readsConditions = IntegerResultConditions;
+		}
 		var offset = _assembler.Offset;
 		_assembler.EmitWord(0x4E75); // RTS
 		_assembler.SetInstructionEffects(
@@ -13178,7 +13184,7 @@ internal sealed partial class M68kCodeGenerator
 				0,
 				usesAddress,
 				0x0080,
-				M68kConditionCodeSet.None,
+				readsConditions,
 				M68kConditionCodeSet.None,
 				M68kMemorySet.Stack,
 				M68kMemorySet.None,
