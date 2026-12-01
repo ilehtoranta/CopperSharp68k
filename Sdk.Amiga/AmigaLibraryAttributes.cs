@@ -66,11 +66,20 @@ public sealed class AmigaIndirectCallAttribute : Attribute
 	/// target registers. D0/D1/A0/A1 and a non-void result remain clobbered;
 	/// argument setup still writes its declared registers.</summary>
 	public AmigaIndirectCallAttribute(M68kRegister targetRegister, bool preservesNonvolatileInputs)
+		: this(targetRegister, preservesNonvolatileInputs, 0)
+	{
+	}
+
+	/// <summary>Pass the trailing longword arguments on the caller's stack.
+	/// Their declared registers stage the arguments before the call.</summary>
+	public AmigaIndirectCallAttribute(M68kRegister targetRegister, bool preservesNonvolatileInputs, int stackArgumentCount)
 	{
 		TargetRegister = targetRegister;
 		PreservesNonvolatileInputs = preservesNonvolatileInputs;
+		StackArgumentCount = stackArgumentCount;
 	}
 
 	public M68kRegister TargetRegister { get; }
 	public bool PreservesNonvolatileInputs { get; }
+	public int StackArgumentCount { get; }
 }

@@ -6695,10 +6695,7 @@ internal sealed partial class M68kCodeGenerator
 					"explicit platform-base SSA operand.");
 			}
 			_loadedPlatformBase = null;
-			var callOffset = _assembler.Offset;
-			EmitBaseRelativeJsr(
-				externalCall.Convention.BaseRegister,
-				externalCall.Convention.Displacement);
+			var callOffset = EmitExternalJsr(definition, externalCall);
 			AnnotateAllocatedExternalCallEffects(callOffset, definition, externalCall);
 			EmitExternalExceptionStatusCheck(externalCall.Convention);
 			return;

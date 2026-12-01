@@ -3392,9 +3392,7 @@ internal sealed partial class M68kCodeGenerator
 				externalCall.Abi.ParameterRegisters[argument]);
 		}
 
-		EmitBaseRelativeJsr(
-			externalCall.Convention.BaseRegister,
-			externalCall.Convention.Displacement);
+		EmitExternalJsr(definition, externalCall);
 		EmitExternalExceptionStatusCheck(externalCall.Convention);
 		if (!definition.Signature.ReturnType.IsVoid)
 		{
@@ -4631,9 +4629,7 @@ internal sealed partial class M68kCodeGenerator
 				externalCall.Abi.ParameterRegisters[index],
 				constants[index]);
 		}
-		EmitBaseRelativeJsr(
-			externalCall.Convention.BaseRegister,
-			externalCall.Convention.Displacement);
+		EmitExternalJsr(target.Definition, externalCall);
 		if (!target.Signature.ReturnType.IsVoid)
 		{
 			EmitMoveRegisterToD0(externalCall.Abi.ReturnRegister);
@@ -8356,12 +8352,34 @@ internal sealed partial class M68kCodeGenerator
 		var binding = call.Convention;
 		EmitEnsurePlatformBase(binding, method);
 		EmitExternalCallArguments(method, call);
-		EmitBaseRelativeJsr(binding.BaseRegister, binding.Displacement);
+		EmitExternalJsr(method, call);
 		EmitExternalExceptionStatusCheck(binding);
 		if (!method.Signature.ReturnType.IsVoid && !Is64BitScalar(method.Signature.ReturnType))
 		{
 			EmitMoveRegisterToD0(call.Abi.ReturnRegister);
 		}
+	}
+
+	private int EmitExternalJsr(CilMethod method, CilExternalCall call)
+	{
+		var count = call.Convention.StackArgumentCount;
+		var registers = call.Abi.ParameterRegisters;
+		if (count < 0 || count > registers.Count ||
+			count > 0 && call.Convention.BaseSource == M68kExternalBaseSource.Argument &&
+			registers.Skip(registers.Count - count).Contains(call.Convention.BaseRegister))
+			throw new M68kCompilationException(M68kDiagnosticIds.UnsupportedSignature,
+				"Invalid external stack argument count.", method.DisplayName);
+		for (var index = registers.Count - 1; index >= registers.Count - count; index--)
+		{
+			if (Is64BitScalar(method.Signature.ParameterTypes[index]))
+				throw new M68kCompilationException(M68kDiagnosticIds.UnsupportedSignature,
+					"External stack arguments must fit in one longword.", method.DisplayName);
+			EmitPushRegister(registers[index]);
+		}
+		var offset = _assembler.Offset;
+		EmitBaseRelativeJsr(call.Convention.BaseRegister, call.Convention.Displacement);
+		if (count != 0) EmitReleaseStackBytes(count * 4);
+		return offset;
 	}
 
 	private void EmitExternalExceptionStatusCheck(
@@ -8655,7 +8673,8 @@ internal sealed partial class M68kCodeGenerator
 		CilMethod callee,
 		CilExternalCall externalCall)
 	{
-		if (callee.Signature.ReturnType.IsNullable ||
+		if (externalCall.Convention.StackArgumentCount != 0 ||
+			callee.Signature.ReturnType.IsNullable ||
 			Is64BitScalar(callee.Signature.ReturnType) ||
 			caller.Signature.ReturnType.IsVoid != callee.Signature.ReturnType.IsVoid ||
 			(!caller.Signature.ReturnType.IsVoid &&

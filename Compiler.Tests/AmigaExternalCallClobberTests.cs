@@ -80,6 +80,34 @@ public sealed class AmigaExternalCallClobberTests
 		Assert.Equal(VolatileRegisters, convention.ClobberedRegisters);
 	}
 
+	[Theory]
+	[InlineData(2, true)]
+	[InlineData(3, false)]
+	[InlineData(-1, false)]
+	public void AmigaIndirectCallsCanPassTrailingLongwordsOnTheStack(int count, bool valid)
+	{
+		var method = new M68kExternalMethod(
+			"fixture", "fixture::Call", "fixture", "Call", true, [],
+			[new(typeof(AmigaIndirectCallAttribute).FullName!, [(int)M68kRegister.A3, true, count])],
+			[
+				[new(typeof(M68kRegisterAttribute).FullName!, [(int)M68kRegister.A3])],
+				[new(typeof(M68kRegisterAttribute).FullName!, [(int)M68kRegister.A0])],
+				[new(typeof(M68kRegisterAttribute).FullName!, [(int)M68kRegister.D0])],
+			],
+			[]);
+		var resolver = new AmigaExternalCallResolver();
+		if (!valid)
+		{
+			Assert.Throws<M68kCompilationException>(() => resolver.TryResolve(method, out _));
+			return;
+		}
+		Assert.True(resolver.TryResolve(method, out var convention));
+		Assert.Equal(count, convention.StackArgumentCount);
+		Assert.Equal(VolatileRegisters, convention.ClobberedRegisters);
+		Assert.True(resolver.TryResolve(method with { ParameterAttributes = [] }, out convention));
+		Assert.Equal(count, convention.StackArgumentCount);
+	}
+
 	[Fact]
 	public void GenericResolverWithoutAdditionalClobbersKeepsItsExistingRegisterMask()
 	{

@@ -229,6 +229,9 @@ public sealed record M68kExternalCallConvention(
 	/// </summary>
 	public bool PreservesInputRegisters { get; init; }
 
+	/// <summary>Trailing longword arguments pushed right to left before the
+	/// call and removed by the caller after return.</summary>
+	public int StackArgumentCount { get; init; }
 }
 
 /// <summary>Optional target-platform metadata and call-convention resolver.</summary>
