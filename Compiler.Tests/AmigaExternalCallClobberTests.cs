@@ -81,6 +81,48 @@ public sealed class AmigaExternalCallClobberTests
 	}
 
 	[Theory]
+	[InlineData(M68kPeepholeOptimizationMode.Disabled, true)]
+	[InlineData(M68kPeepholeOptimizationMode.FixedPoint, true)]
+	[InlineData(M68kPeepholeOptimizationMode.Disabled, false)]
+	[InlineData(M68kPeepholeOptimizationMode.FixedPoint, false)]
+	public void IndirectEntryPreservesTheCallerAndKeepsTheNativeStackLayout(
+		M68kPeepholeOptimizationMode mode, bool stacked)
+	{
+		var method = stacked ? nameof(AmigaExternalCallClobberFixture.CallEntry) :
+			nameof(AmigaExternalCallClobberFixture.TailPosition);
+		var result = Compile(method, M68kCpuTarget.M68000, mode, M68kRuntimeProfile.Freestanding);
+		var bus = CreateBus(result);
+		var calls = 0;
+		bus.RegisterGateway(0x7000, state =>
+		{
+			calls++;
+			Assert.Equal(ExecBase, state.A[6]);
+			Assert.NotEqual(ReturnSentinel, bus.ReadLong(state.A[7]));
+			if (stacked)
+			{
+				Assert.Equal(7u, bus.ReadLong(state.A[1]));
+				Assert.Equal(0x1234u, bus.ReadLong(state.A[7] + 4));
+				bus.WriteLong(state.A[1], 11);
+			}
+			for (var index = 0; index < 8; index++) state.D[index] = 0xD000u + (uint)index;
+			for (var index = 0; index < 7; index++) state.A[index] = 0xA000u + (uint)index;
+			state.D[0] = 31;
+		});
+		using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+		cpu.Reset(LoadAddress + result.EntryPoint, StackPointer);
+		for (var index = 2; index < 8; index++) cpu.State.D[index] = 0xD100u + (uint)index;
+		for (var index = 2; index < 7; index++) cpu.State.A[index] = 0xA100u + (uint)index;
+		for (var step = 0; step < 1_000 && cpu.State.ProgramCounter != ReturnSentinel; step++)
+			cpu.ExecuteInstruction();
+		Assert.Equal(1, calls);
+		Assert.Equal(ReturnSentinel, cpu.State.ProgramCounter);
+		Assert.Equal(StackPointer + 4, cpu.State.A[7]);
+		Assert.Equal(stacked ? 42u : 31u, cpu.State.D[0]);
+		for (var index = 2; index < 8; index++) Assert.Equal(0xD100u + (uint)index, cpu.State.D[index]);
+		for (var index = 2; index < 7; index++) Assert.Equal(0xA100u + (uint)index, cpu.State.A[index]);
+	}
+
+	[Theory]
 	[InlineData(2, true)]
 	[InlineData(3, false)]
 	[InlineData(-1, false)]
@@ -336,6 +378,31 @@ public sealed class AmigaExternalCallClobberTests
 
 public static class AmigaExternalCallClobberFixture
 {
+	public static uint CallEntry() => CallWithStackArgument();
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	private static unsafe uint CallWithStackArgument()
+	{
+		var value = 7u;
+		var result = Entry(APTR.FromPointer(0x7000), APTR.FromPointer(0x4000),
+			APTR.FromPointer((uint)&value), 0x1234);
+		return result + value;
+	}
+
+	[AmigaIndirectCall(M68kRegister.A2, true, 1, saveNonvolatileRegisters: true)]
+	private static extern uint Entry([M68kRegister(M68kRegister.A2)] APTR entry,
+		[M68kRegister(M68kRegister.A6)] APTR exec, [M68kRegister(M68kRegister.A1)] APTR value,
+		[M68kRegister(M68kRegister.D0)] uint stacked);
+
+	public static uint TailPosition() => CallInTailPosition();
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	private static uint CallInTailPosition() => UnstackedEntry(APTR.FromPointer(0x7000), APTR.FromPointer(0x4000));
+
+	[AmigaIndirectCall(M68kRegister.A2, true, 0, saveNonvolatileRegisters: true)]
+	private static extern uint UnstackedEntry([M68kRegister(M68kRegister.A2)] APTR entry,
+		[M68kRegister(M68kRegister.A6)] APTR exec);
+
 	public static uint MixedDosBases()
 	{
 		DOS.DOSLibraryBase = APTR.FromPointer(0x9000);

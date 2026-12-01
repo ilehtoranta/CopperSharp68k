@@ -232,6 +232,10 @@ public sealed record M68kExternalCallConvention(
 	/// <summary>Trailing longword arguments pushed right to left before the
 	/// call and removed by the caller after return.</summary>
 	public int StackArgumentCount { get; init; }
+
+	/// <summary>Save the native nonvolatile registers across the target call.
+	/// Results and exception status registers remain available on return.</summary>
+	public bool SaveNonvolatileRegisters { get; init; }
 }
 
 /// <summary>Optional target-platform metadata and call-convention resolver.</summary>

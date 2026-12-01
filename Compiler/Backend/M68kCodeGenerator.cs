@@ -8369,6 +8369,22 @@ internal sealed partial class M68kCodeGenerator
 			registers.Skip(registers.Count - count).Contains(call.Convention.BaseRegister))
 			throw new M68kCompilationException(M68kDiagnosticIds.UnsupportedSignature,
 				"Invalid external stack argument count.", method.DisplayName);
+		Span<M68kRegister> saved = stackalloc M68kRegister[11];
+		var savedCount = 0;
+		if (call.Convention.SaveNonvolatileRegisters)
+		{
+			for (var register = M68kRegister.D2; register <= M68kRegister.A6; register++)
+			{
+				if (register is M68kRegister.A0 or M68kRegister.A1 ||
+					register == call.Convention.ExceptionStatusRegister ||
+					!method.Signature.ReturnType.IsVoid && (register == call.Abi.ReturnRegister ||
+						Is64BitScalar(method.Signature.ReturnType) && register == call.Abi.ReturnRegister + 1))
+					continue;
+				saved[savedCount++] = register;
+			}
+			EmitPushRegisters(saved[..savedCount]);
+		}
+		// Stack arguments must remain immediately above the return address.
 		for (var index = registers.Count - 1; index >= registers.Count - count; index--)
 		{
 			if (Is64BitScalar(method.Signature.ParameterTypes[index]))
@@ -8378,7 +8394,9 @@ internal sealed partial class M68kCodeGenerator
 		}
 		var offset = _assembler.Offset;
 		EmitBaseRelativeJsr(call.Convention.BaseRegister, call.Convention.Displacement);
+		if (call.Convention.SaveNonvolatileRegisters) AnnotateExternalCallEffects(offset, method, call);
 		if (count != 0) EmitReleaseStackBytes(count * 4);
+		if (savedCount != 0) EmitPopRegisters(saved[..savedCount]);
 		return offset;
 	}
 
@@ -8674,6 +8692,7 @@ internal sealed partial class M68kCodeGenerator
 		CilExternalCall externalCall)
 	{
 		if (externalCall.Convention.StackArgumentCount != 0 ||
+			externalCall.Convention.SaveNonvolatileRegisters ||
 			callee.Signature.ReturnType.IsNullable ||
 			Is64BitScalar(callee.Signature.ReturnType) ||
 			caller.Signature.ReturnType.IsVoid != callee.Signature.ReturnType.IsVoid ||

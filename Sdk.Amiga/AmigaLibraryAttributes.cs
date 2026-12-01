@@ -73,13 +73,22 @@ public sealed class AmigaIndirectCallAttribute : Attribute
 	/// <summary>Pass the trailing longword arguments on the caller's stack.
 	/// Their declared registers stage the arguments before the call.</summary>
 	public AmigaIndirectCallAttribute(M68kRegister targetRegister, bool preservesNonvolatileInputs, int stackArgumentCount)
+		: this(targetRegister, preservesNonvolatileInputs, stackArgumentCount, false)
+	{
+	}
+
+	/// <summary>Save D2-D7/A2-A6 around entry points that may overwrite them.</summary>
+	public AmigaIndirectCallAttribute(M68kRegister targetRegister, bool preservesNonvolatileInputs,
+		int stackArgumentCount, bool saveNonvolatileRegisters)
 	{
 		TargetRegister = targetRegister;
 		PreservesNonvolatileInputs = preservesNonvolatileInputs;
 		StackArgumentCount = stackArgumentCount;
+		SaveNonvolatileRegisters = saveNonvolatileRegisters;
 	}
 
 	public M68kRegister TargetRegister { get; }
 	public bool PreservesNonvolatileInputs { get; }
 	public int StackArgumentCount { get; }
+	public bool SaveNonvolatileRegisters { get; }
 }

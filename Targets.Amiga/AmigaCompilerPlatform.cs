@@ -133,7 +133,7 @@ public sealed class AmigaExternalCallResolver : IM68kExternalCallResolver
 		{
 			if (!method.IsStatic)
 				throw Unsupported(method, "Amiga indirect calls must be static.");
-			if (indirectCall.FixedArguments.Count is < 1 or > 3 ||
+			if (indirectCall.FixedArguments.Count is < 1 or > 4 ||
 				indirectCall.FixedArguments[0] is not int registerValue ||
 				registerValue < (int)M68kRegister.A0 ||
 				registerValue > (int)M68kRegister.A6)
@@ -144,6 +144,9 @@ public sealed class AmigaExternalCallResolver : IM68kExternalCallResolver
 			if (indirectCall.FixedArguments.Count >= 2 && indirectCall.FixedArguments[1] is not bool)
 				throw Invalid(method, "[AmigaIndirectCall] preservation flag must be Boolean.");
 			var preservesInputs = indirectCall.FixedArguments.Count >= 2 && (bool)indirectCall.FixedArguments[1]!;
+			if (indirectCall.FixedArguments.Count == 4 && indirectCall.FixedArguments[3] is not bool)
+				throw Invalid(method, "[AmigaIndirectCall] register save flag must be Boolean.");
+			var saveNonvolatile = indirectCall.FixedArguments.Count == 4 && (bool)indirectCall.FixedArguments[3]!;
 			var targetRegister = (M68kRegister)registerValue;
 			var registers = DecodeParameterRegisters(method);
 			var stackArgumentCount = indirectCall.FixedArguments.Count < 3 ? 0 :
@@ -162,7 +165,8 @@ public sealed class AmigaExternalCallResolver : IM68kExternalCallResolver
 			{
 				ClobberedRegisters = VolatileRegisters,
 				PreservesInputRegisters = preservesInputs,
-				StackArgumentCount = stackArgumentCount
+				StackArgumentCount = stackArgumentCount,
+				SaveNonvolatileRegisters = saveNonvolatile
 			};
 			return true;
 		}

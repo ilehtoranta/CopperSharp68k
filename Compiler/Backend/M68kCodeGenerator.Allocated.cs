@@ -6696,7 +6696,8 @@ internal sealed partial class M68kCodeGenerator
 			}
 			_loadedPlatformBase = null;
 			var callOffset = EmitExternalJsr(definition, externalCall);
-			AnnotateAllocatedExternalCallEffects(callOffset, definition, externalCall);
+			if (!externalCall.Convention.SaveNonvolatileRegisters)
+				AnnotateExternalCallEffects(callOffset, definition, externalCall);
 			EmitExternalExceptionStatusCheck(externalCall.Convention);
 			return;
 		}
@@ -6790,7 +6791,7 @@ internal sealed partial class M68kCodeGenerator
 		}
 	}
 
-	private void AnnotateAllocatedExternalCallEffects(
+	private void AnnotateExternalCallEffects(
 		int offset,
 		CilMethod method,
 		CilExternalCall call)
@@ -6856,6 +6857,13 @@ internal sealed partial class M68kCodeGenerator
 		foreach (var register in call.Convention.ClobberedRegisters ?? [])
 		{
 			AddDefinition(register);
+		}
+		if (call.Convention.SaveNonvolatileRegisters)
+		{
+			// The JSR itself may overwrite these registers. The following
+			// restore keeps that effect local to the call sequence.
+			definesData = 0xFF;
+			definesAddress = 0x7F;
 		}
 
 		_assembler.SetInstructionEffects(
