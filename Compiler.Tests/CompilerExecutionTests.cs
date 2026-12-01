@@ -767,6 +767,33 @@ public sealed partial class CompilerExecutionTests
 		Assert.Equal(0x030B2A03u, ExecuteHunk(result, M68kCpuModel.M68000));
 	}
 
+	[Fact]
+	public void CompactSwitchTablesRunWithFewerHunkRelocations()
+	{
+		var request = new M68kCompilationRequest
+		{
+			AssemblyPath = FixtureAssembly,
+			EntryPoint = "CopperSharp.Compiler.Tests.CompilerFixtures::DenseSwitchFrameWriteEntry",
+			Cpu = M68kCpuTarget.M68000,
+			OutputFormat = M68kOutputFormat.Hunk,
+			RuntimeProfile = M68kRuntimeProfile.Freestanding,
+			MemoryManagement = M68kMemoryManagement.None,
+			ClrPolicy = M68kClrPolicy.Always,
+			ExceptionMode = M68kExceptionMode.Yolo,
+			PeepholeOptimization = M68kPeepholeOptimizationMode.FixedPoint,
+			IncludedExportNames = [],
+			CodeSizeOptimizations = new()
+		};
+		var baseline = AmigaM68kCompiler.Compile(request);
+		var compact = AmigaM68kCompiler.Compile(request with { CodeSizeOptimizations = new() { NarrowOperations = true } });
+		Assert.Equal(0x030B2A03u, ExecuteHunk(baseline, M68kCpuModel.M68000));
+		Assert.Equal(0x030B2A03u, ExecuteHunk(compact, M68kCpuModel.M68000));
+		Assert.True(baseline.Relocations.Count - compact.Relocations.Count >= 10,
+			$"Relocations were {baseline.Relocations.Count} before and {compact.Relocations.Count} after.");
+		Assert.True(compact.Image.Length < baseline.Image.Length,
+			$"Hunk size was {baseline.Image.Length} before and {compact.Image.Length} after.");
+	}
+
 	[Theory]
 	[MemberData(nameof(CpuTargets))]
 	public void PureFunctionAddressSwitchUsesValueTableOnEveryCpu(

@@ -13239,13 +13239,16 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.EmitLong((uint)targets.Count);
 		_assembler.EmitBranch(M68kCondition.CarryClear,
 			edgeLabels[fallthrough]);
+		var destinations = targets.Select(target => edgeLabels[target]).ToArray();
+		if (_request.OutputFormat == M68kOutputFormat.Hunk && SupportsGeneratedCodeSizeProfile &&
+			_request.CodeSizeOptimizations!.NarrowOperations)
+			_assembler.MarkCompactableSwitchTable(table, destinations);
 		_assembler.EmitWord((ushort)(0xD080 | (data << 9) | data));
 		_assembler.EmitWord((ushort)(0xD080 | (data << 9) | data));
 		_assembler.EmitWord((ushort)(0x41F9 | (address << 9))); // LEA table,Ascratch
 		_assembler.EmitAddress(table);
 		_assembler.EmitWord((ushort)(0x2070 | (address << 9) | address));
 		_assembler.EmitWord((ushort)(data << 12)); // (Ascratch,Dselector.W)
-		var destinations = targets.Select(target => edgeLabels[target]).ToArray();
 		_assembler.EmitSwitchTableJump(address, destinations);
 		_switchAddressTables.Add(new SwitchAddressTable(table, destinations));
 		return true;

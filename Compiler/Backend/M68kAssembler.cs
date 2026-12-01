@@ -66,6 +66,7 @@ internal sealed class M68kAssembler
 	private readonly HashSet<string> _longAlignmentPaddingLabels = new(StringComparer.Ordinal);
 	private readonly HashSet<string> _returnAddressLabels = new(StringComparer.Ordinal);
 	private readonly List<(string Position, string Target, string Base, bool Narrow)> _relativeDataLongs = [];
+	private readonly List<(string Label, IReadOnlyList<string> Targets)> _compactableSwitchTables = [];
 
 	internal IReadOnlySet<int> AddressFixupOffsets
 	{
@@ -146,6 +147,9 @@ internal sealed class M68kAssembler
 		});
 		EmitWord((ushort)(0x4ED0 | addressRegister)); // JMP (An)
 	}
+
+	internal void MarkCompactableSwitchTable(string label, IReadOnlyList<string> targets) =>
+		_compactableSwitchTables.Add((label, targets));
 
 	internal bool TryGetInstructionEffects(
 		int offset,
@@ -1756,6 +1760,7 @@ internal sealed class M68kAssembler
 	{
 		RelaxFinalLayout(accountForRelocations);
 		OptimizeWordBranchFallthroughs();
+		CompactSwitchTables();
 		EnsureBssLongAlignment();
 		var code = _bytes.ToArray();
 		foreach (var branch in _branches)
@@ -1869,6 +1874,81 @@ internal sealed class M68kAssembler
 			_pcRelative
 				.Select(static fixup => fixup.Target)
 				.ToHashSet(StringComparer.Ordinal));
+	}
+
+	private void CompactSwitchTables()
+	{
+		if (_compactableSwitchTables.Count == 0) return;
+		var removals = new List<(int Offset, int Count)>();
+		var codeEnd = _buffer.DataStartOffset!.Value;
+		var dataflow = M68kInstructionDataflow.Analyze(this);
+		foreach (var table in _compactableSwitchTables)
+		{
+			var absolute = _addresses.FindIndex(reference => !reference.External && reference.Addend == 0 && reference.Target == table.Label);
+			var relative = absolute >= 0 ? -1 : _pcRelative.FindIndex(reference => reference.Target == table.Label);
+			if (absolute < 0 && relative < 0) continue;
+			var operand = absolute >= 0 ? _addresses[absolute].Offset : _pcRelative[relative].DisplacementOffset;
+			var lea = operand - 2;
+			var load = operand + (absolute >= 0 ? 4 : 2);
+			var jump = load + 4;
+			var start = lea - 4;
+			if (start < 0 || jump + 2 > codeEnd) continue;
+			var leaOpcode = _buffer.ReadWord(lea);
+			var scratch = (leaOpcode >> 9) & 7;
+			var extension = _buffer.ReadWord(load + 2);
+			var index = (extension >> 12) & 7;
+			var add = 0xD080 | (index << 9) | index;
+			if ((leaOpcode & 0xF1FF) != (absolute >= 0 ? 0x41F9 : 0x41FA) ||
+				_buffer.ReadWord(start) != add || _buffer.ReadWord(start + 2) != add ||
+				_buffer.ReadWord(load) != (0x2070 | (scratch << 9) | scratch) || extension != (index << 12) ||
+				_buffer.ReadWord(jump) != (0x4ED0 | scratch)) continue;
+			if (_labels.Values.Any(offset => offset > start && offset <= jump) ||
+				_buffer.AnalysisAnchors.Values.Any(offset => offset > start && offset <= jump)) continue;
+			// Check the final code: peepholes can reuse a value or flags that the
+			// original register allocator considered dead at the switch.
+			if (!dataflow.TryGetFacts(jump, out var facts) ||
+				(facts.LiveDataAfter & (1 << index)) != 0 ||
+				(facts.LiveAddressAfter & (1 << scratch)) != 0 || !facts.ConditionsAreDeadAfter) continue;
+
+			var basis = load + 2; // The new indexed JMP starts two bytes before the old JMP.
+			if (table.Targets.Any(label => !_labels.TryGetValue(label, out var target) || target >= codeEnd ||
+				target - basis is < short.MinValue or > short.MaxValue)) continue;
+
+			var position = _labels[table.Label];
+			var end = position + 4 * table.Targets.Count;
+			// Retain the original total instruction width and only shrink data.
+			// Move the LEA into the redundant second ADD and move its fixup too.
+			_buffer.WriteWord(lea - 2, leaOpcode);
+			_buffer.WriteWord(lea, 0);
+			if (absolute >= 0)
+			{
+				_buffer.WriteWord(operand, 0);
+				_addresses[absolute] = _addresses[absolute] with { Offset = operand - 2 };
+			}
+			else _pcRelative[relative] = _pcRelative[relative] with { DisplacementOffset = operand - 2 };
+			_buffer.WriteWord(load - 2, 0x3030 | (index << 9) | scratch); // MOVE.W (An,Dn.W),Dn
+			_buffer.WriteWord(load, extension);
+			_buffer.WriteWord(basis, 0x4EFB); // JMP -2(PC,Dn.W), based at the opcode.
+			_buffer.WriteWord(jump, extension | 0xFE);
+			if (_buffer.InstructionEffectOverrides.Remove(jump, out var effects))
+				SetInstructionEffects(basis, effects with { UsesData = (ushort)(1 << index), UsesAddress = 0 });
+
+			var jumpLabel = table.Label + ":jump";
+			_labels.Add(jumpLabel, basis);
+			_addresses.RemoveAll(reference => reference.Offset >= position && reference.Offset < end);
+			var compactCount = table.Targets.Count & ~1;
+			for (var indexInTable = 0; indexInTable < table.Targets.Count; indexInTable++)
+			{
+				var itemOffset = position + indexInTable * 4;
+				var itemLabel = $"relative-data:{_relativeDataLongs.Count}";
+				_labels.Add(itemLabel, itemOffset);
+				_relativeDataLongs.Add((itemLabel, table.Targets[indexInTable], jumpLabel, true));
+				// Pad an odd table to preserve four-byte alignment of later data.
+				if (indexInTable < compactCount) removals.Add((itemOffset + 2, 2));
+			}
+		}
+		_compactableSwitchTables.Clear();
+		_buffer.RemoveByteRanges(removals);
 	}
 
 	// A word Bcc costs 12 cycles when not taken on the 68000. For a
@@ -2299,6 +2379,13 @@ internal sealed class M68kAssembler
 		if (context.Opcode == 0x4EF9 && context.Addresses.TryGetValue(context.Offset + 2, out var jump))
 		{
 			instruction = new((context.RenderText ? $"jmp\t{AssemblySymbol(DisplayLabel(jump.Target, context.DisplayLabels))}" : string.Empty), 6);
+			return true;
+		}
+		if (context.Opcode == 0x4EFB && TryReadWord(context.Offset + 2, out var extension) &&
+			(extension & 0x0100) == 0 && TryDecodeEffectiveAddress(context.Offset + 2, 7, 3, 4,
+			out var indexedTarget, context.RenderText))
+		{
+			instruction = new(context.RenderText ? $"jmp\t{indexedTarget.Text}" : string.Empty, 4);
 			return true;
 		}
 

@@ -44,6 +44,71 @@ public sealed class M68kInstructionDataflowTests
 	}
 
 	[Theory]
+	[InlineData(false, false)]
+	[InlineData(true, false)]
+	[InlineData(false, true)]
+	public void RelativeSwitchTablesRequireReachableCasesAndDeadScratch(bool farCase, bool liveScratch)
+	{
+		var assembler = new M68kAssembler();
+		string[] targets = ["backward", "forward", "backward"];
+		assembler.Mark("backward");
+		EmitReturn();
+		if (farCase)
+		{
+			for (var index = 0; index < short.MaxValue / 2 + 1; index++)
+				assembler.EmitWord(0x4E71); // NOP
+		}
+		assembler.EmitWord(0xD080); // ADD.L D0,D0
+		assembler.EmitWord(0xD080);
+		assembler.EmitWord(0x41F9); // LEA table,A0
+		assembler.EmitAddress("table");
+		assembler.EmitWord(0x2070); // MOVEA.L (A0,D0.W),A0
+		assembler.EmitWord(0);
+		assembler.EmitSwitchTableJump(0, targets);
+		assembler.Mark("forward");
+		if (liveScratch) assembler.EmitWord(0x2008); // MOVE.L A0,D0
+		EmitReturn();
+		assembler.MarkDataStart();
+		assembler.Mark("table");
+		foreach (var target in targets) assembler.EmitAddress(target);
+		assembler.MarkCompactableSwitchTable("table", targets);
+		assembler.Mark("after-table");
+		assembler.EmitLong(0x12345678);
+
+		var linked = assembler.Link(0x20000, new Dictionary<string, uint>());
+		var table = linked.Labels["table"];
+		var bytes = linked.Bytes.AsSpan();
+		var absolute = farCase || liveScratch;
+		Assert.Equal(absolute ? 12 : 8, linked.Labels["after-table"] - table);
+		if (absolute)
+		{
+			var absoluteJump = linked.Labels["forward"] - 2;
+			Assert.Equal(0x4ED0, BinaryPrimitives.ReadUInt16BigEndian(bytes[absoluteJump..]));
+			Assert.Equal(0x20000u, BinaryPrimitives.ReadUInt32BigEndian(bytes[table..]));
+			Assert.Equal((uint)(0x20000 + linked.Labels["forward"]), BinaryPrimitives.ReadUInt32BigEndian(bytes[(table + 4)..]));
+			Assert.Equal(targets, linked.Relocations.Where(relocation => relocation.Offset >= table).Select(relocation => relocation.Target));
+			return;
+		}
+		var jump = linked.Labels["table:jump"];
+		Assert.Equal(0x4EFB, BinaryPrimitives.ReadUInt16BigEndian(bytes[jump..]));
+		Assert.Equal(0x00FE, BinaryPrimitives.ReadUInt16BigEndian(bytes[(jump + 2)..]));
+		for (var index = 0; index < targets.Length; index++)
+		{
+			var displacement = BinaryPrimitives.ReadInt16BigEndian(bytes[(table + index * 2)..]);
+			Assert.Equal(linked.Labels[targets[index]], jump + displacement);
+		}
+		Assert.All(linked.Relocations, relocation => Assert.Equal("table", relocation.Target));
+
+		void EmitReturn()
+		{
+			assembler.SetInstructionEffects(assembler.Offset, new M68kInstructionEffects(
+				0, 0, 0, 0, M68kConditionCodeSet.None, M68kConditionCodeSet.None,
+				M68kMemorySet.None, M68kMemorySet.None, 0, false, false));
+			assembler.EmitWord(0x4E75);
+		}
+	}
+
+	[Theory]
 	[InlineData(1)] [InlineData(2)] [InlineData(4)]
 	public void QuickMemoryArithmeticDecodesItsExtensionsAndExactStackEffects(int width)
 	{
