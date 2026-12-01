@@ -15,7 +15,7 @@ public sealed class IntegerExportResultTests
         {
             AssemblyPath = typeof(IntegerExportFixture).Assembly.Location,
             EntryPoint = typeof(IntegerExportFixture).FullName + "::Entry",
-            IncludedExportNames = ["flags.direct", "flags.adapter"],
+            IncludedExportNames = ["flags.direct", "flags.adapter", "flags.packed.direct", "flags.packed.adapter"],
             Cpu = M68kCpuTarget.M68000,
             ExceptionMode = M68kExceptionMode.Yolo,
             MemoryManagement = M68kMemoryManagement.None,
@@ -50,6 +50,21 @@ public sealed class IntegerExportResultTests
                 Assert.Equal(expected == 0 ? 4 : expected < 0 ? 8 : 0, cpu.State.StatusRegister & 15);
             }
         }
+
+        foreach (var export in new[] { "flags.packed.direct", "flags.packed.adapter" })
+        {
+            var entry = load + Assert.Single(result.Symbols, symbol => symbol.Name == export).Address;
+            cpu.BeginSubroutine(entry, stack, stop);
+            cpu.State.D[0] = 0x456789ab;
+            cpu.State.D[1] = 0x12345678;
+            cpu.State.StatusRegister = 0x2000;
+            for (int step = 0; step < 1000 && cpu.State.ProgramCounter != stop; step++)
+                cpu.ExecuteInstruction();
+            Assert.Equal(stop, cpu.State.ProgramCounter);
+            Assert.Equal(0x456789aau, cpu.State.D[0]);
+            Assert.Equal(0x17, cpu.State.StatusRegister & 31);
+            if (export == "flags.packed.adapter") Assert.Equal(0x12345678u, cpu.State.D[1]);
+        }
     }
 }
 
@@ -65,4 +80,12 @@ public static class IntegerExportFixture
     [return: M68kRegister(M68kRegister.D3)]
     public static int Adapter([M68kRegister(M68kRegister.D0)] int left, [M68kRegister(M68kRegister.D1)] int right) =>
         Direct(left, right);
+
+    [M68kExport("flags.packed.direct", PackedConditionCodes = true)]
+    public static long PackedDirect([M68kRegister(M68kRegister.D0)] uint input) =>
+        M68kRuntime.CombineInt64(input - 1, 0x17);
+
+    [M68kExport("flags.packed.adapter", PackedConditionCodes = true, PreserveScratchRegisters = true)]
+    public static long PackedAdapter([M68kRegister(M68kRegister.D0)] uint input) =>
+        PackedDirect(input);
 }

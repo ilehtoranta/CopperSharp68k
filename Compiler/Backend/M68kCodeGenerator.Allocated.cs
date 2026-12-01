@@ -5769,7 +5769,7 @@ internal sealed partial class M68kCodeGenerator
 		M68kMachineBlock block,
 		M68kMachineInstruction call)
 	{
-		if (caller.PreserveScratchRegisters || _directIntegerResultTests.Contains(caller.Identity)) return false;
+		if (caller.PreserveScratchRegisters || HasNativeReturnConditionCodes(caller)) return false;
 		var callIndex = block.Instructions.IndexOf(call);
 		if (callIndex < 0 ||
 			block.Successors.Count != 0 ||
@@ -13174,6 +13174,11 @@ internal sealed partial class M68kCodeGenerator
 		{
 			_assembler.EmitWord(0x4A80); // TST.L D0 after restoring the native caller's registers.
 			readsConditions = IntegerResultConditions;
+		}
+		else if (_directPackedConditionCodes.Contains(method.Identity))
+		{
+			_assembler.EmitWord(0x44C1); // MOVE.W D1,CCR
+			readsConditions = M68kConditionCodeSet.All;
 		}
 		var offset = _assembler.Offset;
 		_assembler.EmitWord(0x4E75); // RTS

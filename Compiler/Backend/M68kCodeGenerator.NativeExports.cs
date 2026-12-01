@@ -6,6 +6,10 @@ internal sealed partial class M68kCodeGenerator
 {
     private readonly HashSet<string> _directScalarExports = new(StringComparer.Ordinal);
     private readonly HashSet<CilMethodIdentity> _directIntegerResultTests = [];
+    private readonly HashSet<CilMethodIdentity> _directPackedConditionCodes = [];
+
+    private bool HasNativeReturnConditionCodes(CilMethod method) =>
+        _directIntegerResultTests.Contains(method.Identity) || _directPackedConditionCodes.Contains(method.Identity);
 
     private const M68kConditionCodeSet IntegerResultConditions =
         M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero |
@@ -16,7 +20,7 @@ internal sealed partial class M68kCodeGenerator
             _request.ExceptionMode == M68kExceptionMode.Yolo && _memoryManagement == M68kMemoryManagement.None &&
             !export.Method.Signature.Header.IsInstance && !_rootOnlyMethods.Contains(export.Method.Identity) &&
             !_foldedMethodAliases.ContainsKey(export.Method.Identity) &&
-            !Is64BitScalar(export.Method.Signature.ReturnType);
+            (!Is64BitScalar(export.Method.Signature.ReturnType) || export.PackedConditionCodes);
 
     private void PlanDirectScalarExports(bool initializesPlatformBase)
     {
@@ -36,6 +40,7 @@ internal sealed partial class M68kCodeGenerator
             // its ordinary callee-save frame also protects native callers.
             _directScalarExports.Add(export.Name);
             if (export.TestIntegerResult) _directIntegerResultTests.Add(export.Method.Identity);
+            if (export.PackedConditionCodes) _directPackedConditionCodes.Add(export.Method.Identity);
         }
     }
 
@@ -168,6 +173,7 @@ internal sealed partial class M68kCodeGenerator
                 EmitMoveRegister(M68kRegister.A0, export.ReturnRegister);
             else EmitMoveReturnFromD0(export.ReturnRegister);
         }
+        EmitPackedExportConditionCodes(export);
         EmitPopRegisters(savedRegisters);
         EmitExportReturn(export);
         return true;
@@ -175,20 +181,27 @@ internal sealed partial class M68kCodeGenerator
 
     private void EmitExportReturn(CilExport export)
     {
-        if (!export.TestIntegerResult)
+        if (!export.TestIntegerResult && !export.PackedConditionCodes)
         {
             _assembler.EmitWord(0x4E75); // RTS
             return;
         }
 
-        _assembler.EmitWord((ushort)(0x4A80 | (int)export.ReturnRegister)); // TST.L Dn
+        if (export.TestIntegerResult)
+            _assembler.EmitWord((ushort)(0x4A80 | (int)export.ReturnRegister)); // TST.L Dn
         var offset = _assembler.Offset;
         _assembler.EmitWord(0x4E75); // RTS
         var saved = export.PreserveScratchRegisters ? 0x00FF : 0x00FC;
         _assembler.SetInstructionEffects(offset, new M68kInstructionEffects(
             (ushort)(saved | (1 << (int)export.ReturnRegister)), 0, (ushort)saved, 0x0080,
-            IntegerResultConditions, M68kConditionCodeSet.None,
+            export.PackedConditionCodes ? M68kConditionCodeSet.All : IntegerResultConditions, M68kConditionCodeSet.None,
             M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+    }
+
+    private void EmitPackedExportConditionCodes(CilExport export)
+    {
+        // A preserving adapter restores the three scratch registers with MOVEM after the write.
+        if (export.PackedConditionCodes) _assembler.EmitWord(0x44C1); // MOVE.W D1,CCR
     }
 
     private void EmitParallelExportMoves(List<(M68kRegister Source, M68kRegister Destination)> moves)

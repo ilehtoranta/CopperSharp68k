@@ -8621,7 +8621,7 @@ internal sealed partial class M68kCodeGenerator
 
 	private bool TryEmitTailCall(CilMethod caller, CilInstruction instruction)
 	{
-		if (caller.PreserveScratchRegisters || _directIntegerResultTests.Contains(caller.Identity)) return false;
+		if (caller.PreserveScratchRegisters || HasNativeReturnConditionCodes(caller)) return false;
 		if (CurrentFrameLayout.HasRuntimeFrame)
 		{
 			return false;
@@ -10787,7 +10787,7 @@ internal sealed partial class M68kCodeGenerator
 		M68kRegister[] savedScratch = export.PreserveScratchRegisters
 			? new[] { M68kRegister.D0, M68kRegister.D1, M68kRegister.A0, M68kRegister.A1 }
 				.Where(register => (result.IsVoid || register != export.ReturnRegister) &&
-					(!Is64BitScalar(result) || register != M68kRegister.D1)).ToArray()
+					(!Is64BitScalar(result) || export.PackedConditionCodes || register != M68kRegister.D1)).ToArray()
 			: [];
 		if (TryEmitScalarExportAdapter(export, initializesPlatformBase, savedScratch)) return;
 		EmitPushRegisters(savedScratch);
@@ -10931,6 +10931,7 @@ internal sealed partial class M68kCodeGenerator
 		{
 			EmitMoveReturnFromD0(export.ReturnRegister);
 		}
+		EmitPackedExportConditionCodes(export);
 		EmitPopRegisters(savedScratch);
 		EmitExportReturn(export);
 		if (residentAllocationFailed is not null)
@@ -10963,6 +10964,7 @@ internal sealed partial class M68kCodeGenerator
 			{
 				EmitMoveReturnFromD0(export.ReturnRegister);
 			}
+			EmitPackedExportConditionCodes(export);
 			EmitPopRegisters(savedScratch);
 			EmitExportReturn(export);
 		}
