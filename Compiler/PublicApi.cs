@@ -322,6 +322,10 @@ public sealed class M68kExportAttribute : Attribute
 
 	/// <summary>Preserves D0, D1, A0 and A1 at the export except registers carrying its result.</summary>
 	public bool PreserveScratchRegisters { get; set; }
+	/// <summary>Sets N and Z from the 32-bit integer result and clears V and C at the native return.</summary>
+	public bool TestIntegerResult { get; set; }
+	/// <summary>Returns the high lane of a long or ulong in D0 and copies the low lane's five condition bits to CCR.</summary>
+	public bool PackedConditionCodes { get; set; }
 
 	/// <summary>
 	/// Exports a table of 1 through 63 classic library vector adapters. The body

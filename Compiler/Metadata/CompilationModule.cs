@@ -363,7 +363,8 @@ internal sealed partial class CompilationModule : IDisposable
 		foreach (var handle in Reader.MethodDefinitions)
 		{
 			var definition = Reader.GetMethodDefinition(handle);
-			var (exportName, preserveScratchRegisters, vectorCount, vectorMask, divideTrapMask, hunkResidentSegment) =
+			var (exportName, preserveScratchRegisters, vectorCount, vectorMask, divideTrapMask,
+				hunkResidentSegment, testIntegerResult, packedConditionCodes) =
 				GetExportOptions(definition.GetCustomAttributes());
 			var boopsiDispatcherName = TryGetBoopsiDispatcherName(definition.GetCustomAttributes());
 			var muiListDisplayCallbackName = TryGetMuiListDisplayCallbackName(definition.GetCustomAttributes());
@@ -473,6 +474,17 @@ internal sealed partial class CompilationModule : IDisposable
 				throw new M68kCompilationException(M68kDiagnosticIds.UnsupportedSignature,
 					"A HUNK resident segment must have a callable export, not a library vector table.", method.DisplayName);
 
+			if (testIntegerResult && (vectorCount != 0 || returnRegister > M68kRegister.D7 ||
+				method.Signature.ReturnType.DisplayName is not ("int" or "uint")))
+				throw new M68kCompilationException(M68kDiagnosticIds.UnsupportedSignature,
+					"Testing the integer result requires a scalar int or uint returned in a data register.",
+					method.DisplayName);
+			if (packedConditionCodes && (testIntegerResult || vectorCount != 0 || returnRegister != M68kRegister.D0 ||
+				method.Signature.ReturnType.DisplayName is not ("long" or "ulong")))
+				throw new M68kCompilationException(M68kDiagnosticIds.UnsupportedSignature,
+					"Packed condition codes require a scalar long or ulong result in D0 and D1.",
+					method.DisplayName);
+
 			exports.Add(new CilExport(
 				method,
 				(exportName ?? boopsiDispatcherName ?? muiListDisplayCallbackName)!.Length == 0
@@ -484,7 +496,9 @@ internal sealed partial class CompilationModule : IDisposable
 				vectorCount,
 				vectorMask,
 				divideTrapMask,
-				hunkResidentSegment));
+				hunkResidentSegment,
+				testIntegerResult,
+				packedConditionCodes));
 		}
 
 		return exports;
@@ -10289,7 +10303,7 @@ internal sealed partial class CompilationModule : IDisposable
 	}
 
 	private (string? Name, bool PreserveScratchRegisters, int VectorCount, ulong VectorMask, ulong DivideTrapMask,
-		bool HunkResidentSegment) GetExportOptions(
+		bool HunkResidentSegment, bool TestIntegerResult, bool PackedConditionCodes) GetExportOptions(
 		CustomAttributeHandleCollection handles)
 	{
 		foreach (var handle in handles)
@@ -10319,8 +10333,12 @@ internal sealed partial class CompilationModule : IDisposable
 				argument.Name == nameof(M68kExportAttribute.LibraryVectorDivideTrapMask)).Value as ulong? ?? 0;
 			var hunkResidentSegment = value.NamedArguments.FirstOrDefault(argument =>
 				argument.Name == nameof(M68kExportAttribute.HunkResidentSegment)).Value as bool? ?? false;
-			return (name, preserveScratch, vectorCount, ((ulong)vectorHighMask << 32) | vectorMask, divideTrapMask,
-				hunkResidentSegment);
+			var testIntegerResult = value.NamedArguments.Any(argument =>
+				argument.Name == nameof(M68kExportAttribute.TestIntegerResult) && argument.Value is true);
+			var packedConditionCodes = value.NamedArguments.Any(argument =>
+				argument.Name == nameof(M68kExportAttribute.PackedConditionCodes) && argument.Value is true);
+			return (name, preserveScratch, vectorCount, ((ulong)vectorHighMask << 32) | vectorMask,
+				divideTrapMask, hunkResidentSegment, testIntegerResult, packedConditionCodes);
 		}
 
 		return default;
@@ -10957,7 +10975,9 @@ internal sealed record CilExport(
 	int LibraryVectorCount = 0,
 	ulong LibraryVectorMask = 0,
 	ulong LibraryVectorDivideTrapMask = 0,
-	bool HunkResidentSegment = false);
+	bool HunkResidentSegment = false,
+	bool TestIntegerResult = false,
+	bool PackedConditionCodes = false);
 
 internal sealed record CilRegisterAbi(
 	IReadOnlyList<M68kRegister> ParameterRegisters,
