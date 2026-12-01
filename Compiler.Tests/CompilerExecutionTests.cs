@@ -748,6 +748,25 @@ public sealed partial class CompilerExecutionTests
 			$"Large dense switch emitted {dense.Size} code bytes.");
 	}
 
+	[Fact]
+	public void DenseSwitchTablePreservesTheFrameForCasesThatWriteIt()
+	{
+		var request = new M68kCompilationRequest
+		{
+			AssemblyPath = FixtureAssembly,
+			EntryPoint = "CopperSharp.Compiler.Tests.CompilerFixtures::DenseSwitchFrameWriteEntry",
+			Cpu = M68kCpuTarget.M68000,
+			OutputFormat = M68kOutputFormat.Hunk,
+			RuntimeProfile = M68kRuntimeProfile.Freestanding,
+			ExceptionMode = M68kExceptionMode.Yolo,
+			PeepholeOptimization = M68kPeepholeOptimizationMode.FixedPoint,
+			IncludedExportNames = [],
+			CodeSizeOptimizations = new()
+		};
+		var result = AmigaM68kCompiler.Compile(request);
+		Assert.Equal(0x030B2A03u, ExecuteHunk(result, M68kCpuModel.M68000));
+	}
+
 	[Theory]
 	[MemberData(nameof(CpuTargets))]
 	public void PureFunctionAddressSwitchUsesValueTableOnEveryCpu(

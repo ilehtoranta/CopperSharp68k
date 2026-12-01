@@ -61,7 +61,10 @@ internal readonly record struct M68kInstructionEffects(
 	M68kMemorySet WritesMemory,
 	int? StackDelta,
 	bool IsBarrier,
-	bool CanRemoveWhenOutputsDead);
+	bool CanRemoveWhenOutputsDead)
+{
+	internal IReadOnlyList<string>? IndirectBranchTargets { get; init; }
+}
 
 internal readonly record struct M68kInstructionDataflowFacts(
 	M68kInstructionEffects Effects,
@@ -231,7 +234,7 @@ internal sealed class M68kInstructionDataflow
 				CanRemoveWhenOutputsDead = false
 			};
 		}
-		var successors = BuildSuccessors(instructions, indexByOffset);
+		var successors = BuildSuccessors(instructions, indexByOffset, effects, assembler.Labels);
 		var predecessors = BuildPredecessors(successors);
 		var liveDataBefore = new ushort[instructions.Count];
 		var liveDataAfter = new ushort[instructions.Count];
@@ -380,7 +383,9 @@ internal sealed class M68kInstructionDataflow
 
 	private static IReadOnlyList<int>[] BuildSuccessors(
 		IReadOnlyList<M68kEmittedInstruction> instructions,
-		IReadOnlyDictionary<int, int> indexByOffset)
+		IReadOnlyDictionary<int, int> indexByOffset,
+		M68kInstructionEffects[] effects,
+		IReadOnlyDictionary<string, int> labels)
 	{
 		var result = new IReadOnlyList<int>[instructions.Count];
 		for (var index = 0; index < instructions.Count; index++)
@@ -396,7 +401,34 @@ internal sealed class M68kInstructionDataflow
 					AddNext(successors, next);
 					break;
 				case M68kInstructionKind.UnconditionalBranch:
-					AddTarget(successors, instruction.TargetOffset, indexByOffset);
+					if (effects[index].IndirectBranchTargets is { } targets)
+					{
+						var allInScope = true;
+						foreach (var label in targets)
+						{
+							if (labels.TryGetValue(label, out var offset) && indexByOffset.TryGetValue(offset, out var target))
+								successors.Add(target);
+							else
+								allInScope = false;
+						}
+						if (!allInScope)
+						{
+							// A method-local analysis can see only some targets after layout.
+							effects[index] = effects[index] with
+							{
+								UsesData = AllRegisters,
+								UsesAddress = AllRegisters,
+								ReadsConditions = M68kConditionCodeSet.All,
+								ReadsMemory = M68kMemorySet.All,
+								IsBarrier = true,
+								CanRemoveWhenOutputsDead = false
+							};
+						}
+					}
+					else
+					{
+						AddTarget(successors, instruction.TargetOffset, indexByOffset);
+					}
 					break;
 				case M68kInstructionKind.Return:
 					break;

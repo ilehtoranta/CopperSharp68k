@@ -133,6 +133,20 @@ internal sealed class M68kAssembler
 		M68kInstructionEffects effects) =>
 		_buffer.InstructionEffectOverrides[offset] = effects;
 
+	internal void EmitSwitchTableJump(int addressRegister, IReadOnlyList<string> targets)
+	{
+		SetInstructionEffects(Offset, new M68kInstructionEffects(
+			0, 0, (ushort)(1 << addressRegister), 0,
+			M68kConditionCodeSet.None, M68kConditionCodeSet.None,
+			M68kMemorySet.None, M68kMemorySet.None, 0, false, false)
+		{
+			// Keep symbolic targets so instruction compaction and edge forwarding
+			// can change the layout without invalidating the analysis successors.
+			IndirectBranchTargets = targets.Distinct(StringComparer.Ordinal).ToArray()
+		});
+		EmitWord((ushort)(0x4ED0 | addressRegister)); // JMP (An)
+	}
+
 	internal bool TryGetInstructionEffects(
 		int offset,
 		out M68kInstructionEffects effects)

@@ -11,6 +11,38 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class M68kInstructionDataflowTests
 {
+	[Fact]
+	public void SwitchTableJumpCarriesRegisterAndStackLivenessToEveryCase()
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitWord(0x2F00); // MOVE.L D0,-(SP)
+		var jump = assembler.Offset;
+		assembler.EmitSwitchTableJump(1, ["first", "second", "first"]);
+		assembler.Mark("first");
+		assembler.EmitWord(0x2005); // MOVE.L D5,D0
+		EmitReturn();
+		assembler.Mark("second");
+		var second = assembler.Offset;
+		assembler.EmitWord(0x200A); // MOVE.L A2,D0
+		EmitReturn();
+
+		var flow = M68kInstructionDataflow.Analyze(assembler);
+		Assert.True(flow.TryGetFacts(jump, out var transfer));
+		Assert.Equal(1 << 5, transfer.LiveDataAfter);
+		Assert.Equal(1 << 2, transfer.LiveAddressAfter);
+		Assert.Equal((1 << 1) | (1 << 2), transfer.LiveAddressBefore);
+		Assert.True(flow.TryGetFacts(second, out var otherCase));
+		Assert.Equal(-4, otherCase.StackDeltaBefore);
+
+		void EmitReturn()
+		{
+			assembler.SetInstructionEffects(assembler.Offset, new M68kInstructionEffects(
+				1, 0, 0, 0, M68kConditionCodeSet.None, M68kConditionCodeSet.None,
+				M68kMemorySet.None, M68kMemorySet.None, 0, false, false));
+			assembler.EmitWord(0x4E75); // RTS
+		}
+	}
+
 	[Theory]
 	[InlineData(1)] [InlineData(2)] [InlineData(4)]
 	public void QuickMemoryArithmeticDecodesItsExtensionsAndExactStackEffects(int width)

@@ -6517,10 +6517,10 @@ internal sealed partial class M68kCodeGenerator
 			_assembler.EmitAddress(table);
 			_assembler.EmitWord(0x2070); // MOVEA.L (A0,D0.W),A0
 			_assembler.EmitWord(0);
-			_assembler.EmitWord(0x4ED0); // JMP (A0)
+			var destinations = targets.Select(target => IlLabel(method, target)).ToArray();
+			_assembler.EmitSwitchTableJump(0, destinations);
 			_assembler.Mark(fallthrough);
-			_switchAddressTables.Add(new SwitchAddressTable(table,
-				targets.Select(target => IlLabel(method, target)).ToArray()));
+			_switchAddressTables.Add(new SwitchAddressTable(table, destinations));
 			return;
 		}
 		for (var index = 0; index < targets.Length; index++)

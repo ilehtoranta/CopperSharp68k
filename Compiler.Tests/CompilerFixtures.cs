@@ -324,6 +324,41 @@ public static partial class CompilerFixtures
 		_ => 20,
 	};
 
+	public static unsafe uint DenseSwitchFrameWriteEntry()
+	{
+		var frame = new SwitchFrame { First = 7, Second = 4 };
+		var read = DenseSwitchFrameWrite(2, &frame);
+		var written = DenseSwitchFrameWrite(8, &frame);
+		var fallback = DenseSwitchFrameWrite(20, &frame);
+		return (read << 24) | (written << 16) | (fallback << 8) | frame.Second;
+	}
+
+	private struct SwitchFrame
+	{
+		public uint First, Second;
+	}
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	private static unsafe uint DenseSwitchFrameWrite(int selector, SwitchFrame* frame)
+	{
+		var first = frame->First;
+		var second = frame->Second;
+		switch (selector)
+		{
+			case 0: return first;
+			case 1: return second;
+			case 2: return first ^ second;
+			case 3: return first | second;
+			case 4: return first & second;
+			case 5: return first - second;
+			case 6: return first + second;
+			case 7: return second + 3;
+			case 8: frame->Second = first - second; return first + second;
+			case 9: frame->First = second; return first;
+			default: return 42;
+		}
+	}
+
 	[MethodImpl(MethodImplOptions.NoInlining)]
 	public static int AllocatedSparseSwitchEntry()
 	{

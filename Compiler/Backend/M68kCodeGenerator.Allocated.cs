@@ -13245,9 +13245,9 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.EmitAddress(table);
 		_assembler.EmitWord((ushort)(0x2070 | (address << 9) | address));
 		_assembler.EmitWord((ushort)(data << 12)); // (Ascratch,Dselector.W)
-		_assembler.EmitWord((ushort)(0x4ED0 | address)); // JMP (Ascratch)
-		_switchAddressTables.Add(new SwitchAddressTable(table,
-			targets.Select(target => edgeLabels[target]).ToArray()));
+		var destinations = targets.Select(target => edgeLabels[target]).ToArray();
+		_assembler.EmitSwitchTableJump(address, destinations);
+		_switchAddressTables.Add(new SwitchAddressTable(table, destinations));
 		return true;
 	}
 
