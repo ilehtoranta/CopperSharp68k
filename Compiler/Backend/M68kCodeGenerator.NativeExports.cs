@@ -17,7 +17,8 @@ internal sealed partial class M68kCodeGenerator
     {
         foreach (var export in _exports)
         {
-            if (export.PreserveScratchRegisters || !CanUseScalarExportBody(export, initializesPlatformBase)) continue;
+            if (export.LibraryVectorCount != 0 || export.PreserveScratchRegisters ||
+                !CanUseScalarExportBody(export, initializesPlatformBase)) continue;
             var abi = GetInternalCallAbi(export.Method);
             if (abi.ReturnBufferStackOffset is not null || abi.StackBytes != 0 ||
                 abi.Arguments.Length != export.ParameterRegisters.Count ||
@@ -30,6 +31,51 @@ internal sealed partial class M68kCodeGenerator
             // its ordinary callee-save frame also protects native callers.
             _directScalarExports.Add(export.Name);
         }
+    }
+
+    private void EmitLibraryVectorTable(CilExport export, bool initializesPlatformBase)
+    {
+        var abi = GetInternalCallAbi(export.Method);
+        if (UsesResidentInvocationContext || _usesExceptionRuntime || _memoryManagement != M68kMemoryManagement.None ||
+            _request.ExceptionMode != M68kExceptionMode.Yolo || abi.Arguments[0].Register != M68kRegister.D0 ||
+            abi.Arguments[1].Register != M68kRegister.A0 || abi.StackBytes != 0)
+            throw new M68kCompilationException(M68kDiagnosticIds.UnsupportedSignature,
+                "Linked library vector tables require a native D0/A0 frame dispatcher without runtime context.",
+                export.Method.DisplayName);
+
+        _assembler.AlignWord();
+        _assembler.Mark(ExportLabel(export.Name));
+        const int stride = M68kExportAttribute.LibraryVectorEntrySize;
+        for (var slot = 1; slot <= export.LibraryVectorCount; slot++)
+        {
+            if ((export.LibraryVectorMask & (1u << slot)) != 0)
+            {
+                // BSR.S puts the address of the slot word above the caller's return address.
+                var displacement = (export.LibraryVectorCount - slot + 1) * stride - 2;
+                _assembler.EmitWord((ushort)(0x6100 | displacement));
+                _assembler.EmitWord((ushort)slot);
+            }
+            else
+            {
+                _assembler.EmitWord(0x4AFC); // ILLEGAL
+                _assembler.EmitWord(unchecked((ushort)(-6 * slot)));
+            }
+        }
+
+        _assembler.EmitWord(0x48E7); // MOVEM.L D0-D7/A0-A6,-(SP)
+        _assembler.EmitWord(0xFFFE);
+        if (initializesPlatformBase) EmitInitializePlatformBases();
+        _assembler.EmitWord(0x206F); // MOVEA.L 60(SP),A0
+        _assembler.EmitWord(60);
+        _assembler.EmitWord(0x7000); // MOVEQ #0,D0
+        _assembler.EmitWord(0x3010); // MOVE.W (A0),D0
+        _assembler.EmitWord(0x204F); // MOVEA.L SP,A0
+        _assembler.EmitCall(MethodLabel(export.Method));
+        _assembler.EmitWord(0x2E80); // MOVE.L D0,(SP)
+        _assembler.EmitWord(0x4CDF); // MOVEM.L (SP)+,D0-D7/A0-A6
+        _assembler.EmitWord(0x7FFF);
+        _assembler.EmitWord(0x588F); // ADDQ.L #4,SP
+        _assembler.EmitWord(0x4E75); // RTS
     }
 
     private bool TryEmitScalarExportAdapter(CilExport export, bool initializesPlatformBase,

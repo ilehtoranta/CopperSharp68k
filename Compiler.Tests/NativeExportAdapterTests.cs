@@ -6,6 +6,51 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class NativeExportAdapterTests
 {
+    [Theory]
+    [InlineData(M68kPeepholeOptimizationMode.Disabled)]
+    [InlineData(M68kPeepholeOptimizationMode.FixedPoint)]
+    public void LinkedVectorTableDispatchesSlotsAndRestoresTheSavedFrame(M68kPeepholeOptimizationMode peephole)
+    {
+        const uint load = 0x10000, stack = 0x80000;
+        var image = AmigaM68kCompiler.Compile(new()
+        {
+            AssemblyPath = typeof(NativeExportFixtures).Assembly.Location,
+            EntryPoint = typeof(NativeExportFixtures).FullName + "::Empty",
+            ManagedAssemblyPaths = [typeof(APTR).Assembly.Location],
+            IncludedExportNames = ["native.test.vectors"],
+            RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
+            ExceptionMode = M68kExceptionMode.Yolo, PeepholeOptimization = peephole, OutputFormat = M68kOutputFormat.Hunk,
+            Hunk = new() { IncludeSymbols = false },
+        });
+        const uint stride = M68kExportAttribute.LibraryVectorEntrySize;
+        var address = load + image.Symbols.Single(symbol => symbol.Name == "native.test.vectors").Address;
+        var code = ResidentCodeSizeExecutionTests.LoadImage(image.Image, load);
+        var bus = new TestBus();
+        code.CopyTo(bus.Memory, (int)load);
+        for (uint slot = 2; slot < 31; slot++)
+        {
+            var vector = address + (slot - 1) * stride;
+            Assert.Equal(0x4AFC, bus.ReadWord(vector));
+            Assert.Equal(unchecked((ushort)(-6 * (int)slot)), bus.ReadWord(vector + 2));
+        }
+        foreach (var slot in new uint[] { 1, 31 })
+        {
+            bus.WriteLong(stack, 0x1000);
+            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            cpu.Reset(address + (slot - 1) * stride, stack);
+            for (var i = 0; i < 8; i++) cpu.State.D[i] = 0x1200u + (uint)i;
+            for (var i = 0; i < 7; i++) cpu.State.A[i] = 0x2300u + (uint)i;
+            for (var i = 0; i < 1000 && cpu.State.ProgramCounter != 0x1000; i++) cpu.ExecuteInstruction();
+            Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+            Assert.Equal(stack + 4, cpu.State.A[7]);
+            Assert.Equal(0x3506u + slot, cpu.State.D[0]);
+            Assert.Equal(0x2300u, cpu.State.D[1]);
+            for (var i = 2; i < 8; i++) Assert.Equal(0x1200u + (uint)i, cpu.State.D[i]);
+            for (var i = 0; i < 7; i++) Assert.Equal(0x2300u + (uint)i, cpu.State.A[i]);
+        }
+        Assert.Equal(code, bus.Memory.AsSpan((int)load, code.Length).ToArray());
+    }
+
     [Fact]
     public void ScalarExportPreservesCallerA6AcrossExecBaseInitialization()
     {
@@ -185,6 +230,16 @@ public sealed class NativeExportAdapterTests
 
 public static class NativeExportFixtures
 {
+    [M68kExport("native.test.vectors", LibraryVectorCount = 31, LibraryVectorMask = (1u << 1) | (1u << 31))]
+    [return: M68kRegister(M68kRegister.D0)]
+    public static unsafe uint Dispatch([M68kRegister(M68kRegister.D0)] uint slot,
+        [M68kRegister(M68kRegister.A0)] APTR registers)
+    {
+        var frame = (LibraryRegisterFrame*)registers.Raw;
+        frame->D1 = frame->A0.Raw;
+        return frame->D0 + frame->A6.Raw + slot;
+    }
+
     [M68kExport("native.test.exec-base", PreserveScratchRegisters = true)]
     [return: M68kRegister(M68kRegister.D0)]
     public static APTR AddTaskAddress([M68kRegister(M68kRegister.A6)] APTR callerBase,

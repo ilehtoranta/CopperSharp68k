@@ -46,6 +46,15 @@ public struct LibraryVector
 	public APTR Target;
 }
 
+/// <summary>Saved D0-D7/A0-A6 presented to a linked library vector dispatcher.</summary>
+[StructLayout(LayoutKind.Sequential, Pack = 2)]
+public struct LibraryRegisterFrame
+{
+	public const int Size = 60;
+	public uint D0, D1, D2, D3, D4, D5, D6, D7;
+	public APTR A0, A1, A2, A3, A4, A5, A6;
+}
+
 [StructLayout(LayoutKind.Sequential, Pack = 2)]
 public struct Device
 {

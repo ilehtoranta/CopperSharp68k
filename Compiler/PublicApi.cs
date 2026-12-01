@@ -303,6 +303,9 @@ public sealed class M68kEntryPointAttribute : Attribute
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
 public sealed class M68kExportAttribute : Attribute
 {
+	/// <summary>Bytes occupied by each entry in a linked library vector adapter table.</summary>
+	public const int LibraryVectorEntrySize = 4;
+
 	public M68kExportAttribute(string? name = null)
 	{
 		Name = name;
@@ -312,6 +315,15 @@ public sealed class M68kExportAttribute : Attribute
 
 	/// <summary>Preserves D0, D1, A0 and A1 at the export except registers carrying its result.</summary>
 	public bool PreserveScratchRegisters { get; set; }
+
+	/// <summary>
+	/// Exports a table of 1 through 31 classic library vector adapters. The body
+	/// takes the slot in D0 and a D0-D7/A0-A6 frame in A0, and returns D0.
+	/// </summary>
+	public int LibraryVectorCount { get; set; }
+
+	/// <summary>Bit N enables slot N. Other slots contain ILLEGAL and their signed LVO.</summary>
+	public uint LibraryVectorMask { get; set; }
 }
 
 /// <summary>Declares a method whose implementation is supplied by the link environment.</summary>

@@ -421,7 +421,7 @@ internal sealed partial class M68kCodeGenerator
 		}
 		foreach (var export in exports)
 		{
-			EmitExportAdapter(export, initializesPlatformBase);
+			if (export.LibraryVectorCount == 0) EmitExportAdapter(export, initializesPlatformBase);
 		}
 		EmitTypeInitializationFailureThunks();
 		EmitBoxedInterfaceThunks();
@@ -468,6 +468,10 @@ internal sealed partial class M68kCodeGenerator
 				_assembler.AnalysisAnchors)
 			: Array.Empty<M68kLoopLayout>();
 		_assembler.MarkDataStart();
+		// Fixed-width vector entries contain inline slot words. Keep the table
+		// together with its dispatcher veneer outside instruction compaction.
+		foreach (var export in exports)
+			if (export.LibraryVectorCount != 0) EmitLibraryVectorTable(export, initializesPlatformBase);
 		EmitSwitchAddressTables();
 		var enableWholeImageRomSizeOptimizations =
 			_request.EffectiveCodeSizeOptions is not null &&
