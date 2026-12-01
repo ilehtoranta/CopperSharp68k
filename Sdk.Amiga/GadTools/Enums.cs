@@ -46,7 +46,7 @@ public enum NewMenuType : byte
 [System.Flags]
 public enum GadToolsMenuFlags : ushort
 {
-	CommandString = 0x0020,
+	CommandString = (ushort)MenuItemFlags.CommandSequence,
 }
 
 public enum GadToolsJustification : uint
