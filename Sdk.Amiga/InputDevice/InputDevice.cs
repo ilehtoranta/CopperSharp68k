@@ -99,6 +99,8 @@ public static class InputEventCode
 	public const ushort LeftButton = 0x68;
 	public const ushort RightButton = 0x69;
 	public const ushort MiddleButton = 0x6A;
+	public const ushort WheelUp = 0x7A;
+	public const ushort WheelDown = 0x7B;
 	public const ushort NoButton = 0xFF;
 }
 
