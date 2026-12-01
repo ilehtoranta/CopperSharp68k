@@ -35,15 +35,36 @@ internal sealed partial class M68kCodeGenerator
     private bool TryEmitScalarExportAdapter(CilExport export, bool initializesPlatformBase,
         ReadOnlySpan<M68kRegister> savedScratch)
     {
-        if (!CanUseScalarExportBody(export, initializesPlatformBase)) return false;
+        if (!CanUseScalarExportBody(export, initializesPlatformBase: false) ||
+            (initializesPlatformBase && !export.PreserveScratchRegisters)) return false;
         var abi = GetInternalCallAbi(export.Method);
         if (abi.ReturnBufferStackOffset is not null || abi.Arguments.Length != export.ParameterRegisters.Count ||
             abi.Arguments.Any(a => a.SlotLongs != 1 || a.LowRegister is not null ||
                 a.Register is { } r && r is not (M68kRegister.D0 or M68kRegister.D1 or M68kRegister.A0 or M68kRegister.A1)))
             return false;
 
-        // Private bodies preserve D2-D7/A2-A6. This adapter changes only private
-        // volatile argument registers, so a second callee-save frame is redundant.
+        var savedBases = Array.Empty<M68kRegister>();
+        if (initializesPlatformBase)
+        {
+            // Move export arguments first, including any incoming A6 value.
+            // Initialization must leave the managed argument homes intact.
+            var initializedRegisters = _usedPlatformBases.Values
+                .Where(platformBase => IsMaterializedPlatformBase(platformBase) &&
+                    RequiresPlatformBaseInitialization(platformBase))
+                .Select(platformBase => platformBase.Binding.BaseSource == M68kExternalBaseSource.CachedPointer
+                    ? platformBase.Binding.CacheRegister!.Value : platformBase.Binding.BaseRegister)
+                .Distinct().Order().ToArray();
+            if (abi.Arguments.Any(argument => argument.Register is { } register &&
+                initializedRegisters.Contains(register))) return false;
+            savedBases = initializedRegisters.Where(register =>
+                (export.Method.Signature.ReturnType.IsVoid || register != export.ReturnRegister) && register is
+                >= M68kRegister.D2 and <= M68kRegister.D7 or >= M68kRegister.A2 and <= M68kRegister.A6).ToArray();
+        }
+
+        // Private bodies preserve D2-D7/A2-A6, so the adapter only saves
+        // registers it overwrites before entering the managed body.
+        ReadOnlySpan<M68kRegister> savedRegisters = [..savedScratch, ..savedBases];
+        EmitPushRegisters(savedRegisters);
         // Save overflow arguments before any register permutation can overwrite them.
         foreach (var argument in abi.Arguments.Where(a => a.IsStack).OrderByDescending(a => a.StackOffset))
             EmitPushRegister(export.ParameterRegisters[argument.Index]);
@@ -51,6 +72,7 @@ internal sealed partial class M68kCodeGenerator
             .Select(a => (Source: export.ParameterRegisters[a.Index], Destination: a.Register!.Value))
             .Where(m => m.Source != m.Destination).ToList();
         EmitParallelExportMoves(moves);
+        if (initializesPlatformBase) EmitInitializePlatformBases();
         _assembler.EmitCall(MethodLabel(export.Method));
         EmitReleaseStackBytes(abi.StackBytes);
         if (!export.Method.Signature.ReturnType.IsVoid)
@@ -59,7 +81,7 @@ internal sealed partial class M68kCodeGenerator
                 EmitMoveRegister(M68kRegister.A0, export.ReturnRegister);
             else EmitMoveReturnFromD0(export.ReturnRegister);
         }
-        EmitPopRegisters(savedScratch);
+        EmitPopRegisters(savedRegisters);
         _assembler.EmitWord(0x4E75);
         return true;
     }

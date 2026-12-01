@@ -6,6 +6,42 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class NativeExportAdapterTests
 {
+    [Fact]
+    public void ScalarExportPreservesCallerA6AcrossExecBaseInitialization()
+    {
+        const uint load = 0x10000, stack = 0x80000, exec = 0x4000;
+        var image = AmigaM68kCompiler.Compile(new()
+        {
+            AssemblyPath = typeof(NativeExportFixtures).Assembly.Location,
+            EntryPoint = typeof(NativeExportFixtures).FullName + "::Empty",
+            ManagedAssemblyPaths = [typeof(APTR).Assembly.Location],
+            IncludedExportNames = ["native.test.exec-base"],
+            RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
+            ExceptionMode = M68kExceptionMode.Yolo, OutputFormat = M68kOutputFormat.Hunk,
+            Hunk = new() { IncludeSymbols = false },
+        });
+        var bus = new TestBus();
+        ResidentCodeSizeExecutionTests.LoadImage(image.Image, load).CopyTo(bus.Memory, (int)load);
+        bus.WriteLong(4, exec);
+        bus.WriteWord(unchecked((uint)(exec + ExecLvo.FindTask)), 0x7003);
+        bus.WriteWord(unchecked((uint)(exec + ExecLvo.FindTask + 2)), 0x4E75);
+        bus.WriteLong(stack, 0x1000);
+        using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+        cpu.Reset(load + image.Symbols.Single(symbol => symbol.Name == "native.test.exec-base").Address, stack);
+        cpu.State.D[1] = 0x11223344;
+        cpu.State.A[0] = 0x22334455;
+        cpu.State.A[1] = 0x2345;
+        cpu.State.A[6] = 0x4321;
+        for (var i = 0; i < 1000 && cpu.State.ProgramCounter != 0x1000; i++) cpu.ExecuteInstruction();
+        Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+        Assert.Equal(stack + 4, cpu.State.A[7]);
+        Assert.Equal(0x6669u, cpu.State.D[0]);
+        Assert.Equal(0x11223344u, cpu.State.D[1]);
+        Assert.Equal(0x22334455u, cpu.State.A[0]);
+        Assert.Equal(0x2345u, cpu.State.A[1]);
+        Assert.Equal(0x4321u, cpu.State.A[6]);
+    }
+
     [Theory]
     [InlineData(M68kPeepholeOptimizationMode.Disabled)]
     [InlineData(M68kPeepholeOptimizationMode.FixedPoint)]
@@ -149,6 +185,12 @@ public sealed class NativeExportAdapterTests
 
 public static class NativeExportFixtures
 {
+    [M68kExport("native.test.exec-base", PreserveScratchRegisters = true)]
+    [return: M68kRegister(M68kRegister.D0)]
+    public static APTR AddTaskAddress([M68kRegister(M68kRegister.A6)] APTR callerBase,
+        [M68kRegister(M68kRegister.A1)] APTR address) => APTR.FromPointer(callerBase.Raw + address.Raw +
+            global::Amiga.Exec.FindTask(CString.FromPointer(0)).Raw);
+
     [M68kExport("native.test.counter", PreserveScratchRegisters = true)]
     [return: M68kRegister(M68kRegister.D0)]
     public static APTR UpdateCounter([M68kRegister(M68kRegister.A1)] APTR address,

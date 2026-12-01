@@ -10747,8 +10747,8 @@ internal sealed partial class M68kCodeGenerator
 				.Where(register => (result.IsVoid || register != export.ReturnRegister) &&
 					(!Is64BitScalar(result) || register != M68kRegister.D1)).ToArray()
 			: [];
-		EmitPushRegisters(savedScratch);
 		if (TryEmitScalarExportAdapter(export, initializesPlatformBase, savedScratch)) return;
+		EmitPushRegisters(savedScratch);
 		var residentAllocationFailed = UsesResidentHeapInvocationContext
 			? UniqueLabel("resident_context_allocation_failed")
 			: null;
