@@ -4,6 +4,7 @@
  */
 
 using System.Runtime.InteropServices;
+using CopperSharp.Compiler;
 
 namespace Amiga;
 
@@ -44,6 +45,20 @@ public struct LibraryVector
 	public const ushort JumpAbsoluteLong = 0x4EF9;
 	public ushort Opcode;
 	public APTR Target;
+
+	/// <summary>Publishes JMP vectors for an immutable compiler-linked adapter table.</summary>
+	public static unsafe void InstallLinkedTable(APTR library, int slots, APTR entries)
+	{
+		var vector = (LibraryVector*)library.Raw;
+		var target = entries.Raw;
+		for (var slot = 0; slot < slots; slot++)
+		{
+			--vector;
+			vector->Opcode = JumpAbsoluteLong;
+			vector->Target = APTR.FromPointer(target);
+			target += M68kExportAttribute.LibraryVectorEntrySize;
+		}
+	}
 }
 
 /// <summary>Saved D0-D7/A0-A6 presented to a linked library vector dispatcher.</summary>

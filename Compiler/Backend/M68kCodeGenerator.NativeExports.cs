@@ -43,16 +43,51 @@ internal sealed partial class M68kCodeGenerator
                 "Linked library vector tables require a native D0/A0 frame dispatcher without runtime context.",
                 export.Method.DisplayName);
 
-        _assembler.AlignWord();
-        _assembler.Mark(ExportLabel(export.Name));
         const int stride = M68kExportAttribute.LibraryVectorEntrySize;
-        for (var slot = 1; slot <= export.LibraryVectorCount; slot++)
+        const int guardSize = 12;
+        var slots = export.LibraryVectorCount;
+        var guarded = export.LibraryVectorDivideTrapMask;
+        var guardBytes = System.Numerics.BitOperations.PopCount(guarded) * guardSize;
+        var prefixBytes = slots > 31 || guardBytes != 0 ? 4 : 0;
+        _assembler.AlignWord();
+        var guardOffset = 0;
+        for (var slot = 1; slot <= slots; slot++)
         {
-            if ((export.LibraryVectorMask & (1u << slot)) != 0)
+            if ((guarded & (1UL << slot)) == 0) continue;
+            // Test before saving the register frame or pushing a slot address.
+            // A resumed hardware trap continues through the regular dispatcher.
+            _assembler.EmitWord(0x4A81); // TST.L D1
+            _assembler.EmitWord(0x6602); // BNE.S past the divide
+            _assembler.EmitWord(0x80C1); // DIVU.W D1,D0
+            _assembler.EmitWord(0x6100); // BSR.W to the prefix branch
+            _assembler.EmitWord((ushort)(guardBytes - guardOffset - 8));
+            _assembler.EmitWord((ushort)slot);
+            guardOffset += guardSize;
+        }
+        if (prefixBytes != 0)
+        {
+            _assembler.EmitWord(0x6000); // BRA.W over the table to the shared frame adapter
+            _assembler.EmitWord((ushort)(slots * stride + 2));
+        }
+
+        _assembler.Mark(ExportLabel(export.Name));
+        guardOffset = 0;
+        for (var slot = 1; slot <= slots; slot++)
+        {
+            var bit = 1UL << slot;
+            var slotOffset = (slot - 1) * stride;
+            if ((guarded & bit) != 0)
+            {
+                // Branch without pushing a slot address so vector 5 sees the caller's stack.
+                _assembler.EmitWord(0x6000);
+                _assembler.EmitWord(unchecked((ushort)(guardOffset - guardBytes - prefixBytes - slotOffset - 2)));
+                guardOffset += guardSize;
+            }
+            else if ((export.LibraryVectorMask & bit) != 0)
             {
                 // BSR.S puts the address of the slot word above the caller's return address.
-                var displacement = (export.LibraryVectorCount - slot + 1) * stride - 2;
-                _assembler.EmitWord((ushort)(0x6100 | displacement));
+                var target = slots > 31 && slot <= slots / 2 ? -prefixBytes : slots * stride;
+                _assembler.EmitWord((ushort)(0x6100 | unchecked((byte)(target - slotOffset - 2))));
                 _assembler.EmitWord((ushort)slot);
             }
             else

@@ -317,13 +317,19 @@ public sealed class M68kExportAttribute : Attribute
 	public bool PreserveScratchRegisters { get; set; }
 
 	/// <summary>
-	/// Exports a table of 1 through 31 classic library vector adapters. The body
+	/// Exports a table of 1 through 63 classic library vector adapters. The body
 	/// takes the slot in D0 and a D0-D7/A0-A6 frame in A0, and returns D0.
 	/// </summary>
 	public int LibraryVectorCount { get; set; }
 
-	/// <summary>Bit N enables slot N. Other slots contain ILLEGAL and their signed LVO.</summary>
+	/// <summary>Bit N enables slot N through slot 31. Other slots contain ILLEGAL and their signed LVO.</summary>
 	public uint LibraryVectorMask { get; set; }
+
+	/// <summary>Bit N enables slot N + 32.</summary>
+	public uint LibraryVectorHighMask { get; set; }
+
+	/// <summary>Bit N makes slot N take the 68000 divide trap if its D1 divisor is zero.</summary>
+	public ulong LibraryVectorDivideTrapMask { get; set; }
 }
 
 /// <summary>Declares a method whose implementation is supplied by the link environment.</summary>

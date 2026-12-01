@@ -6,6 +6,61 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class NativeExportAdapterTests
 {
+    [Fact]
+    public void BankedVectorTablesPreserveTheCallerStackOnAResumableDivideTrap()
+    {
+        const uint load = 0x10000, stack = 0x80000, trap = 0x2000;
+        var image = AmigaM68kCompiler.Compile(new()
+        {
+            AssemblyPath = typeof(NativeExportFixtures).Assembly.Location,
+            EntryPoint = typeof(NativeExportFixtures).FullName + "::Empty",
+            ManagedAssemblyPaths = [typeof(APTR).Assembly.Location],
+            IncludedExportNames = ["native.test.banked-vectors"],
+            RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
+            ExceptionMode = M68kExceptionMode.Yolo, PeepholeOptimization = M68kPeepholeOptimizationMode.FixedPoint,
+            OutputFormat = M68kOutputFormat.Hunk, Hunk = new() { IncludeSymbols = false },
+        });
+        var baseAddress = load + image.Symbols.Single(symbol => symbol.Name == "native.test.banked-vectors").Address;
+        var code = ResidentCodeSizeExecutionTests.LoadImage(image.Image, load);
+        var bus = new TestBus();
+        code.CopyTo(bus.Memory, (int)load);
+        bus.WriteLong(5 * 4, trap);
+        bus.WriteWord(trap, 0x4E73); // RTE
+        Assert.Equal(0x4AFC, bus.ReadWord(baseAddress + 32 * 4));
+        Assert.Equal(unchecked((ushort)(-33 * 6)), bus.ReadWord(baseAddress + 32 * 4 + 2));
+        foreach (var (slot, divisor, expectedTrap) in new (uint, uint, bool)[]
+        {
+            (1, 0, false), (31, 0, true), (32, 0, true), (32, 0x10000, false), (63, 0, false),
+        })
+        {
+            bus.WriteLong(stack, 0x1000);
+            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            cpu.Reset(baseAddress + (slot - 1) * M68kExportAttribute.LibraryVectorEntrySize, stack);
+            cpu.State.StatusRegister = 0x2700;
+            cpu.State.D[0] = 100;
+            cpu.State.D[1] = divisor;
+            var trapped = false;
+            for (var i = 0; i < 1000 && cpu.State.ProgramCounter != 0x1000; i++)
+            {
+                if (cpu.State.ProgramCounter == trap)
+                {
+                    Assert.False(trapped);
+                    Assert.Equal(stack - 6, cpu.State.A[7]);
+                    Assert.Equal(100u, cpu.State.D[0]);
+                    Assert.Equal(0u, cpu.State.D[1]);
+                    trapped = true;
+                }
+                cpu.ExecuteInstruction();
+            }
+            Assert.Equal(expectedTrap, trapped);
+            Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+            Assert.Equal(stack + 4, cpu.State.A[7]);
+            Assert.Equal(100 + slot, cpu.State.D[0]);
+            Assert.Equal(divisor, cpu.State.D[1]);
+        }
+        Assert.Equal(code, bus.Memory.AsSpan((int)load, code.Length).ToArray());
+    }
+
     [Theory]
     [InlineData(M68kPeepholeOptimizationMode.Disabled)]
     [InlineData(M68kPeepholeOptimizationMode.FixedPoint)]
@@ -230,6 +285,13 @@ public sealed class NativeExportAdapterTests
 
 public static class NativeExportFixtures
 {
+    [M68kExport("native.test.banked-vectors", LibraryVectorCount = 63,
+        LibraryVectorMask = (1u << 1) | (1u << 31), LibraryVectorHighMask = 1u | (1u << 31),
+        LibraryVectorDivideTrapMask = (1UL << 31) | (1UL << 32))]
+    [return: M68kRegister(M68kRegister.D0)]
+    public static unsafe uint BankedDispatch([M68kRegister(M68kRegister.D0)] uint slot,
+        [M68kRegister(M68kRegister.A0)] APTR registers) => ((LibraryRegisterFrame*)registers.Raw)->D0 + slot;
+
     [M68kExport("native.test.vectors", LibraryVectorCount = 31, LibraryVectorMask = (1u << 1) | (1u << 31))]
     [return: M68kRegister(M68kRegister.D0)]
     public static unsafe uint Dispatch([M68kRegister(M68kRegister.D0)] uint slot,

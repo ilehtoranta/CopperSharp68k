@@ -363,7 +363,8 @@ internal sealed partial class CompilationModule : IDisposable
 		foreach (var handle in Reader.MethodDefinitions)
 		{
 			var definition = Reader.GetMethodDefinition(handle);
-			var (exportName, preserveScratchRegisters, vectorCount, vectorMask) = GetExportOptions(definition.GetCustomAttributes());
+			var (exportName, preserveScratchRegisters, vectorCount, vectorMask, divideTrapMask) =
+				GetExportOptions(definition.GetCustomAttributes());
 			var boopsiDispatcherName = TryGetBoopsiDispatcherName(definition.GetCustomAttributes());
 			var muiListDisplayCallbackName = TryGetMuiListDisplayCallbackName(definition.GetCustomAttributes());
 			if (exportName is null && boopsiDispatcherName is null && muiListDisplayCallbackName is null)
@@ -459,13 +460,14 @@ internal sealed partial class CompilationModule : IDisposable
 				returnRegister = explicitReturnRegister ?? M68kRegister.D0;
 			}
 
-			if (vectorCount is < 0 or > 31 || (vectorMask & ~((2UL << vectorCount) - 2)) != 0 ||
+			if (vectorCount is < 0 or > 63 || (vectorMask & ~((ulong.MaxValue >> (63 - vectorCount)) & ~1UL)) != 0 ||
+				(divideTrapMask & ~vectorMask) != 0 ||
 				(vectorCount != 0 && (parameterRegisters is not [M68kRegister.D0, M68kRegister.A0] ||
 					method.Signature.ParameterTypes[0].DisplayName != "uint" ||
 					method.Signature.ParameterTypes[1].DisplayName != "Amiga.APTR" ||
 					method.Signature.ReturnType.DisplayName != "uint" || returnRegister != M68kRegister.D0)))
 				throw new M68kCompilationException(M68kDiagnosticIds.UnsupportedSignature,
-					"Library vector tables require up to 31 slots and a uint slot, APTR frame and uint result in D0, A0 and D0.",
+					"Library vector tables require up to 63 slots, divide traps on supported slots, and a uint slot, APTR frame and uint result in D0, A0 and D0.",
 					method.DisplayName);
 
 			exports.Add(new CilExport(
@@ -477,7 +479,8 @@ internal sealed partial class CompilationModule : IDisposable
 				returnRegister,
 				preserveScratchRegisters,
 				vectorCount,
-				vectorMask));
+				vectorMask,
+				divideTrapMask));
 		}
 
 		return exports;
@@ -10281,7 +10284,7 @@ internal sealed partial class CompilationModule : IDisposable
 		return null;
 	}
 
-	private (string? Name, bool PreserveScratchRegisters, int VectorCount, uint VectorMask) GetExportOptions(
+	private (string? Name, bool PreserveScratchRegisters, int VectorCount, ulong VectorMask, ulong DivideTrapMask) GetExportOptions(
 		CustomAttributeHandleCollection handles)
 	{
 		foreach (var handle in handles)
@@ -10305,7 +10308,11 @@ internal sealed partial class CompilationModule : IDisposable
 				argument.Name == nameof(M68kExportAttribute.LibraryVectorCount)).Value as int? ?? 0;
 			var vectorMask = value.NamedArguments.FirstOrDefault(argument =>
 				argument.Name == nameof(M68kExportAttribute.LibraryVectorMask)).Value as uint? ?? 0;
-			return (name, preserveScratch, vectorCount, vectorMask);
+			var vectorHighMask = value.NamedArguments.FirstOrDefault(argument =>
+				argument.Name == nameof(M68kExportAttribute.LibraryVectorHighMask)).Value as uint? ?? 0;
+			var divideTrapMask = value.NamedArguments.FirstOrDefault(argument =>
+				argument.Name == nameof(M68kExportAttribute.LibraryVectorDivideTrapMask)).Value as ulong? ?? 0;
+			return (name, preserveScratch, vectorCount, ((ulong)vectorHighMask << 32) | vectorMask, divideTrapMask);
 		}
 
 		return default;
@@ -10940,7 +10947,8 @@ internal sealed record CilExport(
 	M68kRegister ReturnRegister,
 	bool PreserveScratchRegisters = false,
 	int LibraryVectorCount = 0,
-	uint LibraryVectorMask = 0);
+	ulong LibraryVectorMask = 0,
+	ulong LibraryVectorDivideTrapMask = 0);
 
 internal sealed record CilRegisterAbi(
 	IReadOnlyList<M68kRegister> ParameterRegisters,
