@@ -9,15 +9,18 @@ internal sealed partial class M68kCodeGenerator
 {
 	private bool AllowAllocatedFrameHomeClearCompaction =>
 		_request.ClrPolicy != M68kClrPolicy.Always ||
-		(_request.RomSizeOptimizations?.CompactFrameHomeInitialization == true ||
-		 _request.CodeSizeOptimizations?.CompactFrameHomeInitialization == true) &&
 		_request.Cpu == M68kCpuTarget.M68000 &&
-		_request.RuntimeProfile == M68kRuntimeProfile.Rom &&
-		_request.OutputFormat == M68kOutputFormat.KickstartRom &&
 		_request.ExceptionMode == M68kExceptionMode.Yolo &&
 		_memoryManagement == M68kMemoryManagement.None &&
 		_managedPoolRuntime is null && _managedLifecycles.Count == 0 &&
-		!_usesExceptionRuntime;
+		!_usesExceptionRuntime &&
+		(_request.RuntimeProfile == M68kRuntimeProfile.Rom
+			? _request.OutputFormat == M68kOutputFormat.KickstartRom &&
+			  (_request.RomSizeOptimizations?.CompactFrameHomeInitialization == true ||
+			   _request.CodeSizeOptimizations?.CompactFrameHomeInitialization == true)
+			: _request.OutputFormat == M68kOutputFormat.Hunk &&
+			  _request.RuntimeProfile is M68kRuntimeProfile.Freestanding or M68kRuntimeProfile.Resident &&
+			  _request.CodeSizeOptimizations?.CompactFrameHomeInitialization == true);
 
 	private bool TryEmitAllocatedFrameClearRuns(
 		InternalCallAbi abi,

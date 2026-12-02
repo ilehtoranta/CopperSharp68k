@@ -76,7 +76,7 @@ public sealed class M68kFrameClearRunsExecutionTests
 		string MethodCilSHA256, string AssemblyText);
 
 	internal static Measurement Measure(string shapeName, string pressureName, M68kCpuTarget target,
-		M68kClrPolicy clr, M68kPeepholeOptimizationMode mode, bool dynamicFrame, uint remainder, bool sizeFirst = false, bool romProfile = false, bool frameOption = false, bool generalFramePolicy = false)
+		M68kClrPolicy clr, M68kPeepholeOptimizationMode mode, bool dynamicFrame, uint remainder, bool sizeFirst = false, bool romProfile = false, bool frameOption = false, bool generalFramePolicy = false, M68kRuntimeProfile? hunkProfile = null)
 	{
 		var shape = Shapes.Single(item => item.Name == shapeName);
 		var pressure = Pressures.Single(item => item.Name == pressureName);
@@ -91,8 +91,12 @@ public sealed class M68kFrameClearRunsExecutionTests
 			ClrPolicy = clr, OutputFormat = M68kOutputFormat.Assembly, RuntimeProfile = M68kRuntimeProfile.Freestanding,
 			ExceptionMode = M68kExceptionMode.Yolo, MemoryManagement = M68kMemoryManagement.None, IncludedExportNames = []
 		};
-		if (sizeFirst) request = request with { RuntimeProfile = M68kRuntimeProfile.Resident,
-			OutputFormat = M68kOutputFormat.Hunk, CodeSizeOptimizations = new() { SizeFirstCosts = true } };
+		if (sizeFirst || hunkProfile is not null) request = request with
+		{
+			RuntimeProfile = hunkProfile ?? M68kRuntimeProfile.Resident,
+			OutputFormat = M68kOutputFormat.Hunk,
+			CodeSizeOptimizations = new() { SizeFirstCosts = sizeFirst, CompactFrameHomeInitialization = frameOption }
+		};
 		if (romProfile) request = request with { RuntimeProfile = M68kRuntimeProfile.Rom,
 			OutputFormat = M68kOutputFormat.KickstartRom, RomSizeOptimizations = new()
 			{

@@ -683,7 +683,7 @@ public sealed record M68kCodeSizeOptions
 	public bool RemoveRedundantTransport { get; init; }
 	/// <summary>Fold private stack copies when their intermediate register is dead.</summary>
 	public bool CompactPrivateStackCopies { get; init; }
-	/// <summary>Enable the ROM policy's compiler-owned frame initialization compaction for eligible MC68000 YOLO ROMs. Guest-memory clears are unchanged.</summary>
+	/// <summary>Compact compiler-owned stack initialization in eligible MC68000 ROM and HUNK builds.</summary>
 	public bool CompactFrameHomeInitialization { get; init; }
 	/// <summary>Remove trivial loop phis before allocation for MC68000 ROMs and resident HUNKs with YOLO exceptions and no managed memory.</summary>
 	public bool SimplifyLoopPhis { get; init; }
