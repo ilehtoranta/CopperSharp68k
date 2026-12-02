@@ -49,53 +49,14 @@ static int Run(string[] args)
 			if (codeSizeOptimizations is null)
 				throw new ArgumentException("--code-size-passes requires --code-size-optimizations on or on+frame.");
 			var selected = passes.Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
-			var names = typeof(M68kCodeSizeOptions).GetProperties().Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
-			if (selected.Count == 0 || selected.Any(p => !names.Contains(p)))
+			var options = typeof(M68kCodeSizeOptions).GetProperties()
+				.Where(property => property.CanWrite && property.PropertyType == typeof(bool))
+				.ToDictionary(property => property.Name, StringComparer.Ordinal);
+			if (selected.Count == 0 || selected.Any(pass => !options.ContainsKey(pass)))
 				throw new ArgumentException("Unknown or empty code size pass selection.");
-			codeSizeOptimizations = new M68kCodeSizeOptions
-			{
-				ShareApplicationUnwindHelper = selected.Contains(nameof(M68kCodeSizeOptions.ShareApplicationUnwindHelper)),
-				RelativeApplicationUnwindRestores = selected.Contains(nameof(M68kCodeSizeOptions.RelativeApplicationUnwindRestores)),
-				PruneApplicationRuntimeHelpers = selected.Contains(nameof(M68kCodeSizeOptions.PruneApplicationRuntimeHelpers)),
-				CompactApplicationStatics = selected.Contains(nameof(M68kCodeSizeOptions.CompactApplicationStatics)),
-				CompactApplicationPlatformBases = selected.Contains(nameof(M68kCodeSizeOptions.CompactApplicationPlatformBases)),
-				OptimizeApplicationCallArguments = selected.Contains(nameof(M68kCodeSizeOptions.OptimizeApplicationCallArguments)),
-				OptimizeApplicationRegisterCopies = selected.Contains(nameof(M68kCodeSizeOptions.OptimizeApplicationRegisterCopies)),
-				RemoveApplicationDeadArithmetic = selected.Contains(nameof(M68kCodeSizeOptions.RemoveApplicationDeadArithmetic)),
-				TrackApplicationNarrowValues = selected.Contains(nameof(M68kCodeSizeOptions.TrackApplicationNarrowValues)),
-				FoldApplicationMemoryOperands = selected.Contains(nameof(M68kCodeSizeOptions.FoldApplicationMemoryOperands)),
-				RemoveApplicationRegisterMoves = selected.Contains(nameof(M68kCodeSizeOptions.RemoveApplicationRegisterMoves)),
-				PruneApplicationUnwindMetadata = selected.Contains(nameof(M68kCodeSizeOptions.PruneApplicationUnwindMetadata)),
-				NarrowApplicationExceptionSites = selected.Contains(nameof(M68kCodeSizeOptions.NarrowApplicationExceptionSites)),
-				CompactApplicationGcSites = selected.Contains(nameof(M68kCodeSizeOptions.CompactApplicationGcSites)),
-				PruneApplicationLeafSites = selected.Contains(nameof(M68kCodeSizeOptions.PruneApplicationLeafSites)),
-				CompactApplicationExceptionRuntime = selected.Contains(nameof(M68kCodeSizeOptions.CompactApplicationExceptionRuntime)),
-				ShareApplicationUnwindRestores = selected.Contains(nameof(M68kCodeSizeOptions.ShareApplicationUnwindRestores)),
-				CompactApplicationAddresses = selected.Contains(nameof(M68kCodeSizeOptions.CompactApplicationAddresses)),
-				ShareApplicationRuntimeMetadata = selected.Contains(nameof(M68kCodeSizeOptions.ShareApplicationRuntimeMetadata)),
-				CompactApplicationExceptionSites = selected.Contains(nameof(M68kCodeSizeOptions.CompactApplicationExceptionSites)),
-				ValidateLiteralOperands = selected.Contains(nameof(M68kCodeSizeOptions.ValidateLiteralOperands)),
-				RemoveRedundantTransport = selected.Contains(nameof(M68kCodeSizeOptions.RemoveRedundantTransport)),
-				CompactPrivateStackCopies = selected.Contains(nameof(M68kCodeSizeOptions.CompactPrivateStackCopies)),
-				CompactFrameHomeInitialization = selected.Contains(nameof(M68kCodeSizeOptions.CompactFrameHomeInitialization)),
-				SimplifyLoopPhis = selected.Contains(nameof(M68kCodeSizeOptions.SimplifyLoopPhis)),
-				CompactGuestMemory = selected.Contains(nameof(M68kCodeSizeOptions.CompactGuestMemory)),
-				NarrowOperations = selected.Contains(nameof(M68kCodeSizeOptions.NarrowOperations)),
-				EliminateRedundantInitialization = selected.Contains(nameof(M68kCodeSizeOptions.EliminateRedundantInitialization)),
-				SizeFirstCosts = selected.Contains(nameof(M68kCodeSizeOptions.SizeFirstCosts)),
-				ShareInstructionTails = selected.Contains(nameof(M68kCodeSizeOptions.ShareInstructionTails)),
-				ShareFarTransfers = selected.Contains(nameof(M68kCodeSizeOptions.ShareFarTransfers)),
-				ReuseRomImmediates = selected.Contains(nameof(M68kCodeSizeOptions.ReuseRomImmediates)),
-				InlineMemoryHelpers = selected.Contains(nameof(M68kCodeSizeOptions.InlineMemoryHelpers)),
-				ShareArithmeticCores = selected.Contains(nameof(M68kCodeSizeOptions.ShareArithmeticCores)),
-				ElideUnusedRegisterArguments = selected.Contains(nameof(M68kCodeSizeOptions.ElideUnusedRegisterArguments)),
-				ShareReturnSequences = selected.Contains(nameof(M68kCodeSizeOptions.ShareReturnSequences)),
-				ShareIdenticalMethods = selected.Contains(nameof(M68kCodeSizeOptions.ShareIdenticalMethods)),
-				ReuseIncomingArgumentHomes = selected.Contains(nameof(M68kCodeSizeOptions.ReuseIncomingArgumentHomes)),
-				ClusterInternalCalls = selected.Contains(nameof(M68kCodeSizeOptions.ClusterInternalCalls)),
-				InlineSingleUseMethods = selected.Contains(nameof(M68kCodeSizeOptions.InlineSingleUseMethods)),
-				ForwardReadOnlyAggregateLocals = selected.Contains(nameof(M68kCodeSizeOptions.ForwardReadOnlyAggregateLocals))
-			};
+			codeSizeOptimizations = new M68kCodeSizeOptions();
+			foreach (var (name, option) in options)
+				option.SetValue(codeSizeOptimizations, selected.Contains(name));
 		}
 		var bulkCopy = ParseBulkCopyOptions(
 			GetOptional(args, "--bulk-copy-provider"),

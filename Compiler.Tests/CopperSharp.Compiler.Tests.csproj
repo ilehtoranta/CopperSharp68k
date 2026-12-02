@@ -36,6 +36,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Compiler\CopperSharp.Compiler.csproj" />
+    <ProjectReference Include="..\Compiler.Cli\CopperSharp.Compiler.Cli.csproj" />
     <ProjectReference Include="../Compiler.Tests.SmallMemoryFixtures/CopperSharp.Compiler.Tests.SmallMemoryFixtures.csproj" />
     <ProjectReference Include="../Compiler.Tests.LiteralAddressFixtures/CopperSharp.Compiler.Tests.LiteralAddressFixtures.csproj" />
     <ProjectReference Include="../Compiler.Tests.RecoveryFixtures/CopperSharp.Compiler.Tests.RecoveryFixtures.csproj" />

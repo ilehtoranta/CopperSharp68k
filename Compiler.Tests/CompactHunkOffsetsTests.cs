@@ -5,11 +5,40 @@
 
 using Copper68k;
 using CopperSharp.Compiler.Backend;
+using System.Reflection;
 
 namespace CopperSharp.Compiler.Tests;
 
 public sealed class CompactHunkOffsetsTests
 {
+	[Fact]
+	public void CliUsesExactlyTheSelectedHunkSizePasses()
+	{
+		var directory = Directory.CreateTempSubdirectory("CopperSharp-HunkPasses-");
+		try
+		{
+			var fixture = typeof(BulkCopyBindingFixture);
+			var output = Path.Combine(directory.FullName, "test.hunk");
+			var arguments = new[]
+			{
+				fixture.Assembly.Location,
+				"--entry", $"{fixture.FullName}::{nameof(BulkCopyBindingFixture.ScalarEntry)}",
+				"--output", output, "--runtime", "freestanding", "--exceptions", "yolo",
+				"--memory", "none", "--exports", "none", "--code-size-optimizations", "on",
+				"--code-size-passes", "CompactHunkAddresses,PlaceHunkPlatformBaseSlots",
+			};
+			var main = Assembly.Load("CopperSharp.Compiler.Cli").EntryPoint!;
+			Assert.Equal(0, Assert.IsType<int>(main.Invoke(null, new object[] { arguments })));
+
+			var map = File.ReadAllLines(output + ".map");
+			Assert.Contains("GENERATED-SIZE passes=CompactHunkAddresses,PlaceHunkPlatformBaseSlots", map);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
 	[Theory]
 	[InlineData(0u, 1u)]
 	[InlineData(1u, 0u)]
