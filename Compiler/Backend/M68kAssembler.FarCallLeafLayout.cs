@@ -47,6 +47,61 @@ internal sealed partial class M68kAssembler
 			!_labels.HasOffset(fixup.Offset + 2) &&
 			_buffer.ReadWord(fixup.Offset - 2) is 0x4EB9 or 0x4EF9);
 
+	private void RelaxCallsThroughTailThunks()
+	{
+		if (FarLeafCallTargets is not { Count: > 0 } targets ||
+			_buffer.DataStartOffset is not { } codeEnd || _longAlignmentLabels.Count != 0)
+			return;
+
+		var packed = SelectHunkFunctionTableLayout();
+		var branchesByOffset = _branches.ToDictionary(branch => branch.OpcodeOffset);
+		var redirects = new Dictionary<int, string>();
+		var transfers = GetFarLeafCalls(targets, codeEnd).ToArray();
+		foreach (var transfer in transfers)
+		{
+			if (!_labels.TryGetValue(transfer.Target, out var start) ||
+				!_labels.TryGetValue(transfer.Target + ":end", out var end) ||
+				!branchesByOffset.TryGetValue(start, out var tail) ||
+				!targets.Contains(tail.Target) ||
+				TryGetInstructionEffects(start, out _))
+				continue;
+
+			var opcode = _buffer.ReadWord(start);
+			// A bare BRA changes no argument, result or return address.
+			if ((opcode & 0xFF00) != 0x6000 ||
+				start + (IsShortBranchOpcode(opcode) ? 2 : 4) != end)
+				continue;
+
+			var copy = LeafCloneLabel(tail.Target);
+			if (Fits(copy, transfer.Offset)) redirects.Add(transfer.Offset, copy);
+			else if (Fits(tail.Target, transfer.Offset)) redirects.Add(transfer.Offset, tail.Target);
+		}
+
+		if (redirects.Count == 0 ||
+			!LeafTransfersPreserveAddends(transfers.Where(call => redirects.ContainsKey(call.Offset)).ToArray()))
+			return;
+
+		for (var i = 0; i < _addresses.Count; i++)
+		{
+			var address = _addresses[i];
+			if (redirects.TryGetValue(address.Offset, out var target))
+				_addresses[i] = address with { Target = target };
+		}
+
+		var worklist = new AbsoluteTransferWorklist(this);
+		while (TryRelaxLocalAbsoluteControlTransfer(absoluteTransfers: worklist)) { }
+
+		bool Fits(string target, int operand)
+		{
+			if (!_labels.TryGetValue(target, out var destination) ||
+				destination - operand is < short.MinValue or > short.MaxValue)
+				return false;
+			return packed is null ||
+				PlaceHunkLabel(packed, target, destination) - packed.Place(operand)
+					is >= short.MinValue and <= short.MaxValue;
+		}
+	}
+
 	private void PlaceAdditionalFarCallLeaf(int budget)
 	{
 		if (FarLeafCallTargets is not { Count: > 0 } targets ||

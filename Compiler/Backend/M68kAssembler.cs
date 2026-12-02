@@ -1782,6 +1782,10 @@ internal sealed partial class M68kAssembler
 				TryDuplicateFarCallLeaf(checks.Bytes);
 			if (GeneratedCodeSizeStatistics.TryGetValue(nameof(M68kCodeSizeOptions.FoldWordMemoryComparisons), out var wordChecks))
 				PlaceAdditionalFarCallLeaf(wordChecks.Bytes);
+			var beforeThunkRelaxation = Offset;
+			RelaxCallsThroughTailThunks();
+			if (GeneratedCodeSizeStatistics.TryGetValue(nameof(M68kCodeSizeOptions.FoldUnsignedAdditionChecks), out var additionChecks))
+				PlaceAdditionalFarCallLeaf(additionChecks.Bytes + (beforeThunkRelaxation - Offset));
 		}
 		EnsureBssLongAlignment();
 		var layout = accountForRelocations ? SelectHunkFunctionTableLayout() : null;

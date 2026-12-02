@@ -105,6 +105,41 @@ public sealed class FarCallLeafLayoutTests
 		}
 	}
 
+	[Fact]
+	public void RedirectsFarTailThunkCallsToAnExistingLeafCopy()
+	{
+		const string leaf = "method:leaf";
+		const string thunk = "method:thunk";
+		var a = new M68kAssembler
+		{
+			FarLeafCallTargets = new HashSet<string> { leaf, thunk },
+			GeneratedCodeSizeOptions = new() { DuplicateFarCallLeaf = true },
+		};
+		a.Mark(leaf);
+		a.EmitWord(0x7001);
+		a.EmitWord(0x4E75);
+		a.Mark(leaf + ":end");
+		a.Mark(thunk);
+		a.EmitJmp(leaf, external: false);
+		a.Mark(thunk + ":end");
+		while (a.Offset < 0x9000) a.EmitWord(0x4E71);
+		a.Mark("thunk-caller");
+		a.EmitJsr(thunk, external: false);
+		a.EmitJsr(leaf, external: false);
+		a.EmitJmp(leaf, external: false);
+		a.MarkDataStart();
+		a.EmitLong(0);
+
+		var image = a.Link(0, new Dictionary<string, uint>(), accountForRelocations: true);
+
+		Assert.Empty(image.Relocations);
+		var caller = image.Labels["thunk-caller"];
+		var copy = image.Labels["generated:hunk-far-call-leaf:" + leaf];
+		Assert.Equal(0x6100, BinaryPrimitives.ReadUInt16BigEndian(image.Bytes.AsSpan(caller)));
+		Assert.Equal(copy, caller + 2 + BinaryPrimitives.ReadInt16BigEndian(image.Bytes.AsSpan(caller + 2)));
+		Assert.Equal(0x6000, BinaryPrimitives.ReadUInt16BigEndian(image.Bytes.AsSpan(image.Labels[thunk])));
+	}
+
 	[Theory]
 	[InlineData(8, false, 0, true)]
 	[InlineData(7, false, 0, true)]

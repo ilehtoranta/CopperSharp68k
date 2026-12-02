@@ -647,6 +647,9 @@ public sealed record M68kCodeSizeOptions
 	/// <summary>Compare two loaded words directly when their sign-extended register values are dead.</summary>
 	public bool FoldWordMemoryComparisons { get; init; }
 
+	/// <summary>Use the carry produced by an unsigned sum to detect wraparound.</summary>
+	public bool FoldUnsignedAdditionChecks { get; init; }
+
 	/// <summary>Inline small stack-independent leaves at remaining absolute calls when the copy fits in the call's original space.</summary>
 	public bool InlineFarLeafCalls { get; init; }
 

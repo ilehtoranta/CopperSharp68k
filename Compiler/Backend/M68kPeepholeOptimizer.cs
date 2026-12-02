@@ -107,6 +107,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		var budgetRewrites = 0;
 		var wordComparisonsPending = true;
 		var memoryChecksPending = true;
+		var additionChecksPending = true;
 		// Reuse within this invocation, without retaining whole-image storage
 		// across the smaller method scopes handled by the same pass instance.
 		var referencedOffsetStorage = new HashSet<int>();
@@ -116,7 +117,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		do
 		{
 			var appliedRewrites = 0;
-			var foldedWordComparisons = false;
+			var foldedNewChecks = false;
 			M68kOptimizationProfiler.Count("peephole.analysis-rounds");
 			_assembler.BeginInstructionAnalysisRoundWithInitialInstructions(initialAnalysis?.Instructions);
 			try
@@ -139,7 +140,13 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				{
 					wordComparisonsPending = false;
 					appliedRewrites = FoldWordMemoryComparisons(dataflow);
-					foldedWordComparisons = appliedRewrites != 0;
+					foldedNewChecks = appliedRewrites != 0;
+				}
+				if (appliedRewrites == 0 && additionChecksPending)
+				{
+					additionChecksPending = false;
+					appliedRewrites = FoldUnsignedAdditionChecks(dataflow);
+					foldedNewChecks = appliedRewrites != 0;
 				}
 				if (appliedRewrites == 0 && memoryChecksPending)
 				{
@@ -332,8 +339,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			{
 				var completedRewrites = Math.Max(1, appliedRewrites);
 				rewrites += completedRewrites;
-				// The word-comparison batch runs once, independently of this budget.
-				if (!foldedWordComparisons) budgetRewrites += completedRewrites;
+				// The additional check batches each run once outside this budget.
+				if (!foldedNewChecks) budgetRewrites += completedRewrites;
 				if (budgetRewrites >= _rewriteBudget)
 				{
 					break;
