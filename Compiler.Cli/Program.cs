@@ -47,7 +47,7 @@ static int Run(string[] args)
 		if (GetOptional(args, "--code-size-passes") is { } passes)
 		{
 			if (codeSizeOptimizations is null)
-				throw new ArgumentException("--code-size-passes requires --code-size-optimizations on.");
+				throw new ArgumentException("--code-size-passes requires --code-size-optimizations on or on+frame.");
 			var selected = passes.Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
 			var names = typeof(M68kCodeSizeOptions).GetProperties().Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
 			if (selected.Count == 0 || selected.Any(p => !names.Contains(p)))
@@ -531,7 +531,8 @@ static M68kCodeSizeOptions? ParseCodeSizeOptimizations(string value) =>
 	{
 		"off" => null,
 		"on" => new M68kCodeSizeOptions(),
-		_ => throw new ArgumentException($"Unknown code size optimization mode '{value}'; expected on or off.")
+		"on+frame" => new M68kCodeSizeOptions { CompactFrameHomeInitialization = true },
+		_ => throw new ArgumentException($"Unknown code size optimization mode '{value}'; expected on, on+frame, or off.")
 	};
 
 static M68kRomSizeOptions? ParseRomSizeOptimizations(string value) =>
@@ -734,7 +735,7 @@ static void PrintUsage()
 		  [--cpu 68000|68020|68040|68060] [--fpu disabled|040|68882|soft]
 		  [--clr auto|always] [--peephole fixed-point|bounded|disabled]
 		  [--rom-size-optimizations on|on+generated|on+frame|on+generated+frame|off; default off]
-		  [--code-size-optimizations on|off; default off; mutually exclusive with ROM policy]
+		  [--code-size-optimizations on|on+frame|off; default off; mutually exclusive with ROM policy]
 		  [--code-size-passes comma-separated M68kCodeSizeOptions property names]
 		    New generated-code passes default off: RemoveRedundantTransport,
 		    CompactGuestMemory, NarrowOperations, EliminateRedundantInitialization,

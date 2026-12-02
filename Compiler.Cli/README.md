@@ -350,6 +350,10 @@ generated execution on 68000/68020/68040 with two load bases and peepholes on/of
 every write failure in mixed console output, application and scoped DOS
 ownership, buffered input/EOF, and existing exception/forced-GC cases.
 
+`--code-size-optimizations on+frame` adds compact compiler-owned stack
+initialization for eligible freestanding and resident MC68000 HUNKs.
+An explicit `--code-size-passes` list replaces the preset pass selection.
+
 `--code-size-optimizations on --code-size-passes SimplifyLoopPhis` selects the
 default-off trivial-loop-phi cleanup. Append `SimplifyLoopPhis` to an existing
 comma-separated pass selection to preserve that selection. The pass applies
