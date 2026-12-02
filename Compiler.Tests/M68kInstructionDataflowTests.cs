@@ -6569,12 +6569,15 @@ public sealed class M68kInstructionDataflowTests
 		Assert.DoesNotContain("eori", assembly, StringComparison.Ordinal);
 	}
 
-	[Fact]
-	public void KeepsSingleBitLogicalImmediateWhenItsConditionCodesAreLive()
+	[Theory]
+	[InlineData(0x0080, 0x80000000u, "ori.l\t#$80000000,d0", "bset")]
+	[InlineData(0x0280, 0x7fffffffu, "andi.l\t#$7FFFFFFF,d0", "bclr")]
+	public void KeepsSingleBitLogicalImmediateWhenItsConditionCodesAreLive(
+		ushort opcode, uint immediate, string logicalInstruction, string bitInstruction)
 	{
 		var assembler = new M68kAssembler();
-		assembler.EmitWord(0x0080); // ORI.L #$80000000,D0
-		assembler.EmitLong(0x80000000);
+		assembler.EmitWord(opcode);
+		assembler.EmitLong(immediate);
 		assembler.EmitBranch(M68kCondition.Equal, "single-bit-live:exit");
 		assembler.EmitWord(0x4E71); // NOP
 		assembler.Mark("single-bit-live:exit");
@@ -6583,8 +6586,8 @@ public sealed class M68kInstructionDataflowTests
 		assembler.OptimizeForCpu(M68kCpuTarget.M68020);
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68020);
 
-		Assert.Contains("ori.l\t#$80000000,d0", assembly, StringComparison.Ordinal);
-		Assert.DoesNotContain("bset", assembly, StringComparison.Ordinal);
+		Assert.Contains(logicalInstruction, assembly, StringComparison.Ordinal);
+		Assert.DoesNotContain(bitInstruction, assembly, StringComparison.Ordinal);
 	}
 
 	[Fact]

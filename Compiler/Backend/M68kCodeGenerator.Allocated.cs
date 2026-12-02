@@ -2428,17 +2428,17 @@ internal sealed partial class M68kCodeGenerator
 						allocated.Function.Values[instruction.Definitions[0]].Kind);
 					return;
 				}
-				if (instruction.Operation == M68kMachineOperation.Or &&
-					_integerArithmeticPlans.TryGetValue(instruction.Id, out var immediateOr) &&
-					immediateOr.Kind == M68kIntegerArithmeticKind.OrHighBitImmediate)
+				if (_integerArithmeticPlans.TryGetValue(instruction.Id, out var immediateLogical) &&
+					immediateLogical.Kind == M68kIntegerArithmeticKind.LogicalHighBitImmediate)
 				{
 					var result = Location(instruction.Definitions[0]).Register;
-					EmitAllocatedMove(Location(instruction.Uses[immediateOr.SourceOperand]).Register,
+					EmitAllocatedMove(Location(instruction.Uses[immediateLogical.SourceOperand]).Register,
 						result, M68kMachineValueWidth.Long);
-					// ORI preserves the logical condition codes. Normal peephole
-					// selection may use BSET when the consumer ignores them.
-					_assembler.EmitWord((ushort)(0x0080 | (int)result));
-					_assembler.EmitLong(unchecked((uint)immediateOr.Constant));
+					// The immediate form produces the logical condition codes.
+					// The peephole can choose a bit instruction when they are dead.
+					var opcode = instruction.Operation == M68kMachineOperation.And ? 0x0280 : 0x0080;
+					_assembler.EmitWord((ushort)(opcode | (int)result));
+					_assembler.EmitLong(unchecked((uint)immediateLogical.Constant));
 					return;
 				}
 				EmitAllocatedBinary(

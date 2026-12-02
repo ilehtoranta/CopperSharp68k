@@ -5,6 +5,28 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class IntegerExportResultTests
 {
+    [Fact]
+    public void HighBitClearUsesTheIncomingNativeRegister()
+    {
+        var result = AmigaM68kCompiler.Compile(new()
+        {
+            AssemblyPath = typeof(IntegerExportFixture).Assembly.Location,
+            EntryPoint = typeof(IntegerExportFixture).FullName + "::Entry",
+            IncludedExportNames = ["native.clear.high.bit"],
+            Cpu = M68kCpuTarget.M68000,
+            ExceptionMode = M68kExceptionMode.Yolo,
+            MemoryManagement = M68kMemoryManagement.None,
+            OutputFormat = M68kOutputFormat.Hunk,
+            RuntimeProfile = M68kRuntimeProfile.Freestanding,
+            PeepholeOptimization = M68kPeepholeOptimizationMode.FixedPoint,
+            CodeSizeOptimizations = new() { NarrowOperations = true, RemoveRedundantTransport = true },
+        });
+        var offset = Assert.Single(result.Symbols, x => x.Name == "native.clear.high.bit").Address;
+        // BCLR #31,D0 and RTS. Arguments and result stay in D0.
+        Assert.Equal(new byte[] { 0x08, 0x80, 0x00, 0x1f, 0x4e, 0x75 },
+            result.Code.AsSpan((int)offset, 6).ToArray());
+    }
+
     [Theory]
     [InlineData(M68kPeepholeOptimizationMode.Disabled)]
     [InlineData(M68kPeepholeOptimizationMode.FixedPoint)]
@@ -71,6 +93,9 @@ public sealed class IntegerExportResultTests
 public static class IntegerExportFixture
 {
     public static int Entry() => 0;
+
+    [M68kExport("native.clear.high.bit")]
+    public static uint ClearHighBit([M68kRegister(M68kRegister.D0)] uint input) => input & 0x7fffffffu;
 
     [M68kExport("flags.direct", TestIntegerResult = true)]
     public static int Direct([M68kRegister(M68kRegister.D0)] int left, [M68kRegister(M68kRegister.D1)] int right) =>

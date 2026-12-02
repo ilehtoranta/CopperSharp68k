@@ -19,7 +19,8 @@ internal sealed partial class M68kPeepholeOptimizer
 		if (TryBypassPollingAddressReload(dataflow)) return true;
 		if (TryRemoveRepeatedConstantAddress(dataflow)) return true;
 		if (_assembler.GeneratedTransportRegistersOnly && TryRemoveApplicationDeadRegisterMoves(dataflow)) return true;
-		if (TryForwardGeneratedRegisterCopies(dataflow) || TryRemoveGeneratedZeroOperandTransport(dataflow)) return true;
+		if (TryKeepBitChangeInSourceRegister(dataflow) || TryForwardGeneratedRegisterCopies(dataflow) ||
+			TryRemoveGeneratedZeroOperandTransport(dataflow)) return true;
 		var instructions = dataflow.Instructions;
 		for (var i = 0; i < instructions.Count; i++)
 		{

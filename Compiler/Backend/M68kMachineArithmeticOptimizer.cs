@@ -19,7 +19,7 @@ internal enum M68kIntegerArithmeticKind
 	SignedWordMultiply,
 	UnsignedWordMultiply,
 	FactoredWordMultiply,
-	OrHighBitImmediate
+	LogicalHighBitImmediate
 }
 
 internal sealed record M68kIntegerArithmeticPlan(
@@ -119,17 +119,19 @@ internal static class M68kMachineArithmeticOptimizer
 						}
 					}
 				}
-				else if (narrowOperations && instruction.Operation == M68kMachineOperation.Or &&
+				else if (narrowOperations && instruction.Operation is M68kMachineOperation.And or M68kMachineOperation.Or &&
 					function.Values[instruction.Definitions[0]] is { Kind: CilStackValueKind.Int32,
 						Width: M68kMachineValueWidth.Long } result &&
 					!result.AllowedRegisters.Overlaps(M68kRegisterSet.Address))
 				{
 					for (var operand = 0; operand < 2; operand++)
 					{
-						if (ranges.TryGetConstant(instruction.Uses[1 - operand], out var mask) &&
-							unchecked((uint)mask) > ushort.MaxValue && BitOperations.IsPow2(unchecked((uint)mask)))
+						if (!ranges.TryGetConstant(instruction.Uses[1 - operand], out var mask)) continue;
+						var changedBit = instruction.Operation == M68kMachineOperation.And
+							? ~unchecked((uint)mask) : unchecked((uint)mask);
+						if (changedBit > ushort.MaxValue && BitOperations.IsPow2(changedBit))
 						{
-							plan = new(M68kIntegerArithmeticKind.OrHighBitImmediate, mask, operand);
+							plan = new(M68kIntegerArithmeticKind.LogicalHighBitImmediate, mask, operand);
 							break;
 						}
 					}

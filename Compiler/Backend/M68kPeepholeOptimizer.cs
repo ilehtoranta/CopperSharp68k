@@ -9579,7 +9579,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		foreach (var instruction in dataflow.Instructions)
 		{
 			var operation = instruction.Opcode & 0xFFF8;
-			if (operation is not 0x0080 and not 0x0A80 ||
+			if (operation is not (0x0080 or 0x0280 or 0x0A80) ||
 				instruction.Length != 6 ||
 				HasAddressFixup(instruction) ||
 				IsReferencedLabelAt(instruction.Offset) ||
@@ -9589,7 +9589,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				continue;
 			}
 
-			var immediate = instruction.ExtensionLong;
+			var immediate = operation == 0x0280 ? ~instruction.ExtensionLong : instruction.ExtensionLong;
 			if (immediate == 0 || (immediate & (immediate - 1)) != 0)
 			{
 				continue;
@@ -9601,6 +9601,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			var baselineCycles = GetLogicalImmediateDataRegisterCycles(baselineWordSized);
 			const int candidateBytes = 4;
 			var candidateCycles = GetImmediateBitChangeDataRegisterCycles(bit);
+			if (_cpu == M68kCpuTarget.M68000 && operation == 0x0280) candidateCycles += 2;
 			var generallyProfitable =
 				candidateBytes <= baselineBytes && candidateCycles <= baselineCycles;
 			var cacheSizeProfitable =
@@ -9611,9 +9612,12 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			}
 
 			var destination = instruction.Opcode & 7;
-			var bitOpcode = operation == 0x0080
-				? 0x08C0 // ORI.L single bit -> BSET #bit,Dn
-				: 0x0840; // EORI.L single bit -> BCHG #bit,Dn
+			var bitOpcode = operation switch
+			{
+				0x0080 => 0x08C0, // BSET
+				0x0280 => 0x0880, // BCLR
+				_ => 0x0840 // BCHG
+			};
 			_buffer.WriteWord(
 				instruction.Offset,
 				(ushort)(bitOpcode | destination));

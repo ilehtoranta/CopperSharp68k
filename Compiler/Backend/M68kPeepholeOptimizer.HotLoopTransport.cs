@@ -6,6 +6,47 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+	private bool TryKeepBitChangeInSourceRegister(M68kInstructionDataflow dataflow)
+	{
+		const M68kConditionCodeSet moveConditions = M68kConditionCodeSet.Negative |
+			M68kConditionCodeSet.Zero | M68kConditionCodeSet.Overflow | M68kConditionCodeSet.Carry;
+		var instructions = dataflow.Instructions;
+		for (var i = 0; i + 2 < instructions.Count; i++)
+		{
+			var copy = instructions[i];
+			var change = instructions[i + 1];
+			var restore = instructions[i + 2];
+			if (!copy.IsDecoded || !change.IsDecoded || !restore.IsDecoded ||
+				copy.Length != 2 || (copy.Opcode & 0xF1F8) != 0x2000 ||
+				change.Length != 4 || (change.Opcode & 0xFFF8) is not (0x0840 or 0x0880 or 0x08C0) ||
+				restore.Length != 2 || change.Offset != copy.Offset + 2 || restore.Offset != change.Offset + 4)
+				continue;
+			var source = copy.Opcode & 7;
+			var temporary = (copy.Opcode >> 9) & 7;
+			if (source == temporary || (change.Opcode & 7) != temporary ||
+				restore.Opcode != (0x2000 | (source << 9) | temporary) ||
+				!dataflow.TryGetFacts(restore.Offset, out var facts) ||
+				(facts.LiveDataAfter & (1 << temporary)) != 0 ||
+				(facts.LiveConditionsAfter & moveConditions) != 0 ||
+				HasAddressFixup(copy) || HasAddressFixup(change) || HasAddressFixup(restore) ||
+				_assembler.TryGetInstructionEffects(copy.Offset, out _) ||
+				_assembler.TryGetInstructionEffects(change.Offset, out _) ||
+				_assembler.TryGetInstructionEffects(restore.Offset, out _) ||
+				!GeneratedSizeEligible(copy.Offset, restore.Offset + 2) ||
+				!CanFoldAcrossUnreferencedIlLabels(copy.Offset, restore.Offset + 2, allowUnreferencedMarkers: true))
+				continue;
+
+			// The copied value has no other use, and both MOVE instructions'
+			// condition codes are dead. Keep the bit change in its result register.
+			_buffer.WriteWord(copy.Offset, (ushort)((change.Opcode & 0xFFF8) | source));
+			_buffer.WriteWord(copy.Offset + 2, (ushort)change.ExtensionWord);
+			_buffer.RemoveBytes(copy.Offset + 4, 4);
+			RecordGeneratedTransportRewrite(4);
+			return true;
+		}
+		return false;
+	}
+
 	private bool TryForwardGeneratedRegisterCopies(M68kInstructionDataflow dataflow)
 	{
 		var instructions = dataflow.Instructions;
