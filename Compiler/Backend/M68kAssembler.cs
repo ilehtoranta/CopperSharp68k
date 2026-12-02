@@ -55,6 +55,8 @@ internal sealed partial class M68kAssembler
 {
 	internal HashSet<string> VolatileMethodLabels { get; } = new(StringComparer.Ordinal);
 	internal bool CompactApplicationAddresses { get; set; }
+	internal bool CompactHunkAddresses { get; set; }
+	private bool CompactSameHunkAddresses => CompactApplicationAddresses || CompactHunkAddresses;
 	internal bool CompactApplicationStatics { get; set; }
 	private readonly M68kAssemblyBuffer _buffer = new();
 	private List<byte> _bytes => _buffer.Bytes;
@@ -1011,7 +1013,7 @@ internal sealed partial class M68kAssembler
 				opcodeOffset < 0 ||
 				_buffer.DataStartOffset is { } dataStartOffset && opcodeOffset >= dataStartOffset ||
 				!_labels.TryGetValue(address.Target, out var targetOffset) ||
-				(CompactApplicationAddresses ? _buffer.BssStartOffset : _buffer.WritableDataStartOffset)
+				(CompactSameHunkAddresses ? _buffer.BssStartOffset : _buffer.WritableDataStartOffset)
 					is { } separateDataStartOffset && targetOffset >= separateDataStartOffset ||
 				!TryGetPcRelativeAddressingOpcode(
 					_buffer.ReadWord(opcodeOffset),
@@ -1082,7 +1084,7 @@ internal sealed partial class M68kAssembler
 	{
 		// MOVEA immediate and LEA both preserve every condition code and perform
 		// no data-memory access. The label is resolved only after final layout.
-		if (CompactApplicationAddresses && (opcode & 0xF1FF) == 0x207C)
+		if (CompactSameHunkAddresses && (opcode & 0xF1FF) == 0x207C)
 		{
 			pcRelativeOpcode = (ushort)(0x41FA | (opcode & 0x0E00));
 			return true;
@@ -1759,6 +1761,13 @@ internal sealed partial class M68kAssembler
 		bool accountForRelocations = false)
 	{
 		RelaxFinalLayout(accountForRelocations);
+		if (accountForRelocations && GeneratedCodeSizeOptions?.InlineFarLeafCalls == true &&
+			InlineFarLeafCalls() != 0)
+		{
+			// A smaller image can now bring additional transfers within range.
+			var transfers = new AbsoluteTransferWorklist(this);
+			while (TryRelaxLocalAbsoluteControlTransfer(absoluteTransfers: transfers)) { }
+		}
 		OptimizeWordBranchFallthroughs();
 		CompactSwitchTables();
 		EnsureBssLongAlignment();

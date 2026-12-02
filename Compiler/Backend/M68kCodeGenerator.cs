@@ -490,8 +490,8 @@ internal sealed partial class M68kCodeGenerator
 			(_request.CodeSizeOptimizations is null || _request.EffectiveCodeSizeOptions!.ShareReturnSequences);
 		if (SupportsGeneratedCodeSizeProfile || SupportsRomGeneratedCodeSizeProfile)
 		{
-			_assembler.GeneratedCodeSizeOptions = SupportsGeneratedCodeSizeProfile
-				? _request.CodeSizeOptimizations
+			var codeSizeOptions = SupportsGeneratedCodeSizeProfile
+				? _request.CodeSizeOptimizations!
 				: new M68kCodeSizeOptions
 				{
 					CompactGuestMemory = true,
@@ -499,6 +499,9 @@ internal sealed partial class M68kCodeGenerator
 					RemoveRedundantTransport = true,
 					CompactPrivateStackCopies = true
 				};
+			_assembler.GeneratedCodeSizeOptions = codeSizeOptions;
+			_assembler.CompactHunkAddresses = _request.OutputFormat == M68kOutputFormat.Hunk &&
+				codeSizeOptions.CompactHunkAddresses;
 			_assembler.GeneratedCodeSizeRanges = methods
 				.Where(method => rawFunctions.TryGetValue(method.Identity, out var function) &&
 					!function.HasExceptionHandlers && !function.HasDynamicStackAllocation &&
@@ -506,6 +509,17 @@ internal sealed partial class M68kCodeGenerator
 					!function.LocalHomes.Values.Any(home => home.HasGcReferences) &&
 					!function.ArgumentHomes.Values.Any(home => home.HasGcReferences))
 				.Select(method => (MethodLabel(method), MethodEndLabel(method))).ToArray();
+			if (codeSizeOptions.InlineFarLeafCalls)
+			{
+				// MethodLabel resolves folded aliases. Honor NoInlining for
+				// the shared body if any of its managed names specifies it.
+				var noInlining = methods
+					.Where(method => (method.ImplAttributes & MethodImplAttributes.NoInlining) != 0)
+					.Select(MethodLabel).ToHashSet(StringComparer.Ordinal);
+				_assembler.FarLeafCallTargets = methods
+					.Select(MethodLabel).Where(label => !noInlining.Contains(label))
+					.ToHashSet(StringComparer.Ordinal);
+			}
 			_assembler.GeneratedPrivateHelperRanges = methods.Where(method =>
 				(method.Attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Private &&
 				(method.ImplAttributes & MethodImplAttributes.NoInlining) == 0 && !optimizerRoots.Contains(method.Identity) &&

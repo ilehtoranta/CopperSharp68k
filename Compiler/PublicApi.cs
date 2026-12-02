@@ -635,6 +635,12 @@ public sealed record M68kRomSizeOptions
 /// <summary>Opt-in size policy for eligible MC68000 ROM, application, resident and freestanding HUNK images.</summary>
 public sealed record M68kCodeSizeOptions
 {
+	/// <summary>Inline small stack-independent leaves at remaining absolute calls when the copy fits in the call's original space.</summary>
+	public bool InlineFarLeafCalls { get; init; }
+
+	/// <summary>Use PC-relative address loads and reads of same-hunk writable storage in eligible MC68000 HUNKs.</summary>
+	public bool CompactHunkAddresses { get; init; }
+
 	/// <summary>Move a function-address lookup and its table behind the HUNK entry jump when more relocations can use short offsets without changing instruction widths.</summary>
 	public bool PackFunctionAddressTables { get; init; }
 
