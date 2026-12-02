@@ -768,6 +768,12 @@ public sealed record M68kCodeSizeOptions
 	/// </summary>
 	public bool ClusterInternalCalls { get; init; } = true;
 
+	/// <summary>Place small, indirectly called wrappers beside their common direct callee.</summary>
+	public bool ClusterIndirectCallWrappers { get; init; }
+
+	/// <summary>Use relative entries for HUNK function-address tables that cannot be packed near the entry.</summary>
+	public bool RelativeFunctionAddressTables { get; init; }
+
 	/// <summary>
 	/// Inline a private scalar helper referenced from exactly one call site when
 	/// removing its now-unreachable body is estimated to reduce total image bytes.

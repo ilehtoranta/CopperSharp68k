@@ -340,20 +340,25 @@ internal sealed partial class M68kAssembler
 				_branches.Add(new(slot + exit.OpcodeOffset - clone.Start, exit.Target, CanRelaxToShort: false));
 
 		var offsets = transfers.Select(fixup => fixup.Offset < slot ? fixup.Offset : fixup.Offset + clone.Bytes.Length).ToArray();
+		ReplaceFarTransfersWithWordBranches(offsets, entry);
+		RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.DuplicateFarCallLeaf),
+			transfers.Count * 2 - clone.Bytes.Length);
+	}
+
+	private void ReplaceFarTransfersWithWordBranches(int[] offsets, string target)
+	{
 		var transferred = offsets.ToHashSet();
 		_addresses.RemoveAll(fixup => transferred.Contains(fixup.Offset));
-		var removals = new List<(int Offset, int Count)>(transfers.Count);
+		var removals = new List<(int Offset, int Count)>(offsets.Length);
 		foreach (var offset in offsets)
 		{
 			var call = offset - 2;
 			_buffer.WriteWord(call, _buffer.ReadWord(call) == 0x4EB9 ? 0x6100 : 0x6000);
 			_buffer.WriteWord(call + 2, 0);
-			_branches.Add(new(call, entry, CanRelaxToShort: false));
+			_branches.Add(new(call, target, CanRelaxToShort: false));
 			removals.Add((call + 4, 2));
 		}
 		_buffer.RemoveByteRanges(removals);
-		RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.DuplicateFarCallLeaf),
-			transfers.Count * 2 - clone.Bytes.Length);
 	}
 
 	private static string LeafCloneLabel(string target) => "generated:hunk-far-call-leaf:" + target;

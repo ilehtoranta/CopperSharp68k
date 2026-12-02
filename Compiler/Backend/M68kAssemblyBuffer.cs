@@ -117,6 +117,29 @@ internal sealed class M68kAssemblyBuffer
 		}
 	}
 
+	internal void RotateCodeRanges(int start, int middle, int end,
+		Func<int, int> place, Func<string, int, int> placeLabel)
+	{
+		var first = Bytes.GetRange(start, middle - start);
+		var second = Bytes.GetRange(middle, end - middle);
+		var destination = start;
+		foreach (var value in second) Bytes[destination++] = value;
+		foreach (var value in first) Bytes[destination++] = value;
+
+		var labels = Labels.Select(entry => (entry.Key, Position: placeLabel(entry.Key, entry.Value))).ToArray();
+		foreach (var (label, position) in labels) Labels[label] = position;
+		foreach (var (anchor, position) in AnalysisAnchors.ToArray()) AnalysisAnchors[anchor] = place(position);
+		for (var i = 0; i < Branches.Count; i++)
+			Branches[i] = Branches[i] with { OpcodeOffset = place(Branches[i].OpcodeOffset) };
+		for (var i = 0; i < Addresses.Count; i++)
+			Addresses[i] = Addresses[i] with { Offset = place(Addresses[i].Offset) };
+		for (var i = 0; i < PcRelative.Count; i++)
+			PcRelative[i] = PcRelative[i] with { DisplacementOffset = place(PcRelative[i].DisplacementOffset) };
+		var overrides = InstructionEffectOverrides.ToArray();
+		InstructionEffectOverrides.Clear();
+		foreach (var (position, effects) in overrides) InstructionEffectOverrides.Add(place(position), effects);
+	}
+
 	internal void RemoveBytes(int offset, int count)
 	{
 		var end = checked(offset + count);

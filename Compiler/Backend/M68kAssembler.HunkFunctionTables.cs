@@ -51,6 +51,73 @@ internal sealed partial class M68kAssembler
 		return best;
 	}
 
+	private void MakeUnpackedHunkFunctionTablesRelative()
+	{
+		var packed = SelectHunkFunctionTableLayout();
+		foreach (var candidate in _hunkFunctionTables)
+		{
+			var begin = _labels[candidate.Method];
+			var end = _labels[candidate.End];
+			var table = _labels[candidate.Table];
+			if (packed?.Table == table || table <= ushort.MaxValue) continue;
+
+			var relative = _pcRelative.FindIndex(fixup =>
+				fixup.Target == candidate.Table && fixup.DisplacementOffset >= begin + 2 && fixup.DisplacementOffset < end);
+			var absolute = relative >= 0 ? -1 : _addresses.FindIndex(fixup =>
+				!fixup.External && fixup.Addend == 0 && fixup.Target == candidate.Table &&
+				fixup.Offset >= begin + 2 && fixup.Offset < end);
+			if (relative < 0 && absolute < 0) continue;
+			var operand = relative >= 0 ? _pcRelative[relative].DisplacementOffset : _addresses[absolute].Offset;
+			var lea = operand - 2;
+			var lookup = operand + (relative >= 0 ? 2 : 4);
+			var jump = lookup + 4;
+			if (jump + 4 >= end) continue;
+			var leaOpcode = _buffer.ReadWord(lea);
+			var load = _buffer.ReadWord(lookup);
+			var valueRegister = (load >> 9) & 7;
+			var index = _buffer.ReadWord(lookup + 2);
+			if ((leaOpcode & 0xF1FF) != (relative >= 0 ? 0x41FA : 0x41F9) ||
+				load != (0x2030 | valueRegister << 9 | ((leaOpcode >> 9) & 7)) ||
+				(index & 0x8FFF) != 0 || (_buffer.ReadWord(jump) & 0xFF00) != 0x6000)
+				continue;
+
+			var skip = _branches.FindIndex(fixup => fixup.OpcodeOffset == jump);
+			if (skip < 0) continue;
+			var fallback = jump + (IsShortBranchOpcode(_buffer.ReadWord(jump)) ? 2 : 4);
+			var join = _labels[_branches[skip].Target];
+			if (join != fallback + 6 || join + 4 != end ||
+				_buffer.ReadWord(fallback) != (0x203C | valueRegister << 9) ||
+				_buffer.ReadWord(join) != (0x2040 | valueRegister) ||
+				_buffer.ReadWord(join + 2) != 0x4E75 ||
+				!_addresses.Any(fixup => !fixup.External && fixup.Offset == fallback + 2))
+				continue;
+
+			var tableEnd = table + candidate.Count * 4;
+			var entries = _addresses.Where(fixup => fixup.Offset >= table && fixup.Offset < tableEnd)
+				.OrderBy(fixup => fixup.Offset).ToArray();
+			if (entries.Length != candidate.Count ||
+				entries.Where((fixup, i) => fixup.External || fixup.Offset != table + i * 4).Any())
+				continue;
+
+			// LEA table,A0 and ADDA.L (A0,Dn.W),A0 decode an offset in the
+			// same space as the old load. The default arm already has a
+			// relocated immediate address, so it can return it in A0 directly.
+			_buffer.WriteWord(lea, leaOpcode & 0xF1FF);
+			_buffer.WriteWord(lookup, 0xD1F0);
+			_buffer.WriteWord(fallback, 0x207C);
+			// Keep every other linked address fixed as well as both return paths.
+			_buffer.WriteWord(join, 0x4E75);
+			_addresses.RemoveAll(fixup => fixup.Offset >= table && fixup.Offset < tableEnd);
+			foreach (var entry in entries)
+			{
+				var label = $"relative-data:{_relativeDataLongs.Count}";
+				_labels.Add(label, entry.Offset);
+				_relativeDataLongs.Add((label, entry.Target, candidate.Table, false, entry.Addend));
+			}
+			RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.RelativeFunctionAddressTables), 0);
+		}
+	}
+
 	private bool PreservesHunkTablePacking(int opcodeOffset, string target, int targetOffset)
 	{
 		if (_hunkFunctionTables.Count == 0 ||
@@ -77,14 +144,17 @@ internal sealed partial class M68kAssembler
 				branch.OpcodeOffset + (IsShortBranchOpcode(opcode) ? 2 : 4) == offset;
 		});
 
-	private bool RetainsFixupsAndAlignment(HunkFunctionTableLayout layout)
+	private bool RetainsFixupsAndAlignment(HunkFunctionTableLayout layout) =>
+		RetainsFixupsAndAlignment(layout.Place, label => PlaceHunkLabel(layout, label, _labels[label]));
+
+	private bool RetainsFixupsAndAlignment(Func<int, int> place, Func<string, int> placeLabel)
 	{
 		// Check the already relaxed widths. No call may gain an absolute
 		// transfer, an extra jump, or a wider instruction to enable packing.
 		bool FitsBranch(BranchFixup branch)
 		{
-			var displacement = PlaceHunkLabel(layout, branch.Target, _labels[branch.Target]) -
-				(layout.Place(branch.OpcodeOffset) + 2);
+			var displacement = placeLabel(branch.Target) -
+				(place(branch.OpcodeOffset) + 2);
 			return IsShortBranchOpcode(_buffer.ReadWord(branch.OpcodeOffset))
 				? displacement is >= sbyte.MinValue and <= sbyte.MaxValue and not 0
 				: displacement is >= short.MinValue and <= short.MaxValue;
@@ -92,25 +162,25 @@ internal sealed partial class M68kAssembler
 
 		bool RetainsAddress(AddressFixup address)
 		{
-			if (layout.Place(address.Offset + 3) != layout.Place(address.Offset) + 3)
+			if (place(address.Offset + 3) != place(address.Offset) + 3)
 				return false;
 			if (address.External || address.Addend == 0) return true;
 			var label = _labels[address.Target];
 			var target = (long)label + address.Addend;
 			return target is >= 0 and <= int.MaxValue &&
-				PlaceHunkLabel(layout, address.Target, label) + (long)address.Addend == layout.Place((int)target);
+				placeLabel(address.Target) + (long)address.Addend == place((int)target);
 		}
 
 		return _branches.All(FitsBranch) &&
 			_pcRelative.All(fixup =>
-				PlaceHunkLabel(layout, fixup.Target, _labels[fixup.Target]) -
-					layout.Place(fixup.DisplacementOffset) is >= short.MinValue and <= short.MaxValue) &&
+				placeLabel(fixup.Target) -
+					place(fixup.DisplacementOffset) is >= short.MinValue and <= short.MaxValue) &&
 			_relativeDataLongs.All(fixup => !fixup.Narrow ||
-				PlaceHunkLabel(layout, fixup.Target, _labels[fixup.Target]) -
-					PlaceHunkLabel(layout, fixup.Base, _labels[fixup.Base]) is >= short.MinValue and <= short.MaxValue) &&
+				placeLabel(fixup.Target) -
+					placeLabel(fixup.Base) is >= short.MinValue and <= short.MaxValue) &&
 			_addresses.All(RetainsAddress) &&
 			_longAlignmentLabels.All(label =>
-				!_labels.TryGetValue(label, out var offset) || (layout.Place(offset) & 3) == 0);
+				!_labels.ContainsKey(label) || (placeLabel(label) & 3) == 0);
 	}
 
 	private int PlaceHunkLabel(HunkFunctionTableLayout? layout, string label, int offset)

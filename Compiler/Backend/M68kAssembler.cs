@@ -67,7 +67,7 @@ internal sealed partial class M68kAssembler
 	private readonly HashSet<string> _longAlignmentLabels = new(StringComparer.Ordinal);
 	private readonly HashSet<string> _longAlignmentPaddingLabels = new(StringComparer.Ordinal);
 	private readonly HashSet<string> _returnAddressLabels = new(StringComparer.Ordinal);
-	private readonly List<(string Position, string Target, string Base, bool Narrow)> _relativeDataLongs = [];
+	private readonly List<(string Position, string Target, string Base, bool Narrow, int Addend)> _relativeDataLongs = [];
 	private readonly List<(string Label, IReadOnlyList<string> Targets)> _compactableSwitchTables = [];
 
 	internal IReadOnlySet<int> AddressFixupOffsets
@@ -740,7 +740,7 @@ internal sealed partial class M68kAssembler
 		if (_buffer.DataStartOffset is null) throw new InvalidOperationException("Relative data requires the data section.");
 		var position = $"relative-data:{_relativeDataLongs.Count}";
 		Mark(position);
-		_relativeDataLongs.Add((position, target, baseLabel, narrow));
+		_relativeDataLongs.Add((position, target, baseLabel, narrow, 0));
 		if (narrow) EmitWord(0); else EmitLong(0);
 	}
 
@@ -1794,6 +1794,10 @@ internal sealed partial class M68kAssembler
 					PlaceAdditionalFarCallLeaf(budget, includeRelativeCalls: true)) { }
 			}
 		}
+		if (accountForRelocations && GeneratedCodeSizeOptions?.ClusterIndirectCallWrappers == true)
+			PlaceFarIndirectCallWrappers();
+		if (accountForRelocations && GeneratedCodeSizeOptions?.RelativeFunctionAddressTables == true)
+			MakeUnpackedHunkFunctionTablesRelative();
 		EnsureBssLongAlignment();
 		var layout = accountForRelocations ? SelectHunkFunctionTableLayout() : null;
 		int Place(int offset) => layout?.Place(offset) ?? offset;
@@ -1862,7 +1866,7 @@ internal sealed partial class M68kAssembler
 			var position = PlaceLabel(fixup.Position, _labels[fixup.Position]);
 			if (PlaceBoundary(_buffer.BssStartOffset) is { } bss && (target >= bss || basis >= bss || position >= bss))
 				throw new InvalidOperationException("Relative data cannot cross into a separately loaded BSS hunk.");
-			var displacement = checked(target - basis);
+			var displacement = checked(target - basis + fixup.Addend);
 			if (fixup.Narrow)
 			{
 				if (displacement is < short.MinValue or > short.MaxValue)
@@ -1980,7 +1984,7 @@ internal sealed partial class M68kAssembler
 				var itemOffset = position + indexInTable * 4;
 				var itemLabel = $"relative-data:{_relativeDataLongs.Count}";
 				_labels.Add(itemLabel, itemOffset);
-				_relativeDataLongs.Add((itemLabel, table.Targets[indexInTable], jumpLabel, true));
+				_relativeDataLongs.Add((itemLabel, table.Targets[indexInTable], jumpLabel, true, 0));
 				// Pad an odd table to preserve four-byte alignment of later data.
 				if (indexInTable < compactCount) removals.Add((itemOffset + 2, 2));
 			}
