@@ -105,6 +105,60 @@ public sealed class FarCallLeafLayoutTests
 		}
 	}
 
+	[Theory]
+	[InlineData(0x7800, true)]
+	[InlineData(0x8800, false)]
+	public void CopiesRoutineOnlyWhenBothOutgoingWordBranchesStillReach(int boundary, bool copied)
+	{
+		const string wrapper = "method:wrapper";
+		var a = new M68kAssembler { FarLeafCallTargets = new HashSet<string> { wrapper } };
+		a.Mark("check");
+		a.EmitWord(0x4E75);
+		Pad(0x7000);
+		a.Mark(wrapper);
+		a.EmitJsr("check", external: false);
+		a.EmitJmp("body", external: false);
+		a.Mark(wrapper + ":end");
+		Pad(boundary - 2);
+		a.EmitWord(0x4E75);
+		a.Mark("method:boundary:end");
+		Pad(0x9000);
+		a.Mark("body");
+		a.EmitWord(0x4E75);
+		Pad(0xF200);
+		a.Mark("caller");
+		a.EmitJsr(wrapper, external: false);
+		a.EmitWord(0x4E75);
+		a.MarkDataStart();
+		a.EmitLong(0);
+		a.GeneratedCodeSizeOptions = new()
+		{
+			DuplicateFarCallLeaf = true,
+			HunkCodeSizeLimitForCallCopies = a.Offset + 8,
+		};
+
+		var image = a.Link(0, new Dictionary<string, uint>(), accountForRelocations: true);
+
+		Assert.Equal(copied ? 0 : 1, image.Relocations.Count);
+		if (!copied) return;
+		var copy = image.Labels["generated:hunk-far-call-leaf:" + wrapper];
+		Assert.Equal(copy, Target(image.Labels["caller"], 0x6100));
+		Assert.Equal(image.Labels["check"], Target(copy, 0x6100));
+		Assert.Equal(image.Labels["body"], Target(copy + 4, 0x6000));
+
+		int Target(int source, ushort opcode)
+		{
+			var instruction = image.Bytes.AsSpan(source);
+			Assert.Equal(opcode, BinaryPrimitives.ReadUInt16BigEndian(instruction));
+			return source + 2 + BinaryPrimitives.ReadInt16BigEndian(instruction[2..]);
+		}
+
+		void Pad(int end)
+		{
+			while (a.Offset < end) a.EmitWord(0x4E71);
+		}
+	}
+
 	[Fact]
 	public void RedirectsFarTailThunkCallsToAnExistingLeafCopy()
 	{

@@ -1786,6 +1786,13 @@ internal sealed partial class M68kAssembler
 			RelaxCallsThroughTailThunks();
 			if (GeneratedCodeSizeStatistics.TryGetValue(nameof(M68kCodeSizeOptions.FoldUnsignedAdditionChecks), out var additionChecks))
 				PlaceAdditionalFarCallLeaf(additionChecks.Bytes + (beforeThunkRelaxation - Offset));
+			if (GeneratedCodeSizeOptions.HunkCodeSizeLimitForCallCopies is > 0 and var copyLimit)
+			{
+				// The HUNK writer pads the code and initialized data to a longword.
+				var alignedLimit = copyLimit & ~3;
+				while (alignedLimit - (_buffer.BssStartOffset ?? Offset) is >= 0 and var budget &&
+					PlaceAdditionalFarCallLeaf(budget, includeRelativeCalls: true)) { }
+			}
 		}
 		EnsureBssLongAlignment();
 		var layout = accountForRelocations ? SelectHunkFunctionTableLayout() : null;

@@ -8,6 +8,18 @@ namespace CopperSharp.Compiler.Tests;
 
 public static partial class CompilerFixtures
 {
+	private struct ConcreteTypePredicateA { }
+	private struct ConcreteTypePredicateB { }
+
+	public static int ConstructedTypePredicateEntry() =>
+		SelectConcreteType<ConcreteTypePredicateA>() + SelectConcreteType<ConcreteTypePredicateB>();
+
+	private static int SelectConcreteType<T>() where T : struct
+	{
+		if (typeof(T) == typeof(ConcreteTypePredicateA)) return 39;
+		return 3;
+	}
+
 	public static int CoreLibDateOnlyQualificationEntry()
 	{
 		var leapDay = new DateOnly(2024, 2, 29);

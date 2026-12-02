@@ -102,11 +102,11 @@ internal sealed partial class M68kAssembler
 		}
 	}
 
-	private void PlaceAdditionalFarCallLeaf(int budget)
+	private bool PlaceAdditionalFarCallLeaf(int budget, bool includeRelativeCalls = false)
 	{
 		if (FarLeafCallTargets is not { Count: > 0 } targets ||
 			_buffer.DataStartOffset is not { } codeEnd || _longAlignmentLabels.Count != 0)
-			return;
+			return false;
 
 		var packed = SelectHunkFunctionTableLayout();
 		var safeEnds = _labels.MethodEndLabelNames.Select(label => _labels[label]).ToHashSet();
@@ -121,12 +121,13 @@ internal sealed partial class M68kAssembler
 		{
 			var calls = group.ToArray();
 			if (_labels.ContainsKey(LeafCloneLabel(group.Key)) ||
-				!TryReadClone(group.Key, codeEnd, calls.Length * 2 + budget, 64, out var clone))
+				!TryReadClone(group.Key, codeEnd, calls.Length * 2 + budget, includeRelativeCalls ? 128 : 64, out var clone, includeRelativeCalls))
 				continue;
 
 			var candidates = slots
 				.Select(slot => (Slot: slot, Transfers: calls.Where(call => CanReach(slot, call)).ToArray()))
 				.Where(candidate => candidate.Transfers.Length != 0 &&
+					(!includeRelativeCalls || candidate.Transfers.Length == calls.Length || candidate.Transfers.Length >= 3) &&
 					clone.Bytes.Length - candidate.Transfers.Length * 2 <= budget)
 				.OrderByDescending(candidate => candidate.Transfers.Length)
 				.ThenByDescending(candidate => candidate.Slot);
@@ -134,10 +135,11 @@ internal sealed partial class M68kAssembler
 			{
 				if (!CanInsertLeaf(slot, clone.Bytes.Length) ||
 					(packed is not null && !CanInsertLeaf(slot, clone.Bytes.Length, packed)) ||
+					(!TryResolveCloneExits(slot, clone, packed, out var exits)) ||
 					!LeafTransfersPreserveAddends(transfers)) continue;
 
-				PlaceLeafClone(slot, group.Key, clone, transfers);
-				return;
+				PlaceLeafClone(slot, group.Key, clone, transfers, exits);
+				return true;
 			}
 
 			bool CanReach(int slot, AddressFixup call)
@@ -154,6 +156,7 @@ internal sealed partial class M68kAssembler
 			}
 		}
 
+		return false;
 	}
 
 	private bool LeafTransfersPreserveAddends(IReadOnlyList<AddressFixup> transfers)
@@ -171,7 +174,7 @@ internal sealed partial class M68kAssembler
 		return true;
 	}
 
-	private bool TryReadClone(string target, int slot, int budget, int maximumBodyBytes, out FarCallLeaf clone)
+	private bool TryReadClone(string target, int slot, int budget, int maximumBodyBytes, out FarCallLeaf clone, bool includeRelativeCalls = false)
 	{
 		clone = default;
 		if (!_labels.TryGetValue(target, out var start) ||
@@ -181,22 +184,76 @@ internal sealed partial class M68kAssembler
 			_pcRelative.Any(fixup => fixup.DisplacementOffset >= start && fixup.DisplacementOffset < end))
 			return false;
 
-		var branches = _branches.Where(branch => branch.OpcodeOffset >= start && branch.OpcodeOffset < end)
-			.ToDictionary(branch => branch.OpcodeOffset, branch => _labels[branch.Target]);
-		if (branches.Values.Any(destination => destination < start || destination >= end)) return false;
+		var localBranches = new Dictionary<int, int>();
+		var exits = new List<BranchFixup>();
+		foreach (var branch in _branches.Where(branch => branch.OpcodeOffset >= start && branch.OpcodeOffset < end))
+		{
+			var destination = _labels[branch.Target];
+			if (destination >= start && destination < end)
+			{
+				localBranches.Add(branch.OpcodeOffset, destination);
+				continue;
+			}
+
+			// A clone may retain a word call or a word tail jump whose target
+			// can still be reached. Absolute and conditional exits stay out.
+			if (!includeRelativeCalls || _buffer.ReadWord(branch.OpcodeOffset) is not (0x6000 or 0x6100))
+				return false;
+			exits.Add(branch);
+		}
+
 		var instructions = GetExecutableInstructionRange(start, end);
-		if (instructions.Count < 2 || instructions[^1].Opcode != 0x4E75 ||
-			instructions[^1].Offset != end - 2 ||
-			instructions.Any(instruction => !IsClonableLeafInstruction(instruction, branches)))
+		if (instructions.Count < 2 ||
+			instructions[^1].Offset + instructions[^1].Length != end ||
+			(instructions[^1].Opcode != 0x4E75 &&
+				(!includeRelativeCalls || instructions[^1].Opcode != 0x6000 ||
+				 !exits.Any(exit => exit.OpcodeOffset == instructions[^1].Offset))) ||
+			instructions.Any(instruction => !IsClonableLeafInstruction(instruction, localBranches, includeRelativeCalls) &&
+				!exits.Any(exit => exit.OpcodeOffset == instruction.Offset && instruction.IsDecoded)))
 			return false;
 
-		clone = new(start, _bytes.GetRange(start, end - start).ToArray(), branches);
+		clone = new(start, _bytes.GetRange(start, end - start).ToArray(), localBranches, exits);
 		return true;
+	}
+
+	private bool TryResolveCloneExits(int slot, FarCallLeaf clone, HunkFunctionTableLayout? packed,
+		out IReadOnlyList<BranchFixup> exits)
+	{
+		if (clone.Exits.Count == 0)
+		{
+			exits = clone.Exits;
+			return true;
+		}
+
+		var resolved = new List<BranchFixup>(clone.Exits.Count);
+		exits = resolved;
+		foreach (var branch in clone.Exits)
+		{
+			var relativeOffset = branch.OpcodeOffset - clone.Start;
+			var nearTarget = LeafCloneLabel(branch.Target);
+			if (!Fits(nearTarget, relativeOffset)) nearTarget = branch.Target;
+			if (!Fits(nearTarget, relativeOffset)) return false;
+			resolved.Add(branch with { Target = nearTarget });
+		}
+		return true;
+
+		bool Fits(string label, int relativeOffset)
+		{
+			if (!_labels.TryGetValue(label, out var target) || !InRange(slot, target, relativeOffset)) return false;
+			return packed is null ||
+				InRange(packed.Place(slot), PlaceHunkLabel(packed, label, target), relativeOffset);
+		}
+
+		bool InRange(int entry, int target, int offset)
+		{
+			if (target >= entry) target += clone.Bytes.Length;
+			return target - (entry + offset + 2) is >= short.MinValue and <= short.MaxValue;
+		}
 	}
 
 	private bool IsClonableLeafInstruction(
 		M68kEmittedInstruction instruction,
-		IReadOnlyDictionary<int, int> branches)
+		IReadOnlyDictionary<int, int> branches, bool includeRelativeCalls)
 	{
 		if (!instruction.IsDecoded) return false;
 		if (instruction.Kind == M68kInstructionKind.Return) return instruction.Opcode == 0x4E75;
@@ -224,7 +281,8 @@ internal sealed partial class M68kAssembler
 		return registerMode && ((opcode >> 12) is 9 or 0xB or 0xD ||
 			(opcode & 0xFF00) is 0x4400 or 0x4A00 ||
 			(opcode & 0xFFF8) is 0x4880 or 0x48C0 ||
-			(opcode & 0xF0F8) == 0x50C0);
+			(opcode & 0xF0F8) == 0x50C0 ||
+			(includeRelativeCalls && (opcode & 0xFFF8) == 0x0280));
 	}
 
 	private bool CanInsertLeaf(int slot, int bytes, HunkFunctionTableLayout? layout = null)
@@ -262,7 +320,7 @@ internal sealed partial class M68kAssembler
 			_addresses.All(RetainsAddressAddend);
 	}
 
-	private void PlaceLeafClone(int slot, string target, FarCallLeaf clone, IReadOnlyList<AddressFixup> transfers)
+	private void PlaceLeafClone(int slot, string target, FarCallLeaf clone, IReadOnlyList<AddressFixup> transfers, IReadOnlyList<BranchFixup>? exits = null)
 	{
 		var methodEnds = _labels.MethodEndLabelNames.Where(label => _labels[label] == slot).ToArray();
 		_buffer.InsertBytes(slot, clone.Bytes.Length, shiftBoundaryLabels: true, shiftBoundaryAnchors: true);
@@ -276,6 +334,10 @@ internal sealed partial class M68kAssembler
 			_labels.TryAdd(local, slot + destination - clone.Start);
 			_branches.Add(new(slot + source - clone.Start, local, CanRelaxToShort: false));
 		}
+
+		if (exits is not null)
+			foreach (var exit in exits)
+				_branches.Add(new(slot + exit.OpcodeOffset - clone.Start, exit.Target, CanRelaxToShort: false));
 
 		var offsets = transfers.Select(fixup => fixup.Offset < slot ? fixup.Offset : fixup.Offset + clone.Bytes.Length).ToArray();
 		var transferred = offsets.ToHashSet();
@@ -297,5 +359,5 @@ internal sealed partial class M68kAssembler
 	private static string LeafCloneLabel(string target) => "generated:hunk-far-call-leaf:" + target;
 
 	private readonly record struct FarCallLeaf(
-		int Start, byte[] Bytes, IReadOnlyDictionary<int, int> Branches);
+		int Start, byte[] Bytes, IReadOnlyDictionary<int, int> Branches, IReadOnlyList<BranchFixup> Exits);
 }

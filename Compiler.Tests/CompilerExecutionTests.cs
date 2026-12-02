@@ -13768,6 +13768,15 @@ public sealed partial class CompilerExecutionTests
 		Assert.Equal(42u, ExecuteHunk(result, model));
 	}
 
+	[Fact]
+	public void FoldsClosedTypeEqualityWithoutAFrameworkPack()
+	{
+		var result = Compile(M68kCpuTarget.M68000, M68kOutputFormat.Hunk,
+			"CopperSharp.Compiler.Tests.CompilerFixtures::ConstructedTypePredicateEntry");
+
+		Assert.Equal(42u, ExecuteHunk(result, M68kCpuModel.M68000));
+	}
+
 	[Theory]
 	[MemberData(nameof(CpuTargets))]
 	public void GenericMethodsAreSpecializedPerConstruction(

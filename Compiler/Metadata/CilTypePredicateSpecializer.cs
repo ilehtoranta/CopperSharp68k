@@ -12,7 +12,12 @@ internal static class CilTypePredicateSpecializer
 {
 	public static CilMethod Specialize(CilMethod method, CompilationModule module)
 	{
-		if ((module.FrameworkImplementationPack?.EnableUnlistedManagedBodies != true && !module.IsPinnedNumericSpecialization(method) && !module.IsPinnedHandlerFormattingCaller(method) && !module.IsPinnedCompositeSpanToString(method)) ||
+		var specializeFramework = module.FrameworkImplementationPack?.EnableUnlistedManagedBodies == true ||
+			module.IsPinnedNumericSpecialization(method) || module.IsPinnedHandlerFormattingCaller(method) ||
+			module.IsPinnedCompositeSpanToString(method);
+		var constructed = !method.MethodTypeArguments.IsDefaultOrEmpty ||
+			method.ConstructedDeclaringType is { GenericArguments.IsDefaultOrEmpty: false };
+		if ((!specializeFramework && !constructed) ||
 			method.Instructions.Count == 0 || method.ExceptionRegions.Count != 0) return method;
 		var instructions = method.Instructions.ToArray();
 		var targets = instructions.SelectMany(instruction => instruction.Operand switch
@@ -24,7 +29,7 @@ internal static class CilTypePredicateSpecializer
 		var changed = false;
 		for (var i = 0; i + 3 < instructions.Length; i++)
 		{
-			if (instructions[i].OpCode == OpCodes.Sizeof &&
+			if (specializeFramework && instructions[i].OpCode == OpCodes.Sizeof &&
 				!targets.Contains(instructions[i + 1].Offset) && !targets.Contains(instructions[i + 2].Offset) &&
 				TryFoldSizeComparison(instructions.AsSpan(i, 3), method, module, out var sizeBranch))
 			{
@@ -46,6 +51,7 @@ internal static class CilTypePredicateSpecializer
 				changed = true;
 				continue;
 			}
+			if (!specializeFramework) continue;
 			var token = instructions[i];
 			var handle = instructions[i + 1];
 			var predicate = instructions[i + 2];

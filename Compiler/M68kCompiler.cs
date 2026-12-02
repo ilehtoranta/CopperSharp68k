@@ -885,7 +885,7 @@ public static class M68kCompiler
 				request.CodeSizeOptimizations?.FoldApplicationMemoryOperands == true ? nameof(M68kCodeSizeOptions.FoldApplicationMemoryOperands) : null
 			}.Where(name => name is not null))
 			: program.Assembler.GeneratedCodeSizeOptions is { } generatedPolicy
-			? string.Join(',', typeof(M68kCodeSizeOptions).GetProperties().Where(p => (bool)p.GetValue(generatedPolicy)!).Select(p => p.Name))
+			? string.Join(',', typeof(M68kCodeSizeOptions).GetProperties().Where(p => p.PropertyType == typeof(bool) && p.GetValue(generatedPolicy) is true).Select(p => p.Name))
 			: "none"));
 		foreach (var (pass, statistics) in program.Assembler.GeneratedCodeSizeStatistics.OrderBy(p => p.Key, StringComparer.Ordinal))
 			map.AppendLine($"GENERATED-SIZE-REWRITE pass={pass} rewrites={statistics.Rewrites} local-byte-delta={statistics.Bytes}" +
