@@ -5347,9 +5347,13 @@ internal static class CilMachineIrBuilder
 					ByteAlignedAggregateArgument = aggregate?.FieldAlignment == 1 });
 			stackArgumentBytes = checked(stackArgumentBytes + bytes);
 		}
-		for (var index = 0;
-			index < constrainedUses.Length && index < argumentConstraints.Count;
-			index++)
+		var argumentIndices = Enumerable.Range(0, Math.Min(constrainedUses.Length, argumentConstraints.Count));
+		// A native call can consume every data register. Set up address arguments
+		// first, since an integer address or a spill reload may still need a data
+		// register on its way to the fixed address register.
+		if (argumentConstraints.Count(constraint => constraint.FixedRegister is >= M68kRegister.D0 and <= M68kRegister.D7) == M68kRegisterSet.Data.Count)
+			argumentIndices = argumentIndices.OrderBy(index => argumentConstraints[index].FixedRegister is >= M68kRegister.D0 and <= M68kRegister.D7);
+		foreach (var index in argumentIndices)
 		{
 			var constraint = argumentConstraints[index];
 			if (constraint.IsStack)

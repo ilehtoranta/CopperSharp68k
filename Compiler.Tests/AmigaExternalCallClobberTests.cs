@@ -42,6 +42,28 @@ public sealed class AmigaExternalCallClobberTests
 		Assert.Equal(new uint[] { 0x9000, 0xA000, 0x9000 }, calls);
 	}
 
+	[Fact]
+	public void LiveBitmapVectorReceivesAComputedAddressWithAllEightDataArguments()
+	{
+		var result = Compile(nameof(AmigaExternalCallClobberFixture.FullRegisterBitmapCall),
+			M68kCpuTarget.M68000, M68kPeepholeOptimizationMode.FixedPoint, M68kRuntimeProfile.Freestanding);
+		var bus = CreateBus(result);
+		bus.WriteLong(Message, 0x7100);
+		var calls = 0;
+		bus.RegisterGateway(0x9000 - 30, state =>
+		{
+			calls++;
+			Assert.Equal(0x9000u, state.A[6]);
+			Assert.Equal(0x6100u, state.A[0]);
+			Assert.Equal(0x6200u, state.A[1]);
+			Assert.Equal(0x7000u, state.A[2]);
+			Assert.Equal(new uint[] { 3, 5, 7, 9, 11, 13, 0xCA, 0xFF }, state.D.ToArray());
+			ClobberVolatileRegisters(state, 2);
+		});
+		Assert.Equal(2u, Execute(result, bus, M68kCpuModel.M68000));
+		Assert.Equal(1, calls);
+	}
+
 	[Theory]
 	[InlineData(AmigaLibraryBasePolicy.ExecBase)]
 	[InlineData(AmigaLibraryBasePolicy.Manual)]
@@ -409,6 +431,13 @@ public static class AmigaExternalCallClobberFixture
 		var first = DOS.Input().Raw;
 		MixedDosCaller.Input(APTR.FromPointer(0xA000));
 		return first + DOS.Input().Raw;
+	}
+
+	public static uint FullRegisterBitmapCall()
+	{
+		Graphics.GraphicsLibraryBase = APTR.FromPointer(0x9000);
+		var temporary = APTR.ReadUInt32(0x6000, 0) ^ 0x100;
+		return (uint)Graphics.BltBitMap(0x6100, 3, 5, 0x6200, 7, 9, 11, 13, 0xCA, 0xFF, temporary);
 	}
 	[MethodImpl(MethodImplOptions.NoInlining)]
 	public static uint WaitThenGet()
