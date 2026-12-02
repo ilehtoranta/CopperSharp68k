@@ -1771,7 +1771,13 @@ internal sealed partial class M68kAssembler
 		OptimizeWordBranchFallthroughs();
 		CompactSwitchTables();
 		if (accountForRelocations && GeneratedCodeSizeOptions?.DuplicateFarCallLeaf == true)
-			DuplicateFarCallLeaf();
+		{
+			while (TryDuplicateFarCallLeaf()) { }
+			// A larger leaf can still reduce fixups without increasing resident
+			// size. Reuse savings from folded memory checks for one such copy.
+			if (GeneratedCodeSizeStatistics.TryGetValue(nameof(M68kCodeSizeOptions.FoldMemoryChecks), out var checks))
+				TryDuplicateFarCallLeaf(checks.Bytes);
+		}
 		EnsureBssLongAlignment();
 		var layout = accountForRelocations ? SelectHunkFunctionTableLayout() : null;
 		int Place(int offset) => layout?.Place(offset) ?? offset;
@@ -2245,6 +2251,7 @@ internal sealed partial class M68kAssembler
 			TryRenderMemoryDestinationArithmetic(context, out rendered) ||
 			TryRenderSimpleInstruction(context.Opcode, out rendered, renderText) ||
 			TryRenderImmediateInstruction(context.Offset, context.Opcode, out rendered, renderText) ||
+			TryRenderMemoryTest(context, out rendered) ||
 			TryRenderQuickMemoryArithmetic(context, out rendered) ||
 			TryRenderLea(context, out rendered) ||
 			TryRenderDisplacementInstruction(context.Offset, context.Opcode, out rendered, renderText) ||
@@ -2626,6 +2633,24 @@ internal sealed partial class M68kAssembler
 			instruction = new(text, length);
 			return true;
 		}
+		instruction = default;
+		return false;
+	}
+
+	private bool TryRenderMemoryTest(in InstructionRenderContext context, out RenderedInstruction instruction)
+	{
+		var opcode = context.Opcode;
+		var size = (opcode >> 6) & 3;
+		var mode = (opcode >> 3) & 7;
+		if ((opcode & 0xFF00) == 0x4A00 && size < 3 && mode is 2 or 5 &&
+			TryDecodeEffectiveAddress(context.Offset + 2, mode, opcode & 7, 1 << size,
+				out var memory, context.RenderText))
+		{
+			instruction = new(context.RenderText ? $"tst.{"bwl"[size]}\t{memory.Text}" : string.Empty,
+				2 + memory.ExtensionBytes);
+			return true;
+		}
+
 		instruction = default;
 		return false;
 	}

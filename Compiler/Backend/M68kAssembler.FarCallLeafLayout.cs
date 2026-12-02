@@ -7,20 +7,20 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kAssembler
 {
-	private void DuplicateFarCallLeaf()
+	private bool TryDuplicateFarCallLeaf(int extraBytes = 0)
 	{
 		if (FarLeafCallTargets is not { Count: > 0 } targets ||
 			_buffer.DataStartOffset is not { } slot || _longAlignmentLabels.Count != 0)
-			return;
+			return false;
 
 		// Code cannot fall through into the trailing data. Keep that boundary
 		// a terminator when inserting a second entry immediately before it.
 		var instructions = GetExecutableInstructionStream();
-		if (instructions.Count == 0) return;
+		if (instructions.Count == 0) return false;
 		var terminal = instructions[^1];
 		if (!terminal.IsDecoded || terminal.Offset + terminal.Length != slot ||
 			terminal.Kind is not (M68kInstructionKind.Return or M68kInstructionKind.UnconditionalBranch))
-			return;
+			return false;
 
 		var groups = _addresses.Where(fixup =>
 			!fixup.External && fixup.CanRelaxToPcRelative && fixup.Addend == 0 &&
@@ -34,21 +34,23 @@ internal sealed partial class M68kAssembler
 			.OrderByDescending(group => group.Count()))
 		{
 			var transfers = group.ToArray();
-			if (!TryReadClone(group.Key, slot, transfers.Length * 2, out var clone) ||
+			if (_labels.ContainsKey(LeafCloneLabel(group.Key)) ||
+				!TryReadClone(group.Key, slot, transfers.Length * 2 + extraBytes, extraBytes == 0 ? 64 : 128, out var clone) ||
 				!CanAppendLeaf(slot, clone.Bytes.Length))
 				continue;
 
-			PlaceLeafClone(slot, clone, transfers);
-			return;
+			PlaceLeafClone(slot, group.Key, clone, transfers);
+			return true;
 		}
+		return false;
 	}
 
-	private bool TryReadClone(string target, int slot, int budget, out FarCallLeaf clone)
+	private bool TryReadClone(string target, int slot, int budget, int maximumBodyBytes, out FarCallLeaf clone)
 	{
 		clone = default;
 		if (!_labels.TryGetValue(target, out var start) ||
 			!_labels.TryGetValue(target + ":end", out var end) ||
-			end > slot || end - start < 4 || end - start > Math.Min(budget, 64) ||
+			end > slot || end - start < 4 || end - start > Math.Min(budget, maximumBodyBytes) ||
 			_addresses.Any(fixup => fixup.Offset >= start && fixup.Offset < end) ||
 			_pcRelative.Any(fixup => fixup.DisplacementOffset >= start && fixup.DisplacementOffset < end))
 			return false;
@@ -79,9 +81,19 @@ internal sealed partial class M68kAssembler
 			TryGetInstructionEffects(instruction.Offset, out _))
 			return false;
 
+		var opcode = instruction.Opcode;
+		var mode = (opcode >> 3) & 7;
+		// These MOVEM encodings save and restore the original call frame.
+		if (opcode is 0x48E7 or 0x4CDF) return true;
+		// Comparisons and tests using (An) or d16(An) read the same address
+		// from either copy. No indexed or PC-relative forms are admitted.
+		if (mode is 2 or 5 && ((opcode & 0xFF00) == 0x0C00 ||
+			((opcode & 0xFF00) == 0x4A00 && (opcode & 0x00C0) != 0x00C0) ||
+			(opcode & 0xF1C0) is 0xB000 or 0xB040 or 0xB080 or 0xB0C0 or 0xB1C0))
+			return true;
+
 		// Register arithmetic and boolean materialization do not depend on
 		// the address of the executing body. Exclude memory addressing here.
-		var opcode = instruction.Opcode;
 		var registerMode = (opcode & 0x0038) == 0;
 		return registerMode && ((opcode >> 12) is 9 or 0xB or 0xD ||
 			(opcode & 0xFF00) is 0x4400 or 0x4A00 ||
@@ -115,18 +127,18 @@ internal sealed partial class M68kAssembler
 				(_labels[fixup.Target] < slot) == (_labels[fixup.Target] + (long)fixup.Addend < slot));
 	}
 
-	private void PlaceLeafClone(int slot, FarCallLeaf clone, IReadOnlyList<AddressFixup> transfers)
+	private void PlaceLeafClone(int slot, string target, FarCallLeaf clone, IReadOnlyList<AddressFixup> transfers)
 	{
 		var methodEnds = _labels.MethodEndLabelNames.Where(label => _labels[label] == slot).ToArray();
 		_buffer.InsertBytes(slot, clone.Bytes.Length, shiftBoundaryLabels: true, shiftBoundaryAnchors: true);
 		foreach (var label in methodEnds) _labels[label] = slot;
 		for (var i = 0; i < clone.Bytes.Length; i++) _bytes[slot + i] = clone.Bytes[i];
-		const string entry = "generated:hunk-far-call-leaf";
+		var entry = LeafCloneLabel(target);
 		_labels.Add(entry, slot);
-		foreach (var (source, target) in clone.Branches)
+		foreach (var (source, destination) in clone.Branches)
 		{
-			var local = entry + ":" + target;
-			_labels.TryAdd(local, slot + target - clone.Start);
+			var local = entry + ":" + destination;
+			_labels.TryAdd(local, slot + destination - clone.Start);
 			_branches.Add(new(slot + source - clone.Start, local, CanRelaxToShort: false));
 		}
 
@@ -145,6 +157,8 @@ internal sealed partial class M68kAssembler
 		RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.DuplicateFarCallLeaf),
 			transfers.Count * 2 - clone.Bytes.Length);
 	}
+
+	private static string LeafCloneLabel(string target) => "generated:hunk-far-call-leaf:" + target;
 
 	private readonly record struct FarCallLeaf(
 		int Start, byte[] Bytes, IReadOnlyDictionary<int, int> Branches);

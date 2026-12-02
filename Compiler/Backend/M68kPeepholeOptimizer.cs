@@ -131,12 +131,13 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 					M68kInstructionDataflow.Analyze(_assembler, _addressFixupOffsets, "dataflow.caller.peephole");
 				// A successful rewrite always starts a fresh analysis next round.
 				initialAnalysis = null;
-				var foldedTransfer = TryFoldLongMemoryPointerAdvance(dataflow) ||
+				if (rewrites == 0) appliedRewrites = FoldMemoryChecks(dataflow);
+				var foldedTransfer = appliedRewrites == 0 && (TryFoldLongMemoryPointerAdvance(dataflow) ||
 					TryFoldPostincrementLongCopy(dataflow) ||
 					(_rewriteBudget == int.MaxValue &&
 						(TryGroupLoadedLongMemoryCopy(dataflow) ||
-						 TryGroupContiguousLongMemoryPush(dataflow)));
-				if (!foldedTransfer && _rewriteBudget == int.MaxValue)
+						 TryGroupContiguousLongMemoryPush(dataflow))));
+				if (!foldedTransfer && appliedRewrites == 0 && _rewriteBudget == int.MaxValue)
 				{
 					appliedRewrites = ApplyIndependentLocalBatch(
 						dataflow.Instructions);
