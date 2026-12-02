@@ -681,6 +681,8 @@ public sealed partial class CompilerExecutionTests
 				("NarrowUnsignedSubtractionEntry", 64000u),
 				("NarrowByteMultiplyEntry", 255u),
 				("NarrowShortShiftEntry", 0xFFFF_FFCEu),
+				("NarrowSignedWordUnsignedShiftEntry", 184320u),
+				("NarrowUnsignedWordSignedShiftEntry", 0x1000u),
 				("NarrowSignedNegateEntry", 120u)
 			})
 			{

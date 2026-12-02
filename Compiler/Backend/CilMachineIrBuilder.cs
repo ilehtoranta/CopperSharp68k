@@ -605,18 +605,32 @@ internal static class CilMachineIrBuilder
 
 		var targetWidth = WidthFor(targetKind);
 		var value = function.Values[valueId];
+		bool useShiftSourceKind = false;
 		if (definition.Operation == M68kMachineOperation.Shift &&
-			definition.SourceInstruction?.OpCode != OpCodes.Shl &&
-			(definition.Uses.Length == 0 ||
-			 function.Values[definition.Uses[0]].Width > targetWidth))
+			definition.SourceInstruction?.OpCode != OpCodes.Shl)
 		{
 			// A narrowed left shift retains the same low result bits, but a
 			// right shift can move source bits from above the target width into
 			// the converted result. Only narrow a right shift when its source
 			// was already no wider than that result.
-			return;
+			if (definition.Uses.Length == 0 ||
+				function.Values[definition.Uses[0]].Width > targetWidth)
+				return;
+
+			// A small source is promoted to Int32 before a CIL shr. Its sign
+			// extension determines the vacant bits, even when the conversion
+			// consuming the shift has the opposite signedness.
+			var sourceKind = function.Values[definition.Uses[0]].Kind;
+			if (definition.SourceInstruction?.OpCode == OpCodes.Shr && CilStackValueLayout.IsSmall(sourceKind))
+			{
+				useShiftSourceKind = true;
+				bool signed = sourceKind is CilStackValueKind.SignedByte or CilStackValueKind.SignedWord;
+				targetKind = targetWidth == M68kMachineValueWidth.Byte
+					? signed ? CilStackValueKind.SignedByte : CilStackValueKind.UnsignedByte
+					: signed ? CilStackValueKind.SignedWord : CilStackValueKind.UnsignedWord;
+			}
 		}
-		if (value.Width == M68kMachineValueWidth.Long)
+		if (value.Width == M68kMachineValueWidth.Long || useShiftSourceKind && value.Width == targetWidth)
 		{
 			function.Values[valueId] = value with
 			{

@@ -12524,6 +12524,19 @@ public static partial class CompilerFixtures
 	private static byte SignedWordByteShift(short value) => (byte)(value >> 5);
 
 	[MethodImpl(MethodImplOptions.NoInlining)]
+	public static uint NarrowSignedWordUnsignedShiftEntry() => ShiftSignedWord(0x7FF1, 3);
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	private static uint ShiftSignedWord(ushort value, ushort scale) =>
+		unchecked((ushort)(((short)(value + 15) >> 3) & ~1)) * (uint)scale;
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	public static int NarrowUnsignedWordSignedShiftEntry() => ShiftUnsignedWord(0x8000);
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	private static short ShiftUnsignedWord(ushort value) => (short)(value >> 3);
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
 	public static int NarrowShortShiftEntry()
 	{
 		short value = -100;
