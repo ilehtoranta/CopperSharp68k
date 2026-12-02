@@ -10,12 +10,7 @@ internal sealed partial class M68kAssembler
 	private void FoldRepeatedMoveqAfterStore()
 	{
 		var instructions = GetExecutableInstructionStream();
-		var destinations = _branches.Select(branch => _labels[branch.Target])
-			.Concat(_pcRelative.Select(fixup => _labels[fixup.Target]))
-			.Concat(_addresses.Where(fixup => !fixup.External)
-				.Select(fixup => (int)((long)_labels[fixup.Target] + fixup.Addend)))
-			.Concat(_relativeDataLongs.SelectMany(fixup => new[] { _labels[fixup.Target], _labels[fixup.Base] }))
-			.ToHashSet();
+		var destinations = GetInstructionRewriteDestinations();
 		var removals = new List<(int Offset, int Count)>();
 
 		for (var i = 0; i + 2 < instructions.Count; i++)
@@ -40,11 +35,6 @@ internal sealed partial class M68kAssembler
 			removals.Add((repeated.Offset, 2));
 			i += 2;
 		}
-		int Place(int offset) => offset - 2 * removals.Count(range => range.Offset + 2 <= offset);
-		if (removals.Count == 0 || !RetainsFixupsAndAlignment(Place, label => Place(_labels[label])))
-			return;
-
-		_buffer.RemoveByteRanges(removals);
-		RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.FoldRepeatedMoveqAfterStore), removals.Count * 2);
+		TryRemoveRepeatedInstructions(removals, nameof(M68kCodeSizeOptions.FoldRepeatedMoveqAfterStore));
 	}
 }

@@ -1807,6 +1807,11 @@ internal sealed partial class M68kAssembler
 		if (accountForRelocations && GeneratedCodeSizeOptions is
 			{ DuplicateFarCallLeaf: true, CompactRelativeFunctionAddressTables: true })
 			PlaceBudgetedFarCallCopies();
+		// Keep the first round of call copies. Shortening later instructions
+		// can make more room for copies and bring more branch edges into range.
+		if (accountForRelocations && GeneratedCodeSizeOptions?.FoldRepeatedSignExtensions == true &&
+			FoldRepeatedSignExtensions() && GeneratedCodeSizeOptions.DuplicateFarCallLeaf)
+			PlaceBudgetedFarCallCopies();
 		if (accountForRelocations && GeneratedCodeSizeOptions?.PlaceHunkPlatformBaseSlots == true)
 			PlaceHunkPlatformBaseSlots();
 		EnsureBssLongAlignment();

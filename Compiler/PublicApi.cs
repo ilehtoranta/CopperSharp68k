@@ -789,6 +789,9 @@ public sealed record M68kCodeSizeOptions
 	/// <summary>Remove repeated MOVEQ instructions after stores that have already set the same flags and result.</summary>
 	public bool FoldRepeatedMoveqAfterStore { get; init; }
 
+	/// <summary>Remove consecutive identical integer sign extensions and reuse their space for HUNK calls.</summary>
+	public bool FoldRepeatedSignExtensions { get; init; }
+
 	/// <summary>
 	/// Inline a private scalar helper referenced from exactly one call site when
 	/// removing its now-unreachable body is estimated to reduce total image bytes.
