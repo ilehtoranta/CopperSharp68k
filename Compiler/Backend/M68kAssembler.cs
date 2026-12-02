@@ -1288,6 +1288,9 @@ internal sealed partial class M68kAssembler
 				absoluteTransfers?.Defer(index, displacement, targetOffset);
 				continue;
 			}
+			if (opcode == 0x4EF9 && !PreservesHunkTablePacking(opcodeOffset, address.Target, targetOffset))
+				continue;
+
 			_buffer.WriteWord(
 				opcodeOffset,
 				opcode == 0x4EB9 ? 0x6100 : 0x6000); // JSR/JMP -> BSR.W/BRA.W
@@ -1777,6 +1780,8 @@ internal sealed partial class M68kAssembler
 			// size. Reuse savings from folded memory checks for one such copy.
 			if (GeneratedCodeSizeStatistics.TryGetValue(nameof(M68kCodeSizeOptions.FoldMemoryChecks), out var checks))
 				TryDuplicateFarCallLeaf(checks.Bytes);
+			if (GeneratedCodeSizeStatistics.TryGetValue(nameof(M68kCodeSizeOptions.FoldWordMemoryComparisons), out var wordChecks))
+				PlaceAdditionalFarCallLeaf(wordChecks.Bytes);
 		}
 		EnsureBssLongAlignment();
 		var layout = accountForRelocations ? SelectHunkFunctionTableLayout() : null;
@@ -2700,13 +2705,15 @@ internal sealed partial class M68kAssembler
 		in InstructionRenderContext context,
 		out RenderedInstruction instruction)
 	{
-		var mnemonic = LongMemoryArithmeticMnemonic(context.Opcode);
+		var mode = (context.Opcode >> 3) & 7;
+		var wordCompare = (context.Opcode & 0xF1C0) == 0xB040 && mode is 2 or 5;
+		var mnemonic = wordCompare ? "cmp.w" : LongMemoryArithmeticMnemonic(context.Opcode);
 		if (mnemonic is null ||
 			!TryDecodeEffectiveAddress(
 				context.Offset + 2,
-				(context.Opcode >> 3) & 7,
+				mode,
 				context.Opcode & 7,
-				4,
+				wordCompare ? 2 : 4,
 				out var source, context.RenderText) ||
 			source.Kind == M68kOperandKind.Immediate)
 		{

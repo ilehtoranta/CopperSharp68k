@@ -25,15 +25,26 @@ public sealed class M68kMemoryCheckTests
 		Assert.Equal(Build(original, "55C2", enabled: false), Build(original, "55C2"));
 	}
 
-	private static byte[] Build(string check, string observe, bool enabled = true)
+	[Theory]
+	[InlineData("321048C13028000448C0B240", "3210B2680004", "70007200")]
+	[InlineData("3228000248C1301048C0B240", "32280002B250", "70007200")]
+	[InlineData("321048C13028000448C0B240", "321048C1", "2481")]
+	public void FoldsWordReadsOnlyWhenTheExtendedValuesAreDead(
+		string original, string expected, string afterCompare)
+	{
+		Assert.True(Build(original, "5EC2", afterCompare: afterCompare).AsSpan()
+			.StartsWith(Convert.FromHexString(expected)));
+	}
+
+	private static byte[] Build(string check, string observe, bool enabled = true, string afterCompare = "70007200")
 	{
 		var a = new M68kAssembler
 		{
-			GeneratedCodeSizeOptions = new() { FoldMemoryChecks = enabled },
+			GeneratedCodeSizeOptions = new() { FoldMemoryChecks = enabled, FoldWordMemoryComparisons = enabled },
 			GeneratedCodeSizeRanges = [("start", "end")]
 		};
 		a.Mark("start");
-		var bytes = Convert.FromHexString(check + observe + "70007200");
+		var bytes = Convert.FromHexString(check + observe + afterCompare);
 		for (var i = 0; i < bytes.Length; i += 2)
 			a.EmitWord((ushort)(bytes[i] << 8 | bytes[i + 1]));
 		var returnOffset = a.Offset;

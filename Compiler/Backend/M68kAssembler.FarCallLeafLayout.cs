@@ -22,13 +22,7 @@ internal sealed partial class M68kAssembler
 			terminal.Kind is not (M68kInstructionKind.Return or M68kInstructionKind.UnconditionalBranch))
 			return false;
 
-		var groups = _addresses.Where(fixup =>
-			!fixup.External && fixup.CanRelaxToPcRelative && fixup.Addend == 0 &&
-			fixup.Offset >= 2 && fixup.Offset + 4 <= slot &&
-			slot - fixup.Offset <= short.MaxValue &&
-			targets.Contains(fixup.Target) &&
-			!_labels.HasOffset(fixup.Offset + 2) &&
-			_buffer.ReadWord(fixup.Offset - 2) is 0x4EB9 or 0x4EF9);
+		var groups = GetFarLeafCalls(targets, slot).Where(fixup => slot - fixup.Offset <= short.MaxValue);
 
 		foreach (var group in groups.GroupBy(fixup => fixup.Target)
 			.OrderByDescending(group => group.Count()))
@@ -36,13 +30,90 @@ internal sealed partial class M68kAssembler
 			var transfers = group.ToArray();
 			if (_labels.ContainsKey(LeafCloneLabel(group.Key)) ||
 				!TryReadClone(group.Key, slot, transfers.Length * 2 + extraBytes, extraBytes == 0 ? 64 : 128, out var clone) ||
-				!CanAppendLeaf(slot, clone.Bytes.Length))
+				!CanInsertLeaf(slot, clone.Bytes.Length))
 				continue;
 
 			PlaceLeafClone(slot, group.Key, clone, transfers);
 			return true;
 		}
 		return false;
+	}
+
+	private IEnumerable<AddressFixup> GetFarLeafCalls(IReadOnlySet<string> targets, int codeEnd) =>
+		_addresses.Where(fixup =>
+			!fixup.External && fixup.CanRelaxToPcRelative && fixup.Addend == 0 &&
+			fixup.Offset >= 2 && fixup.Offset + 4 <= codeEnd &&
+			targets.Contains(fixup.Target) &&
+			!_labels.HasOffset(fixup.Offset + 2) &&
+			_buffer.ReadWord(fixup.Offset - 2) is 0x4EB9 or 0x4EF9);
+
+	private void PlaceAdditionalFarCallLeaf(int budget)
+	{
+		if (FarLeafCallTargets is not { Count: > 0 } targets ||
+			_buffer.DataStartOffset is not { } codeEnd || _longAlignmentLabels.Count != 0)
+			return;
+
+		var packed = SelectHunkFunctionTableLayout();
+		var safeEnds = _labels.MethodEndLabelNames.Select(label => _labels[label]).ToHashSet();
+		var slots = GetExecutableInstructionStream()
+			.Where(i => i.IsDecoded && i.Kind is M68kInstructionKind.Return or M68kInstructionKind.UnconditionalBranch)
+			.Select(i => i.Offset + i.Length)
+			.Where(slot => safeEnds.Contains(slot) && (packed is null || slot < packed.Method || slot > packed.MethodEnd))
+			.Distinct().ToArray();
+		var groups = GetFarLeafCalls(targets, codeEnd).GroupBy(fixup => fixup.Target)
+			.OrderByDescending(group => group.Count());
+		foreach (var group in groups)
+		{
+			var calls = group.ToArray();
+			if (_labels.ContainsKey(LeafCloneLabel(group.Key)) ||
+				!TryReadClone(group.Key, codeEnd, calls.Length * 2 + budget, 64, out var clone))
+				continue;
+
+			var candidates = slots
+				.Select(slot => (Slot: slot, Transfers: calls.Where(call => CanReach(slot, call)).ToArray()))
+				.Where(candidate => candidate.Transfers.Length != 0 &&
+					clone.Bytes.Length - candidate.Transfers.Length * 2 <= budget)
+				.OrderByDescending(candidate => candidate.Transfers.Length)
+				.ThenByDescending(candidate => candidate.Slot);
+			foreach (var (slot, transfers) in candidates)
+			{
+				if (!CanInsertLeaf(slot, clone.Bytes.Length) ||
+					(packed is not null && !CanInsertLeaf(slot, clone.Bytes.Length, packed)) ||
+					!LeafTransfersPreserveAddends(transfers)) continue;
+
+				PlaceLeafClone(slot, group.Key, clone, transfers);
+				return;
+			}
+
+			bool CanReach(int slot, AddressFixup call)
+			{
+				if (!Fits(slot, call.Offset)) return false;
+				return packed is null || (call.Offset < packed.Method || call.Offset >= packed.MethodEnd) &&
+					Fits(packed.Place(slot), packed.Place(call.Offset));
+			}
+
+			bool Fits(int slot, int address)
+			{
+				if (address >= slot) address += clone.Bytes.Length;
+				return slot - address is >= short.MinValue and <= short.MaxValue;
+			}
+		}
+
+	}
+
+	private bool LeafTransfersPreserveAddends(IReadOnlyList<AddressFixup> transfers)
+	{
+		// Deleting the trailing word of a former absolute transfer must
+		// preserve any offsets derived from a label plus a literal addend.
+		foreach (var address in _addresses)
+		{
+			if (address.External || address.Addend == 0) continue;
+			var label = _labels[address.Target];
+			var target = (long)label + address.Addend;
+			if (transfers.Any(call => (label < call.Offset + 4) != (target < call.Offset + 4)))
+				return false;
+		}
+		return true;
 	}
 
 	private bool TryReadClone(string target, int slot, int budget, int maximumBodyBytes, out FarCallLeaf clone)
@@ -101,14 +172,16 @@ internal sealed partial class M68kAssembler
 			(opcode & 0xF0F8) == 0x50C0);
 	}
 
-	private bool CanAppendLeaf(int slot, int bytes)
+	private bool CanInsertLeaf(int slot, int bytes, HunkFunctionTableLayout? layout = null)
 	{
-		int Place(int offset) => offset < slot ? offset : offset + bytes;
+		var placedSlot = layout?.Place(slot) ?? slot;
+		int Shift(int placedOffset) => placedOffset < placedSlot ? placedOffset : placedOffset + bytes;
+		int Place(int offset) => Shift(layout?.Place(offset) ?? offset);
 		int PlaceLabel(string label)
 		{
 			var offset = _labels[label];
-			return offset == slot && label.EndsWith(":end", StringComparison.Ordinal)
-				? offset : Place(offset);
+			var placed = PlaceHunkLabel(layout, label, offset);
+			return offset == slot && label.EndsWith(":end", StringComparison.Ordinal) ? placed : Shift(placed);
 		}
 		bool FitsBranch(BranchFixup branch)
 		{
@@ -118,13 +191,20 @@ internal sealed partial class M68kAssembler
 				: displacement is >= short.MinValue and <= short.MaxValue;
 		}
 
+		bool RetainsAddressAddend(AddressFixup address)
+		{
+			if (address.External || address.Addend == 0) return true;
+			var target = (long)_labels[address.Target] + address.Addend;
+			if (target is < 0 or > int.MaxValue) return false;
+			return Place((int)target) - (long)PlaceLabel(address.Target) == address.Addend;
+		}
+
 		return _branches.All(FitsBranch) &&
 			_pcRelative.All(fixup => PlaceLabel(fixup.Target) - Place(fixup.DisplacementOffset)
 				is >= short.MinValue and <= short.MaxValue) &&
 			_relativeDataLongs.All(fixup => !fixup.Narrow ||
 				PlaceLabel(fixup.Target) - PlaceLabel(fixup.Base) is >= short.MinValue and <= short.MaxValue) &&
-			_addresses.All(fixup => fixup.External || fixup.Addend == 0 ||
-				(_labels[fixup.Target] < slot) == (_labels[fixup.Target] + (long)fixup.Addend < slot));
+			_addresses.All(RetainsAddressAddend);
 	}
 
 	private void PlaceLeafClone(int slot, string target, FarCallLeaf clone, IReadOnlyList<AddressFixup> transfers)
@@ -142,12 +222,13 @@ internal sealed partial class M68kAssembler
 			_branches.Add(new(slot + source - clone.Start, local, CanRelaxToShort: false));
 		}
 
-		var transferred = transfers.Select(fixup => fixup.Offset).ToHashSet();
+		var offsets = transfers.Select(fixup => fixup.Offset < slot ? fixup.Offset : fixup.Offset + clone.Bytes.Length).ToArray();
+		var transferred = offsets.ToHashSet();
 		_addresses.RemoveAll(fixup => transferred.Contains(fixup.Offset));
 		var removals = new List<(int Offset, int Count)>(transfers.Count);
-		foreach (var fixup in transfers)
+		foreach (var offset in offsets)
 		{
-			var call = fixup.Offset - 2;
+			var call = offset - 2;
 			_buffer.WriteWord(call, _buffer.ReadWord(call) == 0x4EB9 ? 0x6100 : 0x6000);
 			_buffer.WriteWord(call + 2, 0);
 			_branches.Add(new(call, entry, CanRelaxToShort: false));

@@ -56,6 +56,55 @@ public sealed class FarCallLeafLayoutTests
 		}
 	}
 
+	[Fact]
+	public void PlacesFundedCopyBetweenCallersOutsideTailRange()
+	{
+		const string leaf = "method:leaf";
+		var assembler = new M68kAssembler
+		{
+			FarLeafCallTargets = new HashSet<string> { leaf },
+			GeneratedCodeSizeOptions = new() { DuplicateFarCallLeaf = true },
+		};
+		assembler.RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.FoldWordMemoryComparisons), 2);
+		assembler.Mark(leaf);
+		assembler.EmitWord(0xB268); // CMP.W 6(A0),D1
+		assembler.EmitWord(6);
+		assembler.EmitWord(0x4E75);
+		assembler.Mark(leaf + ":end");
+		PadTo(0x9000);
+		assembler.Mark("caller:first");
+		assembler.EmitJsr(leaf, external: false);
+		PadTo(0x9800);
+		assembler.EmitWord(0x4E75);
+		assembler.Mark("method:middle:end");
+		PadTo(0xA000);
+		assembler.Mark("caller:last");
+		assembler.EmitJsr(leaf, external: false);
+		PadTo(0x14000);
+		assembler.EmitWord(0x4E75);
+		assembler.MarkDataStart();
+		assembler.EmitLong(0);
+
+		var image = assembler.Link(0, new Dictionary<string, uint>(), accountForRelocations: true);
+
+		Assert.Empty(image.Relocations);
+		var copy = image.Labels["generated:hunk-far-call-leaf:" + leaf];
+		Assert.Equal(image.Labels["method:middle:end"], copy);
+		Assert.InRange(copy, image.Labels["caller:first"] + 4, image.Labels["caller:last"] - 6);
+		foreach (var caller in new[] { "caller:first", "caller:last" })
+		{
+			var source = image.Labels[caller];
+			var instruction = image.Bytes.AsSpan(source);
+			Assert.Equal(0x6100, BinaryPrimitives.ReadUInt16BigEndian(instruction));
+			Assert.Equal(copy, source + 2 + BinaryPrimitives.ReadInt16BigEndian(instruction[2..]));
+		}
+
+		void PadTo(int end)
+		{
+			while (assembler.Offset < end) assembler.EmitWord(0x4E71);
+		}
+	}
+
 	[Theory]
 	[InlineData(8, false, 0, true)]
 	[InlineData(7, false, 0, true)]

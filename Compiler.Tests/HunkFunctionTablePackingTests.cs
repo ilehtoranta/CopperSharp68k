@@ -11,15 +11,16 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class HunkFunctionTablePackingTests
 {
 	[Theory]
-	[InlineData(false)]
-	[InlineData(true)]
-	public void PacksLookupAndTableOnlyWhenRelativeReferencesStillFit(bool lookupHasNearCaller)
+	[InlineData(false, false)]
+	[InlineData(true, false)]
+	[InlineData(false, true)]
+	public void PacksLookupAndTableOnlyWhenRelativeReferencesStillFit(bool lookupHasNearCaller, bool entryNearWordLimit)
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitJmp("main", external: false);
 		var slot = assembler.Offset;
 		assembler.Mark(M68kAssembler.HunkTableInsertionLabel);
-		while (assembler.Offset <= ushort.MaxValue) assembler.EmitWord(0x4E71); // NOP
+		PadUntil(entryNearWordLimit ? short.MaxValue - 7 : ushort.MaxValue + 1);
 		assembler.Mark("main");
 		if (lookupHasNearCaller)
 		{
@@ -27,6 +28,7 @@ public sealed class HunkFunctionTablePackingTests
 			assembler.EmitPcRelativeWord("lookup");
 		}
 		assembler.EmitWord(0x4E75); // RTS
+		PadUntil(ushort.MaxValue + 1);
 		var originalLookup = assembler.Offset;
 		assembler.Mark("lookup");
 		assembler.EmitWord(0x41FA); // LEA table(PC),A0
@@ -56,5 +58,10 @@ public sealed class HunkFunctionTablePackingTests
 		Assert.Equal(image.Labels["main"], BinaryPrimitives.ReadInt32BigEndian(image.Bytes.AsSpan(2)));
 		for (var entry = 0; entry < 4; entry++)
 			Assert.Equal(image.Labels["main"], BinaryPrimitives.ReadInt32BigEndian(image.Bytes.AsSpan(table + entry * 4)));
+
+		void PadUntil(int end)
+		{
+			while (assembler.Offset < end) assembler.EmitWord(0x4E71);
+		}
 	}
 }

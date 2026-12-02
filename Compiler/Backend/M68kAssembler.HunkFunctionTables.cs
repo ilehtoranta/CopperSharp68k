@@ -51,6 +51,22 @@ internal sealed partial class M68kAssembler
 		return best;
 	}
 
+	private bool PreservesHunkTablePacking(int opcodeOffset, string target, int targetOffset)
+	{
+		if (_hunkFunctionTables.Count == 0 ||
+			!_labels.TryGetValue(HunkTableInsertionLabel, out var slot) ||
+			opcodeOffset + 6 != slot || SelectHunkFunctionTableLayout() is not { } layout)
+			return true;
+
+		// Moving the function table behind this initial jump extends the
+		// forward edge. Keep its long form if shortening it would prevent
+		// the table's many relocations from using short offsets.
+		var destination = PlaceHunkLabel(layout, target, targetOffset);
+		var source = layout.Place(opcodeOffset);
+		if (destination >= source + 6) destination -= 2;
+		return destination - (source + 2) is >= short.MinValue and <= short.MaxValue;
+	}
+
 	private bool EndsWithJump(int offset) =>
 		(offset >= 6 && _buffer.ReadWord(offset - 6) == 0x4EF9 &&
 			_addresses.Any(address => address.Offset == offset - 4)) ||

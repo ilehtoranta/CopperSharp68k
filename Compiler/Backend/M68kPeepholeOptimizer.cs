@@ -104,6 +104,9 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		Changed = false;
 		RewriteCount = 0;
 		var rewrites = 0;
+		var budgetRewrites = 0;
+		var wordComparisonsPending = true;
+		var memoryChecksPending = true;
 		// Reuse within this invocation, without retaining whole-image storage
 		// across the smaller method scopes handled by the same pass instance.
 		var referencedOffsetStorage = new HashSet<int>();
@@ -113,6 +116,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		do
 		{
 			var appliedRewrites = 0;
+			var foldedWordComparisons = false;
 			M68kOptimizationProfiler.Count("peephole.analysis-rounds");
 			_assembler.BeginInstructionAnalysisRoundWithInitialInstructions(initialAnalysis?.Instructions);
 			try
@@ -131,7 +135,17 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 					M68kInstructionDataflow.Analyze(_assembler, _addressFixupOffsets, "dataflow.caller.peephole");
 				// A successful rewrite always starts a fresh analysis next round.
 				initialAnalysis = null;
-				if (rewrites == 0) appliedRewrites = FoldMemoryChecks(dataflow);
+				if (wordComparisonsPending)
+				{
+					wordComparisonsPending = false;
+					appliedRewrites = FoldWordMemoryComparisons(dataflow);
+					foldedWordComparisons = appliedRewrites != 0;
+				}
+				if (appliedRewrites == 0 && memoryChecksPending)
+				{
+					memoryChecksPending = false;
+					appliedRewrites = FoldMemoryChecks(dataflow);
+				}
 				var foldedTransfer = appliedRewrites == 0 && (TryFoldLongMemoryPointerAdvance(dataflow) ||
 					TryFoldPostincrementLongCopy(dataflow) ||
 					(_rewriteBudget == int.MaxValue &&
@@ -316,8 +330,11 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			Changed |= changed;
 			if (changed)
 			{
-				rewrites += appliedRewrites == 0 ? 1 : appliedRewrites;
-				if (rewrites >= _rewriteBudget)
+				var completedRewrites = Math.Max(1, appliedRewrites);
+				rewrites += completedRewrites;
+				// The word-comparison batch runs once, independently of this budget.
+				if (!foldedWordComparisons) budgetRewrites += completedRewrites;
+				if (budgetRewrites >= _rewriteBudget)
 				{
 					break;
 				}
