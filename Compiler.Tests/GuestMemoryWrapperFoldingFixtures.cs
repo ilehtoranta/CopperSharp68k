@@ -110,6 +110,27 @@ public static class GuestMemoryWrapperFoldingFixtures
 			APTR.ReadUInt32(address, 4);
 	}
 
+	public static uint ZeroDisplacementEntry() =>
+		UpdateGuestRecord(APTR.FromPointer(0x0000_3000));
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	private static uint UpdateGuestRecord(APTR address)
+	{
+		Rectangle bounds = default;
+		ReadGuestBounds(address, ref bounds);
+		var packed = ((uint)(ushort)bounds.MinX << 16) | (ushort)bounds.MaxX;
+		APTR.WriteUInt32(address, 0, packed);
+		APTR.WriteUInt16(address, 4, 0x1234);
+		return APTR.ReadUInt32(address, 0);
+	}
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	private static void ReadGuestBounds(APTR address, ref Rectangle bounds)
+	{
+		bounds.MinX = (short)(APTR.ReadUInt16(address, 0) + 1);
+		bounds.MaxX = (short)(APTR.ReadUInt16(address, 2) + 3);
+	}
+
 	[MethodImpl(MethodImplOptions.NoInlining)]
 	public static uint ReadUInt32Caller(
 		ref GuestMemoryAdapter memory,

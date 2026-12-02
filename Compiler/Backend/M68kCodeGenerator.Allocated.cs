@@ -5081,6 +5081,13 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.Mark(valid);
 	}
 
+	// A7 is available to the emitter as a base, but is not a public ABI register.
+	private const M68kRegister AllocatedStackPointer = (M68kRegister)((int)M68kRegister.A0 + 7);
+
+	private bool NeedsAllocatedDisplacement(int displacement) =>
+		displacement != 0 || !SupportsGeneratedCodeSizeProfile ||
+		!_request.CodeSizeOptimizations!.CompactGuestMemory;
+
 	private void EmitAllocatedBaseLoad(
 		M68kRegister baseRegister,
 		M68kRegister destination,
@@ -5095,20 +5102,23 @@ internal sealed partial class M68kCodeGenerator
 		var baseIndex = (int)baseRegister - (int)M68kRegister.A0;
 		var opcode = width switch
 		{
-			M68kMachineValueWidth.Byte => 0x1028,
-			M68kMachineValueWidth.Word => 0x3028,
-			M68kMachineValueWidth.Long => 0x2028,
+			M68kMachineValueWidth.Byte => 0x1000,
+			M68kMachineValueWidth.Word => 0x3000,
+			M68kMachineValueWidth.Long => 0x2000,
 			_ => throw new InvalidOperationException(
 				"Pair memory loads must be expanded.")
 		};
 		var destinationEa = destination <= M68kRegister.D7
 			? (int)destination << 9
 			: (((int)destination - (int)M68kRegister.A0) << 9) | 0x40;
+		var hasDisplacement = NeedsAllocatedDisplacement(displacement);
 		_assembler.EmitWord((ushort)(
 			opcode |
 			destinationEa |
+			(hasDisplacement ? 0x28 : 0x10) |
 			baseIndex));
-		_assembler.EmitWord(unchecked((ushort)displacement));
+		if (hasDisplacement)
+			_assembler.EmitWord(unchecked((ushort)displacement));
 	}
 
 	private void EmitAllocatedBaseStore(
@@ -5125,17 +5135,20 @@ internal sealed partial class M68kCodeGenerator
 		var baseIndex = (int)baseRegister - (int)M68kRegister.A0;
 		var opcode = width switch
 		{
-			M68kMachineValueWidth.Byte => 0x1140,
-			M68kMachineValueWidth.Word => 0x3140,
-			M68kMachineValueWidth.Long => 0x2140,
+			M68kMachineValueWidth.Byte => 0x1000,
+			M68kMachineValueWidth.Word => 0x3000,
+			M68kMachineValueWidth.Long => 0x2000,
 			_ => throw new InvalidOperationException(
 				"Pair memory stores must be expanded.")
 		};
+		var hasDisplacement = NeedsAllocatedDisplacement(displacement);
 		_assembler.EmitWord((ushort)(
 			opcode |
 			(baseIndex << 9) |
+			(hasDisplacement ? 0x140 : 0x80) |
 			AllocatedRegisterEa(source)));
-		_assembler.EmitWord(unchecked((ushort)displacement));
+		if (hasDisplacement)
+			_assembler.EmitWord(unchecked((ushort)displacement));
 	}
 
 	private void EmitAllocatedBaseAddress(
@@ -5148,6 +5161,12 @@ internal sealed partial class M68kCodeGenerator
 		{
 			throw new InvalidOperationException(
 				"Allocated LEA requires address registers.");
+		}
+		if (!NeedsAllocatedDisplacement(displacement))
+		{
+			// A zero-displacement LEA is a flag-preserving address copy.
+			EmitAllocatedMove(baseRegister, destination, M68kMachineValueWidth.Long);
+			return;
 		}
 		var baseIndex = (int)baseRegister - (int)M68kRegister.A0;
 		var destinationIndex = (int)destination - (int)M68kRegister.A0;
@@ -5167,10 +5186,12 @@ internal sealed partial class M68kCodeGenerator
 			throw new InvalidOperationException(
 				"Allocated clear requires an address base.");
 		}
+		var hasDisplacement = NeedsAllocatedDisplacement(displacement);
 		_assembler.EmitWord((ushort)(
-			0x42A8 |
+			(hasDisplacement ? 0x42A8 : 0x4290) |
 			((int)baseRegister - (int)M68kRegister.A0)));
-		_assembler.EmitWord(unchecked((ushort)displacement));
+		if (hasDisplacement)
+			_assembler.EmitWord(unchecked((ushort)displacement));
 	}
 
 	private void EmitAllocatedArrayBoundsCheck(
@@ -13420,22 +13441,8 @@ internal sealed partial class M68kCodeGenerator
 			throw new InvalidOperationException(
 				$"{width} frame load cannot target {destination}.");
 		}
-		var frameBaseDelta = UsesAllocatedFrameAnchor
-			? -2
-			: 0;
-		var baseOpcode = width switch
-		{
-			M68kMachineValueWidth.Byte => 0x102F + frameBaseDelta,
-			M68kMachineValueWidth.Word => 0x302F + frameBaseDelta,
-			M68kMachineValueWidth.Long => 0x202F + frameBaseDelta,
-			_ => throw new InvalidOperationException(
-				"Pair frame loads must be expanded.")
-		};
-		var destinationEa = destination <= M68kRegister.D7
-			? (int)destination << 9
-			: (((int)destination - (int)M68kRegister.A0) << 9) | 0x40;
-		_assembler.EmitWord((ushort)(baseOpcode | destinationEa));
-		_assembler.EmitWord(unchecked((ushort)(short)displacement));
+		EmitAllocatedBaseLoad(UsesAllocatedFrameAnchor ? M68kRegister.A5 : AllocatedStackPointer,
+			destination, width, (short)displacement);
 	}
 
 	private void EmitAllocatedFrameAddress(
@@ -13473,10 +13480,8 @@ internal sealed partial class M68kCodeGenerator
 			}
 			return;
 		}
-		_assembler.EmitWord((ushort)(
-			(UsesAllocatedFrameAnchor ? 0x41ED : 0x41EF) |
-			(((int)destination - (int)M68kRegister.A0) << 9)));
-		_assembler.EmitWord(unchecked((ushort)(short)displacement));
+		EmitAllocatedBaseAddress(UsesAllocatedFrameAnchor ? M68kRegister.A5 : AllocatedStackPointer,
+			destination, (short)displacement);
 		if (trackNonNull)
 		{
 			_allocatedKnownNonNullRegisters.Add(destination);
@@ -13508,21 +13513,8 @@ internal sealed partial class M68kCodeGenerator
 			throw new InvalidOperationException(
 				$"{width} frame store cannot use {source}.");
 		}
-		var frameBaseDelta = UsesAllocatedFrameAnchor
-			? -0x0400
-			: 0;
-		var baseOpcode = width switch
-		{
-			M68kMachineValueWidth.Byte => 0x1F40 + frameBaseDelta,
-			M68kMachineValueWidth.Word => 0x3F40 + frameBaseDelta,
-			M68kMachineValueWidth.Long => 0x2F40 + frameBaseDelta,
-			_ => throw new InvalidOperationException(
-				"Pair frame stores must be expanded.")
-		};
-		_assembler.EmitWord((ushort)(
-			baseOpcode |
-			AllocatedRegisterEa(source)));
-		_assembler.EmitWord(unchecked((ushort)(short)displacement));
+		EmitAllocatedBaseStore(source, UsesAllocatedFrameAnchor ? M68kRegister.A5 : AllocatedStackPointer,
+			width, (short)displacement);
 	}
 
 	private void EmitAllocatedFrameCopy(
@@ -13566,10 +13558,8 @@ internal sealed partial class M68kCodeGenerator
 	private void EmitAllocatedFrameClear(int displacement)
 	{
 		ValidateAllocatedFrameDisplacement(displacement);
-		_assembler.EmitWord((ushort)(UsesAllocatedFrameAnchor
-			? 0x42AD // CLR.L d16(A5), safe frame memory
-			: 0x42AF)); // CLR.L d16(A7), safe frame memory
-		_assembler.EmitWord(unchecked((ushort)(short)displacement));
+		EmitAllocatedBaseClearLong(UsesAllocatedFrameAnchor ? M68kRegister.A5 : AllocatedStackPointer,
+			(short)displacement);
 	}
 
 	private bool UsesAllocatedFrameAnchor =>
@@ -13872,11 +13862,8 @@ internal sealed partial class M68kCodeGenerator
 			throw new InvalidOperationException(
 				"Allocated stack argument exceeds d16(A7) range.");
 		}
-		var destinationEa = destination <= M68kRegister.D7
-			? (int)destination << 9
-			: (((int)destination - (int)M68kRegister.A0) << 9) | 0x40;
-		_assembler.EmitWord((ushort)(0x202F | destinationEa));
-		_assembler.EmitWord(unchecked((ushort)(short)displacement));
+		EmitAllocatedBaseLoad(AllocatedStackPointer, destination,
+			M68kMachineValueWidth.Long, unchecked((short)displacement));
 	}
 
 	private void EmitAllocatedCalleeSaves(

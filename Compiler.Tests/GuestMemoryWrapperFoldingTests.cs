@@ -3,6 +3,7 @@ using System.Reflection.Emit;
 using Copper68k;
 using CopperSharp.Compiler.Backend;
 using CopperSharp.Compiler.Metadata;
+using CopperSharp.Targets.Amiga;
 
 namespace CopperSharp.Compiler.Tests;
 
@@ -41,6 +42,40 @@ public sealed class GuestMemoryWrapperFoldingTests
 		Assert.Equal(
 			[0xA5, 0x00, 0x12, 0x34, 0x89, 0xAB, 0xCD, 0xEF],
 			foldedState.GuestBytes);
+	}
+
+	[Fact]
+	public void EmitsCompactZeroDisplacementsWithPeepholesDisabled()
+	{
+		var before = CompileWithoutPeepholes(null);
+		var after = CompileWithoutPeepholes(new M68kCodeSizeOptions { CompactGuestMemory = true });
+		Assert.True(after.Code.Length < before.Code.Length);
+		for (ushort flags = 0; flags < 32; flags++)
+		{
+			var expanded = Execute(before, M68kCpuModel.M68000, flags);
+			var compact = Execute(after, M68kCpuModel.M68000, flags);
+			Assert.Equal(0x0001_0003u, compact.Result);
+			Assert.Equal(expanded.Result, compact.Result);
+			Assert.Equal(expanded.ConditionCodes, compact.ConditionCodes);
+			Assert.Equal(expanded.GuestBytes, compact.GuestBytes);
+			Assert.Equal(new byte[] { 0, 1, 0, 3, 0x12, 0x34, 0, 0 }, compact.GuestBytes);
+			Assert.True(compact.Cycles < expanded.Cycles);
+		}
+
+		static M68kCompilationResult CompileWithoutPeepholes(M68kCodeSizeOptions? size) =>
+			AmigaM68kCompiler.Compile(new M68kCompilationRequest
+			{
+				AssemblyPath = Assembly.GetExecutingAssembly().Location,
+				EntryPoint = "CopperSharp.Compiler.Tests.GuestMemoryWrapperFoldingFixtures::ZeroDisplacementEntry",
+				IncludedExportNames = [],
+				Cpu = M68kCpuTarget.M68000,
+				OutputFormat = M68kOutputFormat.Hunk,
+				RuntimeProfile = M68kRuntimeProfile.Freestanding,
+				MemoryManagement = M68kMemoryManagement.None,
+				ExceptionMode = M68kExceptionMode.Yolo,
+				PeepholeOptimization = M68kPeepholeOptimizationMode.Disabled,
+				CodeSizeOptimizations = size,
+			});
 	}
 
 	[Theory]
@@ -315,7 +350,8 @@ public sealed class GuestMemoryWrapperFoldingTests
 				return new ExecutionSnapshot(
 					cpu.State.D[0],
 					(ushort)(cpu.State.StatusRegister & 0x1F),
-					bus.Memory.AsSpan((int)GuestAddress, 8).ToArray());
+					bus.Memory.AsSpan((int)GuestAddress, 8).ToArray(),
+					cpu.State.Cycles);
 			}
 			cpu.ExecuteInstruction();
 			if (cpu.State.Halted)
@@ -333,5 +369,6 @@ public sealed class GuestMemoryWrapperFoldingTests
 	private sealed record ExecutionSnapshot(
 		uint Result,
 		ushort ConditionCodes,
-		byte[] GuestBytes);
+		byte[] GuestBytes,
+		long Cycles);
 }
