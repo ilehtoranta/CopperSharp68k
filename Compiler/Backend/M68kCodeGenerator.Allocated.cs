@@ -13188,6 +13188,9 @@ internal sealed partial class M68kCodeGenerator
 			M68kMachineValueWidth.Long);
 		EmitAllocatedFrameTeardown(method, allocated);
 		EmitAllocatedReturn(method);
+		if (PackFunctionAddressTables)
+			_assembler.TrackHunkFunctionAddressTable(MethodLabel(method), MethodEndLabel(method),
+				plan.TableLabel, plan.Targets.Count);
 		_switchAddressTables.Add(new SwitchAddressTable(
 			plan.TableLabel,
 			plan.Targets.Select(static target => target.Label).ToArray(),

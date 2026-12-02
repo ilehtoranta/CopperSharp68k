@@ -15,6 +15,9 @@ internal sealed partial class M68kCodeGenerator
 {
 	private readonly CompilationModule _module;
 	private readonly M68kCompilationRequest _request;
+	private bool PackFunctionAddressTables =>
+		SupportsGeneratedCodeSizeProfile && _request.OutputFormat == M68kOutputFormat.Hunk &&
+		_request.Hunk.CompactRelocations && _request.CodeSizeOptimizations!.PackFunctionAddressTables;
 	private bool SupportsCodeSizeProfile => _request.RuntimeProfile == M68kRuntimeProfile.Rom ||
 		_request.CodeSizeOptimizations is not null &&
 		_request.RuntimeProfile is M68kRuntimeProfile.Resident or M68kRuntimeProfile.Freestanding &&

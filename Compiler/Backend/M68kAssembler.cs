@@ -51,7 +51,7 @@ internal enum M68kFpuOperation : byte
 	Test = 0x3A
 }
 
-internal sealed class M68kAssembler
+internal sealed partial class M68kAssembler
 {
 	internal HashSet<string> VolatileMethodLabels { get; } = new(StringComparer.Ordinal);
 	internal bool CompactApplicationAddresses { get; set; }
@@ -1762,7 +1762,11 @@ internal sealed class M68kAssembler
 		OptimizeWordBranchFallthroughs();
 		CompactSwitchTables();
 		EnsureBssLongAlignment();
-		var code = _bytes.ToArray();
+		var layout = accountForRelocations ? SelectHunkFunctionTableLayout() : null;
+		int Place(int offset) => layout?.Place(offset) ?? offset;
+		int PlaceLabel(string label, int offset) => PlaceHunkLabel(layout, label, offset);
+		int? PlaceBoundary(int? offset) => offset.HasValue ? Place(offset.Value) : null;
+		var code = layout?.PlaceCode(_bytes.ToArray()) ?? _bytes.ToArray();
 		foreach (var branch in _branches)
 		{
 			if (!_labels.TryGetValue(branch.Target, out var targetOffset))
@@ -1770,7 +1774,8 @@ internal sealed class M68kAssembler
 				throw new InvalidOperationException($"Undefined assembler label '{branch.Target}'.");
 			}
 
-			var displacement = targetOffset - (branch.OpcodeOffset + 2);
+			var source = Place(branch.OpcodeOffset);
+			var displacement = PlaceLabel(branch.Target, targetOffset) - (source + 2);
 			if (IsShortBranchOpcode(_buffer.ReadWord(branch.OpcodeOffset)))
 			{
 				if (displacement is < sbyte.MinValue or > sbyte.MaxValue || displacement == 0)
@@ -1780,7 +1785,7 @@ internal sealed class M68kAssembler
 						$"Short branch to '{branch.Target}' exceeds the signed 8-bit displacement range.");
 				}
 
-				code[branch.OpcodeOffset + 1] = unchecked((byte)displacement);
+				code[source + 1] = unchecked((byte)displacement);
 				continue;
 			}
 
@@ -1792,7 +1797,7 @@ internal sealed class M68kAssembler
 			}
 
 			BinaryPrimitives.WriteInt16BigEndian(
-				code.AsSpan(branch.OpcodeOffset + 2, 2),
+				code.AsSpan(source + 2, 2),
 				(short)displacement);
 		}
 
@@ -1803,7 +1808,8 @@ internal sealed class M68kAssembler
 				throw new InvalidOperationException($"Undefined assembler label '{fixup.Target}'.");
 			}
 
-			var displacement = targetOffset - fixup.DisplacementOffset;
+			var source = Place(fixup.DisplacementOffset);
+			var displacement = PlaceLabel(fixup.Target, targetOffset) - source;
 			if (displacement < short.MinValue || displacement > short.MaxValue)
 			{
 				throw new M68kCompilationException(
@@ -1812,16 +1818,16 @@ internal sealed class M68kAssembler
 			}
 
 			BinaryPrimitives.WriteInt16BigEndian(
-				code.AsSpan(fixup.DisplacementOffset, 2),
+				code.AsSpan(source, 2),
 				(short)displacement);
 		}
 
 		foreach (var fixup in _relativeDataLongs)
 		{
-			var target = _labels[fixup.Target];
-			var basis = _labels[fixup.Base];
-			var position = _labels[fixup.Position];
-			if (_buffer.BssStartOffset is { } bss && (target >= bss || basis >= bss || position >= bss))
+			var target = PlaceLabel(fixup.Target, _labels[fixup.Target]);
+			var basis = PlaceLabel(fixup.Base, _labels[fixup.Base]);
+			var position = PlaceLabel(fixup.Position, _labels[fixup.Position]);
+			if (PlaceBoundary(_buffer.BssStartOffset) is { } bss && (target >= bss || basis >= bss || position >= bss))
 				throw new InvalidOperationException("Relative data cannot cross into a separately loaded BSS hunk.");
 			var displacement = checked(target - basis);
 			if (fixup.Narrow)
@@ -1836,6 +1842,7 @@ internal sealed class M68kAssembler
 		var relocations = new List<M68kRelocation>();
 		foreach (var address in _addresses)
 		{
+			var source = Place(address.Offset);
 			uint value;
 			if (address.External)
 			{
@@ -1853,24 +1860,22 @@ internal sealed class M68kAssembler
 					throw new InvalidOperationException($"Undefined assembler label '{address.Target}'.");
 				}
 
-				value = checked(origin + (uint)targetOffset);
-				relocations.Add(new M68kRelocation(address.Offset, address.Target));
+				value = checked(origin + (uint)PlaceLabel(address.Target, targetOffset));
+				relocations.Add(new M68kRelocation(source, address.Target));
 			}
 
 			value = checked((uint)((long)value + address.Addend));
-			BinaryPrimitives.WriteUInt32BigEndian(code.AsSpan(address.Offset, 4), value);
+			BinaryPrimitives.WriteUInt32BigEndian(code.AsSpan(source, 4), value);
 		}
 
 		return new LinkedCode(
 			code,
-			new Dictionary<string, int>(_labels, StringComparer.Ordinal),
-			new Dictionary<string, int>(
-				_buffer.AnalysisAnchors,
-				StringComparer.Ordinal),
+			_labels.ToDictionary(item => item.Key, item => PlaceLabel(item.Key, item.Value), StringComparer.Ordinal),
+			_buffer.AnalysisAnchors.ToDictionary(item => item.Key, item => Place(item.Value), StringComparer.Ordinal),
 			relocations,
-			_buffer.DataStartOffset,
-			_buffer.WritableDataStartOffset,
-			_buffer.BssStartOffset,
+			PlaceBoundary(_buffer.DataStartOffset),
+			PlaceBoundary(_buffer.WritableDataStartOffset),
+			PlaceBoundary(_buffer.BssStartOffset),
 			_pcRelative
 				.Select(static fixup => fixup.Target)
 				.ToHashSet(StringComparer.Ordinal));

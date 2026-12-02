@@ -251,7 +251,12 @@ internal sealed partial class M68kCodeGenerator
 
 		// Call-graph layout can place another method immediately after this
 		// platform-base prefix. A process entry must still enter its own root.
-		if (!entryFollowsAdapter) _assembler.EmitJmp(MethodLabel(entry), external: false);
+		if (!entryFollowsAdapter)
+		{
+			_assembler.EmitJmp(MethodLabel(entry), external: false);
+			if (PackFunctionAddressTables)
+				_assembler.Mark(M68kAssembler.HunkTableInsertionLabel);
+		}
 		return label;
 	}
 

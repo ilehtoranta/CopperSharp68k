@@ -635,6 +635,9 @@ public sealed record M68kRomSizeOptions
 /// <summary>Opt-in size policy for eligible MC68000 ROM, application, resident and freestanding HUNK images.</summary>
 public sealed record M68kCodeSizeOptions
 {
+	/// <summary>Move a function-address lookup and its table behind the HUNK entry jump when more relocations can use short offsets without changing instruction widths.</summary>
+	public bool PackFunctionAddressTables { get; init; }
+
 	/// <summary>Fold ordinary native RAM updates into memory-destination instructions and adjacent stores/pointer increments into post-increment stores. Enable only for images whose matching accesses do not target MMIO or synchronized memory.</summary>
 	public bool FoldNativeRamUpdates { get; init; }
 	/// <summary>Replace private application unwind restore routines with a shared mask-driven helper when it reduces emitted code size.</summary>
