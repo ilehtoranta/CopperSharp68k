@@ -5424,6 +5424,7 @@ internal static class CilMachineIrBuilder
 				"intrinsic:corelib-fill-char" or
 				"intrinsic:corelib-null-char-ref" or
 				"intrinsic:corelib-add-char-ref" or "intrinsic:corelib-add-int32-ref" or "intrinsic:corelib-add-byte-ref" or
+				"intrinsic:runtime-divide-unsigned-word-packed" or
 				"intrinsic:copperstart-probe-cpu" or
 				"intrinsic:m68k-read-stack-pointer" or
 				"intrinsic:copperstart-disable-rom-overlay" or
@@ -6207,6 +6208,11 @@ internal static class CilMachineIrBuilder
 		if (target.ImportName == "intrinsic:runtime-integral-hash:64")
 		{
 			return [CallArgumentConstraint.Fixed(M68kRegister.D0)];
+		}
+		if (target.ImportName == "intrinsic:runtime-divide-unsigned-word-packed")
+		{
+			return [CallArgumentConstraint.Fixed(M68kRegister.D0),
+				CallArgumentConstraint.RegisterClass(M68kRegisterSet.Data)];
 		}
 		if (target.ImportName == "intrinsic:runtime-int64-split")
 		{
@@ -7309,6 +7315,8 @@ internal static class CilMachineIrBuilder
 			{
 				return M68kRegisterSet.None;
 			}
+			if (target.ImportName == "intrinsic:runtime-divide-unsigned-word-packed")
+				return M68kRegisterSet.From(M68kRegister.D0);
 			if (target.ImportName == "intrinsic:runtime-object-memberwise-clone")
 				return M68kRegisterSet.From(M68kRegister.D0, M68kRegister.D1, M68kRegister.D2, M68kRegister.A0, M68kRegister.A1, M68kRegister.A2);
 			if (target.Definition is null &&

@@ -3565,6 +3565,19 @@ internal static class FrameworkBindingRegistry
 		}
 
 		if (typeName == "CopperSharp.Compiler.M68kRuntime" &&
+			name == "DivideUnsignedWordPacked" &&
+			signature is
+			{
+				Header.IsInstance: false,
+				ReturnType.DisplayName: "uint",
+				ParameterTypes: [{ DisplayName: "uint" }, { DisplayName: "ushort" }]
+			})
+		{
+			return Intrinsic(member, "intrinsic:runtime-divide-unsigned-word-packed",
+				Effects(FrameworkEffects.None, FrameworkFeature.Numerics));
+		}
+
+		if (typeName == "CopperSharp.Compiler.M68kRuntime" &&
 			name is "SplitInt64" or "SplitUInt64" or "SplitDouble" &&
 			signature is
 			{

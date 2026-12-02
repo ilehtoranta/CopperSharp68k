@@ -9,7 +9,7 @@ public sealed class RuntimeArithmeticTests
 {
     public static IEnumerable<object[]> Cases()
     {
-        foreach (var name in new[] { "Product", "Quotient", "Remainder", "Pair", "SignedQuotient", "SignedRemainder", "SignedPair" })
+        foreach (var name in new[] { "Product", "Quotient", "Remainder", "Pair", "SignedQuotient", "SignedRemainder", "SignedPair", "PackedWord" })
         foreach (var mode in new[] { M68kPeepholeOptimizationMode.Disabled, M68kPeepholeOptimizationMode.FixedPoint })
         foreach (var shared in new[] { false, true })
             yield return [name, mode, shared];
@@ -27,14 +27,17 @@ public sealed class RuntimeArithmeticTests
             ExceptionMode = M68kExceptionMode.Yolo, PeepholeOptimization = mode, IncludedExportNames = [],
             CodeSizeOptimizations = shared ? new() { ShareArithmeticCores = true } : null
         });
-        if (shared && name != "Product")
+        if (shared && name is not ("Product" or "PackedWord"))
             Assert.Contains("pass=ShareArithmeticCores", compilation.Map);
         foreach (var (left, right) in Operands())
         {
             var signed = name.StartsWith("Signed", StringComparison.Ordinal);
+            var packed = name == "PackedWord";
+            if (packed && (right > ushort.MaxValue || (left >> 16) >= right)) continue;
             if (right == 0 && name != "Product") continue;
             if (signed && left == 0x80000000 && right == uint.MaxValue) continue;
-            var expected = name == "Product" ? unchecked((uint)((ulong)left * right)) :
+            var expected = packed ? (((left % right) << 16) | (left / right)) ^ right :
+                name == "Product" ? unchecked((uint)((ulong)left * right)) :
                 name.Contains("Remainder") ? signed ? unchecked((uint)((int)left % (int)right)) : left % right :
                 signed ? unchecked((uint)((int)left / (int)right)) : left / right;
             var expectedRemainder = name.EndsWith("Pair", StringComparison.Ordinal)
@@ -103,6 +106,10 @@ public static class RuntimeArithmeticFixture
     public static uint SignedQuotientEntry() => SignedQuotient(Left(), Right());
     public static uint SignedRemainderEntry() => SignedRemainder(Left(), Right());
     public static uint SignedPairEntry() => SignedPair(Left(), Right());
+    public static uint PackedWordEntry() => PackedWord(Left(), (ushort)Right());
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static uint PackedWord(uint left, ushort right) =>
+        M68kRuntime.DivideUnsignedWordPacked(left, right) ^ right;
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static uint Product(uint left, uint right) => unchecked(left * right);
     [MethodImpl(MethodImplOptions.NoInlining)]

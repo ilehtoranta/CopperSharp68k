@@ -6845,6 +6845,15 @@ internal sealed partial class M68kCodeGenerator
 				return;
 			}
 
+			if (target.ImportName == "intrinsic:runtime-divide-unsigned-word-packed")
+			{
+				EmitPopRegister(M68kRegister.D1);
+				EmitPopD0();
+				_assembler.EmitWord(0x80C1); // DIVU.W D1,D0
+				if (pushResult) EmitPushD0();
+				return;
+			}
+
 			if (target.ImportName == "intrinsic:aptr-null")
 			{
 				if (pushResult)

@@ -6980,6 +6980,12 @@ internal sealed partial class M68kCodeGenerator
 		M68kRegister Definition() =>
 			allocated.Allocation.Registers[instruction.Definitions[0]].Register;
 
+		if (name == "intrinsic:runtime-divide-unsigned-word-packed")
+		{
+			_assembler.EmitWord((ushort)(0x80C0 | (int)Use(1))); // DIVU.W divisor,D0
+			return;
+		}
+
 		if (name == "intrinsic:runtime-object-memberwise-clone")
 		{
 			EnsureManagedAllocationAllowed(caller, instruction.SourceInstruction!, "memberwise cloning");
@@ -11430,6 +11436,7 @@ internal sealed partial class M68kCodeGenerator
 			"intrinsic:delegate-remove" or
 			"intrinsic:delegate-invoke" or
 			"intrinsic:delegate-equality" or
+			"intrinsic:runtime-divide-unsigned-word-packed" or
 			"intrinsic:delegate-inequality" or
 			"intrinsic:runtime-bitcast-32" or
 			"intrinsic:cstring-from-pointer" or

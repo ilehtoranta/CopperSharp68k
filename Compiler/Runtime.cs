@@ -74,6 +74,18 @@ public static class M68kRuntime
 	public static long CombineInt64(uint high, uint low) =>
 		unchecked((long)(((ulong)high << 32) | low));
 
+	/// <summary>
+	/// Divides an unsigned longword by a word, with the quotient in the low word
+	/// and the remainder in the high word of the result. The caller must ensure
+	/// that the high word of the dividend is less than the divisor.
+	/// CopperSharp lowers valid calls to one DIVU.W instruction.
+	/// </summary>
+	public static uint DivideUnsignedWordPacked(uint dividend, ushort divisor)
+	{
+		ushort quotient = checked((ushort)(dividend / divisor));
+		return ((dividend % divisor) << 16) | quotient;
+	}
+
 	/// <summary>Splits the raw IEEE-754 lanes of a Double value.</summary>
 	public static uint SplitDouble(double value, out uint high)
 	{
