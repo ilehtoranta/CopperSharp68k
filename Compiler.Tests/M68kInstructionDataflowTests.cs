@@ -6572,6 +6572,7 @@ public sealed class M68kInstructionDataflowTests
 	[Theory]
 	[InlineData(0x0080, 0x80000000u, "ori.l\t#$80000000,d0", "bset")]
 	[InlineData(0x0280, 0x7fffffffu, "andi.l\t#$7FFFFFFF,d0", "bclr")]
+	[InlineData(0x0A80, 0x80000000u, "eori.l\t#$80000000,d0", "bchg")]
 	public void KeepsSingleBitLogicalImmediateWhenItsConditionCodesAreLive(
 		ushort opcode, uint immediate, string logicalInstruction, string bitInstruction)
 	{

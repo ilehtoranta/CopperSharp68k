@@ -5,14 +5,16 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class IntegerExportResultTests
 {
-    [Fact]
-    public void HighBitClearUsesTheIncomingNativeRegister()
+    [Theory]
+    [InlineData("native.clear.high.bit", 0x80)]
+    [InlineData("native.toggle.high.bit", 0x40)]
+    public void HighBitOperationsUseTheIncomingNativeRegister(string name, byte opcode)
     {
         var result = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(IntegerExportFixture).Assembly.Location,
             EntryPoint = typeof(IntegerExportFixture).FullName + "::Entry",
-            IncludedExportNames = ["native.clear.high.bit"],
+            IncludedExportNames = [name],
             Cpu = M68kCpuTarget.M68000,
             ExceptionMode = M68kExceptionMode.Yolo,
             MemoryManagement = M68kMemoryManagement.None,
@@ -21,9 +23,9 @@ public sealed class IntegerExportResultTests
             PeepholeOptimization = M68kPeepholeOptimizationMode.FixedPoint,
             CodeSizeOptimizations = new() { NarrowOperations = true, RemoveRedundantTransport = true },
         });
-        var offset = Assert.Single(result.Symbols, x => x.Name == "native.clear.high.bit").Address;
-        // BCLR #31,D0 and RTS. Arguments and result stay in D0.
-        Assert.Equal(new byte[] { 0x08, 0x80, 0x00, 0x1f, 0x4e, 0x75 },
+        var offset = Assert.Single(result.Symbols, x => x.Name == name).Address;
+        // BCLR/BCHG #31,D0 and RTS. Arguments and result stay in D0.
+        Assert.Equal(new byte[] { 0x08, opcode, 0x00, 0x1f, 0x4e, 0x75 },
             result.Code.AsSpan((int)offset, 6).ToArray());
     }
 
@@ -96,6 +98,9 @@ public static class IntegerExportFixture
 
     [M68kExport("native.clear.high.bit")]
     public static uint ClearHighBit([M68kRegister(M68kRegister.D0)] uint input) => input & 0x7fffffffu;
+
+    [M68kExport("native.toggle.high.bit")]
+    public static uint ToggleHighBit([M68kRegister(M68kRegister.D0)] uint input) => input ^ 0x80000000u;
 
     [M68kExport("flags.direct", TestIntegerResult = true)]
     public static int Direct([M68kRegister(M68kRegister.D0)] int left, [M68kRegister(M68kRegister.D1)] int right) =>

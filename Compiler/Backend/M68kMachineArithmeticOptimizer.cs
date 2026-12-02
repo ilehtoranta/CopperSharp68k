@@ -119,7 +119,8 @@ internal static class M68kMachineArithmeticOptimizer
 						}
 					}
 				}
-				else if (narrowOperations && instruction.Operation is M68kMachineOperation.And or M68kMachineOperation.Or &&
+				else if (narrowOperations && instruction.Operation is
+					M68kMachineOperation.And or M68kMachineOperation.Or or M68kMachineOperation.Xor &&
 					function.Values[instruction.Definitions[0]] is { Kind: CilStackValueKind.Int32,
 						Width: M68kMachineValueWidth.Long } result &&
 					!result.AllowedRegisters.Overlaps(M68kRegisterSet.Address))

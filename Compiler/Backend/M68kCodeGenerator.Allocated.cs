@@ -2436,7 +2436,12 @@ internal sealed partial class M68kCodeGenerator
 						result, M68kMachineValueWidth.Long);
 					// The immediate form produces the logical condition codes.
 					// The peephole can choose a bit instruction when they are dead.
-					var opcode = instruction.Operation == M68kMachineOperation.And ? 0x0280 : 0x0080;
+					var opcode = instruction.Operation switch
+					{
+						M68kMachineOperation.And => 0x0280,
+						M68kMachineOperation.Xor => 0x0A80,
+						_ => 0x0080
+					};
 					_assembler.EmitWord((ushort)(opcode | (int)result));
 					_assembler.EmitLong(unchecked((uint)immediateLogical.Constant));
 					return;
