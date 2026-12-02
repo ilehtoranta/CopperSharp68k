@@ -1614,6 +1614,30 @@ public sealed class M68kRegisterAllocationTests
 	}
 
 	[Fact]
+	public void SpilledLongReloadsDirectlyIntoAFixedAddressRegister()
+	{
+		var function = new M68kMachineFunction("spill-to-address-register", 0);
+		var block = AddBlock(function, 0, 0);
+		var source = CreateLong(function);
+		var destination = function.CreateValue(CilStackValueKind.Int32, M68kMachineValueWidth.Long,
+			M68kRegisterSet.From(M68kRegister.A0), precoloredRegister: M68kRegister.A0);
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Argument, 0,
+			definitions: [source.Id], argumentIndex: 0));
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Copy, 1,
+			uses: [source.Id], definitions: [destination.Id]));
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Return, 2,
+			uses: [destination.Id]));
+		var slot = new M68kSpillSlot(0, 0, 4, false);
+		var layout = new M68kSpillLayout(new Dictionary<int, M68kSpillSlot> { [source.Id] = slot }, new HashSet<int>(), 4);
+
+		M68kSpillRewriter.Rewrite(function, layout);
+
+		var reload = Assert.Single(block.Instructions, instruction => instruction.Operation == M68kMachineOperation.SpillLoad);
+		Assert.Equal(destination.Id, Assert.Single(reload.Definitions));
+		Assert.Equal(slot.Index, reload.SpillSlotIndex);
+	}
+
+	[Fact]
 	public void AllocationPipelineRematerializesConstantsWithoutSpillStorage()
 	{
 		var function = new M68kMachineFunction("rematerialize-pressure", 0);

@@ -443,6 +443,30 @@ internal static class M68kSpillRewriter
 					// A GC root remains in that slot for the destination's lifetime.
 					continue;
 				}
+				if (original is
+					{
+						Operation: M68kMachineOperation.Copy,
+						Uses: [var source],
+						Definitions: [var target],
+						MemoryEffect: M68kMachineMemoryEffect.None,
+						MayThrow: false,
+						IsSafepoint: false,
+						ProducesConditionCodes: false,
+						ConsumesConditionCodes: false
+					} &&
+					original.Clobbers.IsEmpty &&
+					layout.Slots.TryGetValue(source, out var addressSlot) &&
+					function.Values[source] is { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long, IsGcReference: false } &&
+					function.Values[target] is { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long, PrecoloredRegister: >= M68kRegister.A0 and <= M68kRegister.A6, IsGcReference: false } &&
+					!spilled.Contains(target))
+				{
+					// MOVEA.L can load the fixed address argument straight from its
+					// spill slot. No data-register temporary is needed for the copy.
+					rewritten.Add(function.CreateInstruction(M68kMachineOperation.SpillLoad,
+						original.IlOffset, definitions: [target], memoryEffect: M68kMachineMemoryEffect.Read,
+						spillSlotIndex: addressSlot.Index));
+					continue;
+				}
 				var instruction = original;
 				var uses = instruction.Uses.ToArray();
 				var deadGcSpills = uses
