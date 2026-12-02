@@ -681,9 +681,9 @@ internal sealed partial class M68kAssembler
 		if (storeAddressScratchRegister is { } scratch)
 		{
 			var opcode = _buffer.ReadWord(addressOffset - 2);
-			if (scratch is not (M68kRegister.A0 or M68kRegister.A1) ||
+			if (scratch is < M68kRegister.A0 or > M68kRegister.A6 ||
 				(opcode & 0xFFF0) != 0x23C0 || (opcode & 15) == (int)scratch)
-				throw new InvalidOperationException("Static store requires a distinct dead A0/A1 scratch register.");
+				throw new InvalidOperationException("Static store requires a distinct available address scratch register.");
 		}
 	}
 
@@ -1802,9 +1802,13 @@ internal sealed partial class M68kAssembler
 			MakeUnpackedHunkFunctionTablesRelative();
 		if (accountForRelocations && GeneratedCodeSizeOptions?.FoldMaskedBooleanReturns == true)
 			FoldMaskedBooleanReturns();
+		if (accountForRelocations && GeneratedCodeSizeOptions?.FoldRepeatedMoveqAfterStore == true)
+			FoldRepeatedMoveqAfterStore();
 		if (accountForRelocations && GeneratedCodeSizeOptions is
 			{ DuplicateFarCallLeaf: true, CompactRelativeFunctionAddressTables: true })
 			PlaceBudgetedFarCallCopies();
+		if (accountForRelocations && GeneratedCodeSizeOptions?.PlaceHunkPlatformBaseSlots == true)
+			PlaceHunkPlatformBaseSlots();
 		EnsureBssLongAlignment();
 		var layout = accountForRelocations ? SelectHunkFunctionTableLayout() : null;
 		int Place(int offset) => layout?.Place(offset) ?? offset;

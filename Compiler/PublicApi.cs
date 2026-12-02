@@ -783,6 +783,12 @@ public sealed record M68kCodeSizeOptions
 	/// <summary>Use boolean identities to shorten masked register tests before HUNK call layout.</summary>
 	public bool FoldMaskedBooleanReturns { get; init; }
 
+	/// <summary>Place materialized HUNK platform bases within word-displacement reach of more accesses.</summary>
+	public bool PlaceHunkPlatformBaseSlots { get; init; }
+
+	/// <summary>Remove repeated MOVEQ instructions after stores that have already set the same flags and result.</summary>
+	public bool FoldRepeatedMoveqAfterStore { get; init; }
+
 	/// <summary>
 	/// Inline a private scalar helper referenced from exactly one call site when
 	/// removing its now-unreachable body is estimated to reduce total image bytes.

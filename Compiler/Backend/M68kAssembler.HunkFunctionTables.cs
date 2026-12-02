@@ -179,7 +179,8 @@ internal sealed partial class M68kAssembler
 	private bool RetainsFixupsAndAlignment(HunkFunctionTableLayout layout) =>
 		RetainsFixupsAndAlignment(layout.Place, label => PlaceHunkLabel(layout, label, _labels[label]));
 
-	private bool RetainsFixupsAndAlignment(Func<int, int> place, Func<string, int> placeLabel)
+	private bool RetainsFixupsAndAlignment(Func<int, int> place, Func<string, int> placeLabel,
+		IReadOnlySet<int>? replacedAddresses = null)
 	{
 		// Check the already relaxed widths. No call may gain an absolute
 		// transfer, an extra jump, or a wider instruction to enable packing.
@@ -208,9 +209,8 @@ internal sealed partial class M68kAssembler
 				placeLabel(fixup.Target) -
 					place(fixup.DisplacementOffset) is >= short.MinValue and <= short.MaxValue) &&
 			_relativeDataLongs.All(fixup => !fixup.Narrow ||
-				placeLabel(fixup.Target) -
-					placeLabel(fixup.Base) is >= short.MinValue and <= short.MaxValue) &&
-			_addresses.All(RetainsAddress) &&
+				fixup.FitsWord((long)placeLabel(fixup.Target) - placeLabel(fixup.Base) + fixup.Addend)) &&
+			_addresses.All(address => replacedAddresses?.Contains(address.Offset) == true || RetainsAddress(address)) &&
 			_longAlignmentLabels.All(label =>
 				!_labels.ContainsKey(label) || (placeLabel(label) & 3) == 0);
 	}

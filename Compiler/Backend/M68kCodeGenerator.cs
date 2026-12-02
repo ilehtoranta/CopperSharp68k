@@ -10906,7 +10906,17 @@ internal sealed partial class M68kCodeGenerator
 		EmitPrepareInternalCallFromDeclarationOrderedStack(export.Method, internalAbi);
 		if (initializesPlatformBase || UsesResidentInvocationContext)
 		{
-			EmitInitializePlatformBases();
+			// The adapter saved A2. A nonresident scalar argument setup
+			// leaves it available if no argument or platform binding uses it.
+			const M68kRegister candidate = M68kRegister.A2;
+			var scratch = _request.OutputFormat == M68kOutputFormat.Hunk &&
+				_request.CodeSizeOptimizations?.PlaceHunkPlatformBaseSlots == true &&
+				!UsesResidentInvocationContext && internalAbi.ReturnBufferStackOffset is null &&
+				!internalAbi.Arguments.Any(argument => argument.Register == candidate || argument.LowRegister == candidate) &&
+				!_usedPlatformBases.Values.Any(platformBase =>
+					platformBase.Binding.BaseRegister == candidate || platformBase.Binding.CacheRegister == candidate)
+				? candidate : (M68kRegister?)null;
+			EmitInitializePlatformBases(scratch);
 		}
 		_assembler.EmitCall(MethodLabel(export.Method));
 		EmitReleaseStackBytes(internalAbi.StackBytes);
@@ -11038,7 +11048,7 @@ internal sealed partial class M68kCodeGenerator
 		platformBase.Binding.SourceAddress != 0 &&
 		!UsesRomSourceAddress(platformBase.Binding);
 
-	private void EmitInitializePlatformBases()
+	private void EmitInitializePlatformBases(M68kRegister? storeScratch = null)
 	{
 		_loadedPlatformBase = null;
 		EmitInitializeResidentInvocationSlots();
@@ -11066,7 +11076,8 @@ internal sealed partial class M68kCodeGenerator
 				platformBase.Binding.SourceAddress);
 			EmitStoreRegisterDirectToLabel(
 				platformBase.Binding.BaseRegister,
-				platformBase.Label!);
+				platformBase.Label!,
+				storeScratch);
 			_loadedPlatformBase = platformBase;
 		}
 	}
@@ -11139,6 +11150,9 @@ internal sealed partial class M68kCodeGenerator
 			}
 			_assembler.Mark(platformBase.Label!);
 			_assembler.EmitLong(platformBase.Binding.InitialValue);
+			if (_request.OutputFormat == M68kOutputFormat.Hunk &&
+				_request.CodeSizeOptimizations?.PlaceHunkPlatformBaseSlots == true)
+				_assembler.TrackHunkPlatformBaseSlot(platformBase.Label!);
 		}
 
 		foreach (var initializer in _typeInitializers.Values
@@ -11587,7 +11601,8 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.EmitAddress(label);
 	}
 
-	private void EmitStoreRegisterDirectToLabel(M68kRegister register, string label)
+	private void EmitStoreRegisterDirectToLabel(M68kRegister register, string label,
+		M68kRegister? storeScratch = null)
 	{
 		if (TryGetResidentInvocationOffset(label, out var offset))
 		{
@@ -11607,7 +11622,7 @@ internal sealed partial class M68kCodeGenerator
 		{
 			_assembler.EmitWord((ushort)(0x23C8 | ((int)register - (int)M68kRegister.A0))); // MOVE.L An,abs.l
 		}
-		_assembler.EmitAddress(label);
+		_assembler.EmitAddress(label, storeAddressScratchRegister: storeScratch);
 	}
 
 	private void EmitStoreFrameLongDirectToLabel(short displacement, string label)
