@@ -2429,13 +2429,13 @@ internal sealed partial class M68kCodeGenerator
 					return;
 				}
 				if (_integerArithmeticPlans.TryGetValue(instruction.Id, out var immediateLogical) &&
-					immediateLogical.Kind == M68kIntegerArithmeticKind.LogicalHighBitImmediate)
+					immediateLogical.Kind == M68kIntegerArithmeticKind.LogicalMaskImmediate)
 				{
 					var result = Location(instruction.Definitions[0]).Register;
 					EmitAllocatedMove(Location(instruction.Uses[immediateLogical.SourceOperand]).Register,
 						result, M68kMachineValueWidth.Long);
 					// The immediate form produces the logical condition codes.
-					// The peephole can choose a bit instruction when they are dead.
+					// The peephole can use a bit instruction or word clear when safe.
 					var opcode = instruction.Operation switch
 					{
 						M68kMachineOperation.And => 0x0280,
@@ -6980,9 +6980,9 @@ internal sealed partial class M68kCodeGenerator
 		M68kRegister Definition() =>
 			allocated.Allocation.Registers[instruction.Definitions[0]].Register;
 
-		if (name == "intrinsic:runtime-divide-unsigned-word-packed")
+		if (name is "intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max")
 		{
-			_assembler.EmitWord((ushort)(0x80C0 | (int)Use(1))); // DIVU.W divisor,D0
+			EmitUnsignedWordPackedDivide(Use(1), name == "intrinsic:runtime-divide-unsigned-word-packed-or-max");
 			return;
 		}
 
@@ -11436,7 +11436,7 @@ internal sealed partial class M68kCodeGenerator
 			"intrinsic:delegate-remove" or
 			"intrinsic:delegate-invoke" or
 			"intrinsic:delegate-equality" or
-			"intrinsic:runtime-divide-unsigned-word-packed" or
+			"intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max" or
 			"intrinsic:delegate-inequality" or
 			"intrinsic:runtime-bitcast-32" or
 			"intrinsic:cstring-from-pointer" or

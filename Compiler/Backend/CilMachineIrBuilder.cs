@@ -5235,6 +5235,17 @@ internal static class CilMachineIrBuilder
 				function.Values[sourceUses[^1]].Width == M68kMachineValueWidth.Long
 					? M68kRegisterSet.DataOrAddress : M68kRegisterSet.Data);
 		}
+		if (target.ImportName is "intrinsic:runtime-divide-unsigned-word-packed" or
+			"intrinsic:runtime-divide-unsigned-word-packed-or-max")
+		{
+			// DIVU.W reads only the low word. Avoid its zero extension when the
+			// conversion is merely staging this operand.
+			var conversion = block.Instructions.LastOrDefault(i => i.Definitions.Contains(sourceUses[1]));
+			if (conversion is { Operation: M68kMachineOperation.Convert, Uses: [var input] } &&
+				conversion.SourceInstruction?.OpCode == OpCodes.Conv_U2 &&
+				function.Values[input] is { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long })
+				sourceUses[1] = input;
+		}
 		var constrainedUses = sourceUses.ToArray();
 		int? aggregateReturnHome = null;
 		var stackArgumentBytes = 0;
@@ -5424,7 +5435,7 @@ internal static class CilMachineIrBuilder
 				"intrinsic:corelib-fill-char" or
 				"intrinsic:corelib-null-char-ref" or
 				"intrinsic:corelib-add-char-ref" or "intrinsic:corelib-add-int32-ref" or "intrinsic:corelib-add-byte-ref" or
-				"intrinsic:runtime-divide-unsigned-word-packed" or
+				"intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max" or
 				"intrinsic:copperstart-probe-cpu" or
 				"intrinsic:m68k-read-stack-pointer" or
 				"intrinsic:copperstart-disable-rom-overlay" or
@@ -6209,7 +6220,7 @@ internal static class CilMachineIrBuilder
 		{
 			return [CallArgumentConstraint.Fixed(M68kRegister.D0)];
 		}
-		if (target.ImportName == "intrinsic:runtime-divide-unsigned-word-packed")
+		if (target.ImportName is "intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max")
 		{
 			return [CallArgumentConstraint.Fixed(M68kRegister.D0),
 				CallArgumentConstraint.RegisterClass(M68kRegisterSet.Data)];
@@ -7315,7 +7326,7 @@ internal static class CilMachineIrBuilder
 			{
 				return M68kRegisterSet.None;
 			}
-			if (target.ImportName == "intrinsic:runtime-divide-unsigned-word-packed")
+			if (target.ImportName is "intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max")
 				return M68kRegisterSet.From(M68kRegister.D0);
 			if (target.ImportName == "intrinsic:runtime-object-memberwise-clone")
 				return M68kRegisterSet.From(M68kRegister.D0, M68kRegister.D1, M68kRegister.D2, M68kRegister.A0, M68kRegister.A1, M68kRegister.A2);

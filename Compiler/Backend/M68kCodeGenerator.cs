@@ -5463,6 +5463,16 @@ internal sealed partial class M68kCodeGenerator
 	{
 		EmitShift(op, CilStackValueKind.Int32);
 	}
+	private void EmitUnsignedWordPackedDivide(M68kRegister divisor, bool saturating)
+	{
+		_assembler.EmitWord((ushort)(0x80C0 | (int)divisor)); // DIVU.W divisor,D0
+		if (!saturating) return;
+		var fits = UniqueLabel("div_word_fits");
+		_assembler.EmitBranch(M68kCondition.OverflowClear, fits);
+		_assembler.EmitWord(0x70FF); // MOVEQ #-1,D0
+		_assembler.Mark(fits);
+	}
+
 	private void EmitUnsignedDivisionCore()
 	{
 		// DIVU.W packs a 16-bit quotient and remainder. Use it only when
@@ -6845,11 +6855,11 @@ internal sealed partial class M68kCodeGenerator
 				return;
 			}
 
-			if (target.ImportName == "intrinsic:runtime-divide-unsigned-word-packed")
+			if (target.ImportName is "intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max")
 			{
 				EmitPopRegister(M68kRegister.D1);
 				EmitPopD0();
-				_assembler.EmitWord(0x80C1); // DIVU.W D1,D0
+				EmitUnsignedWordPackedDivide(M68kRegister.D1, target.ImportName == "intrinsic:runtime-divide-unsigned-word-packed-or-max");
 				if (pushResult) EmitPushD0();
 				return;
 			}

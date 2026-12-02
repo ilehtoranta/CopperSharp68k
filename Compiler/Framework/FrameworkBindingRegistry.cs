@@ -3565,7 +3565,7 @@ internal static class FrameworkBindingRegistry
 		}
 
 		if (typeName == "CopperSharp.Compiler.M68kRuntime" &&
-			name == "DivideUnsignedWordPacked" &&
+			name is "DivideUnsignedWordPacked" or "DivideUnsignedWordPackedOrMax" &&
 			signature is
 			{
 				Header.IsInstance: false,
@@ -3573,7 +3573,9 @@ internal static class FrameworkBindingRegistry
 				ParameterTypes: [{ DisplayName: "uint" }, { DisplayName: "ushort" }]
 			})
 		{
-			return Intrinsic(member, "intrinsic:runtime-divide-unsigned-word-packed",
+			return Intrinsic(member, name == "DivideUnsignedWordPacked"
+				? "intrinsic:runtime-divide-unsigned-word-packed"
+				: "intrinsic:runtime-divide-unsigned-word-packed-or-max",
 				Effects(FrameworkEffects.None, FrameworkFeature.Numerics));
 		}
 
