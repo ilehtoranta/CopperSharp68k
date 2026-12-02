@@ -774,6 +774,15 @@ public sealed record M68kCodeSizeOptions
 	/// <summary>Use relative entries for HUNK function-address tables that cannot be packed near the entry.</summary>
 	public bool RelativeFunctionAddressTables { get; init; }
 
+	/// <summary>Encode unpacked HUNK function addresses as signed word displacements when the target range permits.</summary>
+	public bool CompactRelativeFunctionAddressTables { get; init; }
+
+	/// <summary>Use signed relative HUNK switch entries while retaining the selector, flags, and table stride.</summary>
+	public bool RelativeHunkSwitchTables { get; init; }
+
+	/// <summary>Use boolean identities to shorten masked register tests before HUNK call layout.</summary>
+	public bool FoldMaskedBooleanReturns { get; init; }
+
 	/// <summary>
 	/// Inline a private scalar helper referenced from exactly one call site when
 	/// removing its now-unreachable body is estimated to reduce total image bytes.

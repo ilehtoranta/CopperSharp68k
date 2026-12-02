@@ -99,6 +99,10 @@ internal sealed partial class M68kAssembler
 				entries.Where((fixup, i) => fixup.External || fixup.Offset != table + i * 4).Any())
 				continue;
 
+			if (packed is null && GeneratedCodeSizeOptions?.CompactRelativeFunctionAddressTables == true &&
+				TryCompactHunkFunctionAddressTable(candidate.Table, begin, lea, lookup, fallback, join, entries))
+				continue;
+
 			// LEA table,A0 and ADDA.L (A0,Dn.W),A0 decode an offset in the
 			// same space as the old load. The default arm already has a
 			// relocated immediate address, so it can return it in A0 directly.
@@ -112,10 +116,38 @@ internal sealed partial class M68kAssembler
 			{
 				var label = $"relative-data:{_relativeDataLongs.Count}";
 				_labels.Add(label, entry.Offset);
-				_relativeDataLongs.Add((label, entry.Target, candidate.Table, false, entry.Addend));
+				_relativeDataLongs.Add(new(label, entry.Target, candidate.Table, false, entry.Addend));
 			}
 			RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.RelativeFunctionAddressTables), 0);
 		}
+	}
+
+	private void TryMakeSwitchTableRelative(
+		(string Label, IReadOnlyList<string> Targets) table, int load, int scratch, int codeEnd)
+	{
+		if (GeneratedCodeSizeOptions?.RelativeHunkSwitchTables != true) return;
+		var start = _labels[table.Label];
+		var end = start + table.Targets.Count * 4;
+		var entries = _addresses.Where(reference => reference.Offset >= start && reference.Offset < end)
+			.OrderBy(reference => reference.Offset).ToArray();
+		if (entries.Length != table.Targets.Count ||
+			entries.Where((entry, i) => entry.External || entry.Addend != 0 ||
+				entry.Offset != start + i * 4 || entry.Target != table.Targets[i] ||
+				_labels[entry.Target] >= codeEnd ||
+				_labels[entry.Target] - start is < short.MinValue or > short.MaxValue).Any())
+			return;
+
+		// MOVEA.L indexed and ADDA.W indexed take the same 68000 cycles.
+		// Keep the index, flags, and four-byte stride used by the arms.
+		_buffer.WriteWord(load, 0xD0F0 | scratch << 9 | scratch);
+		_addresses.RemoveAll(reference => reference.Offset >= start && reference.Offset < end);
+		foreach (var entry in entries)
+		{
+			var position = $"relative-data:{_relativeDataLongs.Count}";
+			_labels.Add(position, entry.Offset);
+			_relativeDataLongs.Add(new(position, entry.Target, table.Label, true, 0));
+		}
+		RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.RelativeHunkSwitchTables), 0);
 	}
 
 	private bool PreservesHunkTablePacking(int opcodeOffset, string target, int targetOffset)

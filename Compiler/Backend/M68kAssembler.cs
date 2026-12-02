@@ -67,7 +67,15 @@ internal sealed partial class M68kAssembler
 	private readonly HashSet<string> _longAlignmentLabels = new(StringComparer.Ordinal);
 	private readonly HashSet<string> _longAlignmentPaddingLabels = new(StringComparer.Ordinal);
 	private readonly HashSet<string> _returnAddressLabels = new(StringComparer.Ordinal);
-	private readonly List<(string Position, string Target, string Base, bool Narrow, int Addend)> _relativeDataLongs = [];
+	private readonly List<RelativeDataFixup> _relativeDataLongs = [];
+
+	private readonly record struct RelativeDataFixup(
+		string Position, string Target, string Base, bool Narrow, int Addend, int Shift = 0)
+	{
+		public bool FitsWord(long displacement) =>
+			(displacement & ((1 << Shift) - 1)) == 0 &&
+			(displacement >> Shift) is >= short.MinValue and <= short.MaxValue;
+	}
 	private readonly List<(string Label, IReadOnlyList<string> Targets)> _compactableSwitchTables = [];
 
 	internal IReadOnlySet<int> AddressFixupOffsets
@@ -740,7 +748,7 @@ internal sealed partial class M68kAssembler
 		if (_buffer.DataStartOffset is null) throw new InvalidOperationException("Relative data requires the data section.");
 		var position = $"relative-data:{_relativeDataLongs.Count}";
 		Mark(position);
-		_relativeDataLongs.Add((position, target, baseLabel, narrow, 0));
+		_relativeDataLongs.Add(new(position, target, baseLabel, narrow, 0));
 		if (narrow) EmitWord(0); else EmitLong(0);
 	}
 
@@ -1786,18 +1794,17 @@ internal sealed partial class M68kAssembler
 			RelaxCallsThroughTailThunks();
 			if (GeneratedCodeSizeStatistics.TryGetValue(nameof(M68kCodeSizeOptions.FoldUnsignedAdditionChecks), out var additionChecks))
 				PlaceAdditionalFarCallLeaf(additionChecks.Bytes + (beforeThunkRelaxation - Offset));
-			if (GeneratedCodeSizeOptions.HunkCodeSizeLimitForCallCopies is > 0 and var copyLimit)
-			{
-				// The HUNK writer pads the code and initialized data to a longword.
-				var alignedLimit = copyLimit & ~3;
-				while (alignedLimit - (_buffer.BssStartOffset ?? Offset) is >= 0 and var budget &&
-					PlaceAdditionalFarCallLeaf(budget, includeRelativeCalls: true)) { }
-			}
+			if (!GeneratedCodeSizeOptions.CompactRelativeFunctionAddressTables) PlaceBudgetedFarCallCopies();
 		}
 		if (accountForRelocations && GeneratedCodeSizeOptions?.ClusterIndirectCallWrappers == true)
 			PlaceFarIndirectCallWrappers();
 		if (accountForRelocations && GeneratedCodeSizeOptions?.RelativeFunctionAddressTables == true)
 			MakeUnpackedHunkFunctionTablesRelative();
+		if (accountForRelocations && GeneratedCodeSizeOptions?.FoldMaskedBooleanReturns == true)
+			FoldMaskedBooleanReturns();
+		if (accountForRelocations && GeneratedCodeSizeOptions is
+			{ DuplicateFarCallLeaf: true, CompactRelativeFunctionAddressTables: true })
+			PlaceBudgetedFarCallCopies();
 		EnsureBssLongAlignment();
 		var layout = accountForRelocations ? SelectHunkFunctionTableLayout() : null;
 		int Place(int offset) => layout?.Place(offset) ?? offset;
@@ -1869,9 +1876,9 @@ internal sealed partial class M68kAssembler
 			var displacement = checked(target - basis + fixup.Addend);
 			if (fixup.Narrow)
 			{
-				if (displacement is < short.MinValue or > short.MaxValue)
+				if (!fixup.FitsWord(displacement))
 					throw new M68kNarrowDataOverflowException();
-				BinaryPrimitives.WriteInt16BigEndian(code.AsSpan(position, 2), (short)displacement);
+				BinaryPrimitives.WriteInt16BigEndian(code.AsSpan(position, 2), (short)(displacement >> fixup.Shift));
 			}
 			else BinaryPrimitives.WriteInt32BigEndian(code.AsSpan(position, 4), displacement);
 		}
@@ -1945,12 +1952,20 @@ internal sealed partial class M68kAssembler
 				_buffer.ReadWord(load) != (0x2070 | (scratch << 9) | scratch) || extension != (index << 12) ||
 				_buffer.ReadWord(jump) != (0x4ED0 | scratch)) continue;
 			if (_labels.Values.Any(offset => offset > start && offset <= jump) ||
-				_buffer.AnalysisAnchors.Values.Any(offset => offset > start && offset <= jump)) continue;
+				_buffer.AnalysisAnchors.Values.Any(offset => offset > start && offset <= jump))
+			{
+				TryMakeSwitchTableRelative(table, load, scratch, codeEnd);
+				continue;
+			}
 			// Check the final code: peepholes can reuse a value or flags that the
 			// original register allocator considered dead at the switch.
-			if (!dataflow.TryGetFacts(jump, out var facts) ||
-				(facts.LiveDataAfter & (1 << index)) != 0 ||
-				(facts.LiveAddressAfter & (1 << scratch)) != 0 || !facts.ConditionsAreDeadAfter) continue;
+			if (!dataflow.TryGetFacts(jump, out var facts)) continue;
+			if ((facts.LiveDataAfter & (1 << index)) != 0 ||
+				(facts.LiveAddressAfter & (1 << scratch)) != 0 || !facts.ConditionsAreDeadAfter)
+			{
+				TryMakeSwitchTableRelative(table, load, scratch, codeEnd);
+				continue;
+			}
 
 			var basis = load + 2; // The new indexed JMP starts two bytes before the old JMP.
 			if (table.Targets.Any(label => !_labels.TryGetValue(label, out var target) || target >= codeEnd ||
@@ -1984,7 +1999,7 @@ internal sealed partial class M68kAssembler
 				var itemOffset = position + indexInTable * 4;
 				var itemLabel = $"relative-data:{_relativeDataLongs.Count}";
 				_labels.Add(itemLabel, itemOffset);
-				_relativeDataLongs.Add((itemLabel, table.Targets[indexInTable], jumpLabel, true, 0));
+				_relativeDataLongs.Add(new(itemLabel, table.Targets[indexInTable], jumpLabel, true, 0));
 				// Pad an odd table to preserve four-byte alignment of later data.
 				if (indexInTable < compactCount) removals.Add((itemOffset + 2, 2));
 			}
@@ -2053,8 +2068,8 @@ internal sealed partial class M68kAssembler
 		foreach (var fixup in _relativeDataLongs)
 		{
 			if (!fixup.Narrow) continue;
-			var displacement = Shift(_labels[fixup.Target]) - Shift(_labels[fixup.Base]);
-			if (displacement is < short.MinValue or > short.MaxValue) return false;
+			var displacement = (long)Shift(_labels[fixup.Target]) - Shift(_labels[fixup.Base]) + fixup.Addend;
+			if (!fixup.FitsWord(displacement)) return false;
 		}
 		return true;
 	}

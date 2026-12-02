@@ -102,6 +102,15 @@ internal sealed partial class M68kAssembler
 		}
 	}
 
+	private void PlaceBudgetedFarCallCopies()
+	{
+		if (GeneratedCodeSizeOptions?.HunkCodeSizeLimitForCallCopies is not > 0) return;
+		// The HUNK writer pads the code and initialized data to a longword.
+		var limit = GeneratedCodeSizeOptions.HunkCodeSizeLimitForCallCopies & ~3;
+		while (limit - (_buffer.BssStartOffset ?? Offset) is >= 0 and var budget &&
+			PlaceAdditionalFarCallLeaf(budget, includeRelativeCalls: true)) { }
+	}
+
 	private bool PlaceAdditionalFarCallLeaf(int budget, bool includeRelativeCalls = false)
 	{
 		if (FarLeafCallTargets is not { Count: > 0 } targets ||
@@ -115,8 +124,11 @@ internal sealed partial class M68kAssembler
 			.Select(i => i.Offset + i.Length)
 			.Where(slot => safeEnds.Contains(slot) && (packed is null || slot < packed.Method || slot > packed.MethodEnd))
 			.Distinct().ToArray();
+		var preferLong = includeRelativeCalls && GeneratedCodeSizeOptions?.CompactRelativeFunctionAddressTables == true;
+		bool IsLong(AddressFixup transfer) => (packed?.Place(transfer.Offset) ?? transfer.Offset) > ushort.MaxValue;
 		var groups = GetFarLeafCalls(targets, codeEnd).GroupBy(fixup => fixup.Target)
-			.OrderByDescending(group => group.Count());
+			.Where(group => !preferLong || group.Any(IsLong))
+			.OrderByDescending(group => preferLong ? group.Count(IsLong) : group.Count());
 		foreach (var group in groups)
 		{
 			var calls = group.ToArray();
@@ -124,12 +136,18 @@ internal sealed partial class M68kAssembler
 				!TryReadClone(group.Key, codeEnd, calls.Length * 2 + budget, includeRelativeCalls ? 128 : 64, out var clone, includeRelativeCalls))
 				continue;
 
+			// A copy near the middle of its callers also serves other copies
+			// from neighboring call sites. Preserve the old late-first order
+			// for profiles that did not opt into the additional HUNK budget.
+			var centerCopies = preferLong;
+			var midpoint = calls.Min(call => call.Offset) + (calls.Max(call => call.Offset) - calls.Min(call => call.Offset)) / 2;
 			var candidates = slots
 				.Select(slot => (Slot: slot, Transfers: calls.Where(call => CanReach(slot, call)).ToArray()))
-				.Where(candidate => candidate.Transfers.Length != 0 &&
+				.Where(candidate => candidate.Transfers.Length != 0 && (!preferLong || candidate.Transfers.Any(IsLong)) &&
 					(!includeRelativeCalls || candidate.Transfers.Length == calls.Length || candidate.Transfers.Length >= 3) &&
 					clone.Bytes.Length - candidate.Transfers.Length * 2 <= budget)
-				.OrderByDescending(candidate => candidate.Transfers.Length)
+				.OrderByDescending(candidate => preferLong ? candidate.Transfers.Count(IsLong) : candidate.Transfers.Length)
+				.ThenBy(candidate => centerCopies ? Math.Abs(candidate.Slot - midpoint) : 0)
 				.ThenByDescending(candidate => candidate.Slot);
 			foreach (var (slot, transfers) in candidates)
 			{
@@ -171,7 +189,9 @@ internal sealed partial class M68kAssembler
 			if (transfers.Any(call => (label < call.Offset + 4) != (target < call.Offset + 4)))
 				return false;
 		}
-		return true;
+		int Place(int offset) => offset - 2 * transfers.Count(transfer => transfer.Offset + 4 <= offset);
+		return _relativeDataLongs.All(fixup => !fixup.Narrow ||
+			fixup.FitsWord((long)Place(_labels[fixup.Target]) - Place(_labels[fixup.Base]) + fixup.Addend));
 	}
 
 	private bool TryReadClone(string target, int slot, int budget, int maximumBodyBytes, out FarCallLeaf clone, bool includeRelativeCalls = false)
@@ -282,7 +302,7 @@ internal sealed partial class M68kAssembler
 			(opcode & 0xFF00) is 0x4400 or 0x4A00 ||
 			(opcode & 0xFFF8) is 0x4880 or 0x48C0 ||
 			(opcode & 0xF0F8) == 0x50C0 ||
-			(includeRelativeCalls && (opcode & 0xFFF8) == 0x0280));
+			(includeRelativeCalls && ((opcode & 0xFFF8) == 0x0280 || (opcode & 0xF1F8) is 0xC080 or 0xC180 or 0xB180)));
 	}
 
 	private bool CanInsertLeaf(int slot, int bytes, HunkFunctionTableLayout? layout = null)
@@ -316,7 +336,7 @@ internal sealed partial class M68kAssembler
 			_pcRelative.All(fixup => PlaceLabel(fixup.Target) - Place(fixup.DisplacementOffset)
 				is >= short.MinValue and <= short.MaxValue) &&
 			_relativeDataLongs.All(fixup => !fixup.Narrow ||
-				PlaceLabel(fixup.Target) - PlaceLabel(fixup.Base) is >= short.MinValue and <= short.MaxValue) &&
+				fixup.FitsWord((long)PlaceLabel(fixup.Target) - PlaceLabel(fixup.Base) + fixup.Addend)) &&
 			_addresses.All(RetainsAddressAddend);
 	}
 
