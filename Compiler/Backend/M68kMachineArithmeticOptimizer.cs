@@ -19,7 +19,7 @@ internal enum M68kIntegerArithmeticKind
 	SignedWordMultiply,
 	UnsignedWordMultiply,
 	FactoredWordMultiply,
-	LogicalHighBitImmediate
+	LogicalMaskImmediate
 }
 
 internal sealed record M68kIntegerArithmeticPlan(
@@ -130,9 +130,10 @@ internal static class M68kMachineArithmeticOptimizer
 						if (!ranges.TryGetConstant(instruction.Uses[1 - operand], out var mask)) continue;
 						var changedBit = instruction.Operation == M68kMachineOperation.And
 							? ~unchecked((uint)mask) : unchecked((uint)mask);
-						if (changedBit > ushort.MaxValue && BitOperations.IsPow2(changedBit))
+						if ((changedBit > ushort.MaxValue && BitOperations.IsPow2(changedBit)) ||
+							(instruction.Operation == M68kMachineOperation.And && changedBit == ushort.MaxValue))
 						{
-							plan = new(M68kIntegerArithmeticKind.LogicalHighBitImmediate, mask, operand);
+							plan = new(M68kIntegerArithmeticKind.LogicalMaskImmediate, mask, operand);
 							break;
 						}
 					}

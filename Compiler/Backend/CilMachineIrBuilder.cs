@@ -5235,6 +5235,17 @@ internal static class CilMachineIrBuilder
 				function.Values[sourceUses[^1]].Width == M68kMachineValueWidth.Long
 					? M68kRegisterSet.DataOrAddress : M68kRegisterSet.Data);
 		}
+		if (target.ImportName is "intrinsic:runtime-divide-unsigned-word-packed" or
+			"intrinsic:runtime-divide-unsigned-word-packed-or-max")
+		{
+			// DIVU.W reads only the low word. Avoid its zero extension when the
+			// conversion is merely staging this operand.
+			var conversion = block.Instructions.LastOrDefault(i => i.Definitions.Contains(sourceUses[1]));
+			if (conversion is { Operation: M68kMachineOperation.Convert, Uses: [var input] } &&
+				conversion.SourceInstruction?.OpCode == OpCodes.Conv_U2 &&
+				function.Values[input] is { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long })
+				sourceUses[1] = input;
+		}
 		var constrainedUses = sourceUses.ToArray();
 		int? aggregateReturnHome = null;
 		var stackArgumentBytes = 0;
@@ -5377,7 +5388,19 @@ internal static class CilMachineIrBuilder
 			? Array.Empty<int>()
 			: definitions.ToArray();
 		M68kMachineValue? fixedReturn = null;
-		if (!hasMultiwordReturn &&
+		var packedWordDivision = target.ImportName is "intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max";
+		if (definitions.Count == 1 && (packedWordDivision || target.ImportName == "intrinsic:runtime-multiply-unsigned-low-words"))
+		{
+			// DIVU overwrites the dividend, so its result must never alias the
+			// staged divisor. The destination can use any other data register.
+			var result = function.Values[definitions[0]];
+			var available = packedWordDivision
+				? M68kRegisterSet.Data.Remove(M68kRegister.D1) : M68kRegisterSet.Data;
+			fixedReturn = function.CreateValue(result.Kind, result.Width,
+				available, spillWeight: result.SpillWeight);
+			constrainedDefinitions[0] = fixedReturn.Id;
+		}
+		else if (!hasMultiwordReturn &&
 			definitions.Count == 1 &&
 			target.ImportName is not ("intrinsic:aptr-bit-test-and-set8" or "intrinsic:aptr-bit-test-and-clear8" or "intrinsic:aptr-increment-word-zero" or "intrinsic:aptr-decrement-word-negative" or "intrinsic:aptr-increment-byte-zero" or "intrinsic:aptr-decrement-byte-negative" or "intrinsic:aptr-increment-long-zero" or "intrinsic:aptr-decrement-long-negative" or
 				"intrinsic:aptr-read-uint8" or "intrinsic:aptr-read-uint16" or "intrinsic:aptr-read-uint32") &&
@@ -5424,7 +5447,7 @@ internal static class CilMachineIrBuilder
 				"intrinsic:corelib-fill-char" or
 				"intrinsic:corelib-null-char-ref" or
 				"intrinsic:corelib-add-char-ref" or "intrinsic:corelib-add-int32-ref" or "intrinsic:corelib-add-byte-ref" or
-				"intrinsic:runtime-divide-unsigned-word-packed" or
+				"intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max" or "intrinsic:runtime-multiply-unsigned-low-words" or
 				"intrinsic:copperstart-probe-cpu" or
 				"intrinsic:m68k-read-stack-pointer" or
 				"intrinsic:copperstart-disable-rom-overlay" or
@@ -6209,10 +6232,15 @@ internal static class CilMachineIrBuilder
 		{
 			return [CallArgumentConstraint.Fixed(M68kRegister.D0)];
 		}
-		if (target.ImportName == "intrinsic:runtime-divide-unsigned-word-packed")
+		if (target.ImportName == "intrinsic:runtime-multiply-unsigned-low-words")
 		{
-			return [CallArgumentConstraint.Fixed(M68kRegister.D0),
+			return [CallArgumentConstraint.RegisterClass(M68kRegisterSet.Data),
 				CallArgumentConstraint.RegisterClass(M68kRegisterSet.Data)];
+		}
+		if (target.ImportName is "intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max")
+		{
+			return [CallArgumentConstraint.RegisterClass(M68kRegisterSet.Data),
+				CallArgumentConstraint.Fixed(M68kRegister.D1)];
 		}
 		if (target.ImportName == "intrinsic:runtime-int64-split")
 		{
@@ -7315,8 +7343,8 @@ internal static class CilMachineIrBuilder
 			{
 				return M68kRegisterSet.None;
 			}
-			if (target.ImportName == "intrinsic:runtime-divide-unsigned-word-packed")
-				return M68kRegisterSet.From(M68kRegister.D0);
+			if (target.ImportName is "intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max" or "intrinsic:runtime-multiply-unsigned-low-words")
+				return M68kRegisterSet.None;
 			if (target.ImportName == "intrinsic:runtime-object-memberwise-clone")
 				return M68kRegisterSet.From(M68kRegister.D0, M68kRegister.D1, M68kRegister.D2, M68kRegister.A0, M68kRegister.A1, M68kRegister.A2);
 			if (target.Definition is null &&

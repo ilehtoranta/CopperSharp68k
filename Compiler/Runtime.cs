@@ -86,6 +86,29 @@ public static class M68kRuntime
 		return ((dividend % divisor) << 16) | quotient;
 	}
 
+	/// <summary>
+	/// Uses the low word of the divisor for packed division. The caller must
+	/// guarantee that this word is nonzero and the quotient fits in a word.
+	/// </summary>
+	public static uint DivideUnsignedWordPacked(uint dividend, uint divisor) =>
+		DivideUnsignedWordPacked(dividend, (ushort)divisor);
+
+	/// <summary>
+	/// Divides an unsigned longword by the divisor's nonzero low word and returns the packed
+	/// remainder and quotient. Returns <see cref="uint.MaxValue"/> if the
+	/// quotient exceeds a word. A successful remainder is always below 65535.
+	/// </summary>
+	public static uint DivideUnsignedWordPackedOrMax(uint dividend, uint divisor)
+	{
+		uint word = (ushort)divisor;
+		uint quotient = dividend / word;
+		return quotient > ushort.MaxValue ? uint.MaxValue : ((dividend % word) << 16) | quotient;
+	}
+
+	/// <summary>Multiplies the unsigned low words of two values.</summary>
+	public static uint MultiplyUnsignedLowWords(uint left, uint right) =>
+		(uint)(ushort)left * (ushort)right;
+
 	/// <summary>Splits the raw IEEE-754 lanes of a Double value.</summary>
 	public static uint SplitDouble(double value, out uint high)
 	{

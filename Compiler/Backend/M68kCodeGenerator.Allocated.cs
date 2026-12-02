@@ -2429,13 +2429,13 @@ internal sealed partial class M68kCodeGenerator
 					return;
 				}
 				if (_integerArithmeticPlans.TryGetValue(instruction.Id, out var immediateLogical) &&
-					immediateLogical.Kind == M68kIntegerArithmeticKind.LogicalHighBitImmediate)
+					immediateLogical.Kind == M68kIntegerArithmeticKind.LogicalMaskImmediate)
 				{
 					var result = Location(instruction.Definitions[0]).Register;
 					EmitAllocatedMove(Location(instruction.Uses[immediateLogical.SourceOperand]).Register,
 						result, M68kMachineValueWidth.Long);
 					// The immediate form produces the logical condition codes.
-					// The peephole can choose a bit instruction when they are dead.
+					// The peephole can use a bit instruction or word clear when safe.
 					var opcode = instruction.Operation switch
 					{
 						M68kMachineOperation.And => 0x0280,
@@ -7001,9 +7001,24 @@ internal sealed partial class M68kCodeGenerator
 		M68kRegister Definition() =>
 			allocated.Allocation.Registers[instruction.Definitions[0]].Register;
 
-		if (name == "intrinsic:runtime-divide-unsigned-word-packed")
+		if (name == "intrinsic:runtime-multiply-unsigned-low-words")
 		{
-			_assembler.EmitWord((ushort)(0x80C0 | (int)Use(1))); // DIVU.W divisor,D0
+			if (instruction.Definitions.IsEmpty) return;
+			var destination = Definition();
+			var left = Use(0);
+			var right = Use(1);
+			if (right == destination) (left, right) = (right, left);
+			EmitAllocatedMove(left, destination, M68kMachineValueWidth.Long);
+			_assembler.EmitWord((ushort)(0xC0C0 | ((int)destination << 9) | (int)right)); // MULU.W
+			return;
+		}
+		if (name is "intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max")
+		{
+			if (instruction.Definitions.IsEmpty) return;
+			var destination = Definition();
+			EmitAllocatedMove(Use(0), destination, M68kMachineValueWidth.Long);
+			EmitUnsignedWordPackedDivide(Use(1), destination,
+				name == "intrinsic:runtime-divide-unsigned-word-packed-or-max");
 			return;
 		}
 
@@ -11457,7 +11472,7 @@ internal sealed partial class M68kCodeGenerator
 			"intrinsic:delegate-remove" or
 			"intrinsic:delegate-invoke" or
 			"intrinsic:delegate-equality" or
-			"intrinsic:runtime-divide-unsigned-word-packed" or
+			"intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max" or "intrinsic:runtime-multiply-unsigned-low-words" or
 			"intrinsic:delegate-inequality" or
 			"intrinsic:runtime-bitcast-32" or
 			"intrinsic:cstring-from-pointer" or
