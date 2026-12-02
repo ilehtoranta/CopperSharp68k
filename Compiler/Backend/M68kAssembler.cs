@@ -1770,6 +1770,8 @@ internal sealed partial class M68kAssembler
 		}
 		OptimizeWordBranchFallthroughs();
 		CompactSwitchTables();
+		if (accountForRelocations && GeneratedCodeSizeOptions?.DuplicateFarCallLeaf == true)
+			DuplicateFarCallLeaf();
 		EnsureBssLongAlignment();
 		var layout = accountForRelocations ? SelectHunkFunctionTableLayout() : null;
 		int Place(int offset) => layout?.Place(offset) ?? offset;

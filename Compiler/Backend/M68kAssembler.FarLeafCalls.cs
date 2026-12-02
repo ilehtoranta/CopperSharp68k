@@ -68,7 +68,7 @@ internal sealed partial class M68kAssembler
 		return _bytes.GetRange(start, end - start - 2).ToArray();
 	}
 
-	private bool IsFarLeafInstruction(M68kEmittedInstruction instruction)
+	private bool IsFarLeafInstruction(M68kEmittedInstruction instruction, bool retainsCallFrame = false)
 	{
 		if (!instruction.IsDecoded || instruction.Kind != M68kInstructionKind.Normal ||
 			TryGetInstructionEffects(instruction.Offset, out _))
@@ -82,7 +82,7 @@ internal sealed partial class M68kAssembler
 			return false;
 		var effects = M68kInstructionDataflow.GetEffects(instruction);
 		const int stackPointer = 1 << 7;
-		return !effects.IsBarrier && effects.StackDelta == 0 &&
-			((effects.UsesAddress | effects.DefinesAddress) & stackPointer) == 0;
+		return !effects.IsBarrier && (retainsCallFrame || (effects.StackDelta == 0 &&
+			((effects.UsesAddress | effects.DefinesAddress) & stackPointer) == 0));
 	}
 }

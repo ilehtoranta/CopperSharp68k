@@ -635,6 +635,9 @@ public sealed record M68kRomSizeOptions
 /// <summary>Opt-in size policy for eligible MC68000 ROM, application, resident and freestanding HUNK images.</summary>
 public sealed record M68kCodeSizeOptions
 {
+	/// <summary>Copy a small leaf near the end of a HUNK when local calls and tail jumps pay for the copy in resident bytes.</summary>
+	public bool DuplicateFarCallLeaf { get; init; }
+
 	/// <summary>Inline small stack-independent leaves at remaining absolute calls when the copy fits in the call's original space.</summary>
 	public bool InlineFarLeafCalls { get; init; }
 

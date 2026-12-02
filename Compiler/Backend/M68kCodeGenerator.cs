@@ -509,7 +509,7 @@ internal sealed partial class M68kCodeGenerator
 					!function.LocalHomes.Values.Any(home => home.HasGcReferences) &&
 					!function.ArgumentHomes.Values.Any(home => home.HasGcReferences))
 				.Select(method => (MethodLabel(method), MethodEndLabel(method))).ToArray();
-			if (codeSizeOptions.InlineFarLeafCalls)
+			if (codeSizeOptions.InlineFarLeafCalls || codeSizeOptions.DuplicateFarCallLeaf)
 			{
 				// MethodLabel resolves folded aliases. Honor NoInlining for
 				// the shared body if any of its managed names specifies it.
