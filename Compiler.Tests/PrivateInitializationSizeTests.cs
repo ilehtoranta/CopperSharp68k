@@ -6,6 +6,51 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class PrivateInitializationSizeTests
 {
     [Theory]
+    [InlineData((int)M68kMachineOperation.AggregateFieldLoad, false, 8)]
+    [InlineData((int)M68kMachineOperation.AggregateArrayLoad, false, 8)]
+    [InlineData((int)M68kMachineOperation.AggregateIndirectLoad, false, 4)]
+    [InlineData((int)M68kMachineOperation.AggregateIndirectLoad, true, 8)]
+    [InlineData((int)M68kMachineOperation.AggregateIndirectStore, false, 8)]
+    [InlineData((int)M68kMachineOperation.AggregateIndirectStore, true, 8)]
+    [InlineData((int)M68kMachineOperation.AggregateIndirectCopy, false, 8)]
+    [InlineData((int)M68kMachineOperation.AggregateIndirectCopy, true, 8)]
+    public void AggregateTransfersPreserveReadBeforeWriteAndUnwrittenLanes(
+        int operationCode, bool sourceAliasesDestination, int writtenBytes)
+    {
+        var operation = (M68kMachineOperation)operationCode;
+        var function = new M68kMachineFunction("private-aggregate-transfer", 0);
+        function.LocalHomes.Add(0, new(0, 8, false));
+        var entry = new M68kMachineBlock(0, 0);
+        var transfer = new M68kMachineBlock(1, 10);
+        var observer = new M68kMachineBlock(2, 20);
+        function.Blocks.AddRange([entry, transfer, observer]);
+        function.AddEdge(entry, transfer, M68kMachineEdgeKind.Normal);
+        function.AddEdge(transfer, observer, M68kMachineEdgeKind.Normal);
+        var destination = function.CreateValue(CilStackValueKind.ManagedPointer,
+            M68kMachineValueWidth.Long, M68kRegisterSet.Address).Id;
+        var source = sourceAliasesDestination ? destination : function.CreateValue(
+            CilStackValueKind.ManagedPointer, M68kMachineValueWidth.Long, M68kRegisterSet.Address).Id;
+        entry.Instructions.Add(function.CreateInstruction(M68kMachineOperation.LocalAddress, 0,
+            definitions: [destination], argumentIndex: 0));
+        var throughAddress = operation is M68kMachineOperation.AggregateIndirectStore or
+            M68kMachineOperation.AggregateIndirectCopy;
+        var result = function.CreateValue(CilStackValueKind.AggregateAddress,
+            M68kMachineValueWidth.Long, M68kRegisterSet.Address).Id;
+        transfer.Instructions.Add(function.CreateInstruction(operation, 10,
+            uses: throughAddress ? [destination, source] : [source],
+            definitions: throughAddress ? [] : [result],
+            argumentIndex: throughAddress ? null : 0, memorySize: writtenBytes,
+            memoryEffect: M68kMachineMemoryEffect.Read | M68kMachineMemoryEffect.Write));
+        observer.Instructions.Add(function.CreateInstruction(M68kMachineOperation.LocalLoad, 20,
+            argumentIndex: 0));
+
+        var actual = M68kPrivateInitializationAnalysis.FindOverwrites(function, instruction => instruction.MemorySize);
+        var expected = sourceAliasesDestination ? [] :
+            Enumerable.Range(0, writtenBytes / 4).Select(word => (0, word * 4)).ToArray();
+        Assert.Equal(expected, actual.OrderBy(item => item.Offset));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void VolatileEffectsCannotObserveUnexposedPrivateHomes(bool exposeHome)

@@ -108,10 +108,13 @@ internal sealed partial class M68kCodeGenerator
 		}
 		if (instruction.Operation is M68kMachineOperation.AggregateIndirectInitialize or
 			M68kMachineOperation.AggregateIndirectLoad or M68kMachineOperation.AggregateIndirectCopy or
-			M68kMachineOperation.AggregateArrayLoad && instruction.MemoryOffset == 0 &&
-			instruction.SourceInstruction?.Operand is int token)
+			M68kMachineOperation.AggregateIndirectStore or M68kMachineOperation.AggregateArrayLoad &&
+			instruction.MemoryOffset == 0 && instruction.SourceInstruction is { } source)
 		{
-			var type = _module.ResolveTypeToken(token, method, instruction.IlOffset);
+			var type = TryGetLoadLocalIndex(source, out var snapshotLocal) ? method.Locals[snapshotLocal] :
+				TryGetArgumentIndex(source, out var snapshotArgument) ? TypeForArgument(method, snapshotArgument) :
+				source.Operand is int token ? _module.ResolveTypeToken(token, method, instruction.IlOffset) : null;
+			if (type is null) return 0;
 			var found = instruction.Operation == M68kMachineOperation.AggregateIndirectInitialize
 				? _module.TryGetIndirectInitializeLayout(type, method.ModuleName, out var layout)
 				: _module.TryGetReferenceFreeStructLayout(type, method.ModuleName, out layout);

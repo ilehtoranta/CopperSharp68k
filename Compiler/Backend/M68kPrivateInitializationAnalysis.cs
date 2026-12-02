@@ -26,7 +26,8 @@ internal static class M68kPrivateInitializationAnalysis
         var addresses = new Dictionary<int, int>();
         var instructions = function.Blocks.SelectMany(b => b.Instructions).ToArray();
         foreach (var instruction in instructions)
-            if (instruction.Operation == M68kMachineOperation.LocalAddress && instruction.ArgumentIndex is { } home &&
+            if ((instruction.Operation == M68kMachineOperation.LocalAddress || WritesAggregateHome(instruction)) &&
+                instruction.ArgumentIndex is { } home &&
                 instruction.Definitions is [var definition]) addresses[definition] = home;
         bool changed;
         do {
@@ -42,15 +43,23 @@ internal static class M68kPrivateInitializationAnalysis
             bool IsAddressUse(M68kMachineInstruction instruction) => instruction.Uses.Any(v => addresses.GetValueOrDefault(v, -1) == home.Index);
             bool IsAddressOnly(M68kMachineInstruction instruction) => instruction.Operation == M68kMachineOperation.LocalAddress ||
                 instruction.Operation == M68kMachineOperation.Copy && instruction.Uses is [var source] && addresses.ContainsKey(source);
-            bool IsInitialize(M68kMachineInstruction instruction) => instruction.Operation == M68kMachineOperation.AggregateIndirectInitialize &&
-                instruction.Uses is [var destination] && addresses.GetValueOrDefault(destination, -1) == home.Index;
+            bool WritesThroughAddress(M68kMachineInstruction instruction) => instruction switch
+            {
+                { Operation: M68kMachineOperation.AggregateIndirectInitialize, Uses: [var destination] } =>
+                    addresses.GetValueOrDefault(destination, -1) == home.Index,
+                { Operation: M68kMachineOperation.AggregateIndirectStore or M68kMachineOperation.AggregateIndirectCopy,
+                    Uses: [var destination, var source] } =>
+                    addresses.GetValueOrDefault(destination, -1) == home.Index &&
+                    addresses.GetValueOrDefault(source, -1) != home.Index,
+                _ => false
+            };
             var escapedIn = function.Blocks.ToDictionary(b => b.Id, _ => false);
             var escapedOut = function.Blocks.ToDictionary(b => b.Id, _ => false);
             do {
                 changed = false;
                 foreach (var block in function.Blocks) {
                     var incoming = block.ControlFlowPredecessors.Any(id => escapedOut.GetValueOrDefault(id));
-                    var outgoing = incoming || block.Instructions.Any(i => IsAddressUse(i) && !IsAddressOnly(i) && !IsInitialize(i)) ||
+                    var outgoing = incoming || block.Instructions.Any(i => IsAddressUse(i) && !IsAddressOnly(i) && !WritesThroughAddress(i)) ||
                         block.Phis.Any(phi => phi.Inputs.Values.Any(v => addresses.GetValueOrDefault(v, -1) == home.Index));
                     if (incoming != escapedIn[block.Id] || outgoing != escapedOut[block.Id]) {
                         escapedIn[block.Id] = incoming; escapedOut[block.Id] = outgoing; changed = true;
@@ -61,10 +70,10 @@ internal static class M68kPrivateInitializationAnalysis
             foreach (var block in function.Blocks) {
                 var escaped = escapedIn[block.Id] || block.Phis.Any(phi => phi.Inputs.Values.Any(v => addresses.GetValueOrDefault(v, -1) == home.Index));
                 foreach (var instruction in block.Instructions) {
-                    observed[instruction.Id] = IsAddressUse(instruction) && !IsAddressOnly(instruction) && !IsInitialize(instruction) ||
+                    observed[instruction.Id] = IsAddressUse(instruction) && !IsAddressOnly(instruction) && !WritesThroughAddress(instruction) ||
                         instruction.Operation == M68kMachineOperation.LocalLoad && instruction.ArgumentIndex == home.Index ||
                         escaped && (instruction.MemoryEffect != M68kMachineMemoryEffect.None || instruction.IsSafepoint);
-                    if (IsAddressUse(instruction) && !IsAddressOnly(instruction) && !IsInitialize(instruction)) escaped = true;
+                    if (IsAddressUse(instruction) && !IsAddressOnly(instruction) && !WritesThroughAddress(instruction)) escaped = true;
                 }
             }
             // This is a backward must analysis: start at the top and remove
@@ -82,8 +91,9 @@ internal static class M68kPrivateInitializationAnalysis
                     foreach (var instruction in block.Instructions.AsEnumerable().Reverse()) {
                         var offset = instruction.MemoryOffset;
                         var size = 0;
-                        if (IsInitialize(instruction)) { offset = 0; size = writtenBytes(instruction); }
-                        else if (instruction.Operation == M68kMachineOperation.LocalStore && instruction.ArgumentIndex == home.Index)
+                        if (WritesThroughAddress(instruction)) { offset = 0; size = writtenBytes(instruction); }
+                        else if ((instruction.Operation == M68kMachineOperation.LocalStore ||
+                            WritesAggregateHome(instruction)) && instruction.ArgumentIndex == home.Index)
                             size = writtenBytes(instruction);
                         // Exact reads and escapes are authoritative, even when an
                         // instruction also writes. Reads occur before its write.
@@ -103,4 +113,10 @@ internal static class M68kPrivateInitializationAnalysis
         }
         return result;
     }
+    // These loads and copies materialize their result in the indexed local
+    // before exposing its address. Their source is still observed separately.
+    private static bool WritesAggregateHome(M68kMachineInstruction instruction) =>
+        instruction.Operation is M68kMachineOperation.AggregateFieldLoad or
+            M68kMachineOperation.AggregateArrayLoad or M68kMachineOperation.AggregateIndirectLoad or
+            M68kMachineOperation.AggregateIndirectCopy;
 }
