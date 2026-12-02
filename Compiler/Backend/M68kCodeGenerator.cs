@@ -5463,13 +5463,13 @@ internal sealed partial class M68kCodeGenerator
 	{
 		EmitShift(op, CilStackValueKind.Int32);
 	}
-	private void EmitUnsignedWordPackedDivide(M68kRegister divisor, bool saturating)
+	private void EmitUnsignedWordPackedDivide(M68kRegister divisor, M68kRegister destination, bool saturating)
 	{
-		_assembler.EmitWord((ushort)(0x80C0 | (int)divisor)); // DIVU.W divisor,D0
+		_assembler.EmitWord((ushort)(0x80C0 | ((int)destination << 9) | (int)divisor)); // DIVU.W divisor,Dn
 		if (!saturating) return;
 		var fits = UniqueLabel("div_word_fits");
 		_assembler.EmitBranch(M68kCondition.OverflowClear, fits);
-		_assembler.EmitWord(0x70FF); // MOVEQ #-1,D0
+		_assembler.EmitWord((ushort)(0x70FF | ((int)destination << 9))); // MOVEQ #-1,Dn
 		_assembler.Mark(fits);
 	}
 
@@ -6855,11 +6855,19 @@ internal sealed partial class M68kCodeGenerator
 				return;
 			}
 
+			if (target.ImportName == "intrinsic:runtime-multiply-unsigned-low-words")
+			{
+				EmitPopRegister(M68kRegister.D1);
+				EmitPopD0();
+				_assembler.EmitWord(0xC0C1); // MULU.W D1,D0
+				if (pushResult) EmitPushD0();
+				return;
+			}
 			if (target.ImportName is "intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max")
 			{
 				EmitPopRegister(M68kRegister.D1);
 				EmitPopD0();
-				EmitUnsignedWordPackedDivide(M68kRegister.D1, target.ImportName == "intrinsic:runtime-divide-unsigned-word-packed-or-max");
+				EmitUnsignedWordPackedDivide(M68kRegister.D1, M68kRegister.D0, target.ImportName == "intrinsic:runtime-divide-unsigned-word-packed-or-max");
 				if (pushResult) EmitPushD0();
 				return;
 			}

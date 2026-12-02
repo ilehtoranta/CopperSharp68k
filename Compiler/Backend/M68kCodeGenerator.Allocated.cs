@@ -6980,9 +6980,24 @@ internal sealed partial class M68kCodeGenerator
 		M68kRegister Definition() =>
 			allocated.Allocation.Registers[instruction.Definitions[0]].Register;
 
+		if (name == "intrinsic:runtime-multiply-unsigned-low-words")
+		{
+			if (instruction.Definitions.IsEmpty) return;
+			var destination = Definition();
+			var left = Use(0);
+			var right = Use(1);
+			if (right == destination) (left, right) = (right, left);
+			EmitAllocatedMove(left, destination, M68kMachineValueWidth.Long);
+			_assembler.EmitWord((ushort)(0xC0C0 | ((int)destination << 9) | (int)right)); // MULU.W
+			return;
+		}
 		if (name is "intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max")
 		{
-			EmitUnsignedWordPackedDivide(Use(1), name == "intrinsic:runtime-divide-unsigned-word-packed-or-max");
+			if (instruction.Definitions.IsEmpty) return;
+			var destination = Definition();
+			EmitAllocatedMove(Use(0), destination, M68kMachineValueWidth.Long);
+			EmitUnsignedWordPackedDivide(Use(1), destination,
+				name == "intrinsic:runtime-divide-unsigned-word-packed-or-max");
 			return;
 		}
 
@@ -11436,7 +11451,7 @@ internal sealed partial class M68kCodeGenerator
 			"intrinsic:delegate-remove" or
 			"intrinsic:delegate-invoke" or
 			"intrinsic:delegate-equality" or
-			"intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max" or
+			"intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max" or "intrinsic:runtime-multiply-unsigned-low-words" or
 			"intrinsic:delegate-inequality" or
 			"intrinsic:runtime-bitcast-32" or
 			"intrinsic:cstring-from-pointer" or
