@@ -16,7 +16,8 @@ public static class FileSystemAdf
 
     public static async Task<byte[]> CreateAsync(
         string sourceDirectory,
-        string volumeName)
+        string volumeName,
+        bool fastFileSystem = false)
     {
         if (!SystemDirectory.Exists(sourceDirectory))
         {
@@ -25,6 +26,7 @@ public static class FileSystemAdf
 
         using var image = new MemoryStream();
         image.SetLength(FloppyDiskConstants.DoubleDensity.Size);
+        var dosType = DosTypeHelper.FormatDosType(fastFileSystem ? "DOS1" : "DOS0");
         await FastFileSystemFormatter.Format(
             image,
             FloppyDiskConstants.DoubleDensity.LowCyl,
@@ -34,13 +36,13 @@ public static class FileSystemAdf
             FloppyDiskConstants.DoubleDensity.Sectors,
             FloppyDiskConstants.BlockSize,
             FloppyDiskConstants.FileSystemBlockSize,
-            DosTypeHelper.FormatDosType("DOS0"),
+            dosType,
             volumeName);
 
         var bootBlock = BootBlockBuilder.Build(
             new BootBlock
             {
-                DosType = DosTypeHelper.FormatDosType("DOS0"),
+                DosType = dosType,
                 RootBlockOffset = 880
             },
             BootBlockSize);
@@ -50,7 +52,10 @@ public static class FileSystemAdf
         await using var volume = await FastFileSystemVolume.MountAdf(image);
         await CopyDirectoryAsync(volume, sourceDirectory);
         await volume.Flush();
-        await RepairOfsRootBlockAsync(image);
+        if (!fastFileSystem)
+        {
+            await RepairOfsRootBlockAsync(image);
+        }
         await image.FlushAsync();
         return image.ToArray();
     }

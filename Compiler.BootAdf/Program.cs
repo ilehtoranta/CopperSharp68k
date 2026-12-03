@@ -20,12 +20,15 @@ if (args is ["--filesystem", var sourceDirectory, var filesystemOutput, ..])
 {
     var filesystemOptions = args.Skip(3).ToArray();
     var volumeName = GetOption(filesystemOptions, "--volume") ?? "CopperSharp68k";
+    var fastFileSystem = filesystemOptions.Contains("--ffs", StringComparer.Ordinal);
     await CreateFileSystemAdfAsync(
         Path.GetFullPath(sourceDirectory),
         Path.GetFullPath(filesystemOutput),
-        volumeName);
+        volumeName,
+        fastFileSystem);
 
-    Console.WriteLine($"Created bootable AmigaDOS OFS ADF '{Path.GetFullPath(filesystemOutput)}'.");
+    var format = fastFileSystem ? "FFS" : "OFS";
+    Console.WriteLine($"Created bootable AmigaDOS {format} ADF '{Path.GetFullPath(filesystemOutput)}'.");
     return 0;
 }
 
@@ -34,7 +37,7 @@ if (args.Length < 3)
     Console.Error.WriteLine(
         "Usage: CopperSharp.Compiler.BootAdf <assembly> <entry> <output.adf> " +
         "[--managed-amiga] [--cpu m68000|m68040] [--fpu disabled|m68040] [--success-value hex]\n" +
-        "   or: CopperSharp.Compiler.BootAdf --filesystem <source-directory> <output.adf> [--volume name]");
+        "   or: CopperSharp.Compiler.BootAdf --filesystem <source-directory> <output.adf> [--volume name] [--ffs]");
     return 2;
 }
 
@@ -112,9 +115,9 @@ static string? GetOption(string[] values, string name)
     return index >= 0 && index + 1 < values.Length ? values[index + 1] : null;
 }
 
-static async Task CreateFileSystemAdfAsync(string sourceDirectory, string outputPath, string volumeName)
+static async Task CreateFileSystemAdfAsync(string sourceDirectory, string outputPath, string volumeName, bool fastFileSystem)
 {
-    var image = await CopperSharp.Compiler.BootAdf.FileSystemAdf.CreateAsync(sourceDirectory, volumeName);
+    var image = await CopperSharp.Compiler.BootAdf.FileSystemAdf.CreateAsync(sourceDirectory, volumeName, fastFileSystem);
     SystemDirectory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
     await SystemFile.WriteAllBytesAsync(outputPath, image);
 }
