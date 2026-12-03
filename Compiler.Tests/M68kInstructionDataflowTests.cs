@@ -6021,6 +6021,21 @@ public sealed class M68kInstructionDataflowTests
 	}
 
 	[Fact]
+	public void KeepsStackPointerArgumentPushSeparateForLaterCpus()
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitWord(0x2F0F); // MOVE.L A7,-(A7)
+		assembler.EmitWord(0x2F00); // MOVE.L D0,-(A7)
+		assembler.EmitWord(0x4E75); // RTS
+
+		assembler.OptimizeForM68000();
+
+		var instructions = assembler.GetInstructionStream();
+		Assert.Equal(0x2F0F, instructions[0].Opcode);
+		Assert.Equal(0x2F00, instructions[1].Opcode);
+	}
+
+	[Fact]
 	public void KeepsRegisterPushesWhenMovemWouldChangeArgumentOrder()
 	{
 		var assembler = new M68kAssembler();

@@ -701,7 +701,9 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		{
 			if (instruction.Length == 2 &&
 				(instruction.Opcode & 0xFFF8) is var family &&
-				family is 0x2F00 or 0x2F08)
+				family is 0x2F00 or 0x2F08 &&
+				// Predecrement MOVEM stores a decremented A7 on 68020 and later.
+				instruction.Opcode != 0x2F0F)
 			{
 				register = (family == 0x2F08 ? 8 : 0) | (instruction.Opcode & 7);
 				return true;
