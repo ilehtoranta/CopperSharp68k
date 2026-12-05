@@ -6736,6 +6736,7 @@ internal sealed partial class M68kCodeGenerator
 		}
 		if (definition.ImportName is
 			"intrinsic:copperstart-probe-cpu" or
+			"intrinsic:m68k-write-cache-control" or
 			"intrinsic:m68k-read-stack-pointer" or
 			"intrinsic:copperstart-disable-rom-overlay" or
 			"intrinsic:copperstart-disable-interrupts" or
@@ -7109,6 +7110,11 @@ internal sealed partial class M68kCodeGenerator
 		if (name == "intrinsic:copperstart-probe-cpu")
 		{
 			EmitCopperStartCpuProbeAllocated(Definition());
+			return;
+		}
+		if (name == "intrinsic:m68k-write-cache-control")
+		{
+			_assembler.EmitMovecRegisterToControl((int)Use(0), 0x002);
 			return;
 		}
 		if (name == "intrinsic:m68k-read-stack-pointer")

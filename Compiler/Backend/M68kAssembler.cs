@@ -515,14 +515,23 @@ internal sealed partial class M68kAssembler
 	public void EmitMovecDataToControl(int dataRegister, int controlRegister)
 	{
 		ValidateDataRegister(dataRegister);
+		EmitMovecRegisterToControl(dataRegister, controlRegister);
+	}
+
+	public void EmitMovecRegisterToControl(int register, int controlRegister)
+	{
+		if ((uint)register > 15)
+		{
+			throw new ArgumentOutOfRangeException(nameof(register));
+		}
 		if ((uint)controlRegister > 0xFFF)
 		{
 			throw new ArgumentOutOfRangeException(nameof(controlRegister));
 		}
 
-		// MOVEC Dn,Rc.
+		// MOVEC Rn,Rc. Bit 15 of the extension word selects an address register.
 		EmitWord(0x4E7B);
-		EmitWord((ushort)((dataRegister << 12) | controlRegister));
+		EmitWord((ushort)((register << 12) | controlRegister));
 	}
 
 	public void EmitMove16PostIncrement(int sourceAddressRegister, int destinationAddressRegister)

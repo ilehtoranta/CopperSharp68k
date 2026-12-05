@@ -5467,6 +5467,7 @@ internal static class CilMachineIrBuilder
 				"intrinsic:corelib-add-char-ref" or "intrinsic:corelib-add-int32-ref" or "intrinsic:corelib-add-byte-ref" or
 				"intrinsic:runtime-divide-unsigned-word-packed" or "intrinsic:runtime-divide-unsigned-word-packed-or-max" or "intrinsic:runtime-multiply-unsigned-low-words" or
 				"intrinsic:copperstart-probe-cpu" or
+				"intrinsic:m68k-write-cache-control" or
 				"intrinsic:m68k-read-stack-pointer" or
 				"intrinsic:copperstart-disable-rom-overlay" or
 				"intrinsic:copperstart-disable-interrupts" or
