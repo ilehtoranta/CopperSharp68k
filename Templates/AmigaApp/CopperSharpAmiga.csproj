@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk;CopperSharp.Sdk/0.1.0-preview.1">
+<Project Sdk="Microsoft.NET.Sdk;CopperSharp.Sdk/1.0.0">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net11.0</TargetFramework>
@@ -10,6 +10,6 @@
     <CopperSharpOutputFormat>hunk</CopperSharpOutputFormat>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="CopperSharp.Sdk.Amiga" Version="0.1.0-preview.1" />
+    <PackageReference Include="CopperSharp.Sdk.Amiga" Version="1.0.0" />
   </ItemGroup>
 </Project>

@@ -38,7 +38,7 @@ test('compatibility counts follow the current manifest and identify source-build
     Intrinsics: summary.intrinsics, Platform: summary.platform, 'Type patterns': summary.typePatterns }))
     assert.ok(page.includes(`<dt>${label}</dt><dd>${value}</dd>`), label);
   assert.ok(page.includes('main @ ' + summary.sourceRevision.slice(0, 7)));
-  assert.ok(page.includes('Published preview packages may expose an earlier subset'));
+  assert.ok(page.includes('The released 1.0.0 package corresponds to this source build'));
   assert.ok(!page.includes('{{'), 'all editorial tokens are rendered');
   assert.ok(!page.includes('General arithmetic and comparisons remain outside'));
   const softFloat = page.match(/<tr><th scope="row">SoftFloat<\/th>([\s\S]*?)<\/tr>/)?.[1];
@@ -47,7 +47,7 @@ test('compatibility counts follow the current manifest and identify source-build
   assert.ok(page.includes('verified Microsoft.NETCore.App.Runtime.win-x64 10.0.9'));
   const modules = entries.filter(e => e.kind === 'module').length;
   assert.ok(read('index.html').includes(`${modules} MODULES`));
-  assert.ok(read('reference/index.html').includes('published preview package APIs may differ'));
+  assert.ok(read('reference/index.html').includes('Released package 1.0.0 corresponds to source build'));
 });
 
 test('every published type URL still resolves to a current page or a reference redirect', () => {

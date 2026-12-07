@@ -6,10 +6,10 @@ The profile lets developers compile a useful, deliberately bounded subset of ord
 
 Compatibility means semantic compatibility for the admitted surface, not binary compatibility with CoreCLR and not availability of the entire base class library.
 
-This document describes the current `main` source build, reviewed on 31 October
-2026. The package coordinate below is not a claim that every current source
-capability is present in an older published preview package. Inspect the exact
-restored inputs and the compatibility/provenance report from your own build.
+This document describes the current `main` source build, reviewed for release
+on 7 December 2026. The package coordinate below identifies the matching
+stable toolchain release. Inspect the exact restored inputs and the
+compatibility/provenance report from your own build.
 
 ## Current profile coordinate
 
@@ -20,7 +20,7 @@ restored inputs and the compatibility/provenance report from your own build.
 | Contract schema | 1 |
 | Implementation-manifest schema | 1 |
 | Implementation profile | `corelib-common-il-v1` |
-| SDK package line | `0.1.0-preview.1` |
+| SDK package line | `1.0.0` |
 | Runtime identifier | `amiga-m68k` |
 | CPU targets | MC68000, MC68020, MC68040, MC68060 |
 | Primary outputs | Amiga HUNK application, assembler text, 256/512 KiB ROM image |

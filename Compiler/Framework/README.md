@@ -27,8 +27,8 @@ Related runtime specifications remain separate because they are useful beyond th
 
 ## Current source scope
 
-These pages describe the current `main` source build, reviewed on 16 November
-2026. Published preview packages can expose an earlier subset. The
+These pages describe the current `main` source build, reviewed for the 1.0.0
+release on 7 December 2026. The
 [profile's manifest inventory](Net10Profile.md#manifest-inventory) records the
 current counts, and [numeric support](Net10Profile.md#numeric-support) describes
 admitted 64-bit operations, opt-in SoftFloat/native modes and their boundaries.

@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <CopperSharpPackageVersion>0.1.0-preview.1</CopperSharpPackageVersion>
+    <CopperSharpPackageVersion>1.0.0</CopperSharpPackageVersion>
     <Version Condition="'$(Version)' == ''">$(CopperSharpPackageVersion)</Version>
     <PackageVersion Condition="'$(PackageVersion)' == ''">$(CopperSharpPackageVersion)</PackageVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>

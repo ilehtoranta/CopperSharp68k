@@ -8,7 +8,7 @@ Install the templates. The generated project restores its compiler through the
 `CopperSharp.Sdk` project SDK, so a global compiler tool is optional:
 
 ```text
-dotnet new install CopperSharp.Templates::0.1.0-preview.1
+dotnet new install CopperSharp.Templates::1.0.0
 ```
 
 ## Create an Amiga program
@@ -33,4 +33,4 @@ references, the CopperSharp entry point, and the `amiga-m68k` publish RID.
 
 For the complete generated project, output files, CPU choices, and
 compatibility workflow, read the
-[`CopperSharp.Sdk.Amiga` getting-started guide](https://www.nuget.org/packages/CopperSharp.Sdk.Amiga/0.1.0-preview.1#readme-body).
+[`CopperSharp.Sdk.Amiga` getting-started guide](https://www.nuget.org/packages/CopperSharp.Sdk.Amiga/1.0.0#readme-body).

@@ -69,6 +69,15 @@ if ($explicitProjectVersions.Count -ne 0) {
 }
 
 $templateProject = Get-Content -Raw (Join-Path $repoRoot "Templates\AmigaApp\CopperSharpAmiga.csproj")
+$templateTargetFramework = [regex]::Match($templateProject, '<TargetFramework>([^<]+)</TargetFramework>').Groups[1].Value
+if ([string]::IsNullOrWhiteSpace($templateTargetFramework)) {
+    throw "The template project does not define TargetFramework."
+}
+$templateContractId, $templateReferencePackVersion = switch ($templateTargetFramework) {
+    "net10.0" { @("net10.0-10.0.9", "10.0.9"); break }
+    "net11.0" { @("net11.0-11.0.0", "11.0.0"); break }
+    default { throw "The template uses unsupported TargetFramework '$templateTargetFramework'." }
+}
 $templateVersions = [regex]::Matches($templateProject, 'PackageReference[^>]+Version="([^"]+)"') |
     ForEach-Object { $_.Groups[1].Value }
 if ($templateVersions.Count -eq 0 -or $templateVersions.Where({ $_ -ne $packageVersion }).Count -ne 0) {
@@ -134,7 +143,7 @@ try {
             "-o", $feed, "--nologo", "-p:BaseOutputPath=$packBuildRoot\"
         )
         if ($project -eq "Sdk\CopperSharp.Sdk.csproj") {
-            $toolOutput = Join-Path $packBuildRoot "$Configuration\net10.0"
+            $toolOutput = Join-Path $packBuildRoot $Configuration
             $packArguments += "-p:CopperSharpCompilerToolOutputPath=$toolOutput"
             $packArguments += "-p:CopperSharpCilicaToolOutputPath=$toolOutput"
         }
@@ -262,7 +271,16 @@ try {
             "tools/net10.0/any/cilica/CilicaOptimizer.dll",
             "tools/net10.0/any/cilica/CilicaOptimizer.deps.json",
             "tools/net10.0/any/cilica/Cilica.dll",
-            "tools/net10.0/any/cilica/LICENSE-Cilica.md"
+            "tools/net10.0/any/cilica/LICENSE-Cilica.md",
+            "tools/net11.0/any/CopperSharp.Compiler.Cli.dll",
+            "tools/net11.0/any/CopperSharp.Compiler.Cli.runtimeconfig.json",
+            "tools/net11.0/any/CopperSharp.Runtime.Managed.dll",
+            "tools/net11.0/any/CopperSharp.Runtime.AmigaPal.dll",
+            "tools/net11.0/any/CopperSharp.Targets.Amiga.dll",
+            "tools/net11.0/any/cilica/CilicaOptimizer.dll",
+            "tools/net11.0/any/cilica/CilicaOptimizer.deps.json",
+            "tools/net11.0/any/cilica/Cilica.dll",
+            "tools/net11.0/any/cilica/LICENSE-Cilica.md"
         )) {
             if ($requiredEntry -notin $sdkEntries) {
                 throw "$sdkPackage does not contain $requiredEntry."
@@ -307,8 +325,8 @@ try {
     $generatedProject = Join-Path $projectPath "HelloAmiga.csproj"
     Assert-DotNetFailure "received 'linux-x64'" @(
         "msbuild", $generatedProject, "-t:CopperSharpValidateSdk",
-        "-p:RuntimeIdentifier=linux-x64", "-p:TargetFramework=net10.0", "--nologo")
-    Assert-DotNetFailure "requires TargetFramework 'net10.0'" @(
+        "-p:RuntimeIdentifier=linux-x64", "-p:TargetFramework=$templateTargetFramework", "--nologo")
+    Assert-DotNetFailure "requires TargetFramework 'net10.0' or 'net11.0'" @(
         "msbuild", $generatedProject, "-t:CopperSharpValidateSdk",
         "-p:RuntimeIdentifier=amiga-m68k", "-p:TargetFramework=net9.0", "--nologo")
     foreach ($mode in @(
@@ -326,7 +344,7 @@ try {
     Invoke-DotNet build (Join-Path $projectPath "HelloAmiga.csproj") `
         -c $Configuration --no-restore --nologo
 
-    $buildHunkPath = Join-Path $projectPath "bin\$Configuration\net10.0\amiga-m68k\HelloAmiga.hunk"
+    $buildHunkPath = Join-Path $projectPath "bin\$Configuration\$templateTargetFramework\amiga-m68k\HelloAmiga.hunk"
     if (Test-Path -LiteralPath $buildHunkPath) {
         throw "A normal build unexpectedly produced $buildHunkPath."
     }
@@ -334,7 +352,7 @@ try {
     Invoke-DotNet publish (Join-Path $projectPath "HelloAmiga.csproj") `
         -c $Configuration --no-restore --nologo
 
-    $hunkPath = Join-Path $projectPath "bin\$Configuration\net10.0\amiga-m68k\publish\HelloAmiga.hunk"
+    $hunkPath = Join-Path $projectPath "bin\$Configuration\$templateTargetFramework\amiga-m68k\publish\HelloAmiga.hunk"
     if (-not (Test-Path -LiteralPath $hunkPath -PathType Leaf)) {
         throw "The generated template did not produce $hunkPath."
     }
@@ -345,7 +363,7 @@ try {
     $map = Get-Content -Raw -LiteralPath $mapPath
     foreach ($provenanceLine in @(
         "COMPILER CopperSharp.Compiler $packageVersion",
-        "CONTRACT net10.0-10.0.9 Microsoft.NETCore.App.Ref 10.0.9",
+        "CONTRACT $templateContractId Microsoft.NETCore.App.Ref $templateReferencePackVersion",
         "TARGET amiga-m68k CopperSharp.Targets.Amiga $packageVersion",
         "PROFILE Application",
         "CPU M68000",
@@ -370,7 +388,7 @@ try {
     if ($frameworkReport.SchemaVersion -ne 2 -or
         $frameworkReport.Compiler.PackageId -ne "CopperSharp.Compiler" -or
         $frameworkReport.Compiler.PackageVersion -ne $packageVersion -or
-        $frameworkReport.ContractId -ne "net10.0-10.0.9" -or
+        $frameworkReport.ContractId -ne $templateContractId -or
         $frameworkReport.Target.RuntimeIdentifier -ne "amiga-m68k" -or
         $frameworkReport.Target.PackageId -ne "CopperSharp.Targets.Amiga" -or
         $frameworkReport.Target.PackageVersion -ne $packageVersion -or
@@ -380,7 +398,7 @@ try {
         throw "The generated template framework report does not contain matching deterministic provenance."
     }
 
-    $responseManifestPath = Join-Path $projectPath "obj\$Configuration\net10.0\amiga-m68k\coppersharp.publish.rsp"
+    $responseManifestPath = Join-Path $projectPath "obj\$Configuration\$templateTargetFramework\amiga-m68k\coppersharp.publish.rsp"
     $incrementalPaths = @($responseManifestPath, $hunkPath, $mapPath, $frameworkReportPath)
     $beforeSecondPublish = @{}
     foreach ($path in $incrementalPaths) {

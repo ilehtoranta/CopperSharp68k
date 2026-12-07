@@ -2,11 +2,11 @@
   "SchemaVersion": 1,
   "Compiler": {
     "Name": "CopperSharp.Compiler",
-    "Version": "0.1.0-preview.1"
+    "Version": "1.0.0"
   },
   "Target": {
     "Name": "CopperSharp.Targets.Amiga",
-    "Version": "0.1.0-preview.1"
+    "Version": "1.0.0"
   },
   "Contract": {
     "TargetFramework": "net10.0",

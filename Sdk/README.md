@@ -131,7 +131,7 @@ describes artifacts only; it cannot authorize additional framework members or
 target substitutions.
 
 ```xml
-<Project Sdk="Microsoft.NET.Sdk;CopperSharp.Sdk/0.1.0-preview.1">
+<Project Sdk="Microsoft.NET.Sdk;CopperSharp.Sdk/1.0.0">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>

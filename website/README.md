@@ -109,7 +109,7 @@ The compatibility matrix was reviewed against `main` on 31 October 2026. It
 describes current software/native floating point, 64-bit arithmetic and ABI,
 managed runtime, Amiga PAL, exact framework bindings, and separately audited
 CoreLib StringBuilder admission. It distinguishes the current source build from
-published preview packages. Editorial capability claims should be reviewed
+released packages. Editorial capability claims should be reviewed
 against code and execution contracts when those capabilities change.
 
 `content.mjs` reads the exact profile manifest at build time for binding/status,

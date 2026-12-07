@@ -23,11 +23,11 @@ changing the semantic API type.
 
 ## Getting started
 
-Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0),
-then install the CopperSharp preview templates:
+Install the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0),
+then install the CopperSharp stable templates:
 
 ```text
-dotnet new install CopperSharp.Templates::0.1.0-preview.1
+dotnet new install CopperSharp.Templates::1.0.0
 ```
 
 Create and publish a minimal Amiga program:
@@ -47,10 +47,10 @@ required.
 `HelloAmiga.csproj`:
 
 ```xml
-<Project Sdk="Microsoft.NET.Sdk;CopperSharp.Sdk/0.1.0-preview.1">
+<Project Sdk="Microsoft.NET.Sdk;CopperSharp.Sdk/1.0.0">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <RuntimeIdentifier>amiga-m68k</RuntimeIdentifier>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -59,7 +59,7 @@ required.
     <CopperSharpOutputFormat>hunk</CopperSharpOutputFormat>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="CopperSharp.Sdk.Amiga" Version="0.1.0-preview.1" />
+    <PackageReference Include="CopperSharp.Sdk.Amiga" Version="1.0.0" />
   </ItemGroup>
 </Project>
 ```

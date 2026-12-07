@@ -1966,7 +1966,7 @@ public sealed class FrameworkCompatibilityTests
 		var amiga = AmigaM68kCompiler.Compile(request);
 
 		Assert.Contains(
-			"COMPILER CopperSharp.Compiler 0.1.0-preview.1",
+			"COMPILER CopperSharp.Compiler 1.0.0",
 			generic.Map,
 			StringComparison.Ordinal);
 		Assert.Contains(
@@ -1974,14 +1974,14 @@ public sealed class FrameworkCompatibilityTests
 			generic.Map,
 			StringComparison.Ordinal);
 		Assert.Contains(
-			"TARGET m68k CopperSharp.Compiler 0.1.0-preview.1",
+			"TARGET m68k CopperSharp.Compiler 1.0.0",
 			generic.Map,
 			StringComparison.Ordinal);
 		Assert.Contains("PROFILE Application", generic.Map, StringComparison.Ordinal);
 		Assert.Contains("CPU M68000", generic.Map, StringComparison.Ordinal);
 		Assert.Contains("FORMAT Hunk", generic.Map, StringComparison.Ordinal);
 		Assert.Contains(
-			"TARGET amiga-m68k CopperSharp.Targets.Amiga 0.1.0-preview.1",
+			"TARGET amiga-m68k CopperSharp.Targets.Amiga 1.0.0",
 			amiga.Map,
 			StringComparison.Ordinal);
 		Assert.DoesNotContain(Assembly.GetExecutingAssembly().Location, amiga.Map);

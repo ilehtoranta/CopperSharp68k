@@ -7,9 +7,9 @@ images, plus portable assembler text, for MC68000, MC68020, MC68040, and MC68060
 The compiler package is deliberately separate from the `Copper68k` emulator.
 Installing or using the emulator does not pull in the compiler.
 
-This README describes the current `main` source build, reviewed on 31 October
-2026. Published preview packages may expose an earlier subset; use the restored
-package versions and the compatibility/provenance report from your own build.
+This README describes the current `main` source build, reviewed for the 1.0.0
+release on 7 December 2026. Use the restored package versions and the
+compatibility/provenance report from your own build.
 
 ## Floating point
 

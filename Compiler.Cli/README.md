@@ -4,7 +4,7 @@ Command-line driver for the optional `CopperSharp.Compiler` CIL-to-Motorola 68k
 ahead-of-time compiler.
 
 ```text
-dotnet tool install --global CopperSharp.Compiler.Cli --version 0.1.0-preview.1
+dotnet tool install --global CopperSharp.Compiler.Cli --version 1.0.0
 copper68kc Firmware.dll --entry Firmware.Boot::Main --cpu 68000 \
   --format hunk --output Firmware.hunk
 copper68kc Application.dll --entry Application.Program::Main \

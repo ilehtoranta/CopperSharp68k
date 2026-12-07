@@ -13,7 +13,7 @@ The profile is versioned across several independent compatibility axes. This pol
 | Reference pack | exact official contract inputs | 10.0.9 |
 | Implementation-manifest schema | JSON shape for verified managed bodies | 1 |
 | Implementation profile | compatible body-selection and mapping rules | `corelib-common-il-v1` |
-| SDK/package line | distributed toolchain behavior | `0.1.0-preview.1` |
+| SDK/package line | distributed toolchain behavior | `1.0.0` |
 | Response-manifest schema | SDK-to-compiler invocation contract | 1 |
 | Compatibility-report schema | diagnostic and ledger interchange | 1 |
 | Private runtime ABI | object, call, GC, descriptor, and helper conventions | 1 |

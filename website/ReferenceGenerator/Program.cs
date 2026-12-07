@@ -117,7 +117,7 @@ var home = new StringBuilder("<section class=\"reference-intro\" aria-labelledby
     "<p class=\"section-kicker\">COPPERSHARP.SDK.AMIGA</p><div class=\"reference-title-row\"><div>" +
     "<h1 id=\"reference-title\">SDK<br/><em>reference.</em></h1>" +
     $"<p class=\"reference-lede\">Public types and members generated from CopperSharp.Sdk.Amiga {H(version)}. " +
-    $"Descriptions come from the SDK XML documentation. Source build <a href=\"https://github.com/ilehtoranta/CopperSharp68k/commit/{H(sourceRevision)}\">{H(sourceRevision[..7])}</a>; published preview package APIs may differ.</p></div>" +
+    $"Descriptions come from the SDK XML documentation. Released package 1.0.0 corresponds to source build <a href=\"https://github.com/ilehtoranta/CopperSharp68k/commit/{H(sourceRevision)}\">{H(sourceRevision[..7])}</a>.</p></div>" +
     $"<dl class=\"reference-stats\" aria-label=\"Reference coverage\"><div><dt>Modules</dt><dd>{modules.Length}</dd></div>" +
     $"<div><dt>Types</dt><dd>{types.Count}</dd></div><div><dt>Members</dt><dd>{types.Sum(t => t.Members.Count)}</dd></div></dl></div>" +
     "<form class=\"reference-search\" role=\"search\" onsubmit=\"return false\"><label for=\"sdk-search\">Search the SDK</label>" +

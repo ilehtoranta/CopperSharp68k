@@ -31,7 +31,7 @@ The publishing surface is split by responsibility:
 | Runtime/PAL | private runtime objects, shadows, PAL implementations, and link inputs |
 | Amiga SDK | optional public declarations for applications that intentionally call Amiga APIs |
 
-Packages may be delivered together during preview releases, but their version axes and logical boundaries remain distinct.
+The public packages are released together as the stable toolchain while their version axes and logical boundaries remain distinct.
 
 ## Minimal project
 
@@ -47,7 +47,7 @@ Packages may be delivered together during preview releases, but their version ax
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="CopperSharp68k.Sdk" Version="0.1.0-preview.1" />
+    <PackageReference Include="CopperSharp68k.Sdk" Version="1.0.0" />
   </ItemGroup>
 </Project>
 ```
