@@ -112,6 +112,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: nuget
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
 
     steps:
       - name: Install .NET SDK
@@ -127,16 +131,18 @@ jobs:
           name: coppersharp-nuget-${{ needs.package.outputs.version }}
           path: artifacts
 
+      - name: NuGet trusted publishing login
+        uses: NuGet/login@v1
+        id: login
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
       - name: Publish packages
         shell: pwsh
         env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
           PACKAGE_VERSION: ${{ needs.package.outputs.version }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:NUGET_API_KEY)) {
-            throw "Configure NUGET_API_KEY as a repository or nuget-environment secret."
-          }
-
           $packageIds = @(
             "CopperSharp.Compiler",
             "CopperSharp.Sdk.Amiga",
