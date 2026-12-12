@@ -226,6 +226,20 @@ public sealed class M68kInstructionDataflowTests
 	}
 
 	[Theory]
+	[InlineData(0x4882)] // EXT.W D2
+	[InlineData(0x48C2)] // EXT.L D2
+	[InlineData(0x49C2)] // EXTB.L D2
+	public void SignExtensionPreservesExtend(int opcode)
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitWord((ushort)opcode);
+		var effects = M68kInstructionDataflow.GetEffects(Assert.Single(assembler.GetInstructionStream()));
+		Assert.Equal(1 << 2, effects.UsesData);
+		Assert.Equal(1 << 2, effects.DefinesData);
+		Assert.Equal(M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend, effects.WritesConditions);
+	}
+
+	[Theory]
 	[InlineData(0xB882)] // CMP.L D2,D4.
 	[InlineData(0xB842)] // CMP.W D2,D4.
 	public void ComparePreservesExtend(int opcode)

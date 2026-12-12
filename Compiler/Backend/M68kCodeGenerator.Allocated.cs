@@ -1690,7 +1690,9 @@ internal sealed partial class M68kCodeGenerator
 			EmitAllocatedConstant(
 				method,
 				foldedConstant,
-				Location(instruction.Definitions[0]));
+				Location(instruction.Definitions[0]),
+				PreferCompactM68000Encoding(allocated, block) &&
+				!instruction.ProducesConditionCodes && !instruction.ConsumesConditionCodes);
 			EmitAllocatedDefinitionNormalization(
 				allocated,
 				instruction,
@@ -2132,11 +2134,12 @@ internal sealed partial class M68kCodeGenerator
 					instruction);
 				return;
 
-		case M68kMachineOperation.Constant:
+			case M68kMachineOperation.Constant:
 				EmitAllocatedConstant(
 					method,
 					instruction,
-					Location(instruction.Definitions[0]));
+					Location(instruction.Definitions[0]),
+					PreferCompactM68000Encoding(allocated, block));
 				return;
 
 			case M68kMachineOperation.Address:
@@ -2578,6 +2581,11 @@ internal sealed partial class M68kCodeGenerator
 				{
 					var destination = Location(instruction.Definitions[0]).Register;
 					EmitAllocatedMove(Location(instruction.Uses[0]).Register, destination, M68kMachineValueWidth.Long);
+					if (_request.Cpu == M68kCpuTarget.M68000 &&
+						!instruction.ProducesConditionCodes && !instruction.ConsumesConditionCodes &&
+						TryEmitM68000LogicalShift(instruction.SourceInstruction!.OpCode, constantCount & 31,
+							destination, block.LoopDepth > 0 && !PreferCompactM68000Encoding(allocated, block)))
+						return;
 					if (constantCount == 16 && instruction.SourceInstruction!.OpCode == OpCodes.Shr_Un &&
 						!instruction.ProducesConditionCodes && !instruction.ConsumesConditionCodes) {
 						// The IL result is the zero-extended high word. Neither C nor X
@@ -2843,7 +2851,7 @@ internal sealed partial class M68kCodeGenerator
 						allocated.Function.Values[instruction.Uses[0]].Kind);
 				}
 				EmitAllocatedFrameTeardown(method, allocated);
-				EmitAllocatedReturn(method);
+				EmitAllocatedReturn(method, allocated.Function);
 				return;
 
 			case M68kMachineOperation.Throw:
@@ -11731,10 +11739,38 @@ internal sealed partial class M68kCodeGenerator
 		}
 	}
 
+	private bool PreferCompactM68000Encoding(M68kAllocatedFunction allocated, M68kMachineBlock block) =>
+		_request.Cpu == M68kCpuTarget.M68000 && (allocated.BlockLayout.ColdBlockIds.Contains(block.Id) ||
+			SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.SizeFirstCosts);
+
+	private bool TryEmitM68000LogicalShift(OpCode op, int count, M68kRegister destination, bool hotLoop)
+	{
+		bool left = op == OpCodes.Shl;
+		if ((!left && op != OpCodes.Shr_Un) || destination > M68kRegister.D7) return false;
+		int reg = (int)destination;
+		if (left && count == 1)
+		{
+			// ADD.L Dn,Dn takes 8 clocks instead of 10. V is not consumed.
+			_assembler.EmitWord((ushort)(0xD080 | reg << 9 | reg));
+			return true;
+		}
+		if (!M68kTargetCostModel.PreferM68000RotatedShift(count, left, hotLoop)) return false;
+
+		// SWAP rotates by 16. Rotate back the excess, then discard the
+		// wrapped bits. For a left shift all wrapped bits are in the low word.
+		_assembler.EmitWord((ushort)(0x4840 | reg));
+		_assembler.EmitWord((ushort)((left ? 0xE098 : 0xE198) | (16 - count) << 9 | reg));
+		_assembler.EmitWord((ushort)((left ? 0x0240 : 0x0280) | reg));
+		if (left) _assembler.EmitWord(unchecked((ushort)(uint.MaxValue << count)));
+		else _assembler.EmitLong(uint.MaxValue >> count);
+		return true;
+	}
+
 	private void EmitAllocatedConstant(
 		CilMethod caller,
 		M68kMachineInstruction instruction,
-		M68kAllocatedLocation destination)
+		M68kAllocatedLocation destination,
+		bool compact)
 	{
 		if (destination.IsPair)
 		{
@@ -11756,7 +11792,34 @@ internal sealed partial class M68kCodeGenerator
 			: instruction.SourceInstruction is { } source
 				? GetAllocatedScalarConstant(caller, source)
 				: 0;
+		if (compact && destination.Register <= M68kRegister.D7 &&
+			!instruction.ProducesConditionCodes && !instruction.ConsumesConditionCodes &&
+			(scalar < sbyte.MinValue || scalar > sbyte.MaxValue) &&
+			TryEmitCompactM68000Constant(scalar, destination.Register)) return;
 		EmitAllocatedImmediate(scalar, destination.Register);
+	}
+
+	private bool TryEmitCompactM68000Constant(int value, M68kRegister destination)
+	{
+		// Invert each transform to recover a possible sign-extended MOVEQ
+		// operand. All pairs cost four bytes, so try the fastest one first.
+		uint bits = unchecked((uint)value);
+		if (TryPair(System.Numerics.BitOperations.RotateLeft(bits, 16), 0x4840)) return true;
+		for (int count = 1; count <= 8; count++)
+		{
+			int field = (count & 7) << 9;
+			if (TryPair(System.Numerics.BitOperations.RotateRight(bits, count), 0xE198 | field) ||
+				TryPair(System.Numerics.BitOperations.RotateLeft(bits, count), 0xE098 | field)) return true;
+		}
+		return false;
+
+		bool TryPair(uint seed, int transform)
+		{
+			if (unchecked((int)seed) is < sbyte.MinValue or > sbyte.MaxValue) return false;
+			EmitAllocatedImmediate(unchecked((int)seed), destination);
+			_assembler.EmitWord((ushort)(transform | (int)destination));
+			return true;
+		}
 	}
 
 	private int GetAllocatedScalarConstant(CilMethod caller, CilInstruction instruction)
@@ -13193,7 +13256,7 @@ internal sealed partial class M68kCodeGenerator
 			M68kRegister.A0,
 			M68kMachineValueWidth.Long);
 		EmitAllocatedFrameTeardown(method, allocated);
-		EmitAllocatedReturn(method);
+		EmitAllocatedReturn(method, allocated.Function);
 		if (PackFunctionAddressTables ||
 			_request.OutputFormat == M68kOutputFormat.Hunk && _request.CodeSizeOptimizations?.RelativeFunctionAddressTables == true)
 			_assembler.TrackHunkFunctionAddressTable(MethodLabel(method), MethodEndLabel(method),
@@ -13204,11 +13267,15 @@ internal sealed partial class M68kCodeGenerator
 			plan.Targets.Select(static target => target.Addend).ToArray()));
 	}
 
-	private void EmitAllocatedReturn(CilMethod method)
+	private void EmitAllocatedReturn(CilMethod method, M68kMachineFunction function)
 	{
 		const ushort calleeSavedData = 0x00FC; // D2-D7
 		const ushort calleeSavedAddress = 0x00FC; // A2-A7
-		var usesData = calleeSavedData;
+		// Match frame planning. A root-only entry has no caller-owned D2-D7.
+		// Marking them live here would force DBRA to reconstruct a dead index.
+		var usesData = function.RequiresCalleeSaves
+			? calleeSavedData
+			: (ushort)(function.ReservedRegisters.Bits & M68kRegisterSet.Data.Bits);
 		var usesAddress = calleeSavedAddress;
 		var returnType = method.Signature.ReturnType;
 		if (GetInternalCallAbi(method).ReturnBufferStackOffset is null &&

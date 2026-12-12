@@ -21,6 +21,19 @@ internal readonly record struct M68kTargetCost(
 
 internal static class M68kTargetCostModel
 {
+	// Both alternatives use just the result register. On the MC68000 an
+	// immediate long shift/rotate takes 8 + 2n clocks, SWAP takes 4, and
+	// ANDI to Dn takes 8 (word) or 16 (long). Only a hot loop can buy speed
+	// with extra instruction words. Compare unweighted costs per iteration.
+	internal static bool PreferM68000RotatedShift(int count, bool left, bool hotLoop)
+	{
+		if (!hotLoop || count is < 9 or > 15) return false;
+		var shifts = new M68kTargetCost(4, 16 + 2 * count, 0);
+		var rotateAndMask = new M68kTargetCost(left ? 8 : 10,
+			4 + 8 + 2 * (16 - count) + (left ? 8 : 16), 0);
+		return Accept(shifts, rotateAndMask, M68kCpuTarget.M68000);
+	}
+
 	public static M68kTargetCost Estimate(
 		IEnumerable<M68kMachineInstruction> instructions,
 		M68kCpuTarget cpu,

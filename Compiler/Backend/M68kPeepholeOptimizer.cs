@@ -153,8 +153,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 					memoryChecksPending = false;
 					appliedRewrites = FoldMemoryChecks(dataflow);
 				}
-				var foldedTransfer = appliedRewrites == 0 && (TryFoldLongMemoryPointerAdvance(dataflow) ||
-					TryFoldPostincrementLongCopy(dataflow) ||
+				var foldedTransfer = appliedRewrites == 0 && (TryFoldMemoryPointerAdvance(dataflow) ||
+					TryFoldPostincrementCopy(dataflow) ||
 					(_rewriteBudget == int.MaxValue &&
 						(TryGroupLoadedLongMemoryCopy(dataflow) ||
 						 TryGroupContiguousLongMemoryPush(dataflow))));
@@ -187,6 +187,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				// across shared terminal blocks on every supported CPU.
 				// TryBypassTerminalStackReloadOnFallthrough(dataflow) ||
 				TryCleanupFrameMemoryTransfers(dataflow) ||
+				TryReuseFrameLoad(dataflow) ||
 				TryForwardStackStoreReload(dataflow) ||
 				TryReplaceZeroAddressMove() ||
 				TryFoldZeroMoveQuickToAddress(dataflow) ||
@@ -211,6 +212,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				TryDistributeMoveQuickAcrossConditionalBranch(dataflow) ||
 				TryReplaceAddressNullCheckWithTest(dataflow) ||
 				TryCarryNativeRowAddress(dataflow) ||
+				TryFoldCountedLoop(dataflow) ||
+				TryFoldM68000RegisterTransfers(dataflow) ||
 				TryFoldWordCountdown(dataflow) ||
 				TryFoldNativeRamUpdates(dataflow) ||
 				TryFoldNativeRamStoreRun(dataflow) ||
@@ -918,28 +921,39 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 
 	private bool TryFoldSmallAbsoluteAddressLoad(M68kInstructionDataflow dataflow)
 	{
-		var instructions = dataflow.Instructions;
+		var instructions = ExecutableCandidates(dataflow);
 		for (var index = 0; index + 1 < instructions.Count; index++)
 		{
 			var address = instructions[index];
+			var word = (address.Opcode & 0xF1FF) == 0x307C && address.Length == 4;
+			if (!word && ((address.Opcode & 0xF1FF) != 0x207C || address.Length != 6 ||
+				!IsSignedWord(address.ExtensionLong))) continue;
 			var load = instructions[index + 1];
-			if ((address.Opcode & 0xF1FF) != 0x207C || address.Length != 6 ||
-				HasAddressFixup(address) || IsReferencedLabelAt(address.Offset) ||
-				(load.Opcode & 0xF1F8) != 0x2010 || load.Length != 2 ||
-				IsReferencedLabelAt(load.Offset) ||
-				((address.Opcode >> 9) & 7) != (load.Opcode & 7) ||
-				!IsSignedWord(address.ExtensionLong) ||
+			var temp = address.Opcode >> 9 & 7;
+			var movea = (load.Opcode & 0xF1F8) == 0x2050;
+			if (!address.IsDecoded || !load.IsDecoded || temp == 7 ||
+				(word || movea) && _cpu != M68kCpuTarget.M68000 ||
+				!movea && (load.Opcode & 0xF1F8) != 0x2010 ||
+				movea && (load.Opcode >> 9 & 7) == 7 ||
+				load.Length != 2 || load.Offset != address.Offset + address.Length ||
+				temp != (load.Opcode & 7) ||
+				HasAddressFixup(address) || HasAddressFixup(load) || HasInternalLabel(address) ||
+				!CanFoldAcrossUnreferencedIlLabels(address.Offset, load.Offset + 2) ||
+				_assembler.HasReturnAddressInRange(load.Offset, load.Offset + 2) ||
+				_assembler.TryGetInstructionEffects(address.Offset, out _) ||
+				_assembler.TryGetInstructionEffects(load.Offset, out _) ||
 				!dataflow.TryGetFacts(load.Offset, out var facts) ||
-				(facts.LiveAddressAfter & (1 << (address.Opcode >> 9 & 7))) != 0)
+				(facts.LiveAddressAfter & ~facts.Effects.DefinesAddress & (1 << temp)) != 0)
 			{
 				continue;
 			}
 
-			var destination = (load.Opcode >> 9) & 7;
-			_buffer.WriteWord(address.Offset,
-				(ushort)(0x2038 | (destination << 9))); // MOVE.L abs.w,Dn
-			_buffer.WriteWord(address.Offset + 2, unchecked((short)address.ExtensionLong));
-			_buffer.RemoveBytes(address.Offset + 4, 4);
+			// Absolute short and MOVEA.W sign-extend the same 16 bits. Keep
+			// the load's destination (and CCR behavior), even for (An),An.
+			MoveLabelsToOffset(load.Offset, load.Offset + 2, address.Offset);
+			_buffer.WriteWord(address.Offset, (load.Opcode & 0xFFC0) | 0x38);
+			_buffer.WriteWord(address.Offset + 2, word ? address.ExtensionWord : (ushort)address.ExtensionLong);
+			_buffer.RemoveBytes(address.Offset + 4, address.Length - 2);
 			return true;
 		}
 		return false;
@@ -5249,6 +5263,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			var arithmetic = instructions[index + 1];
 			var sourceMode = (load.Opcode >> 3) & 7;
 			var arithmeticOperation = arithmetic.Opcode & 0xF000;
+			var addressArithmetic = _cpu == M68kCpuTarget.M68000 &&
+				(arithmetic.Opcode & 0xF1F8) is 0xD1C0 or 0x91C0; // ADDA.L/SUBA.L Dn,An
 			var operandSize = (load.Opcode & 0xF000) switch
 			{
 				0x1000 => 0, // byte
@@ -5265,13 +5281,16 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				!arithmetic.IsDecoded ||
 				arithmetic.Length != 2 ||
 				arithmeticOperation is not (0x9000 or 0xB000 or 0xD000) ||
-				((arithmetic.Opcode >> 6) & 7) != operandSize ||
+				(arithmetic.Opcode & 0x38) != 0 ||
+				(addressArithmetic
+					? operandSize != 2 || sourceMode != 3 || (load.Opcode & 7) == 7
+					: ((arithmetic.Opcode >> 6) & 7) != operandSize) ||
 				IsReferencedLabelAt(arithmetic.Offset) ||
 				HasInternalLabel(load) || HasInternalLabel(arithmetic) ||
 				!CanFoldAcrossUnreferencedIlLabels(load.Offset, arithmetic.Offset + arithmetic.Length) ||
 				_assembler.TryGetInstructionEffects(load.Offset, out _) ||
 				_assembler.TryGetInstructionEffects(arithmetic.Offset, out _) ||
-				!dataflow.TryGetFacts(arithmetic.Offset, out _))
+				!dataflow.TryGetFacts(arithmetic.Offset, out var facts))
 			{
 				continue;
 			}
@@ -5279,15 +5298,18 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			var temporary = (load.Opcode >> 9) & 7;
 			var destination = (arithmetic.Opcode >> 9) & 7;
 			if ((arithmetic.Opcode & 7) != temporary ||
-				destination == temporary ||
-				!dataflow.TryGetFacts(arithmetic.Offset, out var facts) ||
+				(addressArithmetic
+					? destination == 7 || destination == (load.Opcode & 7) ||
+						(facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0
+					: destination == temporary) ||
 				(facts.LiveDataAfter & (1 << temporary)) != 0)
 			{
 				continue;
 			}
 
 			// Keep the access at its original position and width. ADD/SUB replace
-			// every flag written by MOVE; CMP, like MOVE, preserves X. The dead
+			// every flag written by MOVE. ADDA/SUBA preserve all flags, so only
+			// X may be live for them. CMP, like MOVE, preserves X. The dead
 			// temporary's preserved upper bits are unobservable at every width.
 			var replacement = (ushort)(
 				(arithmetic.Opcode & 0xFFC0) |

@@ -1748,6 +1748,8 @@ internal sealed partial class M68kCodeGenerator
 					_request.CodeSizeOptimizations!.SizeFirstCosts);
 			machineFunction.PreserveCalleeSavedRegisters =
 				!_rootOnlyMethods.Contains(method.Identity);
+			machineFunction.PreferInPlaceImmediateShifts = _request.Cpu == M68kCpuTarget.M68000;
+			machineFunction.DeferLoopQuickConstants = _request.Cpu == M68kCpuTarget.M68000;
 			machineFunction.OptimizeCallArguments = UsesApplicationSizeOptimizations &&
 				_request.CodeSizeOptimizations!.OptimizeApplicationCallArguments &&
 				IsApplicationMethodSizeEligible(machineFunction, M68kCompiler.IsManagedRuntime(_request) ||

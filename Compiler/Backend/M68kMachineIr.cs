@@ -603,6 +603,8 @@ internal sealed class M68kMachineFunction
 
 	public bool PreserveCalleeSavedRegisters { get; set; } = true;
 
+	public bool RequiresCalleeSaves => PreserveCalleeSavedRegisters || HasDynamicStackAllocation;
+
 	public bool HasDynamicStackAllocation { get; set; }
 
 	public bool HasExceptionHandlers { get; set; }
@@ -620,6 +622,10 @@ internal sealed class M68kMachineFunction
 			: M68kRegisterSet.From(M68kRegister.D0);
 
 	public bool OptimizeRegisterCopies { get; set; }
+
+	public bool PreferInPlaceImmediateShifts { get; set; }
+
+	public bool DeferLoopQuickConstants { get; set; }
 
 	public bool OptimizeCallArguments { get; set; }
 

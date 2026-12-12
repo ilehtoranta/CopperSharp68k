@@ -9716,6 +9716,7 @@ public sealed partial class CompilerExecutionTests
 		var result = AmigaM68kCompiler.Compile(new M68kCompilationRequest
 		{
 			AssemblyPath = FixtureAssembly,
+			IncludedExportNames = [],
 			EntryPoint =
 				"CopperSharp.Compiler.Tests.CompilerFixtures::PromotedAptrLocalAcrossExecCall",
 			OutputFormat = M68kOutputFormat.Assembly
@@ -9742,6 +9743,7 @@ public sealed partial class CompilerExecutionTests
 		var result = AmigaM68kCompiler.Compile(new M68kCompilationRequest
 		{
 			AssemblyPath = FixtureAssembly,
+			IncludedExportNames = [],
 			EntryPoint =
 				"CopperSharp.Compiler.Tests.CompilerFixtures::CrossMethodFinallyCatchEntry",
 			ExceptionMode = M68kExceptionMode.Full,
@@ -10468,11 +10470,11 @@ public sealed partial class CompilerExecutionTests
 			@"\tmove\.l\t\k<offset>\(a0\),d0",
 			result.Text);
 		Assert.Matches(
-			// Initialize keeps the configuration pointer live for later threshold reads;
-			// its data-register assignment can change while a0 still serves both loads.
+			// Both fields share A0. The pointer at offset 8 can go directly
+			// into another address register without clobbering the base.
 			@"\tmovea\.l\td[0-7],a0\r?\n" +
 			@"(?:C68K_[^\r\n]+:\r?\n)*" +
-			@"\tmove\.l\t8\(a0\),d[0-7]\r?\n" +
+			@"\t(?:move\.l\t8\(a0\),d[0-7]|movea\.l\t8\(a0\),a[1-6])\r?\n" +
 			@"\tmove\.l\t12\(a0\),d[0-7]",
 			result.Text);
 		Assert.DoesNotContain(
@@ -11318,9 +11320,8 @@ public sealed partial class CompilerExecutionTests
 		Assert.Equal(
 			"Console input/output example\nType text: ",
 			System.Text.Encoding.Latin1.GetString(eofOutput));
-		// Pin the exact paths after preserving live masks and preferring
-		// read-only incoming register homes during allocation.
-		Assert.Equal((32_418L, 3_271L, 18_458L, 1_952L),
+		// The input path saves three instructions. EOF bypasses that code.
+		Assert.Equal((32_374L, 3_270L, 18_462L, 1_953L),
 			(input.Cycles, input.Instructions, eof.Cycles, eof.Instructions));
 	}
 

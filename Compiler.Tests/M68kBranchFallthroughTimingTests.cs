@@ -178,7 +178,8 @@ public static class BranchTimingFixture
 			value = (value << 3) ^ (value >> 5) ^ 13;
 			value = (value << 3) ^ (value >> 5) ^ 14;
 			value = (value << 3) ^ (value >> 5) ^ 15;
-			value = (value << 3) ^ (value >> 5) ^ 16;
+			// Use the index so DBRA cannot replace the exit being timed.
+			value = (value << 3) ^ (value >> 5) ^ (uint)i;
 		}
 		return value;
 	}

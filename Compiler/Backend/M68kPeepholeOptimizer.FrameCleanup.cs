@@ -7,6 +7,61 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+	private bool TryReuseFrameLoad(M68kInstructionDataflow dataflow)
+	{
+		if (_cpu != M68kCpuTarget.M68000) return false;
+		var code = ExecutableCandidates(dataflow);
+		for (int i = 0; i + 1 < code.Count; i++)
+		{
+			var load = code[i];
+			if (!IsFrameLoad(load) || _assembler.TryGetInstructionEffects(load.Offset, out _)) continue;
+			int source = load.Opcode >> 9 & 7;
+			bool address = (load.Opcode & 0x40) != 0;
+			for (int j = i + 1; j < code.Count && j <= i + 8; j++)
+			{
+				var next = code[j];
+				if (!next.IsDecoded || next.Kind != M68kInstructionKind.Normal ||
+					next.Offset != code[j - 1].Offset + code[j - 1].Length ||
+					_assembler.TryGetInstructionEffects(next.Offset, out _) ||
+					!dataflow.TryGetFacts(next.Offset, out var facts) || facts.Effects.IsBarrier) break;
+				if (IsFrameLoad(next) && next.ExtensionWord == load.ExtensionWord)
+				{
+					int end = next.Offset + next.Length;
+					if (HasInternalLabel(load) || HasInternalLabel(next) || HasAddressFixupBetween(load.Offset, end) ||
+						!CanFoldAcrossUnreferencedIlLabels(load.Offset, end) ||
+						_assembler.HasReturnAddressInRange(load.Offset + 1, end) ||
+						dataflow.GetAddressAliasBefore(load.Offset, 7).Kind != M68kAddressAliasKind.Stack) break;
+					if (next.Opcode != load.Opcode)
+					{
+						// Keep the destination and thus MOVE versus MOVEA flag behavior.
+						_buffer.WriteWord(next.Offset, (next.Opcode & 0xFFC0) | (address ? 8 : 0) | source);
+						_buffer.RemoveBytes(next.Offset + 2, 2);
+					}
+					else if ((facts.Effects.WritesConditions & facts.LiveConditionsAfter) != 0)
+					{
+						// TST.L reproduces MOVE.L's NZVC while preserving X.
+						_buffer.WriteWord(next.Offset, 0x4A80 | source);
+						_buffer.RemoveBytes(next.Offset + 2, 2);
+					}
+					else _buffer.RemoveBytes(next.Offset, next.Length);
+					return true;
+				}
+
+				// Look only across register computations. An aliasing store, a
+				// changed stack pointer or even a partial write ends the proof.
+				var effects = facts.Effects;
+				if (effects.ReadsMemory != M68kMemorySet.None || effects.WritesMemory != M68kMemorySet.None ||
+					effects.StackDelta != 0 || (effects.DefinesAddress & 0x80) != 0 ||
+					((address ? effects.DefinesAddress : effects.DefinesData) & (1 << source)) != 0) break;
+			}
+		}
+		return false;
+
+		static bool IsFrameLoad(M68kEmittedInstruction op) =>
+			op.IsDecoded && op.Length == 4 && (op.Opcode & 0xF1BF) == 0x202F &&
+			op.Opcode != 0x2E6F && (op.ExtensionWord & 0x8001) == 0;
+	}
+
 	private bool TryCleanupFrameMemoryTransfers(M68kInstructionDataflow dataflow)
 	{
 		var instructions = _assembler.GetExecutableInstructionStream();

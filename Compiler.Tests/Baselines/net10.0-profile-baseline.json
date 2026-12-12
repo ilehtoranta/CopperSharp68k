@@ -87,9 +87,9 @@
   },
   {
     "Name": "example:ConsoleIO",
-    "ImageBytes": 6220,
-    "CodeBytes": 5184,
-    "AssemblyTextBytes": 79951,
+    "ImageBytes": 6212,
+    "CodeBytes": 5176,
+    "AssemblyTextBytes": 79886,
     "CompiledMethods": 22,
     "SpilledValues": 0,
     "MaximumSpillFrameBytes": 0,
@@ -98,7 +98,7 @@
     "Mc68000Cycles": null,
     "SymbolCount": 26,
     "RelocationCount": 246,
-    "InstructionCount": 973,
+    "InstructionCount": 970,
     "CallInstructionCount": 71,
     "BranchInstructionCount": 119,
     "ExplicitStackOperationCount": 45,
@@ -135,19 +135,19 @@
     "ReachableAssemblies": [
       {
         "Name": "ConsoleIO",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       },
       {
         "Name": "CopperSharp.Runtime.AmigaPal",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       },
       {
         "Name": "CopperSharp.Runtime.Managed",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       },
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       }
     ]
   },
@@ -155,7 +155,7 @@
     "Name": "example:CopperBars",
     "ImageBytes": 1388,
     "CodeBytes": 1240,
-    "AssemblyTextBytes": 12047,
+    "AssemblyTextBytes": 12123,
     "CompiledMethods": 15,
     "SpilledValues": 1,
     "MaximumSpillFrameBytes": 4,
@@ -184,11 +184,11 @@
     "ReachableAssemblies": [
       {
         "Name": "CopperBars",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       },
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       }
     ]
   },
@@ -225,11 +225,11 @@
     "ReachableAssemblies": [
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       },
       {
         "Name": "DOS",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       }
     ]
   },
@@ -237,7 +237,7 @@
     "Name": "example:FileStats",
     "ImageBytes": 1116,
     "CodeBytes": 964,
-    "AssemblyTextBytes": 8617,
+    "AssemblyTextBytes": 8615,
     "CompiledMethods": 4,
     "SpilledValues": 3,
     "MaximumSpillFrameBytes": 8,
@@ -246,7 +246,7 @@
     "Mc68000Cycles": null,
     "SymbolCount": 6,
     "RelocationCount": 25,
-    "InstructionCount": 280,
+    "InstructionCount": 279,
     "CallInstructionCount": 20,
     "BranchInstructionCount": 24,
     "ExplicitStackOperationCount": 18,
@@ -266,31 +266,31 @@
     "ReachableAssemblies": [
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       },
       {
         "Name": "FileStats",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       }
     ]
   },
   {
     "Name": "example:IFFInspect",
-    "ImageBytes": 6812,
-    "CodeBytes": 5728,
-    "AssemblyTextBytes": 84773,
+    "ImageBytes": 6756,
+    "CodeBytes": 5672,
+    "AssemblyTextBytes": 84767,
     "CompiledMethods": 26,
     "SpilledValues": 0,
     "MaximumSpillFrameBytes": 0,
-    "StackMemoryInstructions": 235,
+    "StackMemoryInstructions": 227,
     "ManagedAllocationSites": 5,
     "Mc68000Cycles": null,
     "SymbolCount": 31,
     "RelocationCount": 258,
-    "InstructionCount": 1136,
+    "InstructionCount": 1114,
     "CallInstructionCount": 84,
-    "BranchInstructionCount": 161,
-    "ExplicitStackOperationCount": 59,
+    "BranchInstructionCount": 162,
+    "ExplicitStackOperationCount": 57,
     "ExceptionRegionCount": 6,
     "FatalMachineFaultSiteCount": 2,
     "ExceptionMode": "Full",
@@ -329,15 +329,15 @@
     "ReachableAssemblies": [
       {
         "Name": "CopperSharp.Runtime.Managed",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       },
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       },
       {
         "Name": "IFFInspect",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       }
     ]
   },
@@ -376,11 +376,11 @@
     "ReachableAssemblies": [
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       },
       {
         "Name": "MUISunflower",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       }
     ]
   },
@@ -420,19 +420,19 @@
     "ReachableAssemblies": [
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       },
       {
         "Name": "MUITaskList",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       }
     ]
   },
   {
     "Name": "example:Polymorphism",
-    "ImageBytes": 796,
-    "CodeBytes": 652,
-    "AssemblyTextBytes": 7006,
+    "ImageBytes": 792,
+    "CodeBytes": 648,
+    "AssemblyTextBytes": 6976,
     "CompiledMethods": 8,
     "SpilledValues": 0,
     "MaximumSpillFrameBytes": 0,
@@ -441,7 +441,7 @@
     "Mc68000Cycles": null,
     "SymbolCount": 9,
     "RelocationCount": 23,
-    "InstructionCount": 190,
+    "InstructionCount": 188,
     "CallInstructionCount": 16,
     "BranchInstructionCount": 14,
     "ExplicitStackOperationCount": 11,
@@ -463,31 +463,31 @@
     "ReachableAssemblies": [
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       },
       {
         "Name": "Polymorphism",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       }
     ]
   },
   {
     "Name": "example:StopwatchBenchmark",
-    "ImageBytes": 9928,
-    "CodeBytes": 8692,
-    "AssemblyTextBytes": 115912,
+    "ImageBytes": 9768,
+    "CodeBytes": 8548,
+    "AssemblyTextBytes": 114639,
     "CompiledMethods": 37,
-    "SpilledValues": 2,
+    "SpilledValues": 1,
     "MaximumSpillFrameBytes": 4,
-    "StackMemoryInstructions": 334,
+    "StackMemoryInstructions": 328,
     "ManagedAllocationSites": 0,
     "Mc68000Cycles": null,
     "SymbolCount": 41,
-    "RelocationCount": 296,
-    "InstructionCount": 1574,
-    "CallInstructionCount": 96,
-    "BranchInstructionCount": 164,
-    "ExplicitStackOperationCount": 91,
+    "RelocationCount": 292,
+    "InstructionCount": 1548,
+    "CallInstructionCount": 94,
+    "BranchInstructionCount": 162,
+    "ExplicitStackOperationCount": 87,
     "ExceptionRegionCount": 2,
     "FatalMachineFaultSiteCount": 2,
     "ExceptionMode": "Full",
@@ -521,19 +521,19 @@
     "ReachableAssemblies": [
       {
         "Name": "CopperSharp.Runtime.AmigaPal",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       },
       {
         "Name": "CopperSharp.Runtime.Managed",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       },
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       },
       {
         "Name": "StopwatchBenchmark",
-        "Version": "0.1.0.0"
+        "Version": "1.0.0.0"
       }
     ]
   }

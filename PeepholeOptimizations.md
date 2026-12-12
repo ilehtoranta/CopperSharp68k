@@ -121,9 +121,10 @@ off when continuations outnumber exits by more than four to one.
 Expansion is skipped when it would violate an existing branch or PC-relative
 range, or when requested alignment could be disturbed. The comparison in
 `M68kBranchFallthroughTimingTests` compiles and executes the same generated
-loop with the transformation enabled and disabled. On the 68000 emulator,
-its 100 iterations took 106,668 versus 106,860 cycles, with code growing from
-284 to 286 bytes. This synthetic measurement is not a general workload result.
+loop with the transformation enabled and disabled. The body uses the loop
+index so that DBRA cannot replace the branch being timed. On the 68000
+emulator, its 100 iterations took 93,468 versus 93,660 cycles, with code
+growing from 218 to 220 bytes. This measurement applies to that fixture.
 
 ## Contiguous stores after grouped scalar loads
 
@@ -140,11 +141,125 @@ bytes, registers, CCR and the complete data-access trace on 68000, 68020 and
 68040, and checks that observable values, flags and independent entries retain
 their original sequences.
 
-The ordinary peephole pass on every CPU target folds a longword access followed by an address-register
-advance into ordinary MOVE postincrement. Consecutive postincrement load/store
-pairs can then become one memory-to-memory MOVE when the data temporary is
-dead. Both rewrites preserve all CCR bits, data-access widths and order, and
-the address updates. Stack pointers, base aliases, explicit effects, fixups and
-independent interior entries are excluded. Tests compare complete execution
-and data-access traces on three CPU models and check every target in the full C# compilation
-pipeline, including unreferenced IL labels.
+## Pointer advances and copies
+
+The ordinary peephole pass on every CPU target folds a byte, word or longword
+access followed by an address-register advance into MOVE postincrement when
+the stride matches the access width. Consecutive postincrement loads and stores
+of the same width can then become one memory-to-memory MOVE when the data
+temporary is dead. Both rewrites preserve all CCR bits, data-access widths and
+order, and the address updates. Stack pointers, base aliases, explicit effects,
+fixups and independent interior entries are excluded. Tests compare execution
+and data-access traces on three CPU models.
+
+## MC68000 counted loops and address setup
+
+The 68000 pass recognizes a zero-based longword counter with a constant
+exclusive bound from 1 through 65,536, a signed or unsigned greater-or-equal
+exit, a straight-line body, and an increment by one. It loads
+the low word with the bound minus one and branches back with `DBRA`. The
+body must neither read nor write the counter. If the full counter is live
+on exit, the pass restores the original final value once after the loop.
+The pass skips live exit flags, additional entry points, stack accesses,
+indexed operands and instructions with explicit effects. Supported bodies
+include moves, longword addition, subtraction and logical operations, and
+immediate long shifts and rotates. Operations that consume an incoming flag,
+including ADDX and rotate through extend, stay in the original loop form.
+
+The original control instructions occupy at least 14 bytes with short
+branches. Replacement setup costs two or four bytes, DBRA costs four and
+restoring the final value costs zero, two or six. No case increases code
+size. A zero bound stays in the original loop form because entering the
+body with a DBRA counter of $FFFF would run it 65,536 times.
+
+For literal addresses representable as signed words, a 68000 longword
+pointer load can read absolute short memory directly. The temporary address
+register must be dead after the load or overwritten by the load itself.
+The destination stays an address register so the load preserves CCR.
+
+The two 64-element C# loops in `M68kLoadedCopyTests` produced the same
+measurements for bytes and words. Each row includes the preceding changes.
+Cycles are emulator measurements from entry through return.
+
+| 68000 code | Method bytes | Cycles |
+| --- | ---: | ---: |
+| Separate loads, stores and increments | 38 | 4,948 |
+| One postincrement MOVE per element | 30 | 3,412 |
+| DBRA with final counter restoration | 24 | 1,476 |
+| Absolute short pointer loads | 20 | 1,468 |
+| Omit the unused final count at a root-only return | 18 | 1,464 |
+
+The return instruction uses the same data-register preservation policy as
+the frame planner. At a root-only entry without dynamic stack allocation,
+D2–D7 need no caller-owned values on return. A loop using D2 can therefore
+end with DBRA followed directly by RTS. Callable methods still preserve the
+incoming registers. A counter read after the loop still requires its final
+value, even at a root-only entry. With [loop constant prioritization](RegisterAllocation.md),
+the allocator selects D1 for these copies, so the callable byte copy also
+uses 18 bytes and 1,464 cycles without touching D2.
+
+A postincrement longword load feeding ADDA.L or SUBA.L can supply the memory
+operand directly if the data temporary is dead and the two address registers
+are distinct. Only X may remain live because the removed MOVE sets NZVC.
+The read stays in place and the source address still advances by four.
+
+The 64-iteration C# cases in `M68kArithmeticLoopTests` compare the combined
+changes against the compiler with the copy-loop improvements above. The
+shift/XOR mix also benefits from [in-place shifts](RegisterAllocation.md).
+The tests execute four input seeds and check the returned 32-bit value.
+
+| MC68000 loop | Code bytes before → after | Emulator cycles before → after |
+| --- | ---: | ---: |
+| Shift/XOR mix | 36 → 24 | 6,464 → 4,012 |
+| Sum of longwords | 30 → 20 | 3,912 → 1,588 |
+| XOR and shift checksum | 32 → 24 | 4,552 → 2,484 |
+
+## MC68000 register transfers and addressing modes
+
+When a commutative longword operation feeds a copy back to its other
+operand, the pass exchanges the operands and removes the copy. It can
+retarget one intervening ADDQ.L or SUBQ.L as well. The temporary must be
+dead. For arithmetic results C and V must also be dead because MOVE clears
+them. The shift/XOR mix saves one two-byte copy and four clocks per trip.
+
+MOVEA.W, ADDA.W and SUBA.W sign-extend their sources. If the extended
+temporary and NZVC are dead, these operations can replace EXT.L followed
+by the longword form. An adjacent MOVE.W can supply the operand directly
+from Dn, (An), (An)+ or a signed displacement off An. The postincrement
+case requires different source and destination address registers.
+
+A matching pointer advance can also fold into a load across a single
+register-only ADD, SUB, AND, OR or EOR. This lets a checksum load use
+(An)+ even when the arithmetic precedes the pointer update in the source.
+
+## MC68000 shift and constant costs
+
+The allocated emitter uses loop depth and the block layout's cold set.
+For value-only logical shifts in hot loops, it compares two immediate
+shifts against SWAP, an opposite rotate and an immediate mask. The cost
+model charges two clocks per extra byte. A strict win selects left shifts
+by 12–15 or unsigned right shifts by 15. The left mask needs only a word.
+An independent left shift by one uses ADD.L Dn,Dn at the same size.
+
+Cold blocks and `SizeFirstCosts` keep the shorter shift sequence. They can
+also materialize a constant with MOVEQ followed by SWAP or a rotate when
+that saves two bytes and the flags are unused. The table shows 64 trips
+of each shift/XOR loop in Copper68k. The original loop had separate
+pointer and counter updates. Both new versions use postincrement and DBRA.
+
+| Shift before XOR | Original bytes / cycles | Size-first bytes / cycles | Default bytes / cycles |
+| --- | ---: | ---: | ---: |
+| Unsigned right by 15 | 36 / 7,368 | 26 / 4,916 | 32 / 3,892 |
+| Left by 15 | 36 / 7,368 | 26 / 4,916 | 30 / 3,380 |
+
+## MC68000 repeated frame loads
+
+The pass checks up to eight following instructions for a second longword
+load from the same nonnegative, even displacement off A7. The stack alias
+must be known. An intervening memory access, control transfer, change to A7,
+partial or full write to the saved value, independent entry, fixup or
+explicit effect blocks reuse. Ordinary indirect guest reads remain intact.
+For a different destination, the second load becomes a register move.
+For the same destination, it disappears or becomes TST.L when NZVC is live.
+The execution tests in `M68kFrameLoadReuseTests` save 2–4 bytes and 12–16
+emulated cycles per eliminated read.

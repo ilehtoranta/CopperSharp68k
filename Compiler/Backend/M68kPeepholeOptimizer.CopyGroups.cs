@@ -6,7 +6,7 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
-    private bool TryFoldPostincrementLongCopy(M68kInstructionDataflow dataflow)
+    private bool TryFoldPostincrementCopy(M68kInstructionDataflow dataflow)
     {
         var instructions = dataflow.Instructions;
         for (var n = 0; n + 1 < instructions.Count; n++)
@@ -14,7 +14,8 @@ internal sealed partial class M68kPeepholeOptimizer
             var load = instructions[n]; var store = instructions[n + 1];
             var temporary = load.Opcode >> 9 & 7;
             if (!load.IsDecoded || !store.IsDecoded || load.Length != 2 || store.Length != 2 ||
-                (load.Opcode & 0xF1F8) != 0x2018 || (store.Opcode & 0xF1F8) != 0x20C0 ||
+                (load.Opcode >> 12) is not (1 or 2 or 3) || (load.Opcode >> 12) != (store.Opcode >> 12) ||
+                (load.Opcode & 0x01F8) != 0x0018 || (store.Opcode & 0x01F8) != 0x00C0 ||
                 (store.Opcode & 7) != temporary || store.Offset != load.Offset + 2 ||
                 (load.Opcode & 7) == 7 || (store.Opcode >> 9 & 7) == 7 ||
                 (load.Opcode & 7) == (store.Opcode >> 9 & 7) ||
@@ -33,26 +34,43 @@ internal sealed partial class M68kPeepholeOptimizer
         return false;
     }
 
-    private bool TryFoldLongMemoryPointerAdvance(M68kInstructionDataflow dataflow)
+    private bool TryFoldMemoryPointerAdvance(M68kInstructionDataflow dataflow)
     {
-        var instructions = dataflow.Instructions;
+        var instructions = ExecutableCandidates(dataflow);
         for (var n = 0; n + 1 < instructions.Count; n++)
         {
             var move = instructions[n]; var advance = instructions[n + 1];
-            var load = (move.Opcode >> 3 & 7) == 2 && (move.Opcode >> 6 & 7) <= 1;
-            var store = (move.Opcode >> 6 & 7) == 2 && (move.Opcode >> 3 & 7) <= 1;
+            var width = (move.Opcode >> 12) switch { 1 => 1, 2 => 4, 3 => 2, _ => 0 };
+            if (width == 0) continue;
+            // Byte MOVE cannot use an address register as the data operand.
+            var maxRegisterMode = width == 1 ? 0 : 1;
+            var load = (move.Opcode >> 3 & 7) == 2 && (move.Opcode >> 6 & 7) <= maxRegisterMode;
+            var store = (move.Opcode >> 6 & 7) == 2 && (move.Opcode >> 3 & 7) <= maxRegisterMode;
             var address = load ? move.Opcode & 7 : move.Opcode >> 9 & 7;
-            if (!move.IsDecoded || !advance.IsDecoded || (move.Opcode & 0xF000) != 0x2000 ||
+            // A register-only consumer often separates a load from its pointer
+            // update. It cannot observe An or fault between the two operations.
+            int afterMove = move.Offset + 2;
+            if (_cpu == M68kCpuTarget.M68000 && load && n + 2 < instructions.Count &&
+                (advance.Opcode & 0xF1F8) is 0xB180 or 0xD080 or 0x9080 or 0xC080 or 0x8080 &&
+                advance.Offset == afterMove && advance.Length == 2 && advance.IsDecoded &&
+                !HasInternalLabel(advance) && !HasAddressFixup(advance) &&
+                !_assembler.TryGetInstructionEffects(advance.Offset, out _))
+            {
+                advance = instructions[n + 2];
+                afterMove += 2;
+            }
+            if (!move.IsDecoded || !advance.IsDecoded ||
                 move.Length != 2 || !(load || store) || address == 7 ||
                 load && (move.Opcode >> 6 & 7) == 1 && (move.Opcode >> 9 & 7) == address ||
                 store && (move.Opcode >> 3 & 7) == 1 && (move.Opcode & 7) == address ||
-                advance.Offset != move.Offset + 2 ||
-                !(advance.Opcode == (0x5888 | address) && advance.Length == 2 ||
-                  advance.Opcode == (0x41E8 | address << 9 | address) && advance.Length == 4 && advance.ExtensionWord == 4) ||
+                advance.Offset != afterMove ||
+                !(advance.Opcode == (0x5088 | width << 9 | address) && advance.Length == 2 ||
+                  advance.Opcode == (0x41E8 | address << 9 | address) && advance.Length == 4 && advance.ExtensionWord == width) ||
+                _assembler.HasReturnAddressInRange(move.Offset + 1, advance.Offset + advance.Length) ||
                 !CanFoldAcrossUnreferencedIlLabels(move.Offset, advance.Offset + advance.Length) ||
                 HasInternalLabel(move) || HasInternalLabel(advance) || HasAddressFixup(move) || HasAddressFixup(advance) ||
                 _assembler.TryGetInstructionEffects(move.Offset, out _) || _assembler.TryGetInstructionEffects(advance.Offset, out _)) continue;
-            // MOVE's ordinary postincrement performs the same longword access
+            // MOVE's ordinary postincrement performs the same access
             // and address update. ADDQ/LEA on An do not change CCR, so every
             // flag and all register values remain identical.
             MoveLabelsToOffset(advance.Offset, advance.Offset + advance.Length, move.Offset);

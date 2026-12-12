@@ -212,6 +212,10 @@ internal sealed partial class M68kAssembler
 			"addx.l\td" + (opcode & 7) + ",d" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0xD1C0, static opcode =>
 			"adda.l\td" + (opcode & 7) + ",a" + ((opcode >> 9) & 7)),
+		new(0xF1F8, 0xD1D8, static opcode =>
+			"adda.l\t(a" + (opcode & 7) + ")+,a" + ((opcode >> 9) & 7)),
+		new(0xF1F8, 0x91D8, static opcode =>
+			"suba.l\t(a" + (opcode & 7) + ")+,a" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0x91C8, static opcode =>
 			"suba.l\ta" + (opcode & 7) + ",a" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0x91C0, static opcode =>
@@ -2300,7 +2304,7 @@ internal sealed partial class M68kAssembler
 			TryRenderFixupOperand(context, out rendered) ||
 			TryRenderMove(context, out rendered) ||
 			TryRenderMovem(context, out rendered) ||
-			TryRenderDataRegisterArithmetic(context, out rendered) ||
+			TryRenderRegisterArithmetic(context, out rendered) ||
 			TryRenderMemoryDestinationArithmetic(context, out rendered) ||
 			TryRenderSimpleInstruction(context.Opcode, out rendered, renderText) ||
 			TryRenderImmediateInstruction(context.Offset, context.Opcode, out rendered, renderText) ||
@@ -2749,19 +2753,21 @@ internal sealed partial class M68kAssembler
 		return false;
 	}
 
-	private bool TryRenderDataRegisterArithmetic(
+	private bool TryRenderRegisterArithmetic(
 		in InstructionRenderContext context,
 		out RenderedInstruction instruction)
 	{
 		var mode = (context.Opcode >> 3) & 7;
+		var wordAddress = (context.Opcode & 0xF1C0) is 0xD0C0 or 0x90C0 && mode is 0 or 2 or 3 or 5;
 		var wordCompare = (context.Opcode & 0xF1C0) == 0xB040 && mode is 2 or 5;
-		var mnemonic = wordCompare ? "cmp.w" : LongMemoryArithmeticMnemonic(context.Opcode);
+		var mnemonic = wordAddress ? ((context.Opcode & 0x4000) != 0 ? "adda.w" : "suba.w") :
+			wordCompare ? "cmp.w" : LongMemoryArithmeticMnemonic(context.Opcode);
 		if (mnemonic is null ||
 			!TryDecodeEffectiveAddress(
 				context.Offset + 2,
 				mode,
 				context.Opcode & 7,
-				wordCompare ? 2 : 4,
+				wordCompare || wordAddress ? 2 : 4,
 				out var source, context.RenderText) ||
 			source.Kind == M68kOperandKind.Immediate)
 		{
@@ -2770,7 +2776,7 @@ internal sealed partial class M68kAssembler
 		}
 
 		instruction = new(
-			(context.RenderText ? $"{mnemonic}\t{source.Text},d{(context.Opcode >> 9) & 7}" : string.Empty),
+			(context.RenderText ? $"{mnemonic}\t{source.Text},{(wordAddress ? 'a' : 'd')}{(context.Opcode >> 9) & 7}" : string.Empty),
 			2 + source.ExtensionBytes);
 		return true;
 	}

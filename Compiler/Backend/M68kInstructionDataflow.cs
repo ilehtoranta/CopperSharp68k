@@ -841,11 +841,12 @@ internal sealed class M68kInstructionDataflow
 				return;
 			}
 
-			if ((opcode & 0xFFC0) is 0x4880 or 0x48C0 or 0x49C0)
+			if ((opcode & 0xFFF8) is 0x4880 or 0x48C0 or 0x49C0)
 			{
 				UseData(opcode & 7);
 				DefineData(opcode & 7);
-				WriteArithmeticConditions();
+				// EXT and EXTB set NZVC and preserve X.
+				WriteMoveConditions();
 				_canRemoveWhenOutputsDead = true;
 				return;
 			}

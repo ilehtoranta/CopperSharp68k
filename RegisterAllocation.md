@@ -15,6 +15,39 @@ clobbers and no conflicting precolored neighbor. Once those checks pass, it
 does not use the generic singleton-color pressure rejection. Values live across
 clobbering calls still move to preserved homes; this is not a weaker ABI contract.
 
+## Register priority for MC68000 loop constants
+
+The allocator already tries D0 and D1 before preserved data registers.
+An integer constant used only as the right operand of the immediately
+following unchecked addition or subtraction can still take one of those
+registers before the loop counter. When the magnitude is 1 through 8,
+the emitter can encode the constant in ADDQ or SUBQ.
+
+The allocator pushes these single-value groups onto the simplification
+stack first so they receive registers last. It keeps all interference
+edges, fixed locations, call restrictions and spill reload priorities.
+The frame planner drops the save only when the emitter actually suppresses
+the constant and no other register use requires preservation.
+
+In the callable 64-byte copy in `M68kLoadedCopyTests`, D1 now holds the
+counter. Eliminating the D2 save and restore reduced the method from 22
+to 18 bytes and execution from 1,488 to 1,464 emulated MC68000 cycles.
+
+## In-place shifts in MC68000 loops
+
+For scalar Int32 immediate shifts and rotates in loops, the interference
+builder adds a register preference between the source and result when the
+source dies at the instruction and there are no clobbers. The normal
+coalescing, fixed-register and interference checks still apply. Variable
+shifts and register pairs retain their existing allocation.
+
+In the 64-iteration `ArithmeticLoopFixture.Mix` measurement, this preference
+alone removed one register copy per iteration, reducing code from 36 to
+34 bytes and execution from 6,464 to 6,208 emulated cycles. Counted-loop
+optimization then reduced the same fixture to 28 bytes and 4,272 cycles.
+Omitting the unused final counter at the root-only return brings it to
+26 bytes and 4,268 cycles.
+
 
 ## Acceptance baseline and result
 

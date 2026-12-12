@@ -7,6 +7,68 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kRegisterAllocationTests
 {
 	[Theory]
+	[InlineData(1, false, false, true)]
+	[InlineData(-8, false, false, true)]
+	[InlineData(9, false, false, false)]
+	[InlineData(0, false, false, false)]
+	[InlineData(1, true, false, false)]
+	[InlineData(1, false, true, false)]
+	public void LoopQuickConstantsYieldVolatileRegistersToLiveValues(
+		int delta, bool reused, bool mayThrow, bool deferred)
+	{
+		var function = new M68kMachineFunction("loop-add", 0) { DeferLoopQuickConstants = true };
+		var block = AddBlock(function, 0, 0);
+		block.LoopDepth = 1;
+		var counter = CreateLong(function);
+		var source = CreateLong(function);
+		var constant = CreateLong(function);
+		var result = CreateLong(function);
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Other, 0, definitions: [counter.Id]));
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Other, 1, definitions: [source.Id]));
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Constant, 2,
+			definitions: [constant.Id], constantValue: M68kMachineConstant.Int32(delta)));
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Add, 3,
+			uses: [source.Id, constant.Id], definitions: [result.Id], mayThrow: mayThrow));
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Return, 4,
+			uses: reused ? [counter.Id, result.Id, constant.Id] : [counter.Id, result.Id]));
+
+		var allocation = Allocate(function, out var graph);
+		Assert.Equal(deferred, graph.LoopQuickConstants.Contains(constant.Id));
+		Assert.Empty(allocation.SpilledValues);
+		if (deferred)
+		{
+			Assert.True(allocation.Registers[counter.Id].Register <= M68kRegister.D1);
+			Assert.True(allocation.Registers[source.Id].Register <= M68kRegister.D1);
+		}
+		M68kGraphColoringAllocator.VerifyAllocation(function, graph, allocation);
+	}
+
+	[Theory]
+	[InlineData(true, false, false)]
+	[InlineData(true, false, true)]
+	[InlineData(true, true, false)]
+	[InlineData(false, false, false)]
+	public void ImmediateShiftAffinityRequiresADyingLoopInput(bool enabled, bool live, bool rotate)
+	{
+		var function = new M68kMachineFunction("shift", 0) { PreferInPlaceImmediateShifts = enabled };
+		var block = AddBlock(function, 0, 0);
+		block.LoopDepth = 1;
+		var source = CreateLong(function);
+		var result = CreateLong(function);
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Constant, 0, definitions: [source.Id]));
+		block.Instructions.Add(function.CreateInstruction(
+			rotate ? M68kMachineOperation.RotateImmediate : M68kMachineOperation.Shift,
+			1, uses: [source.Id], definitions: [result.Id], immediate: 3));
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Return, 2,
+			uses: live ? [source.Id, result.Id] : [result.Id]));
+		var allocation = Allocate(function, out var graph);
+		Assert.Equal(enabled && !live, graph.CopyPreferenceWeight(source.Id, result.Id) != 0);
+		if (enabled)
+			Assert.Equal(!live, allocation.Registers[source.Id] == allocation.Registers[result.Id]);
+		M68kGraphColoringAllocator.VerifyAllocation(function, graph, allocation);
+	}
+
+	[Theory]
 	[InlineData((int)M68kMachineOperation.Add)]
 	[InlineData((int)M68kMachineOperation.And)]
 	[InlineData((int)M68kMachineOperation.Or)]

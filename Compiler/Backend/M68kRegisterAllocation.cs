@@ -532,6 +532,7 @@ internal sealed class M68kInterferenceGraph
 	}
 
 	public Dictionary<int, M68kRegisterSet> ForbiddenRegisters { get; } = new();
+	public HashSet<int> LoopQuickConstants { get; } = new();
 
 	public HashSet<(int Left, int Right)> CopyPreferences { get; } = new();
 	public int CopyPreferenceWeight(int left, int right) =>
@@ -659,6 +660,16 @@ internal static class M68kInterferenceBuilder
 				var instruction = block.Instructions[index];
 				var liveAfter = new HashSet<int>(live);
 				M68kOptimizationProfiler.Count("allocation.interference-instructions");
+				// An adjacent constant that dies at this instruction can become
+				// an immediate. A second use (including a phi edge) needs a home.
+				if (function.DeferLoopQuickConstants && block.LoopDepth > 0 && index > 0 &&
+					instruction.Operation is M68kMachineOperation.Add or M68kMachineOperation.Subtract &&
+					!instruction.MayThrow && instruction.Uses is [var left, var right] && left != right &&
+					!liveAfter.Contains(right) && block.Instructions[index - 1] is
+						{ Operation: M68kMachineOperation.Constant, Definitions: [var constant],
+							ConstantValue: { Kind: M68kMachineConstantKind.Int32 } literal } &&
+					constant == right && literal.TryGetIntegral(out var n) && n is >= -8 and <= 8 and not 0)
+					graph.LoopQuickConstants.Add(right);
 				var copySource = instruction.Operation == M68kMachineOperation.Copy &&
 					instruction.AllowCopyCoalescing &&
 					instruction.Uses.Length == 1 &&
@@ -755,6 +766,18 @@ internal static class M68kInterferenceBuilder
 						// when the left pair is copied into the result first.
 						graph.RequireWholePairOverlap(instruction.Definitions[0], instruction.Uses[1]);
 					}
+				}
+				if (function.PreferInPlaceImmediateShifts && block.LoopDepth > 0 &&
+					instruction.Operation is M68kMachineOperation.Shift or M68kMachineOperation.RotateImmediate &&
+					instruction.Immediate.HasValue && instruction.Clobbers.IsEmpty &&
+					instruction.Uses is [var shifted] && instruction.Definitions is [var result] &&
+					!liveAfter.Contains(shifted) &&
+					function.Values[shifted] is { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long } &&
+					function.Values[result] is { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long })
+				{
+					// The scalar emitter copies to the destination before shifting.
+					// A dying input can share it, subject to normal interference checks.
+					graph.AddCopyPreference(result, shifted);
 				}
 				if (instruction.Operation is M68kMachineOperation.Not or M68kMachineOperation.Negate &&
 					instruction.Uses is [var unarySource] && instruction.Definitions is [var unaryResult] &&
@@ -1255,11 +1278,17 @@ internal static class M68kGraphColoringAllocator
 		var degrees = remaining.ToDictionary(id => id,
 			id => EffectiveDegree(groups, groupNeighbors, remaining, groups[id], function.SimplifyLoopPhis));
 		var colors = remaining.ToDictionary(id => id, id => AvailableColorCount(groups[id]));
-		var simplifiableGroups = new SortedSet<(bool SpillTemporary, int Id)>();
+		// Coloring pops the stack in reverse. Push likely ADDQ/SUBQ operands
+		// first so loop-carried values and real temporaries get D0/D1 first.
+		// Keep every interference edge in case emission needs the constant.
+		(int Priority, int Id) SimplificationKey(int id) =>
+			(groups[id].IsSpillTemporary ? 2 :
+				groups[id].Members.Count == 1 && graph.LoopQuickConstants.Contains(id) ? 0 : 1, id);
+		var simplifiableGroups = new SortedSet<(int Priority, int Id)>();
 		var spillCandidates = new SortedSet<(double Priority, int Id)>();
 		foreach (var id in remaining)
 		{
-			if (degrees[id] < colors[id]) simplifiableGroups.Add((groups[id].IsSpillTemporary, id));
+			if (degrees[id] < colors[id]) simplifiableGroups.Add(SimplificationKey(id));
 			spillCandidates.Add((SpillPriority(groups[id], degrees[id]), id));
 		}
 		while (remaining.Count != 0)
@@ -1267,7 +1296,7 @@ internal static class M68kGraphColoringAllocator
 			// Push spill temporaries last so they are colored first, as before.
 			var selected = simplifiableGroups.Count != 0
 				? simplifiableGroups.Min.Id : spillCandidates.Min.Id;
-			simplifiableGroups.Remove((groups[selected].IsSpillTemporary, selected));
+			simplifiableGroups.Remove(SimplificationKey(selected));
 			spillCandidates.Remove((SpillPriority(groups[selected], degrees[selected]), selected));
 			remaining.Remove(selected);
 			foreach (var neighbor in groupNeighbors[selected])
@@ -1278,7 +1307,7 @@ internal static class M68kGraphColoringAllocator
 				degrees[neighbor]--;
 				spillCandidates.Add((SpillPriority(groups[neighbor], degrees[neighbor]), neighbor));
 				if (degrees[neighbor] < colors[neighbor])
-					simplifiableGroups.Add((groups[neighbor].IsSpillTemporary, neighbor));
+					simplifiableGroups.Add(SimplificationKey(neighbor));
 			}
 			stack.Push(selected);
 		}

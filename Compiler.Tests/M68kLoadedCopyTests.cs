@@ -4,11 +4,140 @@ using Amiga;
 using Copper68k;
 using CopperSharp.Compiler.Backend;
 using CopperSharp.Targets.Amiga;
+using Xunit.Abstractions;
 
 namespace CopperSharp.Compiler.Tests;
 
-public sealed class M68kLoadedCopyTests
+public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PostincrementAddressArithmeticKeepsTheReadAndAddressUpdates(bool subtract)
+    {
+        var before = AddressArithmetic(false, subtract);
+        var after = AddressArithmetic(true, subtract);
+        Assert.Equal(before.Length - 2, after.Length);
+        Assert.Equal(subtract ? "93D8" : "D3D8", Convert.ToHexString(after.AsSpan(0, 2)));
+        for (ushort flags = 0; flags < 32; flags++)
+        {
+            var original = Execute(before, M68kCpuModel.M68000, 128, flags);
+            var optimized = Execute(after, M68kCpuModel.M68000, 128, flags);
+            Assert.Equal(original.Accesses, optimized.Accesses);
+            Assert.Equal(original.Flags, optimized.Flags);
+            Assert.Equal(original.Registers, optimized.Registers);
+        }
+    }
+
+    [Theory]
+    [InlineData("base")]
+    [InlineData("live")]
+    [InlineData("flags")]
+    [InlineData("stack")]
+    [InlineData("cpu")]
+    public void AddressArithmeticKeepsObservableIntermediateState(string guard) =>
+        Assert.Equal(AddressArithmetic(false, false, guard), AddressArithmetic(true, false, guard));
+
+    private static byte[] AddressArithmetic(bool optimize, bool subtract, string guard = "")
+    {
+        var a = new M68kAssembler();
+        a.EmitWord(guard == "stack" ? (ushort)0x221F : (ushort)0x2218); // MOVE.L (A0)+,D1
+        a.EmitWord((ushort)((subtract ? 0x91C1 : 0xD1C1) | (guard == "base" ? 0 : 0x200)));
+        if (guard == "flags")
+        {
+            a.SetInstructionEffects(a.Offset, new(0, 32, 0, 0, M68kConditionCodeSet.All,
+                M68kConditionCodeSet.None, M68kMemorySet.None, M68kMemorySet.None, 0, false, false));
+            a.EmitWord(0x40C5); // MOVE SR,D5
+        }
+        if (guard != "live") a.EmitWord(0x7200);
+        a.SetInstructionEffects(a.Offset, new(255, 0, 255, 128, M68kConditionCodeSet.All,
+            M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+        a.EmitWord(0x4E75);
+        if (optimize) a.OptimizeForCpu(guard == "cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
+        return a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+    }
+
+    [Fact]
+    public void AbsoluteShortPointerLoadsPreserveSignExtensionAndDestination()
+    {
+        var a = new M68kAssembler();
+        a.EmitWord(0x307C); a.EmitWord(0x8000); // MOVEA.W #$8000,A0
+        a.EmitWord(0x2050); // MOVEA.L (A0),A0 overwrites its own base
+        a.EmitWord(0x227C); a.EmitLong(0xFFFFFFFE); // MOVEA.L #-2,A1
+        a.EmitWord(0x2451); // MOVEA.L (A1),A2
+        a.EmitWord(0x4E75);
+        a.OptimizeForM68000();
+        var linked = a.Link(0x10000, new Dictionary<string, uint>());
+        Assert.Equal("207880002478FFFE4E75", Convert.ToHexString(linked.Bytes));
+    }
+
+    [Theory]
+    [InlineData("live")]
+    [InlineData("entry")]
+    [InlineData("effects")]
+    [InlineData("wide")]
+    [InlineData("fixup")]
+    [InlineData("stack")]
+    [InlineData("cpu")]
+    public void AbsolutePointerLoadsKeepObservableAddressSetup(string guard)
+    {
+        var a = new M68kAssembler();
+        if (guard == "entry") a.EmitBranch(M68kCondition.Equal, "load");
+        if (guard == "wide") { a.EmitWord(0x207C); a.EmitLong(0x8000); }
+        else if (guard == "fixup") { a.EmitWord(0x207C); a.EmitAddress("external", external: true); }
+        else { a.EmitWord(guard == "stack" ? (ushort)0x3E7C : (ushort)0x307C); a.EmitWord(0x3000); }
+        if (guard == "entry") a.Mark("load");
+        if (guard == "effects")
+            a.SetInstructionEffects(a.Offset, new(0, 0, 1, 1, M68kConditionCodeSet.None,
+                M68kConditionCodeSet.None, M68kMemorySet.Indirect, M68kMemorySet.None, 0, false, false));
+        a.EmitWord(guard switch { "stack" => 0x2057, "live" => 0x2450, _ => 0x2050 });
+        a.EmitWord(0x4E75);
+        a.OptimizeForCpu(guard == "cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
+        Assert.Contains(a.GetInstructionStream(), i => (i.Opcode & 0xF1F8) == 0x2050);
+    }
+
+    [Theory]
+    [InlineData(nameof(LoadedCopyFixture.CopyBytes), "b", 1, false)]
+    [InlineData(nameof(LoadedCopyFixture.CopyWords), "w", 2, false)]
+    [InlineData(nameof(LoadedCopyFixture.CallCopyBytes), "b", 1, true)]
+    public void CompiledNarrowCopyLoopsUsePostincrement(string entry, string suffix, int width, bool called)
+    {
+        var result = AmigaM68kCompiler.Compile(new()
+        {
+            AssemblyPath = typeof(LoadedCopyFixture).Assembly.Location,
+            EntryPoint = typeof(LoadedCopyFixture).FullName + "::" + entry, IncludedExportNames = [],
+            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
+            ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
+        });
+        var loop = called ? nameof(LoadedCopyFixture.CopyBytes) : entry;
+        var method = result.Symbols.Single(s => s.Name.EndsWith("LoadedCopyFixture::" + loop));
+        var a = new M68kAssembler();
+        for (var n = (int)method.Address; n < method.Address + method.Size; n += 2)
+            a.EmitWord((ushort)((result.Code[n] << 8) | result.Code[n + 1]));
+        var text = a.RenderAssembly(M68kCpuTarget.M68000);
+        var bus = new TestBus(0x81000);
+        ResidentCodeSizeExecutionTests.LoadImage(result.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
+        bus.WriteLong(0x2000, 0x3000);
+        bus.WriteLong(0x2004, 0x3100);
+        for (var n = 0; n < 64 * width; n++) bus.Memory[0x3000 + n] = (byte)(n * 31 + 7);
+        bus.WriteLong(0x80000, 0x1000);
+        using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+        cpu.Reset(0x10000 + result.EntryPoint, 0x80000);
+        cpu.State.D[2] = 0xCAFE1234;
+        for (var i = 0; i < 5000 && cpu.State.ProgramCounter != 0x1000; i++) cpu.ExecuteInstruction();
+        Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+        Assert.Equal(bus.Memory.AsSpan(0x3000, 64 * width).ToArray(), bus.Memory.AsSpan(0x3100, 64 * width).ToArray());
+        output.WriteLine($"{method.Size} method bytes, {result.Code.Length} code bytes, {cpu.State.Cycles} cycles\n{text}");
+        Assert.Matches($@"move\.{suffix}\s+\(a[0-6]\)\+,\(a[0-6]\)\+", text);
+        Assert.Matches(@"movea\.l\s+\$2000\.w,a[0-6]", text);
+        Assert.Matches(@"movea\.l\s+\$2004\.w,a[0-6]", text);
+        Assert.DoesNotMatch(@"moveq\s+#64,d[0-7]", text);
+        Assert.Matches(@"moveq\s+#63,d[01]", text);
+        Assert.Equal(0xCAFE1234u, cpu.State.D[2]);
+        Assert.True(method.Size <= 18 && cpu.State.Cycles <= 1464, text);
+    }
+
     [Theory]
     [InlineData(M68kCpuModel.M68000)]
     [InlineData(M68kCpuModel.M68020)]
@@ -47,14 +176,19 @@ public sealed class M68kLoadedCopyTests
     [InlineData(M68kCpuModel.M68000)] [InlineData(M68kCpuModel.M68020)] [InlineData(M68kCpuModel.M68040)]
     public void CombinedPostincrementCopiesPreserveEveryAccessAndAllFlags(M68kCpuModel model)
     {
-        var before = PostincrementCopy(false); var after = PostincrementCopy(true);
-        Assert.True(after.Length < before.Length);
-        foreach (int distance in new[] { -4, 0, 4, 128 })
-        for (ushort flags = 0; flags < 32; flags++)
+        foreach (int sizeCode in new[] { 1, 2, 3 })
         {
-            var original = Execute(before, model, distance, flags); var optimized = Execute(after, model, distance, flags);
-            Assert.Equal(original.Memory, optimized.Memory); Assert.Equal(original.Registers, optimized.Registers);
-            Assert.Equal(original.Flags, optimized.Flags); Assert.Equal(original.Accesses, optimized.Accesses);
+            var before = PostincrementCopy(false, sizeCode: sizeCode);
+            var after = PostincrementCopy(true, sizeCode: sizeCode);
+            Assert.Equal(before.Length - 2, after.Length);
+            foreach (int distance in new[] { -4, 0, 4, 128 })
+            for (ushort flags = 0; flags < 32; flags++)
+            {
+                var original = Execute(before, model, distance, flags);
+                var optimized = Execute(after, model, distance, flags);
+                Assert.Equal(original.Memory, optimized.Memory); Assert.Equal(original.Registers, optimized.Registers);
+                Assert.Equal(original.Flags, optimized.Flags); Assert.Equal(original.Accesses, optimized.Accesses);
+            }
         }
     }
 
@@ -63,15 +197,25 @@ public sealed class M68kLoadedCopyTests
     public void CombinedCopiesKeepObservableTemporariesAndIndependentEntries(string guard)
         => Assert.Equal(PostincrementCopy(false, guard), PostincrementCopy(true, guard));
 
-    private static byte[] PostincrementCopy(bool enabled, string guard = "")
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void NarrowCopiesRequireMatchingWidthsAndDeadTemporary(int sizeCode)
+    {
+        foreach (var guard in new[] { "value", "width" })
+            Assert.Equal(PostincrementCopy(false, guard, sizeCode), PostincrementCopy(true, guard, sizeCode));
+    }
+
+    private static byte[] PostincrementCopy(bool enabled, string guard = "", int sizeCode = 2)
     {
         var a = new M68kAssembler();
         a.Mark("start"); if (guard == "entry") a.EmitBranch(M68kCondition.Equal, "store");
-        int load = a.Offset; a.EmitWord(0x2018); // MOVE.L (A0)+,D0
+        int load = a.Offset; a.EmitWord((ushort)(sizeCode << 12 | 0x018)); // MOVE (A0)+,D0
         if (guard == "effects") a.SetInstructionEffects(load, new(0, 1, 1, 1, M68kConditionCodeSet.None,
             M68kConditionCodeSet.All, M68kMemorySet.Unknown, M68kMemorySet.None, 0, false, false));
         a.Mark(guard == "entry" ? "store" : "method:fixture:IL_0002");
-        a.EmitWord((ushort)(guard == "base" ? 0x20C0 : 0x22C0));
+        var storeSize = guard == "width" ? 2 : sizeCode;
+        a.EmitWord((ushort)(storeSize << 12 | (guard == "base" ? 0x0C0 : 0x2C0)));
         int status = a.Offset; a.EmitWord(0x40C5);
         a.SetInstructionEffects(status, new(0, 32, 0, 0, M68kConditionCodeSet.All,
             M68kConditionCodeSet.None, M68kMemorySet.None, M68kMemorySet.None, 0, false, false));
@@ -84,7 +228,7 @@ public sealed class M68kLoadedCopyTests
         {
             var buffer = (M68kAssemblyBuffer)typeof(M68kAssembler).GetField("_buffer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(a)!;
             var pass = new M68kPeepholeOptimizer(a, buffer, M68kCpuTarget.M68000, M68kClrPolicy.Auto, []);
-            typeof(M68kPeepholeOptimizer).GetMethod("TryFoldPostincrementLongCopy", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(pass, [M68kInstructionDataflow.Analyze(a)]);
+            typeof(M68kPeepholeOptimizer).GetMethod("TryFoldPostincrementCopy", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(pass, [M68kInstructionDataflow.Analyze(a)]);
         }
         return a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
     }
@@ -147,10 +291,11 @@ public sealed class M68kLoadedCopyTests
     [InlineData(M68kCpuModel.M68040, false)] [InlineData(M68kCpuModel.M68040, true)]
     public void PointerAdvancesPreserveEveryFlagRegisterAndBusAccess(M68kCpuModel model, bool store)
     {
+        foreach (int width in new[] { 1, 2, 4 })
         foreach (bool lea in new[] { false, true })
         {
-            var before = PointerAdvance(false, store, lea);
-            var after = PointerAdvance(true, store, lea);
+            var before = PointerAdvance(false, store, lea, width: width);
+            var after = PointerAdvance(true, store, lea, width: width);
             Assert.True(after.Length < before.Length);
             for (ushort flags = 0; flags < 32; flags++)
             {
@@ -167,20 +312,32 @@ public sealed class M68kLoadedCopyTests
     public void PointerAdvanceKeepsIndependentEntriesAndBaseAliases(string guard)
         => Assert.Equal(PointerAdvance(false, false, false, guard), PointerAdvance(true, false, false, guard));
 
-    private static byte[] PointerAdvance(bool enabled, bool store, bool lea, string guard = "")
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void NarrowAdvancesKeepDifferentStridesAndStackUpdates(int width)
+    {
+        foreach (var guard in new[] { "stride", "stack" })
+        foreach (var lea in new[] { false, true })
+            Assert.Equal(PointerAdvance(false, false, lea, guard, width), PointerAdvance(true, false, lea, guard, width));
+    }
+
+    private static byte[] PointerAdvance(bool enabled, bool store, bool lea, string guard = "", int width = 4)
     {
         var a = new M68kAssembler();
         a.Mark("start");
         if (guard == "entry") a.EmitBranch(M68kCondition.Equal, "advance");
         int address = guard == "stack" ? 7 : store ? 1 : 0;
         int move = a.Offset;
-        a.EmitWord((ushort)(guard == "base" ? 0x2050 : store ? 0x2280 : 0x2010 | address));
+        var size = width switch { 1 => 0x1000, 2 => 0x3000, _ => 0x2000 };
+        a.EmitWord((ushort)(size | (guard == "base" ? 0x050 : store ? 0x280 : 0x010 | address)));
         if (guard == "effects") a.SetInstructionEffects(move, new(0, 1, 1, 0, M68kConditionCodeSet.None,
             M68kConditionCodeSet.All, M68kMemorySet.Unknown, M68kMemorySet.None, 0, false, false));
         if (guard == "entry") a.Mark("advance");
         else a.Mark("method:fixture:IL_0002");
-        a.EmitWord((ushort)(lea ? 0x41E8 | address << 9 | address : 0x5888 | address));
-        if (lea) a.EmitWord(4);
+        var stride = guard == "stride" ? 4 : width;
+        a.EmitWord((ushort)(lea ? 0x41E8 | address << 9 | address : 0x5088 | stride << 9 | address));
+        if (lea) a.EmitWord((ushort)stride);
         int ret = a.Offset; a.EmitWord(0x4E75);
         a.SetInstructionEffects(ret, new(255, 0, 127, 128, M68kConditionCodeSet.All,
             M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
@@ -189,7 +346,7 @@ public sealed class M68kLoadedCopyTests
         {
             var buffer = (M68kAssemblyBuffer)typeof(M68kAssembler).GetField("_buffer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(a)!;
             var pass = new M68kPeepholeOptimizer(a, buffer, M68kCpuTarget.M68000, M68kClrPolicy.Auto, []);
-            typeof(M68kPeepholeOptimizer).GetMethod("TryFoldLongMemoryPointerAdvance", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(pass, [M68kInstructionDataflow.Analyze(a)]);
+            typeof(M68kPeepholeOptimizer).GetMethod("TryFoldMemoryPointerAdvance", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(pass, [M68kInstructionDataflow.Analyze(a)]);
         }
         return a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
     }
@@ -323,7 +480,7 @@ public sealed class M68kLoadedCopyTests
 
     private sealed class TraceBus : IM68kBus
     {
-        public TestBus Inner { get; } = new();
+        public TestBus Inner { get; } = new(0x81000);
         public List<(uint, int, bool)> Accesses { get; } = [];
         private void Record(uint a, int width, bool write) { if (a is >= 0x3000 and < 0x3200) Accesses.Add((a, width, write)); }
         public byte ReadByte(uint a, ref long c, M68kBusAccessKind k) { Record(a, 1, false); return Inner.ReadByte(a, ref c, k); }
@@ -340,6 +497,35 @@ public sealed class M68kLoadedCopyTests
 
 public static class LoadedCopyFixture
 {
+    public static void CallCopyBytes() => CopyBytes();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void CopyBytes()
+    {
+        var source = (APTR)APTR.ReadUInt32((APTR)0x2000, 0);
+        var destination = (APTR)APTR.ReadUInt32((APTR)0x2004, 0);
+        for (int i = 0; i < 64; i++)
+        {
+            var value = APTR.ReadUInt8(source, 0);
+            source = APTR.FromPointer(source.Raw + 1);
+            APTR.WriteUInt8(destination, 0, value);
+            destination = APTR.FromPointer(destination.Raw + 1);
+        }
+    }
+
+    public static void CopyWords()
+    {
+        var source = (APTR)APTR.ReadUInt32((APTR)0x2000, 0);
+        var destination = (APTR)APTR.ReadUInt32((APTR)0x2004, 0);
+        for (int i = 0; i < 64; i++)
+        {
+            var value = APTR.ReadUInt16(source, 0);
+            source = APTR.FromPointer(source.Raw + 2);
+            APTR.WriteUInt16(destination, 0, value);
+            destination = APTR.FromPointer(destination.Raw + 2);
+        }
+    }
+
     public static void EntryIncrementing() => CopyIncrementing((APTR)APTR.ReadUInt32((APTR)0x2000, 0), (APTR)APTR.ReadUInt32((APTR)0x2004, 0));
 
     [MethodImpl(MethodImplOptions.NoInlining)]

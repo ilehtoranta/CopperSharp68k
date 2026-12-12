@@ -39,6 +39,7 @@ public sealed class AmigaDisplayDmaLayoutTests
 		{
 			AssemblyPath = Assembly.GetExecutingAssembly().Location,
 			EntryPoint = "CopperSharp.Compiler.Tests.AmigaDisplayDmaLayoutTests::WritePackedFields",
+			IncludedExportNames = [],
 			Cpu = M68kCpuTarget.M68000,
 			OutputFormat = M68kOutputFormat.Hunk,
 			RuntimeProfile = M68kRuntimeProfile.Application,

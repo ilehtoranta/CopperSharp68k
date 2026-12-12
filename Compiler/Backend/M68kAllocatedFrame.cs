@@ -126,8 +126,7 @@ internal static class M68kAllocatedFramePlanner
 				.Order()
 				.ToArray();
 		}
-		if (!function.PreserveCalleeSavedRegisters &&
-			!function.HasDynamicStackAllocation)
+		if (!function.RequiresCalleeSaves)
 		{
 			calleeSaved = [];
 		}
