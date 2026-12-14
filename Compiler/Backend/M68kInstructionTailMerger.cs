@@ -12,6 +12,7 @@ internal static class M68kInstructionTailMerger
 
 	internal static int Run(M68kAssembler assembler, M68kAssemblyBuffer buffer)
 	{
+		bool compact = assembler.GeneratedCodeSizeOptions?.OutlineRomSequences == true;
 		var branches = buffer.Branches.ToDictionary(b => b.OpcodeOffset);
 		var addresses = buffer.Addresses.ToLookup(a => a.Offset);
 		var relocations = buffer.PcRelative.Select(p => p.DisplacementOffset)
@@ -53,7 +54,7 @@ internal static class M68kInstructionTailMerger
 			// Preserve methods with hand-encoded position-dependent operands.
 			if (body.Any(i => ((i.Opcode & 0xf000) == 0x6000 || (i.Opcode & 0xf0f8) == 0x50c8)
 				&& !branches.ContainsKey(i.Offset) ||
-				(i.Opcode & 63) is 0x3a or 0x3b && !relocations.Contains(i.Offset + 2))) continue;
+				(!compact || i.Length > 2) && (i.Opcode & 63) is 0x3a or 0x3b && !relocations.Contains(i.Offset + 2))) continue;
 
 			int suffix = 0, end = 0;
 			for (int index = body.Count - 1; index >= 0; index--)
@@ -76,7 +77,7 @@ internal static class M68kInstructionTailMerger
 					target = call.Target;
 				if (terminal) { suffix = 0; end = i.Offset + i.Length; }
 				else if (suffix == 0 || entries.Contains(i.Offset + i.Length) || target is null &&
-					(!IsIndependentInstruction(i) || Enumerable.Range(0, i.Length / 2).Any(w => relocations.Contains(i.Offset + 2*w))))
+					(!IsIndependentInstruction(i, compact) || Enumerable.Range(0, i.Length / 2).Any(w => relocations.Contains(i.Offset + 2*w))))
 				{
 					suffix = 0;
 					continue;
@@ -113,7 +114,7 @@ internal static class M68kInstructionTailMerger
 			Tail kept = default;
 			foreach (var copy in available)
 			{
-				bool near = Math.Abs(copy.Start - kept.Start) < 16000;
+				bool near = Math.Abs(copy.Start - kept.Start) < (compact ? 30000 : 16000);
 				if (label.Length == 0 || copy.End - copy.Start == 6 && !near)
 				{
 					kept = copy;
@@ -157,14 +158,14 @@ internal static class M68kInstructionTailMerger
 		return copies.Count;
 	}
 
-	private static bool IsIndependentInstruction(M68kEmittedInstruction i)
+	private static bool IsIndependentInstruction(M68kEmittedInstruction i, bool compact)
 	{
 		if (i.Kind != M68kInstructionKind.Normal || i.Length is not (2 or 4 or 6)) return false;
 		// MOVE/MOVEA, MOVEQ, LEA, MOVEM stack restores, CLR, ADDQ and SUBQ.
 		// Exclude PC-relative source operands and the DBcc/Scc encoding.
 		var op = i.Opcode;
 		return (op & 63) is not (0x3a or 0x3b) &&
-			((op >> 12) is 1 or 2 or 3 or 7 || (op & 0xf1c0) == 0x41c0 ||
+			(compact && !M68kInstructionDataflow.GetEffects(i).IsBarrier || (op >> 12) is 1 or 2 or 3 or 7 || (op & 0xf1c0) == 0x41c0 ||
 				op is 0x4cdf or 0x4cd7 or 0x4cef or 0x4878 || (op & 0xff00) is 0x4200 or 0x4a00 ||
 				(op & 0xfff8) is 0x0280 or 0x0080 or 0x0c80 ||
 			(op >> 12) == 5 && (op & 0xc0) != 0xc0);

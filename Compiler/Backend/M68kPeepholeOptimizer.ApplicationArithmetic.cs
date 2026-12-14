@@ -8,7 +8,7 @@ internal sealed partial class M68kPeepholeOptimizer
 {
 	private bool TryCleanupApplicationArithmetic(M68kInstructionDataflow dataflow)
 	{
-		if (!_assembler.GeneratedTransportRegistersOnly) return false;
+		if (!_assembler.GeneratedTransportRegistersOnly && _assembler.GeneratedCodeSizeOptions?.OptimizeRomRegisterTransfers != true) return false;
 		var options = _assembler.GeneratedCodeSizeOptions;
 		if (options is null || !(options.RemoveApplicationDeadArithmetic ||
 			options.TrackApplicationNarrowValues || options.FoldApplicationMemoryOperands)) return false;

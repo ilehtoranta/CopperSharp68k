@@ -63,12 +63,23 @@ internal sealed partial class M68kCodeGenerator
                 {
                     var call = block.Instructions[callIndex];
                     if (call.Operation != M68kMachineOperation.Call || call.HasExplicitPlatformBase ||
-                        call.StackVarargsRegister is not null || call.SourceInstruction?.OpCode != OpCodes.Call ||
-                        call.LogicalCall is not {
-                            DispatchKind: M68kMachineCallDispatchKind.Direct,
-                            RequiresNullCheck: false, ResolvedTargets.Length: 1
-                        } logical) continue;
+                        call.StackVarargsRegister is not null || call.SourceInstruction is not { } source ||
+                        call.LogicalCall is not { ResolvedTargets.Length: 1 } logical) continue;
                     var identity = logical.ResolvedTargets[0];
+                    if (logical.DispatchKind == M68kMachineCallDispatchKind.Constrained &&
+                        _request.OutputFormat == M68kOutputFormat.KickstartRom &&
+                        _request.CodeSizeOptimizations?.OptimizeRomRegisterTransfers == true &&
+                        source.ConstrainedTypeToken is { } constraint &&
+                        ResolveAllocatedMachineMethod(callerMethod, call).Definition is { } declaration &&
+                        _module.TryResolveConstrainedValueInterfaceImplementation(
+                            call.Origin?.SourceMethod ?? callerMethod, constraint, source.Offset, declaration, out var implementation))
+                    {
+                        // The emitter binds this exact value-type implementation
+                        // directly, without a receiver null check or vtable load.
+                        identity = implementation.Identity;
+                    }
+                    else if (source.OpCode != OpCodes.Call || logical.RequiresNullCheck ||
+                        logical.DispatchKind != M68kMachineCallDispatchKind.Direct) continue;
                     if (_foldedMethodAliases.TryGetValue(identity, out var folded)) identity = folded.Identity;
                     if (!summaries.TryGetValue(identity, out var unused)) continue;
                     var removable = call.Uses.Where(id =>

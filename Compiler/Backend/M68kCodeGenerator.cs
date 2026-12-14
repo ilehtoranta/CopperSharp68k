@@ -419,8 +419,10 @@ internal sealed partial class M68kCodeGenerator
 			CompileMethod(method, rawFunctions[method.Identity]);
 			if (SupportsGeneratedCodeSizeProfile &&
 				_request.OutputFormat is M68kOutputFormat.KickstartRom or M68kOutputFormat.Hunk &&
-				_request.CodeSizeOptimizations!.ShareFarTransfers)
-				_assembler.RomBranchIslands.ReserveAfterMethod(_assembler);
+				(_request.CodeSizeOptimizations!.ShareFarTransfers ||
+				 _request.OutputFormat == M68kOutputFormat.KickstartRom && _request.CodeSizeOptimizations.OutlineRomSequences))
+				_assembler.RomBranchIslands.ReserveAfterMethod(_assembler,
+					_request.OutputFormat == M68kOutputFormat.KickstartRom && _request.CodeSizeOptimizations.OutlineRomSequences);
 		}
 		foreach (var export in exports)
 			if (export.LibraryVectorCount == 0) EmitExportAdapter(export, initializesPlatformBase);
@@ -1744,20 +1746,19 @@ internal sealed partial class M68kCodeGenerator
 				simplifyLoopPhis: SupportsGeneratedCodeSizeProfile &&
 					_request.CodeSizeOptimizations!.SimplifyLoopPhis,
 				compactIndirectAggregateCopies: SupportsGeneratedCodeSizeProfile &&
-					_request.OutputFormat == M68kOutputFormat.Hunk &&
+					(_request.OutputFormat == M68kOutputFormat.Hunk || _request.CodeSizeOptimizations!.OptimizeRomRegisterTransfers) &&
 					_request.CodeSizeOptimizations!.SizeFirstCosts);
 			machineFunction.PreserveCalleeSavedRegisters =
 				!_rootOnlyMethods.Contains(method.Identity);
 			machineFunction.PreferInPlaceImmediateShifts = _request.Cpu == M68kCpuTarget.M68000;
 			machineFunction.DeferLoopQuickConstants = _request.Cpu == M68kCpuTarget.M68000;
-			machineFunction.OptimizeCallArguments = UsesApplicationSizeOptimizations &&
-				_request.CodeSizeOptimizations!.OptimizeApplicationCallArguments &&
+			bool romTransfers = SupportsGeneratedCodeSizeProfile && _request.OutputFormat == M68kOutputFormat.KickstartRom &&
+				_request.CodeSizeOptimizations!.OptimizeRomRegisterTransfers;
+			bool eligible = (UsesApplicationSizeOptimizations || romTransfers) &&
 				IsApplicationMethodSizeEligible(machineFunction, M68kCompiler.IsManagedRuntime(_request) ||
 					_request.Imports.ContainsKey(M68kRuntimeImports.GcCollect));
-			machineFunction.OptimizeRegisterCopies = UsesApplicationSizeOptimizations &&
-				_request.CodeSizeOptimizations!.OptimizeApplicationRegisterCopies &&
-				IsApplicationMethodSizeEligible(machineFunction, M68kCompiler.IsManagedRuntime(_request) ||
-					_request.Imports.ContainsKey(M68kRuntimeImports.GcCollect));
+			machineFunction.OptimizeCallArguments = eligible && (romTransfers || _request.CodeSizeOptimizations!.OptimizeApplicationCallArguments);
+			machineFunction.OptimizeRegisterCopies = eligible && (romTransfers || _request.CodeSizeOptimizations!.OptimizeApplicationRegisterCopies);
 			if (machineFunction.OptimizeRegisterCopies && machineFunction.Blocks.Any(block => block.LoopDepth != 0))
 				machineFunction.OptimizationStatistics = M68kMachineOptimizer.Run(machineFunction, _request.Cpu);
 			if (UsesResidentInvocationContext)

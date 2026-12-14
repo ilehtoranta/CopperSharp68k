@@ -730,6 +730,10 @@ public sealed record M68kCodeSizeOptions
 	public bool ShareInstructionTails { get; init; }
 	/// <summary>Share far direct calls and tail jumps through local MC68000 ROM branch islands.</summary>
 	public bool ShareFarTransfers { get; init; }
+	/// <summary>Optimize call arguments and register copies in eligible MC68000 ROM methods.</summary>
+	public bool OptimizeRomRegisterTransfers { get; init; }
+	/// <summary>Share straight-line MC68000 ROM sequences with fixed stack depth.</summary>
+	public bool OutlineRomSequences { get; init; }
 	/// <summary>Read repeated longword immediates from nearby immutable ROM instructions.</summary>
 	public bool ReuseRomImmediates { get; init; }
 	/// <summary>Consider additional private memory helpers for size inlining.</summary>

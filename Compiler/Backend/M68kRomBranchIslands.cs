@@ -8,7 +8,7 @@ namespace CopperSharp.Compiler.Backend;
 // A 68000 BSR.W or BRA.W can reach a nearby JMP abs.l in four bytes.
 // A shared JMP preserves the caller's return address, registers and CCR
 // for both ordinary calls and tail calls.
-internal sealed class M68kRomBranchIslands
+internal sealed partial class M68kRomBranchIslands
 {
 	private sealed class Pool(string start, string end)
 	{
@@ -21,7 +21,7 @@ internal sealed class M68kRomBranchIslands
 	private readonly List<Pool> _pools = [];
 	private int _lastPoolEnd;
 
-	internal void ReserveAfterMethod(M68kAssembler assembler)
+	internal void ReserveAfterMethod(M68kAssembler assembler, bool outline = false)
 	{
 		if (assembler.Offset - _lastPoolEnd < 24 * 1024) return;
 
@@ -30,7 +30,7 @@ internal sealed class M68kRomBranchIslands
 		var start = "__rom_branch_pool_" + _pools.Count;
 		var pool = new Pool(start, start + "_end");
 		assembler.Mark(pool.StartLabel);
-		for (int i = 0; i < 192; i++) assembler.EmitWord(0x4e75);
+		for (int i = 0; i < (outline ? 1536 : 192); i++) assembler.EmitWord(0x4e75);
 		assembler.Mark(pool.EndLabel);
 		_lastPoolEnd = assembler.Offset;
 		_pools.Add(pool);
@@ -45,6 +45,19 @@ internal sealed class M68kRomBranchIslands
 			pool.End = buffer.Labels[pool.EndLabel];
 		}
 
+		if (assembler.GeneratedCodeSizeOptions?.ShareFarTransfers != false)
+			ShareTransfers(assembler, buffer, accountForRelocations);
+		var removals = new List<(int Offset, int Count)>();
+		if (!accountForRelocations && assembler.GeneratedCodeSizeOptions?.OutlineRomSequences == true)
+			Outline(assembler, buffer, removals);
+		removals.AddRange(_pools.Where(p => p.Next < p.End)
+			.Select(p => (p.Next, p.End - p.Next)));
+		buffer.RemoveByteRanges(removals);
+		_pools.Clear();
+	}
+
+	private void ShareTransfers(M68kAssembler assembler, M68kAssemblyBuffer buffer, bool accountForRelocations)
+	{
 		var calls = assembler.GetExecutableInstructionStream()
 			.Where(i => i.IsDecoded && i.Length == 6 && i.Opcode is 0x4eb9 or 0x4ef9)
 			.Select(i => i.Offset + 2).ToHashSet();
@@ -98,9 +111,6 @@ internal sealed class M68kRomBranchIslands
 				assembler.RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.ShareFarTransfers), 2 * most - 6);
 			}
 		}
-		buffer.RemoveByteRanges(_pools.Where(p => p.Next < p.End)
-			.Select(p => (p.Next, p.End - p.Next)).ToArray());
-		_pools.Clear();
 	}
 
 	// Leave room for final alignment adjustments. The normal linker performs

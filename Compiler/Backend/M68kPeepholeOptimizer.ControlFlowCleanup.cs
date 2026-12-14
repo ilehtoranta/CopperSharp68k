@@ -52,6 +52,14 @@ internal sealed partial class M68kPeepholeOptimizer
 			boundary = boundary < 0 ? ~boundary : boundary + 1;
 			if (boundary < boundaries.Length && boundaries[boundary] < endOffset) return false;
 		}
+		else if (_unrelocatableLabelOffsets is not null &&
+			startOffset >= _assembler.GetAnalysisRange().Start && endOffset <= _assembler.GetAnalysisRange().End)
+		{
+			// The current analysis snapshot contains every referenced
+			// label in scope. Probe the short replacement span instead of scanning the ROM.
+			for (int at = startOffset + 1; at < endOffset; at++)
+				if (_unrelocatableLabelOffsets.Contains(at)) return false;
+		}
 		else
 		{
 			foreach (var name in _unrelocatableLabelNames)
