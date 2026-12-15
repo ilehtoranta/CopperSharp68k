@@ -25,7 +25,10 @@ internal readonly record struct M68kEmittedInstruction(
 	M68kInstructionKind Kind,
 	int? TargetOffset,
 	bool ExternalTarget,
-	bool IsNonReturning);
+	bool IsNonReturning)
+{
+	internal ushort LastExtensionWord { get; init; }
+}
 
 [Flags]
 internal enum M68kConditionCodeSet : byte
@@ -578,7 +581,7 @@ internal sealed class M68kInstructionDataflow
 		}
 
 		var builder = new EffectBuilder();
-		builder.ClassifyNormal(instruction.Opcode, instruction.ExtensionWord);
+		builder.ClassifyNormal(instruction.Opcode, instruction.ExtensionWord, instruction.LastExtensionWord);
 		return builder.Build();
 	}
 
@@ -721,9 +724,11 @@ internal sealed class M68kInstructionDataflow
 		private bool _canRemoveWhenOutputsDead;
 		private ushort _extensionWord;
 
-		internal void ClassifyNormal(ushort opcode, ushort extensionWord)
+		internal void ClassifyNormal(ushort opcode, ushort extensionWord, ushort lastExtensionWord)
 		{
-			_extensionWord = extensionWord;
+			// A brief indexed EA follows any immediate or MOVEM mask. MOVE
+			// can have two EAs, with its source extensions preceding the destination.
+			_extensionWord = lastExtensionWord;
 			if ((opcode & 0xF100) == 0x7000)
 			{
 				DefineData((opcode >> 9) & 7);
@@ -780,16 +785,9 @@ internal sealed class M68kInstructionDataflow
 				return;
 			}
 
-			if ((opcode & 0xF000) is 0x1000 or 0x2000)
+			if ((opcode & 0xF000) is 0x1000 or 0x2000 or 0x3000)
 			{
-				ClassifyMove(opcode);
-				_canRemoveWhenOutputsDead = true;
-				return;
-			}
-
-			if ((opcode & 0xF000) == 0x3000)
-			{
-				ClassifyMove(opcode);
+				ClassifyMove(opcode, extensionWord);
 				_canRemoveWhenOutputsDead = true;
 				return;
 			}
@@ -923,11 +921,6 @@ internal sealed class M68kInstructionDataflow
 				// Both preserve X. Division remains observable even with dead outputs
 				// because the divisor can be zero; memory-source MUL can also fault.
 				AddEffectiveAddress(opcode, EffectiveAddressAccess.Read);
-				if ((opcode & 0x3F) == 0x3B) // (d8,PC,Xn) also reads its index.
-				{
-					if ((_extensionWord & 0x8000) == 0) UseData((_extensionWord >> 12) & 7);
-					else UseAddress((_extensionWord >> 12) & 7);
-				}
 				UseData((opcode >> 9) & 7);
 				DefineData((opcode >> 9) & 7);
 				WriteMoveConditions();
@@ -979,11 +972,11 @@ internal sealed class M68kInstructionDataflow
 			_barrier,
 			_canRemoveWhenOutputsDead);
 
-		private void ClassifyMove(ushort opcode)
+		private void ClassifyMove(ushort opcode, ushort sourceExtension)
 		{
 			var destinationMode = (opcode >> 6) & 7;
 			var destination = (opcode >> 9) & 7;
-			AddEffectiveAddress(opcode, EffectiveAddressAccess.Read);
+			AddEffectiveAddress(opcode, EffectiveAddressAccess.Read, sourceExtension);
 			if (destinationMode == 1)
 			{
 				DefineAddress(destination);
@@ -1129,6 +1122,25 @@ internal sealed class M68kInstructionDataflow
 			{
 				_readsConditions |= M68kConditionCodeSet.Extend |
 					M68kConditionCodeSet.Zero;
+				// ADDX/SUBX encode the destination in bits 11..9, even
+				// though the corresponding ADD/SUB opmode writes the low EA.
+				var source = opcode & 7;
+				var destination = (opcode >> 9) & 7;
+				if ((opcode & 8) == 0)
+				{
+					UseData(source);
+					UseData(destination);
+					DefineData(destination);
+				}
+				else
+				{
+					// Both operands use address predecrement.
+					var predecrement = (opcode & 0xFFC0) | 0x20;
+					AddEffectiveAddress((ushort)(predecrement | source), EffectiveAddressAccess.Read);
+					AddEffectiveAddress((ushort)(predecrement | destination), EffectiveAddressAccess.ReadWrite);
+				}
+				WriteArithmeticConditions();
+				return;
 			}
 
 			if ((opcode & 0xF000) == 0xB000)
@@ -1232,7 +1244,7 @@ internal sealed class M68kInstructionDataflow
 			}
 		}
 
-		private void AddEffectiveAddress(ushort opcode, EffectiveAddressAccess access)
+		private void AddEffectiveAddress(ushort opcode, EffectiveAddressAccess access, ushort? indexExtension = null)
 		{
 			var mode = (opcode >> 3) & 7;
 			var register = opcode & 7;
@@ -1282,15 +1294,7 @@ internal sealed class M68kInstructionDataflow
 					break;
 				case 6:
 					UseAddress(register);
-					var indexRegister = (_extensionWord >> 12) & 7;
-					if ((_extensionWord & 0x8000) != 0)
-					{
-						UseAddress(indexRegister);
-					}
-					else
-					{
-						UseData(indexRegister);
-					}
+					UseIndex(indexExtension ?? _extensionWord);
 					if (access != EffectiveAddressAccess.AddressOnly)
 					{
 						AddMemory(register == 7 ? M68kMemorySet.Stack : M68kMemorySet.Indirect, access);
@@ -1303,10 +1307,18 @@ internal sealed class M68kInstructionDataflow
 					}
 					else if (register is 2 or 3)
 					{
+						if (register == 3) UseIndex(indexExtension ?? _extensionWord);
 						AddMemory(M68kMemorySet.Indirect, access);
 					}
 					break;
 			}
+		}
+
+		private void UseIndex(ushort extension)
+		{
+			var register = (extension >> 12) & 7;
+			if ((extension & 0x8000) == 0) UseData(register);
+			else UseAddress(register);
 		}
 
 		private void AddMemory(M68kMemorySet memory, EffectiveAddressAccess access)
@@ -1368,6 +1380,7 @@ internal sealed class M68kInstructionDataflow
 			// This size is consumed for A7 postincrement/predecrement. Byte
 			// accesses advance the stack by two bytes on every supported CPU.
 			0x5000 when (opcode & 0xC0) != 0xC0 => (opcode & 0xC0) == 0x80 ? 4 : 2,
+			0x9000 or 0xD000 when (opcode & 0xC0) != 0xC0 => (opcode & 0xC0) == 0x80 ? 4 : 2,
 			0x2000 => 4,
 			0x3000 => 2,
 			0x4000 => ((opcode >> 6) & 3) == 2 ? 4 : 2,

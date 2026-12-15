@@ -12,6 +12,46 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kInstructionDataflowTests
 {
 	[Fact]
+	public void IndexedMoveReadsBothIndexExtensions()
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitWord(0x23B0); // MOVE.L (A0,D2.L),(A1,A3.L)
+		assembler.EmitWord(0x2800);
+		assembler.EmitWord(0xB800);
+		var instruction = Assert.Single(assembler.GetInstructionStream());
+		var effects = M68kInstructionDataflow.GetEffects(instruction);
+		Assert.Equal(1 << 2, effects.UsesData);
+		Assert.Equal((1 << 0) | (1 << 1) | (1 << 3), effects.UsesAddress);
+	}
+
+	[Theory]
+	[InlineData(0xD980)]
+	[InlineData(0x9980)]
+	public void ExtendArithmeticDefinesOnlyTheDestination(int opcode)
+	{
+		var effects = M68kInstructionDataflow.GetEffects(new M68kEmittedInstruction(
+			0, 2, (ushort)opcode, 0, 0, true, M68kInstructionKind.Normal, null, false, false));
+		Assert.Equal(1 | (1 << 4), effects.UsesData);
+		Assert.Equal(1 << 4, effects.DefinesData);
+		Assert.Equal(M68kConditionCodeSet.Extend | M68kConditionCodeSet.Zero, effects.ReadsConditions);
+		Assert.Equal(M68kConditionCodeSet.All, effects.WritesConditions);
+	}
+
+	[Fact]
+	public void ExtendArithmeticInMemoryPredecrementsBothOperands()
+	{
+		// ADDX.W -(A0),-(A7) reads both words, then writes the stack word.
+		var effects = M68kInstructionDataflow.GetEffects(new M68kEmittedInstruction(
+			0, 2, 0xDF48, 0, 0, true, M68kInstructionKind.Normal, null, false, false));
+		Assert.Equal(0x81, effects.UsesAddress);
+		Assert.Equal(0x81, effects.DefinesAddress);
+		Assert.Equal(0, effects.DefinesData);
+		Assert.Equal(M68kMemorySet.Indirect | M68kMemorySet.Stack, effects.ReadsMemory);
+		Assert.Equal(M68kMemorySet.Stack, effects.WritesMemory);
+		Assert.Equal(-2, effects.StackDelta);
+	}
+
+	[Fact]
 	public void SwitchTableJumpCarriesRegisterAndStackLivenessToEveryCase()
 	{
 		var assembler = new M68kAssembler();

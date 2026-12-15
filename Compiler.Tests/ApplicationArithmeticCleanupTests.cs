@@ -6,6 +6,46 @@ namespace CopperSharp.Compiler.Tests;
 public sealed partial class M68kHotLoopTransportTests
 {
 	[Theory]
+	[InlineData(0x31BC, 0x4489)] // MOVE.W #sync,(A0,D0.L)
+	[InlineData(0x21BC, 0xAAAAAAAA)] // MOVE.L #fill,(A0,D0.L)
+	public void ApplicationDeadArithmeticKeepsIndexedStoreOffset(int opcode, uint immediate)
+	{
+		CheckApplicationCleanup(Build(false), Build(true), false);
+		LinkedCode Build(bool enabled)
+		{
+			var a = ArithmeticAssembler(enabled, "dead", "indexed-store");
+			a.Mark("start"); a.EmitWord(0x7000);
+			a.EmitWord(0x5880); // ADDQ.L #4,D0
+			a.EmitWord((ushort)opcode);
+			if (opcode == 0x31BC) a.EmitWord((ushort)immediate);
+			else a.EmitLong(immediate);
+			a.EmitWord(0x0800); // The index follows the entire immediate.
+			a.EmitWord(0x7000); a.EmitWord(0xD484);
+			a.EmitBranch(M68kCondition.Equal, "done"); a.EmitWord(0x5285); a.Mark("done");
+			Return(a); a.Mark("end");
+			return Finish(a, M68kCpuTarget.M68000);
+		}
+	}
+
+	[Theory]
+	[InlineData(0xD980)] // ADDX.L D0,D4
+	[InlineData(0x9980)] // SUBX.L D0,D4
+	public void ApplicationDeadArithmeticKeepsLiveHighWordWhenSourceIsOverwritten(int opcode)
+	{
+		CheckApplicationCleanup(Build(false), Build(true), false);
+		LinkedCode Build(bool enabled)
+		{
+			var a = ArithmeticAssembler(enabled, "dead", "extend-carry");
+			a.Mark("start"); a.EmitWord(0x5286);
+			a.EmitWord((ushort)opcode);
+			a.EmitWord(0x7000); a.EmitWord(0xD487); // Kill D0 and CCR, retain D4.
+			a.EmitBranch(M68kCondition.Equal, "done"); a.EmitWord(0x5285); a.Mark("done");
+			Return(a); a.Mark("end");
+			return Finish(a, M68kCpuTarget.M68000);
+		}
+	}
+
+	[Theory]
 	[InlineData("shift", true)]
 	[InlineData("mask", true)]
 	[InlineData("extend", true)]

@@ -1718,7 +1718,12 @@ internal sealed partial class M68kAssembler
 				kind,
 				targetOffset,
 				externalTarget,
-				isNonReturning));
+				isNonReturning)
+			{
+				LastExtensionWord = length > 6 && offset + length <= _bytes.Count
+					? _buffer.ReadWord(offset + length - 2)
+					: length == 6 ? (ushort)extensionLong : extensionWord
+			});
 			offset += Math.Max(2, length);
 		}
 
