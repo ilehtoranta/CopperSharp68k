@@ -8,7 +8,7 @@ namespace Amiga;
 using CopperSharp.Compiler;
 using CopperSharp.Sdk.Amiga;
 
-/// <summary>Classic asyncio.library 39.x buffered file-I/O vectors.</summary>
+/// <summary>Classic buffered file I/O with the two MorphOS extensions.</summary>
 [AmigaLibrary(Name, AmigaLibraryBasePolicy.Manual)]
 public static class AsyncIO
 {
@@ -26,6 +26,9 @@ public static class AsyncIO
 	public const short FGetsAsyncLvo = -90;
 	public const short FGetsLenAsyncLvo = -96;
 	public const short PeekAsyncLvo = -102;
+	// Fifteen private vectors precede the MorphOS extensions.
+	public const short ReadAsyncPktLvo = -198;
+	public const short SeekAsync64Lvo = -204;
 
 	public static APTR AsyncIOLibraryBase
 	{
@@ -120,4 +123,20 @@ public static class AsyncIO
 		[M68kRegister(M68kRegister.A0)] APTR file,
 		[M68kRegister(M68kRegister.A1)] APTR buffer,
 		[M68kRegister(M68kRegister.D0)] int bytes);
+
+	[AmigaLvo(ReadAsyncPktLvo)]
+	[return: M68kRegister(M68kRegister.D0)]
+	public static extern int ReadAsyncPkt(
+		[M68kRegister(M68kRegister.A0)] APTR file,
+		[M68kRegister(M68kRegister.A1)] APTR hook,
+		[M68kRegister(M68kRegister.D0)] int bytes);
+
+	// CopperOS 68k adaptation of the MorphOS System V QUAD interface.
+	// D0/D1 carry the position and previous position. D2 carries the origin.
+	[AmigaLvo(SeekAsync64Lvo)]
+	[return: M68kRegister(M68kRegister.D0)]
+	public static extern long SeekAsync64(
+		[M68kRegister(M68kRegister.A0)] APTR file,
+		[M68kRegister(M68kRegister.D0)] long position,
+		[M68kRegister(M68kRegister.D2)] AsyncSeekMode mode);
 }

@@ -31,6 +31,7 @@ public static class AmigaLibraryBaseSymbols
 			["amisslmaster"] = "AmiSSLMaster",
 			["amigaguide"] = "AmigaGuide",
 			["asl"] = "ASL",
+			["asyncio"] = "AsyncIO",
 			["bsdsocket"] = "BsdSocket",
 			["camd"] = "CAMD",
 			["cgxvideo"] = "CgxVideo",

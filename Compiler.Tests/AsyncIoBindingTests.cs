@@ -32,6 +32,17 @@ public sealed class AsyncIoBindingTests
 		0x0000_4300u, 128, 0x0000_4400u);
 
 	[MethodImpl(MethodImplOptions.NoInlining)]
+	public static int CallReadAsyncPkt() => AsyncIO.ReadAsyncPkt(0x0000_4200u, 0x0000_4400u, 80);
+	public static long CallSeekAsync64() => AsyncIO.SeekAsync64(0x0000_4200u, 32, AsyncSeekMode.Start);
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	public static int CallWithManualBase()
+	{
+		AsyncIO.AsyncIOLibraryBase = APTR.FromPointer(0x0000_4000u);
+		return AsyncIO.CloseAsync(0x0000_4200u);
+	}
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
 	public static int CallPeekAsync() => AsyncIO.PeekAsync(0x0000_4200u,
 		0x0000_4300u, 128);
 
@@ -64,6 +75,8 @@ public sealed class AsyncIoBindingTests
 		Vector(nameof(AsyncIO.FGetsAsync), -90, [M68kRegister.A0, M68kRegister.A1, M68kRegister.D0]),
 		Vector(nameof(AsyncIO.FGetsLenAsync), -96, [M68kRegister.A0, M68kRegister.A1, M68kRegister.D0, M68kRegister.A2]),
 		Vector(nameof(AsyncIO.PeekAsync), -102, [M68kRegister.A0, M68kRegister.A1, M68kRegister.D0]),
+		Vector(nameof(AsyncIO.ReadAsyncPkt), -198, [M68kRegister.A0, M68kRegister.A1, M68kRegister.D0]),
+		Vector(nameof(AsyncIO.SeekAsync64), -204, [M68kRegister.A0, M68kRegister.D0, M68kRegister.D2]),
 	];
 
 	[Theory]
@@ -86,6 +99,9 @@ public sealed class AsyncIoBindingTests
 	[InlineData(nameof(CallReadAsync), "-54(a6)")]
 	[InlineData(nameof(CallSeekAsync), "-48(a6)")]
 	[InlineData(nameof(CallFGetsLenAsync), "-96(a6)")]
+	[InlineData(nameof(CallReadAsyncPkt), "-198(a6)")]
+	[InlineData(nameof(CallSeekAsync64), "-204(a6)")]
+	[InlineData(nameof(CallWithManualBase), "-42(a6)")]
 	[InlineData(nameof(CallPeekAsync), "-102(a6)")]
 	public void AsyncIoCallsLowerThroughTheManualLibraryBase(string methodName,
 		string vector)
@@ -94,6 +110,7 @@ public sealed class AsyncIoBindingTests
 		{
 			AssemblyPath = Assembly.GetExecutingAssembly().Location,
 			EntryPoint = $"{typeof(AsyncIoBindingTests).FullName}::{methodName}",
+			IncludedExportNames = [],
 			OutputFormat = M68kOutputFormat.Assembly
 		});
 
