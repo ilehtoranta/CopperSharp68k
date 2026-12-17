@@ -3892,7 +3892,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		if (!targetOffset.HasValue ||
 			!TryGetInstructionIndex(instructions, targetOffset.Value, out var startIndex))
 		{
-			return false;
+			return addressRegister && register == 0;
 		}
 		var pending = new Stack<int>();
 		var visited = new HashSet<int>();
@@ -3908,10 +3908,10 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			}
 
 			var instruction = instructions[index];
-			// RTS models the full ABI register set as used so prologue restores stay
-			// live.  It does not consume a temporary value for this local rewrite.
+			// A0 may carry a pointer result through the epilogue.
 			if (instruction.Kind == M68kInstructionKind.Return)
 			{
+				if (addressRegister && register == 0) return true;
 				continue;
 			}
 			if (!dataflow.TryGetFacts(instruction.Offset, out var facts))
@@ -3983,7 +3983,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			var instruction = instructions[index];
 			if (instruction.Kind == M68kInstructionKind.Return)
 			{
-				return false;
+				// MOVEA into A0 can be both a memory base and the return value.
+				return register == 0;
 			}
 			if (!dataflow.TryGetFacts(instruction.Offset, out var facts) ||
 				facts.Effects.IsBarrier)
@@ -3998,6 +3999,9 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			{
 				return false;
 			}
+			if (instruction.Kind == M68kInstructionKind.UnconditionalBranch)
+				return IsBranchTargetReadBeforeOverwrite(instructions, instruction.TargetOffset,
+					register, addressRegister: true, dataflow);
 			if (instruction.Kind is M68kInstructionKind.ConditionalBranch or
 				M68kInstructionKind.Dbcc &&
 				IsBranchTargetReadBeforeOverwrite(

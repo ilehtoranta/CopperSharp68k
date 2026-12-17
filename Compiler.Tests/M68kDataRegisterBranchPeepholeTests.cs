@@ -28,6 +28,42 @@ public sealed class M68kDataRegisterBranchPeepholeTests
 		Assert.Equal(Execute(baseline, model), Execute(optimized, model));
 	}
 
+	[Theory]
+	[InlineData(false, M68kPeepholeOptimizationMode.Bounded)]
+	[InlineData(true, M68kPeepholeOptimizationMode.Bounded)]
+	[InlineData(false, M68kPeepholeOptimizationMode.FixedPoint)]
+	[InlineData(true, M68kPeepholeOptimizationMode.FixedPoint)]
+	public void MemoryBaseIsAlsoTheReturnedPointer(bool branch, M68kPeepholeOptimizationMode mode)
+	{
+		var assembler = new M68kAssembler();
+		assembler.Mark("method:pointer-result");
+		assembler.EmitWord(0x204A); // MOVEA.L A2,A0
+		assembler.EmitWord(0x2141); // MOVE.L D1,36(A0)
+		assembler.EmitWord(36);
+		if (branch)
+		{
+			assembler.EmitBranch(M68kCondition.NotEqual, "return");
+			assembler.EmitWord(0x204B); // MOVEA.L A3,A0 on the other path
+			assembler.Mark("return");
+		}
+		assembler.EmitWord(0x4E75);
+		assembler.Mark("method:pointer-result:end");
+		assembler.OptimizeForCpu(M68kCpuTarget.M68000, peepholeOptimization: mode);
+		var bus = new TestBus();
+		assembler.Link(0x10000, new Dictionary<string, uint>()).Bytes.CopyTo(bus.Memory.AsSpan(0x10000));
+		bus.WriteLong(0x80000, 0x1000);
+		using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+		cpu.Reset(0x10000, 0x80000);
+		cpu.State.D[1] = 3;
+		cpu.State.A[0] = 0x2000;
+		cpu.State.A[2] = 0x3000;
+		for (int i = 0; i < 10 && cpu.State.ProgramCounter != 0x1000; i++)
+			cpu.ExecuteInstruction();
+		Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+		Assert.Equal(3u, bus.ReadLong(0x3024));
+		Assert.Equal(0x3000u, cpu.State.A[0]);
+	}
+
 	private static M68kAssembler CreateFixture()
 	{
 		var assembler = new M68kAssembler();
