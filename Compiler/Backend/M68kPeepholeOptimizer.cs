@@ -3300,7 +3300,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		return false;
 	}
 
-	private static bool IsDataRegisterReadBeforeOverwrite(
+	private bool IsDataRegisterReadBeforeOverwrite(
 		IReadOnlyList<M68kEmittedInstruction> instructions,
 		int startIndex,
 		int register,
@@ -3882,7 +3882,12 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		return index < instructions.Count && instructions[index].Offset == offset;
 	}
 
-	private static bool IsBranchTargetReadBeforeOverwrite(
+	private bool ReturnUsesA0(int offset) =>
+		_assembler.TryGetInstructionEffects(offset, out var effects)
+			? (effects.UsesAddress & 1) != 0
+			: _assembler.ImplicitReturnMayUseA0;
+
+	private bool IsBranchTargetReadBeforeOverwrite(
 		IReadOnlyList<M68kEmittedInstruction> instructions,
 		int? targetOffset,
 		int register,
@@ -3911,7 +3916,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			// A0 may carry a pointer result through the epilogue.
 			if (instruction.Kind == M68kInstructionKind.Return)
 			{
-				if (addressRegister && register == 0) return true;
+				if (addressRegister && register == 0 && ReturnUsesA0(instruction.Offset)) return true;
 				continue;
 			}
 			if (!dataflow.TryGetFacts(instruction.Offset, out var facts))
@@ -3971,7 +3976,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		return false;
 	}
 
-	private static bool IsAddressRegisterReadBeforeOverwrite(
+	private bool IsAddressRegisterReadBeforeOverwrite(
 		IReadOnlyList<M68kEmittedInstruction> instructions,
 		int startIndex,
 		int register,
@@ -3984,7 +3989,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			if (instruction.Kind == M68kInstructionKind.Return)
 			{
 				// MOVEA into A0 can be both a memory base and the return value.
-				return register == 0;
+				return register == 0 && ReturnUsesA0(instruction.Offset);
 			}
 			if (!dataflow.TryGetFacts(instruction.Offset, out var facts) ||
 				facts.Effects.IsBarrier)

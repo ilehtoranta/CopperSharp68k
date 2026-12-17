@@ -35,7 +35,7 @@ public sealed class M68kDataRegisterBranchPeepholeTests
 	[InlineData(true, M68kPeepholeOptimizationMode.FixedPoint)]
 	public void MemoryBaseIsAlsoTheReturnedPointer(bool branch, M68kPeepholeOptimizationMode mode)
 	{
-		var assembler = new M68kAssembler();
+		var assembler = new M68kAssembler { ImplicitReturnMayUseA0 = true };
 		assembler.Mark("method:pointer-result");
 		assembler.EmitWord(0x204A); // MOVEA.L A2,A0
 		assembler.EmitWord(0x2141); // MOVE.L D1,36(A0)
@@ -62,6 +62,32 @@ public sealed class M68kDataRegisterBranchPeepholeTests
 		Assert.Equal(0x1000u, cpu.State.ProgramCounter);
 		Assert.Equal(3u, bus.ReadLong(0x3024));
 		Assert.Equal(0x3000u, cpu.State.A[0]);
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void AddressForwardingUsesTheDeclaredReturnRegisters(bool pointerResult)
+	{
+		// An explicit return contract overrides the convention for bare RTS.
+		var assembler = new M68kAssembler { ImplicitReturnMayUseA0 = !pointerResult };
+		assembler.EmitWord(0x41EF); // LEA 12(A7),A0
+		assembler.EmitWord(12);
+		assembler.EmitWord(0x2010); // MOVE.L (A0),D0
+		assembler.EmitWord(0x4E75);
+		var ret = assembler.GetInstructionStream().Last();
+		var effects = M68kInstructionDataflow.GetEffects(ret);
+		assembler.SetInstructionEffects(ret.Offset, effects with
+		{
+			UsesAddress = pointerResult ? (ushort)0xFD : (ushort)0xFC
+		});
+
+		assembler.OptimizeForM68000();
+		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
+		if (pointerResult)
+			Assert.Contains("lea	12(a7),a0", assembly, StringComparison.Ordinal);
+		else
+			Assert.Contains("move.l	12(a7),d0", assembly, StringComparison.Ordinal);
 	}
 
 	private static M68kAssembler CreateFixture()

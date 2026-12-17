@@ -36,7 +36,7 @@ internal sealed partial class M68kCodeGenerator
 		_request.ExceptionMode == M68kExceptionMode.Yolo &&
 		_memoryManagement == M68kMemoryManagement.None && !_usesExceptionRuntime;
 	private readonly IReadOnlyList<CilExport> _exports;
-	private readonly M68kAssembler _assembler = new();
+	private readonly M68kAssembler _assembler = new() { ImplicitReturnMayUseA0 = true };
 	private const string SharedDivisionCoreLabel = "generated-size:unsigned-division-core";
 	private int _sharedDivisionCoreCalls;
 	private readonly List<(string Start, string End)> _sharedDivisionCallRanges = [];

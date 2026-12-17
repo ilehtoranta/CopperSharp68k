@@ -54,6 +54,10 @@ internal enum M68kFpuOperation : byte
 internal sealed partial class M68kAssembler
 {
 	internal HashSet<string> VolatileMethodLabels { get; } = new(StringComparer.Ordinal);
+	// A bare assembler sequence uses A0 as scratch. Generated methods and
+	// export adapters can instead have an address result, even if an RTS
+	// has no explicit instruction effects (for example after tail sharing).
+	internal bool ImplicitReturnMayUseA0 { get; init; }
 	internal bool CompactApplicationAddresses { get; set; }
 	internal bool CompactHunkAddresses { get; set; }
 	private bool CompactSameHunkAddresses => CompactApplicationAddresses || CompactHunkAddresses;
