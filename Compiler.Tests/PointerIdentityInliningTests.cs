@@ -218,6 +218,33 @@ public sealed class PointerIdentityInliningTests
 		Assert.Equal(0x89ab_cdefu, Execute(result, M68kCpuModel.M68000, 0x4000));
 	}
 
+	[Fact]
+	public void PointerPredicatesAndRawReadsShareThePromotedLocal()
+	{
+		using var module = new CompilationModule(Assembly.GetExecutingAssembly().Location);
+		var method = module.ResolveEntryPoint(
+			$"{typeof(PointerIdentityFixtures).FullName}::TestLocal");
+		var function = CilMachineIrBuilder.Build(method, module);
+		Assert.Empty(function.LocalHomes);
+		M68kMachineIrVerifier.Verify(function);
+	}
+
+	[Theory]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020)]
+	public void NullPredicatesUsePointerBitsAndRespectEscapedHomes(M68kCpuTarget target, M68kCpuModel model)
+	{
+		var branch = Compile(nameof(PointerIdentityFixtures.TestLocal), target);
+		var materialized = Compile(nameof(PointerIdentityFixtures.TestBooleans), target);
+		var escaped = Compile(nameof(PointerIdentityFixtures.TestByRef), target);
+		foreach (var value in new uint[] { 0, 1, 0x4000, 0x80000000, uint.MaxValue })
+		{
+			Assert.Equal(value == 0 ? 93u : value, Execute(branch, model, value));
+			Assert.Equal(value == 0 ? 1u : 2u, Execute(materialized, model, value));
+			Assert.Equal(value == 0 ? 5u : 7u, Execute(escaped, model, value));
+		}
+	}
+
 	private static M68kCompilationResult Compile(
 		string entry, M68kCpuTarget target = M68kCpuTarget.M68000,
 		M68kPeepholeOptimizationMode peephole = M68kPeepholeOptimizationMode.FixedPoint) =>
@@ -290,6 +317,31 @@ public static class PointerIdentityFixtures
 		bytes[index] = 0x5a;
 		return ((uint)previous << 8) | APTR.ReadUInt8(APTR.FromPointer(0x4000), unchecked((int)index));
 	}
+	public static uint TestLocal()
+	{
+		var pointer = NoInlinePointer(ReadInput());
+		return pointer.IsNull ? 93u : pointer.Raw;
+	}
+
+	public static uint TestBooleans()
+	{
+		var pointer = NoInlinePointer(ReadInput());
+		return Encode(pointer.IsNull, pointer.IsNotNull);
+	}
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	private static uint Encode(bool first, bool second) => (first ? 1u : 0) | (second ? 2u : 0);
+
+	public static uint TestByRef()
+	{
+		var pointer = APTR.Null;
+		SetPointer(ref pointer, ReadInput());
+		return pointer.IsNotNull ? 7u : 5u;
+	}
+
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	private static void SetPointer(ref APTR pointer, uint bits) => pointer = APTR.FromPointer(bits);
+
 	public static uint ReadDisplacementEntry() => ReadWithDisplacement(ReadInput());
 	public static unsafe uint PointerAddress() =>
 		unchecked((uint)(nuint)(delegate*<uint, APTR>)&Pointer);

@@ -113,7 +113,7 @@ internal static class CilMachineIrBuilder
 		CreateExceptionRegions(function, method, blocksByOffset);
 		ComputeLoopDepths(function);
 		var elidedLocals = optimizations.ElidedLocalIndices;
-		var promotableLocals = GetPromotableLocals(method, module, elidedLocals);
+		var promotableLocals = GetPromotableLocals(method, module, leaders, elidedLocals);
 		for (var index = 0; index < method.Locals.Length; index++)
 		{
 			if (elidedLocals.Contains(index))
@@ -815,6 +815,7 @@ internal static class CilMachineIrBuilder
 	private static bool[] GetPromotableLocals(
 		CilMethod method,
 		CompilationModule module,
+		IReadOnlySet<int> leaders,
 		IReadOnlySet<int>? excludedLocals = null)
 	{
 		var result = new bool[method.Locals.Length];
@@ -840,6 +841,7 @@ internal static class CilMachineIrBuilder
 						!IsRegisterTransparentAddressAccess(
 							method,
 							module,
+							leaders,
 							localIndex,
 							item.Index)) &&
 				(method.Locals[index].IsSupportedScalar ||
@@ -875,6 +877,7 @@ internal static class CilMachineIrBuilder
 	private static bool IsRegisterTransparentAddressAccess(
 		CilMethod method,
 		CompilationModule module,
+		IReadOnlySet<int> leaders,
 		int localIndex,
 		int addressInstructionIndex)
 	{
@@ -913,6 +916,13 @@ internal static class CilMachineIrBuilder
 					target.ImportName?.StartsWith(
 						"intrinsic:nullable-get-value:",
 						StringComparison.Ordinal) == true;
+			}
+			if (target.ImportName is "intrinsic:aptr-is-null" or "intrinsic:aptr-is-not-null")
+			{
+				// A second predecessor might instead supply a real managed address.
+				for (int i = addressInstructionIndex + 1; i <= index; i++)
+					if (leaders.Contains(method.Instructions[i].Offset)) return false;
+				return true;
 			}
 			return target.Signature.ParameterTypes.Length == 0 &&
 				target.Signature.ReturnType.DisplayName == "uint" &&
@@ -4420,6 +4430,23 @@ internal static class CilMachineIrBuilder
 					stackValues,
 					popSlots);
 				stackValues.RemoveRange(stackValues.Count - popSlots, popSlots);
+				var predicateCondition = PredicateCondition(method, module, first);
+				if (!optimization.BranchOnComparisonTrue)
+					predicateCondition = InvertCondition(predicateCondition);
+
+				if (uses.Length == 1 && TryGetPointerBits(function, block, method, module, first,
+					uses[0], out var pointer))
+				{
+					block.Instructions.Add(function.CreateInstruction(
+						M68kMachineOperation.ConditionalBranch, last.Offset, uses: [pointer],
+						sourceInstruction: new CilInstruction(last.Offset, OpCodes.Brtrue,
+							optimization.BranchTarget, last.NextOffset),
+						branchCondition: new M68kMachineBranchCondition(
+							M68kMachineConditionSourceKind.Test, predicateCondition)));
+					stackKinds = ApplyRangeStackEffect(method, module, optimization, stackKinds);
+					return true;
+				}
+
 				var instructionStart = block.Instructions.Count;
 				AddConstrainedCall(
 					function,
@@ -4437,14 +4464,6 @@ internal static class CilMachineIrBuilder
 				{
 					throw new InvalidOperationException(
 						"Predicate branch lowering did not produce a call instruction.");
-				}
-				var predicateCondition = PredicateCondition(
-					method,
-					module,
-					first);
-				if (!optimization.BranchOnComparisonTrue)
-				{
-					predicateCondition = InvertCondition(predicateCondition);
 				}
 				block.Instructions[predicateIndex] =
 					block.Instructions[predicateIndex] with
@@ -4783,6 +4802,21 @@ internal static class CilMachineIrBuilder
 				definitions: definitions,
 				sourceInstruction: instruction,
 				constantValue: M68kMachineConstant.Int32(0)));
+			return;
+		}
+		if (target.ImportName is "intrinsic:aptr-is-null" or "intrinsic:aptr-is-not-null" &&
+			uses.Count == 1 && definitions.Count <= 1 &&
+			TryGetPointerBits(function, block, caller, module, instruction, uses[0], out var pointer))
+		{
+			if (definitions.Count == 0) return;
+			var zero = function.CreateValue(CilStackValueKind.Int32, M68kMachineValueWidth.Long, M68kRegisterSet.Data);
+			block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Constant, instruction.Offset,
+				definitions: [zero.Id], constantValue: M68kMachineConstant.Int32(0),
+				sourceInstruction: instruction with { OpCode = OpCodes.Ldc_I4_0, Operand = null }));
+			var comparison = target.ImportName == "intrinsic:aptr-is-null" ? OpCodes.Ceq : OpCodes.Cgt_Un;
+			block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Compare, instruction.Offset,
+				uses: [pointer, zero.Id], definitions: definitions, producesConditionCodes: true,
+				sourceInstruction: instruction with { OpCode = comparison, Operand = null }));
 			return;
 		}
 		if (target.ImportName == "intrinsic:aptr-raw" &&
@@ -5966,6 +6000,29 @@ internal static class CilMachineIrBuilder
 		importName?.StartsWith(
 			"intrinsic:amiga-library-base-get:",
 			StringComparison.Ordinal) == true;
+
+	// A promoted ldloca already carries the transparent scalar. An address
+	// of a real frame home needs one load, just like the Raw projection.
+	// Keep byref and field receivers on their ordinary indirect path.
+	private static bool TryGetPointerBits(M68kMachineFunction function, M68kMachineBlock block,
+		CilMethod method, CompilationModule module, CilInstruction call, int receiver, out int bits)
+	{
+		bits = receiver;
+		var target = module.ResolveMethodToken((int)call.Operand!, method, call.Offset);
+		if (target.ImportName is not ("intrinsic:aptr-is-null" or "intrinsic:aptr-is-not-null"))
+			return false;
+		if (block.Instructions.LastOrDefault(i => i.Definitions.Contains(receiver)) is
+			{ Operation: M68kMachineOperation.Copy, SourceInstruction: { } source } &&
+			TryGetLoadLocalAddressIndex(source, out var index) && !function.LocalHomes.ContainsKey(index))
+			return true;
+		if (!TryFoldDirectFrameAddress(block, receiver, method, module, call, out var load, out var frameIndex))
+			return false;
+		bits = function.CreateValue(CilStackValueKind.Int32, M68kMachineValueWidth.Long, M68kRegisterSet.Data).Id;
+		block.Instructions.Add(function.CreateInstruction(load, call.Offset, definitions: [bits],
+			memoryEffect: M68kMachineMemoryEffect.Read, sourceInstruction: call,
+			argumentIndex: frameIndex, memorySize: 4));
+		return true;
+	}
 
 	private static bool IsPromotedCompactNullableAccess(
 		M68kMachineFunction function,
