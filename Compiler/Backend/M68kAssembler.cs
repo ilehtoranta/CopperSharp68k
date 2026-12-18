@@ -1834,6 +1834,8 @@ internal sealed partial class M68kAssembler
 		if (accountForRelocations && GeneratedCodeSizeOptions?.FoldRepeatedSignExtensions == true &&
 			FoldRepeatedSignExtensions() && GeneratedCodeSizeOptions.DuplicateFarCallLeaf)
 			PlaceBudgetedFarCallCopies();
+		if (accountForRelocations && GeneratedCodeSizeOptions?.CompactLateHunkCalls == true)
+			CompactLateHunkCalls();
 		if (accountForRelocations && GeneratedCodeSizeOptions?.PlaceHunkPlatformBaseSlots == true)
 			PlaceHunkPlatformBaseSlots();
 		EnsureBssLongAlignment();

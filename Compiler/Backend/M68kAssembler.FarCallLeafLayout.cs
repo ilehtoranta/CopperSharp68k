@@ -102,16 +102,17 @@ internal sealed partial class M68kAssembler
 		}
 	}
 
-	private void PlaceBudgetedFarCallCopies()
+	private void PlaceBudgetedFarCallCopies(int? residentLimit = null, bool extendedClones = false)
 	{
 		if (GeneratedCodeSizeOptions?.HunkCodeSizeLimitForCallCopies is not > 0) return;
 		// The HUNK writer pads the code and initialized data to a longword.
 		var limit = GeneratedCodeSizeOptions.HunkCodeSizeLimitForCallCopies & ~3;
+		if (residentLimit is { } currentLimit) limit = Math.Min(limit, currentLimit);
 		while (limit - (_buffer.BssStartOffset ?? Offset) is >= 0 and var budget &&
-			PlaceAdditionalFarCallLeaf(budget, includeRelativeCalls: true)) { }
+			PlaceAdditionalFarCallLeaf(budget, includeRelativeCalls: true, extendedClones: extendedClones)) { }
 	}
 
-	private bool PlaceAdditionalFarCallLeaf(int budget, bool includeRelativeCalls = false)
+	private bool PlaceAdditionalFarCallLeaf(int budget, bool includeRelativeCalls = false, bool extendedClones = false)
 	{
 		if (FarLeafCallTargets is not { Count: > 0 } targets ||
 			_buffer.DataStartOffset is not { } codeEnd || _longAlignmentLabels.Count != 0)
@@ -133,7 +134,8 @@ internal sealed partial class M68kAssembler
 		{
 			var calls = group.ToArray();
 			if (_labels.ContainsKey(LeafCloneLabel(group.Key)) ||
-				!TryReadClone(group.Key, codeEnd, calls.Length * 2 + budget, includeRelativeCalls ? 128 : 64, out var clone, includeRelativeCalls))
+				!TryReadClone(group.Key, codeEnd, calls.Length * 2 + budget, includeRelativeCalls ? 128 : 64,
+					out var clone, includeRelativeCalls, extendedClones))
 				continue;
 
 			// A copy near the middle of its callers also serves other copies
@@ -194,18 +196,39 @@ internal sealed partial class M68kAssembler
 			fixup.FitsWord((long)Place(_labels[fixup.Target]) - Place(_labels[fixup.Base]) + fixup.Addend));
 	}
 
-	private bool TryReadClone(string target, int slot, int budget, int maximumBodyBytes, out FarCallLeaf clone, bool includeRelativeCalls = false)
+	private bool TryReadClone(string target, int slot, int budget, int maximumBodyBytes, out FarCallLeaf clone,
+		bool includeRelativeCalls = false, bool extendedClones = false)
 	{
 		clone = default;
 		if (!_labels.TryGetValue(target, out var start) ||
 			!_labels.TryGetValue(target + ":end", out var end) ||
-			end > slot || end - start < 4 || end - start > Math.Min(budget, maximumBodyBytes) ||
-			_addresses.Any(fixup => fixup.Offset >= start && fixup.Offset < end) ||
+			end > slot || end - start < 4 || end - start > maximumBodyBytes ||
+			(!extendedClones && (end - start > budget ||
+				_addresses.Any(fixup => fixup.Offset >= start && fixup.Offset < end))) ||
 			_pcRelative.Any(fixup => fixup.DisplacementOffset >= start && fixup.DisplacementOffset < end))
 			return false;
 
 		var localBranches = new Dictionary<int, int>();
 		var exits = new List<BranchFixup>();
+		var absoluteExits = extendedClones
+			? _addresses.Where(fixup => fixup.Offset >= start && fixup.Offset < end)
+				.OrderBy(fixup => fixup.Offset).ToArray()
+			: Array.Empty<AddressFixup>();
+		if (end - start - 2 * absoluteExits.Length > budget)
+			return false;
+		foreach (var fixup in absoluteExits)
+		{
+			if (fixup.External || !fixup.CanRelaxToPcRelative || fixup.Addend != 0 ||
+				fixup.Offset < start + 2 || fixup.Offset + 4 > end ||
+				_labels.HasOffset(fixup.Offset) || _labels.HasOffset(fixup.Offset + 2) ||
+				!_labels.TryGetValue(fixup.Target, out var destination) ||
+				destination >= start && destination < end ||
+				_buffer.ReadWord(fixup.Offset - 2) is not (0x4EB9 or 0x4EF9))
+				return false;
+
+			exits.Add(new(fixup.Offset - 2, fixup.Target, CanRelaxToShort: false));
+		}
+
 		foreach (var branch in _branches.Where(branch => branch.OpcodeOffset >= start && branch.OpcodeOffset < end))
 		{
 			var destination = _labels[branch.Target];
@@ -223,16 +246,44 @@ internal sealed partial class M68kAssembler
 		}
 
 		var instructions = GetExecutableInstructionRange(start, end);
+		// An immediate preceding an address operand can look like JSR/JMP.
+		// Only shorten operands that belong to a decoded six-byte transfer.
+		if (absoluteExits.Any(fixup => !instructions.Any(instruction =>
+			instruction.Offset == fixup.Offset - 2 && instruction.IsDecoded && instruction.Length == 6)))
+			return false;
+
 		if (instructions.Count < 2 ||
 			instructions[^1].Offset + instructions[^1].Length != end ||
 			(instructions[^1].Opcode != 0x4E75 &&
-				(!includeRelativeCalls || instructions[^1].Opcode != 0x6000 ||
+				(!includeRelativeCalls ||
+					(instructions[^1].Opcode != 0x6000 && !(extendedClones && instructions[^1].Opcode == 0x4EF9)) ||
 				 !exits.Any(exit => exit.OpcodeOffset == instructions[^1].Offset))) ||
-			instructions.Any(instruction => !IsClonableLeafInstruction(instruction, localBranches, includeRelativeCalls) &&
+			instructions.Any(instruction => !IsClonableLeafInstruction(instruction, localBranches, includeRelativeCalls, extendedClones) &&
 				!exits.Any(exit => exit.OpcodeOffset == instruction.Offset && instruction.IsDecoded)))
 			return false;
 
-		clone = new(start, _bytes.GetRange(start, end - start).ToArray(), localBranches, exits);
+		var body = _bytes.GetRange(start, end - start);
+		if (absoluteExits.Length != 0)
+		{
+			int Place(int offset) => offset - 2 * absoluteExits.Count(fixup => fixup.Offset + 4 <= offset);
+			// Short branches have no encoding for displacement zero.
+			if (localBranches.Any(branch => IsShortBranchOpcode(_buffer.ReadWord(branch.Key)) &&
+				Place(branch.Value) - (Place(branch.Key) + 2) == 0))
+				return false;
+
+			foreach (var fixup in absoluteExits.Reverse())
+			{
+				var opcode = fixup.Offset - 2 - start;
+				body[opcode] = body[opcode + 1] == 0xB9 ? (byte)0x61 : (byte)0x60;
+				body[opcode + 1] = 0;
+				body.RemoveRange(opcode + 4, 2);
+			}
+
+			localBranches = localBranches.ToDictionary(branch => Place(branch.Key), branch => Place(branch.Value));
+			exits = exits.Select(exit => exit with { OpcodeOffset = Place(exit.OpcodeOffset) }).ToList();
+		}
+
+		clone = new(start, body.ToArray(), localBranches, exits);
 		return true;
 	}
 
@@ -273,7 +324,7 @@ internal sealed partial class M68kAssembler
 
 	private bool IsClonableLeafInstruction(
 		M68kEmittedInstruction instruction,
-		IReadOnlyDictionary<int, int> branches, bool includeRelativeCalls)
+		IReadOnlyDictionary<int, int> branches, bool includeRelativeCalls, bool extendedClones)
 	{
 		if (!instruction.IsDecoded) return false;
 		if (instruction.Kind == M68kInstructionKind.Return) return instruction.Opcode == 0x4E75;
@@ -286,6 +337,7 @@ internal sealed partial class M68kAssembler
 
 		var opcode = instruction.Opcode;
 		var mode = (opcode >> 3) & 7;
+		if (extendedClones && (opcode & 0xFFF8) == 0x0800) return true; // BTST #n,Dn
 		// These MOVEM encodings save and restore the original call frame.
 		if (opcode is 0x48E7 or 0x4CDF) return true;
 		// Comparisons and tests using (An) or d16(An) read the same address
