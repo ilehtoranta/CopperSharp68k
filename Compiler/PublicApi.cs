@@ -799,6 +799,9 @@ public sealed record M68kCodeSizeOptions
 	/// <summary>Reuse redundant MOVE-result tests for late PC-relative HUNK call copies within the current size.</summary>
 	public bool CompactLateHunkCalls { get; init; }
 
+	/// <summary>Move a closed HUNK routine into PC-relative range of a group of callers.</summary>
+	public bool PlaceHunkCallTargets { get; init; }
+
 	/// <summary>
 	/// Inline a private scalar helper referenced from exactly one call site when
 	/// removing its now-unreachable body is estimated to reduce total image bytes.
