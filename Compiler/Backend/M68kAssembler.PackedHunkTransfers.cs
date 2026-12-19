@@ -27,6 +27,11 @@ internal sealed partial class M68kAssembler
 			rewritten = paired;
 			while (TryRelaxInRange(rewritten) is { } relaxed) rewritten = relaxed;
 		}
+		while (TryMovePackedCallerEarlier(rewritten ?? packed, sizeLimit) is { } caller)
+		{
+			rewritten = caller;
+			while (TryRelaxInRange(rewritten) is { } relaxed) rewritten = relaxed;
+		}
 		return rewritten;
 
 		HunkFunctionTableLayout? TryRelaxInRange(HunkFunctionTableLayout layout)

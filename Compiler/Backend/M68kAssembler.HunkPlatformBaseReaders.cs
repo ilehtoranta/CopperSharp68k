@@ -58,8 +58,13 @@ internal sealed partial class M68kAssembler
 	{
 		public bool Contains(int offset) => offset >= Start && offset < End;
 
-		public int Place(int offset) => offset < Start || offset >= Slot ? offset :
+		public int Place(int offset) => Slot < Start ? PlaceEarlier(offset) : PlaceLater(offset);
+
+		private int PlaceLater(int offset) => offset < Start || offset >= Slot ? offset :
 			offset < End ? offset + Slot - End : offset - (End - Start);
+
+		private int PlaceEarlier(int offset) => offset < Slot || offset >= End ? offset :
+			offset < Start ? offset + End - Start : offset - (Start - Slot);
 	}
 
 	private HunkFunctionTableLayout? TryMoveReader(HunkFunctionTableLayout packed, int sizeLimit)
@@ -211,10 +216,14 @@ internal sealed partial class M68kAssembler
 				2 * (shortened.Length - widened.Length));
 		return adjusted;
 
-		void ApplyMove(HunkMethodMove range) =>
-			_buffer.RotateCodeRanges(range.Start, range.End, range.Slot, range.Place,
+		void ApplyMove(HunkMethodMove range)
+		{
+			var (start, middle, end) = range.Slot < range.Start ?
+				(range.Slot, range.Start, range.End) : (range.Start, range.End, range.Slot);
+			_buffer.RotateCodeRanges(start, middle, end, range.Place,
 				(label, offset) => IsMethodEnd(label, offset) ?
 					range.Place(offset - 1) + 1 : range.Place(offset));
+		}
 
 		static int EditsBefore(int[] offsets, int offset)
 		{

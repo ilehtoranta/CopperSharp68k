@@ -18,6 +18,11 @@ internal sealed partial class M68kAssembler
 				boundaries.Contains(start) && boundaries.Contains(_labels[label]) && start < _labels[label])
 			.ToDictionary(label => label[..^4], label => (Start: _labels[label[..^4]], End: _labels[label]));
 		var absolute = GetPackedHunkTransfers(layout, longOnly: false).ToArray();
+		var byteCalls = _branches.Where(branch =>
+		{
+			var opcode = _buffer.ReadWord(branch.OpcodeOffset);
+			return branch.CanRelaxToShort && (opcode & 0xFF00) == 0x6100 && (opcode & 255) != 0;
+		}).ToArray();
 		bool IsLong(AddressFixup transfer) => layout.Place(transfer.Offset) > ushort.MaxValue;
 		var groups = absolute.Where(transfer => IsLong(transfer) && transfer.CanRelaxToPcRelative)
 			.GroupBy(transfer => transfer.Target, StringComparer.Ordinal)
@@ -32,6 +37,7 @@ internal sealed partial class M68kAssembler
 				transfer.RelaxAfterLayout && InTarget(_labels[transfer.Target])).ToArray();
 			var incomingWords = _branches.Where(branch => InTarget(_labels[branch.Target]) &&
 				branch.OpcodeOffset < start && IsWordBranchOpcode(_buffer.ReadWord(branch.OpcodeOffset))).ToArray();
+			var widenableByCaller = new Dictionary<(int Start, int End), BranchFixup[]>();
 
 			// A single early caller can keep a body beyond the reach of several
 			// later callers. Move the two closed methods together so that the
@@ -48,6 +54,15 @@ internal sealed partial class M68kAssembler
 					method.Start <= blocked[0].OpcodeOffset && blocked[0].OpcodeOffset < method.End &&
 					method.End <= start).OrderBy(method => method.End - method.Start).FirstOrDefault();
 				if (caller.End == 0) continue;
+				if (!widenableByCaller.TryGetValue(caller, out var widenable))
+				{
+					widenable = byteCalls.Where(branch =>
+					{
+						var target = _labels[branch.Target];
+						return InTarget(target) || (target >= caller.Start && target < caller.End);
+					}).ToArray();
+					widenableByCaller.Add(caller, widenable);
+				}
 				// Stop the first rotation before the target, so the second
 				// rotation can use the original target boundaries.
 				foreach (var landing in closed.Where(position => position > caller.End && position <= start))
@@ -58,7 +73,7 @@ internal sealed partial class M68kAssembler
 					var transfers = targetTransfers.Where(transfer => Reaches(Place, transfer)).ToArray();
 					if (transfers.Count(IsLong) < 2) continue;
 					var widened = FindWidenedCalls(Place,
-						offset => move.Contains(offset) || callerMove.Contains(offset), null);
+						offset => move.Contains(offset) || callerMove.Contains(offset), widenable);
 					if (TryRewritePackedHunkLayout(layout, widened, move, null, sizeLimit,
 						transfers, callerMove) is { } placed)
 						return placed;

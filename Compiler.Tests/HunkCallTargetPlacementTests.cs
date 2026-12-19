@@ -11,6 +11,85 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class HunkCallTargetPlacementTests
 {
 	[Fact]
+	public void PackedHunkMovesALateCallerEarlierWithoutBreakingItsIncomingBranch()
+	{
+		const string caller = "method:caller";
+		const string first = "first";
+		const string second = "second";
+		const string observer = "observer";
+		var a = new M68kAssembler
+		{
+			GeneratedCodeSizeOptions = new() { PlaceHunkCallTargets = true },
+			CompactHunkAddresses = true,
+		};
+		a.EmitJmp(observer, external: false);
+		var slot = a.Offset;
+		a.Mark(M68kAssembler.HunkTableInsertionLabel);
+		Pad(0x5000);
+		a.Mark(first);
+		a.EmitWord(0x4E75);
+		Pad(0x8000);
+		a.Mark(second);
+		a.EmitWord(0x4E75);
+		CloseMethodAt(0xC000 - 2, "method:landing");
+		CloseMethodAt(0x11800 - 2, "method:before-caller");
+		a.Mark(caller);
+		a.EmitJsr(first, external: false);
+		a.EmitJsr(second, external: false);
+		a.EmitWord(0x4E75);
+		a.Mark(caller + ":end");
+		Pad(0x13000);
+		a.Mark(observer);
+		a.EmitBsr(caller);
+		a.EmitWord(0x4E75);
+		Pad(0x16000);
+		a.Mark("lookup");
+		a.EmitWord(0x41FA);
+		a.EmitPcRelativeWord("table");
+		a.EmitWord(0x7000);
+		a.EmitWord(0x4E75);
+		a.Mark("lookup:end");
+		a.MarkDataStart();
+		a.EmitLong(0);
+		a.Mark("table");
+		a.EmitAddress(first);
+		a.EmitAddress(second);
+		a.TrackHunkFunctionAddressTable("lookup", "lookup:end", "table", 2);
+		var originalBytes = a.Offset;
+
+		var image = a.Link(0, new Dictionary<string, uint>(), accountForRelocations: true);
+		Assert.Equal(slot, image.Labels["lookup"]);
+		Assert.Equal(originalBytes - 4, image.Bytes.Length);
+		Assert.Equal(image.Labels["method:landing:end"], image.Labels[caller]);
+		Assert.Equal(image.Labels[caller] + 10, image.Labels[caller + ":end"]);
+		Assert.DoesNotContain(image.Relocations, relocation => relocation.Offset > ushort.MaxValue);
+		AssertCall(image.Labels[observer], caller);
+		AssertCall(image.Labels[caller], first);
+		AssertCall(image.Labels[caller] + 4, second);
+
+		void AssertCall(int source, string destination)
+		{
+			var bytes = image.Bytes.AsSpan(source);
+			Assert.Equal(0x6100, BinaryPrimitives.ReadUInt16BigEndian(bytes));
+			Assert.Equal(image.Labels[destination],
+				source + 2 + BinaryPrimitives.ReadInt16BigEndian(bytes[2..]));
+		}
+
+		void CloseMethodAt(int offset, string name)
+		{
+			Pad(offset);
+			a.Mark(name);
+			a.EmitWord(0x4E75);
+			a.Mark(name + ":end");
+		}
+
+		void Pad(int end)
+		{
+			while (a.Offset < end) a.EmitWord(0x4E71);
+		}
+	}
+
+	[Fact]
 	public void PackedHunkMovesAnEarlyCallerToKeepItsRelativeCallWhenTheCalleeMoves()
 	{
 		const string target = "method:target";
