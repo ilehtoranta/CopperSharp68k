@@ -54,9 +54,13 @@ internal sealed partial class M68kPeepholeOptimizer
                 entry.LiveConditionsBefore == M68kConditionCodeSet.None &&
                 (scratch < 0 || (entry.LiveDataBefore & (1 << scratch)) == 0);
             bool safe = true;
+            bool wordTest = knownTrip && immediate && compare.ExtensionLong <= short.MaxValue;
             for (int n = init; n <= i; n++)
             {
                 var op = code[n];
+                if (wordTest && n >= test + 2 && n < i - 1 &&
+                    (!dataflow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier ||
+                        (facts.Effects.DefinesData & (1 << counter)) != 0)) wordTest = false;
                 if (!op.IsDecoded || op.Offset + op.Length != code[n + 1].Offset ||
                     HasAddressFixup(op) || HasInternalLabel(op) || _assembler.TryGetInstructionEffects(op.Offset, out _) ||
                     n != i && n != test + 1 && (op.Kind != M68kInstructionKind.Normal ||
@@ -84,6 +88,16 @@ internal sealed partial class M68kPeepholeOptimizer
             _buffer.WriteWord(back.Offset, ((branch.Opcode & 0xFF00) ^ 0x100) | (back.Opcode & 255));
             _referencedLabelNames.Add(label);
             _unrelocatableLabelNames.Add(label);
+            // A zero-based index with just the latch increment stays in
+            // 0..bound. Word subtraction gives identical NZVC throughout
+            // this range and needs no scratch register for the bound.
+            if (wordTest)
+            {
+                int at = back.Offset - move;
+                _buffer.WriteWord(at, 0x0C40 | counter);
+                _buffer.WriteWord(at + 2, (int)compare.ExtensionLong);
+                _buffer.RemoveBytes(at + 4, 2);
+            }
             if (knownTrip) _buffer.RemoveBytes(head, branch.Length);
             else _buffer.WriteWord(head, 0x6000 | (branch.Opcode & 255));
             return true;

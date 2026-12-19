@@ -56,11 +56,35 @@ internal sealed partial class M68kPeepholeOptimizer
         M68kInstructionDataflow dataflow, BranchFixup found)
     {
         var stop = code[i];
-        var compare = code[i + 2];
-        var back = code[i + 3];
-        int exit = code[i + 4].Offset, counter = code[i + 1].Opcode & 7;
-        if (compare.Opcode != (0x0C80 | counter) || compare.Length != 6 ||
-            compare.ExtensionLong is 0 or > 65536 || (back.Opcode & 0xFF00) is not (0x6D00 or 0x6500) ||
+        var test = code[i + 2];
+        int counter = code[i + 1].Opcode & 7, limitRegister = -1, latch = i + 3;
+        int count = (int)test.ExtensionLong, bound = -1;
+        if ((test.Opcode & 0xF180) == 0x7000)
+        {
+            limitRegister = test.Opcode >> 9 & 7;
+            if (limitRegister == counter || i + 5 >= code.Count ||
+                code[latch].Opcode != (0xB080 | counter << 9 | limitRegister)) return false;
+            count = test.Opcode & 127;
+            latch++;
+        }
+        else if (test.Opcode != (0x0C80 | counter) || test.Length != 6)
+        {
+            // CMP.L Db,Di, optionally through a private copy of the index.
+            int operand = counter;
+            if ((test.Opcode & 0xF1FF) == (0x2000 | counter))
+            {
+                if (i + 5 >= code.Count) return false;
+                limitRegister = operand = test.Opcode >> 9 & 7;
+                latch++;
+            }
+            int compare = code[latch - 1].Opcode;
+            bound = compare & 7;
+            if ((compare & 0xFFF8) != (0xB080 | operand << 9) ||
+                bound == counter || bound == operand) return false;
+        }
+        var back = code[latch];
+        int exit = code[latch + 1].Offset;
+        if (bound < 0 && (count is <= 0 or > 65536) || (back.Opcode & 0xFF00) is not (0x6D00 or 0x6500) ||
             back.TargetOffset is not { } body || body >= stop.Offset || !TryGetBranch(back.Offset, out var repeat) ||
             stop.TargetOffset is not { } match || match < exit || !TryInstructionAt(code, match, out _) ||
             !dataflow.TryGetFacts(exit, out var miss) || !dataflow.TryGetFacts(match, out var hit) ||
@@ -70,39 +94,142 @@ internal sealed partial class M68kPeepholeOptimizer
         if (first < 2 || code[first].Offset != body) return false;
         var init = code[first - 2];
         var jump = code[first - 1];
+        if (bound >= 0 && !HasUnsignedWordBound(code, first - 2, bound, dataflow)) return false;
         if (init.Opcode != (0x7000 | counter << 9) || jump.Kind != M68kInstructionKind.UnconditionalBranch ||
-            (jump.Opcode & 0xFF00) != 0x6000 || jump.TargetOffset != compare.Offset ||
+            (jump.Opcode & 0xFF00) != 0x6000 || jump.TargetOffset != test.Offset ||
             !TryGetBranch(jump.Offset, out var initial) ||
             !HasSingleLoopEntry(init.Offset, exit, repeat, jump.Offset, back.Offset)) return false;
-        for (int n = first - 2; n <= i + 3; n++)
+        for (int n = first - 2; n <= latch; n++)
         {
             var op = code[n];
             if (!op.IsDecoded || op.Offset + op.Length != code[n + 1].Offset || HasInternalLabel(op) ||
                 HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
         }
-        var pointer = PlanPointerInduction(code, first, i, counter,
-            (ushort)(miss.LiveAddressBefore | hit.LiveAddressBefore), dataflow);
-        if (pointer is not { } plan || plan.End != stop.Offset ||
-            (plan.Load >> 12) is not (1 or 2 or 3)) return false;
-        // MOVE supplies NZVC directly. The original scaling shift may have
-        // changed X, which neither exit observes.
-        MoveLabelsToOffset(init.Offset + 2, exit, init.Offset);
+        ushort liveAddress = (ushort)(miss.LiveAddressBefore | hit.LiveAddressBefore);
+        int liveData = miss.LiveDataBefore | hit.LiveDataBefore;
+        // The bound must be invariant even when dead on both exits.
+        var pair = PlanMemoryComparison(code, first, i, counter, limitRegister, liveAddress,
+            liveData | (bound < 0 ? 0 : 1 << bound));
+        var pointer = pair == null && limitRegister < 0 && bound < 0
+            ? PlanPointerInduction(code, first, i, counter, liveAddress, dataflow) : null;
+        if (pair == null && (pointer is not { } plan || plan.End != stop.Offset ||
+            (plan.Load >> 12) is not (1 or 2 or 3))) return false;
+        int at = init.Offset;
+        bool copyBound = bound >= 0;
+        if (bound >= 0 && pair is { } inputs)
+        {
+            int preserve = liveData | (1 << inputs.Left) | (1 << inputs.Right);
+            if ((preserve & (1 << bound)) == 0)
+            {
+                copyBound = false;
+                counter = bound;
+                // HasUnsignedWordBound checked this prefix for alternate
+                // entries and effects. DBcc only needs the original low word.
+                if (first >= 4 && code[first - 4].Opcode == (0x7000 | bound << 9) &&
+                    (code[first - 3].Opcode & 0xFFF8) == (0x3000 | bound << 9))
+                {
+                    int source = code[first - 3].Opcode & 7;
+                    if (source != bound && (preserve & (1 << source)) == 0 &&
+                        HasSingleLoopEntry(code[first - 4].Offset, exit, repeat, jump.Offset, back.Offset))
+                    {
+                        counter = source;
+                        at = code[first - 4].Offset;
+                    }
+                }
+            }
+        }
+        // MOVE or CMPM supplies the branch flags directly. Neither exit
+        // observes the X flag left by the original scaling or increment.
+        MoveLabelsToOffset(at + 2, exit, at);
         _buffer.Branches.Remove(initial);
         _buffer.Branches.Remove(found);
         _buffer.Branches.Remove(repeat);
-        int at = init.Offset;
-        int seed = (int)compare.ExtensionLong - 1;
-        if (seed <= 127) Write(0x7000 | counter << 9 | seed);
+        int seed = count - 1;
+        if (bound >= 0)
+        {
+            // Borrow on 0 - 1 skips both reads. Reuse the initial jump's
+            // private target for the original exhaustion path.
+            if (copyBound) Write(0x2000 | counter << 9 | bound);
+            Write(0x5340 | counter);
+            _buffer.Labels[initial.Target] = exit;
+            _buffer.Branches.Add(new BranchFixup(at, initial.Target));
+            Write(0x6500);
+            Write(0);
+        }
+        else if (seed <= 127) Write(0x7000 | counter << 9 | seed);
         else { Write(0x303C | counter << 9); Write(seed); }
-        if (plan.Initialize != 0) Write(plan.Initialize);
+        if (pair is { } streams)
+        {
+            Write(0x2040 | streams.Left);  // MOVEA.L Dleft,A0
+            if (streams.Right != 9) Write(0x2240 | streams.Right); // Dright or an existing A1
+        }
+        else if (pointer is { Initialize: not 0 } single) Write(single.Initialize);
         _buffer.Labels[repeat.Target] = at;
-        Write(plan.Load);
+        Write(pair?.Compare ?? pointer!.Value.Load);
         EmitConditionalCountdown(at, counter, repeat, stop, found, match == exit);
         at += 4 + (match == exit ? 0 : stop.Length);
         _buffer.RemoveBytes(at, exit - at);
         return true;
 
         void Write(int word) { _buffer.WriteWord(at, word); at += 2; }
+    }
+
+    // Two indexed reads followed by an equality test. CMPM reads the left
+    // stream first, so its subtraction is reversed. Only Z may be observed.
+    private static (int Left, int Right, int Compare)? PlanMemoryComparison(
+        IReadOnlyList<M68kEmittedInstruction> code, int first, int stop, int counter,
+        int limitRegister, int liveAddress, int liveData)
+    {
+        if ((liveAddress & 3) != 0 || (code[stop].Opcode & 0xFF00) is not (0x6600 or 0x6700) ||
+            stop - first < 4) return null;
+        var compare = code[stop - 1];
+        int size = compare.Opcode >> 6 & 3;
+        int mode = compare.Opcode >> 3 & 7;
+        // CMP Dtemp,Dleft, CMP (An),Dleft or CMP (A1,Di.L),Dleft.
+        if ((compare.Opcode & 0xF100) != 0xB000 || size == 3 || mode is not (0 or 2 or 6) ||
+            compare.Kind != M68kInstructionKind.Normal || compare.Length != (mode == 6 ? 4 : 2) ||
+            stop - first != (size == 0 ? 6 : 10) + (mode == 0 ? 1 : mode == 6 ? -2 : 0)) return null;
+        for (int n = first; n < stop - 1; n++)
+            if (code[n].Kind != M68kInstructionKind.Normal || code[n].Length != 2) return null;
+
+        int loaded = compare.Opcode >> 9 & 7;
+        if (loaded == counter) return null;
+        int written = (1 << counter) | (1 << loaded);
+        if (limitRegister >= 0) written |= 1 << limitRegister;
+        int pos = first;
+        int left = Stream(true);
+        if (left < 0) return null;
+        int right = Stream(false);
+        if (right < 0 || (written & (liveData | (1 << left) | (1 << right))) != 0) return null;
+        return (left, right, 0xB308 | size << 6); // CMPM (A0)+,(A1)+
+
+        int Stream(bool load)
+        {
+            int index = counter;
+            if (size != 0)
+            {
+                int copy = code[pos++].Opcode, scale = code[pos++].Opcode;
+                index = copy >> 9 & 7;
+                if (copy != (0x2000 | index << 9 | counter) || index == counter || !load && index == loaded ||
+                    (size == 2 ? scale != (0xE588 | index) :
+                        scale != (0xE388 | index) && scale != (0xD080 | index << 9 | index))) return -1;
+                written |= 1 << index;
+            }
+            if (!load && mode == 6)
+                return (compare.Opcode & 7) == 1 && compare.ExtensionWord == (index << 12 | 0x0800) ? 9 : -1;
+            int move = code[pos++].Opcode, address = move >> 9 & 7;
+            if (address > 1 || mode == 6 && address == 1 || (move & 0xF1F8) != 0x2040 ||
+                code[pos++].Opcode != (0xD1C0 | address << 9 | index)) return -1;
+            int target = loaded;
+            if (!load && mode == 0)
+            {
+                target = compare.Opcode & 7;
+                if (target == loaded || target == counter) return -1;
+                written |= 1 << target;
+            }
+            int operation = load || mode == 0 ? size switch { 0 => 0x1010, 1 => 0x3010, _ => 0x2010 } : 0xB010 | size << 6;
+            return code[pos++].Opcode == (operation | target << 9 | address) ? move & 7 : -1;
+        }
     }
 
     private void EmitConditionalCountdown(int at, int counter, BranchFixup repeat,

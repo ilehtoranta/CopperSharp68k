@@ -89,6 +89,8 @@ internal static partial class M68kMachineOptimizer
 			}
 			changed |= FoldOneHotCountMasks(function);
 			changed |= FoldConstantsAndIdentities(function, statistics);
+			if (cpu == M68kCpuTarget.M68000)
+				changed |= ReassociateIntegerExpressions(function, statistics);
 			changed |= FoldConstantBranches(function, statistics);
 			changed |= RemoveUnreachableBlocks(function, statistics);
 			changed |= CleanControlFlow(function, statistics);

@@ -6,7 +6,8 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
-    private readonly record struct PointerInduction(int Initialize, int Load, int End, int AddressMask, int BaseMask);
+    private readonly record struct PointerInduction(int Initialize, int Load, int End, int AddressMask, int BaseMask,
+        int Advance = 0, int Displacement = 0);
 
     private sealed record ParallelPointers(List<int> Setup, List<int> Body);
 
@@ -109,22 +110,49 @@ internal sealed partial class M68kPeepholeOptimizer
         return plan;
     }
 
-    // For a zero-based, unit-stride loop, recognize base + i * sizeof(T).
+    // For a zero-based loop, recognize base + i * stride + displacement.
     // Keep the address in the original An across the back edge. No additional
     // register, speculative read or change to the order of accesses is needed.
     private static PointerInduction? PlanPointerInduction(IReadOnlyList<M68kEmittedInstruction> code,
-        int body, int limit, int counter, ushort liveAddresses, M68kInstructionDataflow dataflow)
+        int body, int limit, int counter, ushort liveAddresses, M68kInstructionDataflow dataflow,
+        bool allowStride = false)
     {
-        int pos = body, index = counter, scale = 1, temporaries = 0;
+        int pos = body, index = counter, scale = 1, displacement = 0, temporaries = 0;
         if ((code[pos].Opcode & 0xF1FF) == (0x2000 | counter))
         {
             index = code[pos++].Opcode >> 9 & 7;
             if (index == counter || pos >= limit) return null;
             temporaries = 1 << index;
-            int op = code[pos].Opcode;
-            if (op == (0xE588 | index)) scale = 4;
-            else if (op == (0xE388 | index) || op == (0xD080 | index << 9 | index)) scale = 2;
-            if (scale != 1 && ++pos >= limit) return null;
+        }
+        else if (allowStride && (code[pos].Opcode & 0xF180) == 0x7000)
+        {
+            // MOVEQ #stride,Dt / MULU.W Di,Dt. A zero-based constant DBRA
+            // candidate visits only 0..65535, so the word product is exact.
+            index = code[pos].Opcode >> 9 & 7;
+            scale = code[pos++].Opcode & 127;
+            if (scale == 0 || index == counter || pos >= limit ||
+                code[pos++].Opcode != (0xC0C0 | index << 9 | counter)) return null;
+            temporaries = 1 << index;
+        }
+        if (index != counter)
+        {
+            while (pos < limit)
+            {
+                int op = code[pos].Opcode;
+                int immediate = op >> 9 & 7;
+                if (immediate == 0) immediate = 8;
+                if (op == (0xD080 | index << 9 | index) || (op & 0xF1FF) == (0xE188 | index))
+                {
+                    int shift = (op >> 12) == 0xD ? 1 : immediate;
+                    scale <<= shift;
+                    displacement <<= shift;
+                }
+                else if (allowStride && (op & 0xF1FF) == (0x5080 | index)) displacement += immediate;
+                else break;
+                if (scale > short.MaxValue || displacement > short.MaxValue) return null;
+                pos++;
+            }
+            if (pos >= limit) return null;
             if ((code[pos].Opcode & 0xF1FF) == (0x2000 | index))
             {
                 index = code[pos++].Opcode >> 9 & 7;
@@ -157,7 +185,7 @@ internal sealed partial class M68kPeepholeOptimizer
         bool arithmetic = (load.Opcode & 0xF1C0) is 0xD080 or 0x9080 or 0xC080 or 0x8080;
         int width = arithmetic ? 4 : (load.Opcode >> 12) switch { 1 => 1, 2 => 4, 3 => 2, _ => 0 };
         int pointer = load.Opcode & 7, destination = load.Opcode >> 9 & 7;
-        if (width != scale || !arithmetic && (load.Opcode & 0x01C0) != 0 || pointer == 7 ||
+        if (width == 0 || scale < width || !arithmetic && (load.Opcode & 0x01C0) != 0 || pointer == 7 ||
             arithmetic && (temporaries & (1 << destination)) != 0 ||
             destination == counter || (baseMask & (1 << destination)) != 0 ||
             !dataflow.TryGetFacts(load.Offset, out var facts) ||
@@ -170,6 +198,29 @@ internal sealed partial class M68kPeepholeOptimizer
         for (int i = body; i <= pos; i++)
             if (code[i].Kind != M68kInstructionKind.Normal ||
                 code[i].Length != (i == pos && initialize == 0 ? 4 : 2)) return null;
-        return new(initialize, (load.Opcode & ~0x38) | 0x18, load.Offset + load.Length, 1 << pointer, baseMask);
+        int end = load.Offset + load.Length;
+        if (scale == width && displacement == 0)
+            return new(initialize, (load.Opcode & ~0x38) | 0x18, end, 1 << pointer, baseMask);
+        int bytes = (displacement == 0 ? 2 : 4) + (scale <= 8 ? 2 : 4);
+        if (!allowStride || bytes > end - code[body].Offset) return null;
+        int mode = displacement == 0 ? 0x10 : 0x28;
+        int operation = load.Opcode & ~0x38;
+        // Inserting the advance between MOVE and its consumer would prevent
+        // the ordinary load fold. Select the memory operand first.
+        if (!arithmetic && width == 4 && pos + 1 < limit)
+        {
+            var use = code[pos + 1];
+            int accumulator = use.Opcode >> 9 & 7;
+            if (use.Length == 2 && use.Kind == M68kInstructionKind.Normal &&
+                (use.Opcode & 0xF1F8) is 0xD080 or 0x9080 or 0x8080 or 0xC080 &&
+                (use.Opcode & 7) == destination && accumulator != destination && accumulator != counter &&
+                (baseMask & (1 << accumulator)) == 0 && dataflow.TryGetFacts(use.Offset, out var result) &&
+                (result.LiveDataAfter & (1 << destination)) == 0)
+            {
+                operation = (use.Opcode & ~7) | pointer;
+                end += 2;
+            }
+        }
+        return new(initialize, operation | mode, end, 1 << pointer, baseMask, scale, displacement);
     }
 }

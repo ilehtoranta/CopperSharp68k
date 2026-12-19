@@ -661,7 +661,7 @@ internal static class M68kConditionFlowOptimizer
 		return result;
 	}
 
-	private static Dictionary<int, int> BuildUseCounts(
+	internal static Dictionary<int, int> BuildUseCounts(
 		M68kMachineFunction function)
 	{
 		var result = new Dictionary<int, int>();

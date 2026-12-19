@@ -26,6 +26,7 @@ CIL lowering and local CIL canonicalization
 → closed-world target discovery, SCC analysis, and transactional scalar inlining
 → whole-program reachability pruning
 → logical-call finalization / ABI boundary
+→ arithmetic selection and MC68000 register-pressure scheduling
 → byref, GC-root, register-allocation, and spill verification
 → instruction emission and post-emission peepholes
 ```
@@ -83,6 +84,77 @@ Exact frame homes, argument homes, static fields, library bases, runtime slots,
 managed roots, and unknown heap memory have distinct memory-object identities.
 Unknown calls, safepoints, volatile operations, throwing operations, and escaped
 frame addresses invalidate applicable facts.
+
+## MC68000 reassociation and scheduling
+
+The scalar fixed point combines constant offsets and repeated AND, OR or
+XOR masks on a single-use intermediate. For example, `(x + 12345) - 12341`
+becomes `x + 4`. Small negative offsets use subtraction so the emitter can
+select SUBQ. Add/subtract pairs and repeated XORs with the same operand
+cancel. These changes use 32-bit wrapping arithmetic.
+
+Before allocation, the scheduler visits each expression's dependencies
+in operand order and emits each shared producer once. It considers runs
+of 8–96 instructions with at least seven simultaneously live values that
+can use data registers. It keeps an order only when the peak and sum of
+live counts both fall and the peak for data-only values does not rise.
+Liveness includes values needed after the region and on successor edges.
+
+Both passes stay within straight-line, unchecked 32-bit integer expressions.
+Calls, memory accesses, condition-code dependencies, fixed registers and
+potentially throwing instructions break a run. Scheduling also skips
+functions with exception handlers or dynamic stack allocation.
+
+Complete functions in `M68kThroughputTests` at input 64 on Copper68k's
+MC68000 model measured as follows.
+
+| Fixture | Code bytes before → after | Cycles before → after |
+| --- | ---: | ---: |
+| Offsets | 20 → 10 | 68 → 44 |
+| Masks | 22 → 14 | 72 → 52 |
+| Cancel | 16 → 12 | 68 → 52 |
+| Pressure | 78 → 64 | 252 → 216 |
+
+## MC68000 invariant loads, products and switch tables
+
+After memory promotion and before allocation, a loop with one preheader
+can move a stable 32-bit integer read into that preheader. Candidates are
+direct frame and argument homes, fields of local structs and ordinary
+compiler-owned static fields without triggered type initialization. The
+pass checks storage identity and byte ranges, including writes through a
+local field address. Updating one field can leave a neighboring field
+invariant. Calls, safepoints, volatile operations and unknown writes
+prevent the move. An arbitrary pointer or heap read stays inside the loop
+so a zero-trip path cannot gain a fault.
+
+The constant multiplier compares its direct shift/add or shift/subtract
+sequence with two successive products. A first factor of the form
+`2^k ± 1` can leave the partial product in D2 for the second stage to
+consume directly into D0. For example, 45 becomes 3 × 15. A short
+negative product can use the positive sequence followed by NEG.L.
+Checked multiplies are excluded from this selection.
+
+A terminal integer switch with 8–8,192 entries can use a table of
+results if every arm returns a literal or supplies the sole return phi.
+One unsigned bounds check selects the default for negative and oversized
+indices. The table stores bytes when the values fit and the index fits
+in a byte, otherwise words when possible. Signed results use EXT.
+The output includes aligned data and avoids a code address per case.
+An arm with an observable operation keeps normal dispatch.
+
+`M68kSelectionTests` measures complete code images including table data
+and entry-to-return cycles on Copper68k's MC68000 model. The loops run
+64 iterations. The input and switch selector are 6.
+
+| Fixture | Code bytes before → after | Cycles before → after |
+| --- | ---: | ---: |
+| Static configuration field | 50 → 50 | 4,980 → 2,822 |
+| Local struct with a changing neighboring field | 60 → 58 | 6,812 → 6,056 |
+| Multiply by 45 | 20 → 18 | 94 → 80 |
+| Multiply by 85 | 20 → 18 | 96 → 84 |
+| Multiply by −45 | 30 → 20 | 242 → 86 |
+| Byte results | 116 → 40 | 132 → 80 |
+| Word results | 128 → 46 | 132 → 84 |
 
 ## MC68000 arithmetic reuse across blocks
 

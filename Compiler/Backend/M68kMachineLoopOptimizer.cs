@@ -5,7 +5,7 @@
 
 namespace CopperSharp.Compiler.Backend;
 
-internal static class M68kMachineLoopOptimizer
+internal static partial class M68kMachineLoopOptimizer
 {
 	public static int HoistLoopInvariants(M68kMachineFunction function)
 	{

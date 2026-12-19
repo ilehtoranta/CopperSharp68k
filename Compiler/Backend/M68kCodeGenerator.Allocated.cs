@@ -41,7 +41,7 @@ internal sealed partial class M68kCodeGenerator
 	private readonly Dictionary<int, M68kMachineInstruction>
 		_allocatedFoldedCopyAddresses = new();
 	private readonly Dictionary<int, int> _allocatedDirectImmediatePushes = new();
-	private readonly Dictionary<int, (int Factor, int SourceValue)>
+	private readonly Dictionary<int, (int Factor, int SourceValue, int FirstFactor)>
 		_allocatedConstantMultiplies = new();
 	private readonly Dictionary<int, (int Delta, int SourceValue)>
 		_allocatedQuickArithmetic = new();
@@ -233,6 +233,7 @@ internal sealed partial class M68kCodeGenerator
 		var layoutBlocks = allocated.BlockLayout.BlockIds
 			.Select(blockId => blocksById[blockId])
 			.ToArray();
+		var constantSwitch = PlanConstantSwitch(method, allocated, blocksById);
 		var nonNullBlockEntries = CreateAllocatedNonNullBlockEntryFacts(
 			method,
 			allocated);
@@ -305,6 +306,13 @@ internal sealed partial class M68kCodeGenerator
 				{
 					_assembler.Mark(IlLabel(method, instructionOffset));
 				}
+				if (constantSwitch != null && block.Id != allocated.Function.EntryBlockId) continue;
+				if (constantSwitch != null && instruction.Operation == M68kMachineOperation.Switch)
+				{
+					_emittingMachineInstruction = instruction;
+					EmitConstantSwitch(method, allocated, constantSwitch);
+					continue;
+				}
 				if (_allocatedSuppressedInstructions.Contains(instruction.Id))
 				{
 					// Suppressed entry arguments and their canonical copies were
@@ -358,7 +366,7 @@ internal sealed partial class M68kCodeGenerator
 					$"Allocated block {block.Id} in '{method.DisplayName}' leaves " +
 					$"an unbalanced outgoing argument depth of {_allocatedOutgoingStackBytes} bytes.");
 			}
-			if (block.Successors.Count == 1 &&
+			if (constantSwitch == null && block.Successors.Count == 1 &&
 				(block.Instructions.Count == 0 ||
 				 !IsAllocatedTerminator(block.Instructions[^1].Operation)))
 			{
@@ -968,8 +976,7 @@ internal sealed partial class M68kCodeGenerator
 						allocated.Function,
 						constantValue,
 						out var factor) ||
-					factor < 0 ||
-					ConstantMultiplyInstructionCount(factor) > 16 ||
+					!TryPlanConstantProduct(factor, out var firstFactor) ||
 					!TryCollectExclusiveConstantChain(
 						instructions,
 						constantValue,
@@ -982,7 +989,7 @@ internal sealed partial class M68kCodeGenerator
 				var sourceValue = multiply.Uses[1 - operand];
 				_allocatedConstantMultiplies.Add(
 					multiply.Id,
-					(factor, sourceValue));
+					(factor, sourceValue, firstFactor));
 				foreach (var constantInstruction in constantChain)
 				{
 					_allocatedSuppressedInstructions.Add(constantInstruction.Id);
@@ -995,9 +1002,11 @@ internal sealed partial class M68kCodeGenerator
 		bool MultiplyIsEligible(M68kMachineInstruction instruction) =>
 			instruction.Operation == M68kMachineOperation.Multiply &&
 			!_integerArithmeticPlans.ContainsKey(instruction.Id) &&
+			instruction.SourceInstruction?.OpCode != OpCodes.Mul_Ovf &&
 			instruction.SourceInstruction?.OpCode != OpCodes.Mul_Ovf_Un &&
 			instruction.Uses.Length == 2 &&
 			instruction.Definitions.Length == 1 &&
+			allocated.Function.Values[instruction.Definitions[0]].Width == M68kMachineValueWidth.Long &&
 			!CilStackValueLayout.IsSmall(
 				allocated.Function.Values[instruction.Definitions[0]].Kind);
 	}
@@ -1070,14 +1079,38 @@ internal sealed partial class M68kCodeGenerator
 		}
 	}
 
-	private static int ConstantMultiplyInstructionCount(int factor)
+	private static bool TryPlanConstantProduct(int factor, out int firstFactor)
 	{
-		return factor == 0
-			? 1
-			: SelectConstantMultiplyPlan(factor).EncodedBytes / 2;
+		firstFactor = 1;
+		if (factor is 0 or 1) return true;
+		if (factor == int.MinValue) return false; // handled by power-of-two selection
+		int magnitude = Math.Abs(factor);
+		var direct = SelectConstantMultiplyPlan(magnitude);
+		int bytes = direct.EncodedBytes, cycles = direct.Cycles;
+		// Form (2^k +/- 1) * q in the existing D2/D0 pair. Each stage
+		// writes the next stage's input directly, saving both final moves.
+		// Allow for a final ADD folding into D0 on the direct path.
+		if (bytes >= 14)
+		{
+			ReadOnlySpan<int> divisors = [3, 5, 7, 9, 15, 17, 31, 33, 63, 65, 127, 129, 255, 257];
+			foreach (int divisor in divisors)
+			{
+				if (divisor >= magnitude || magnitude % divisor != 0) continue;
+				var left = SelectConstantMultiplyPlan(divisor);
+				var right = SelectConstantMultiplyPlan(magnitude / divisor);
+				int size = left.EncodedBytes + right.EncodedBytes - 4;
+				int cost = left.Cycles + right.Cycles - 8;
+				if (size > direct.EncodedBytes - 2 || cost >= direct.Cycles - 4 ||
+					size > bytes || size == bytes && cost >= cycles) continue;
+				(bytes, cycles, firstFactor) = (size, cost, divisor);
+			}
+		}
+		// Charge the final NEG.L for a negative factor and keep its chain
+		// shorter than the general three-MULU implementation.
+		return factor < 0 ? bytes + 2 <= 22 : direct.EncodedBytes <= 32 || bytes <= 22;
 	}
 
-	private static ConstantMultiplyPlan SelectConstantMultiplyPlan(int factor)
+	private static ConstantMultiplyPlan SelectConstantMultiplyPlan(int factor, bool useDoubling = true)
 	{
 		if (factor <= 0)
 		{
@@ -1114,7 +1147,7 @@ internal sealed partial class M68kCodeGenerator
 			.ThenBy(static plan => plan.TieBreak)
 			.First();
 
-		static ConstantMultiplyPlan Measure(
+		ConstantMultiplyPlan Measure(
 			ConstantMultiplyTerm[] terms,
 			int tieBreak)
 		{
@@ -1137,7 +1170,7 @@ internal sealed partial class M68kCodeGenerator
 			return new ConstantMultiplyPlan(terms, instructions * 2, cycles, tieBreak);
 		}
 
-		static void MeasureShift(int count, ref int instructions, ref int cycles)
+		void MeasureShift(int count, ref int instructions, ref int cycles)
 		{
 			while (count >= 16)
 			{
@@ -1149,7 +1182,7 @@ internal sealed partial class M68kCodeGenerator
 			{
 				var chunk = Math.Min(count, 8);
 				instructions++;
-				cycles += 8 + (2 * chunk);
+				cycles += useDoubling && chunk == 1 ? 8 : 8 + (2 * chunk);
 				count -= chunk;
 			}
 		}
@@ -2504,24 +2537,31 @@ internal sealed partial class M68kCodeGenerator
 					{
 						EmitAllocatedImmediate(0, M68kRegister.D0);
 					}
-					else if (constantMultiply.Factor == 1)
+					else if (constantMultiply.Factor is 1 or -1)
 					{
 						EmitAllocatedMove(
 							source,
 							M68kRegister.D0,
 							M68kMachineValueWidth.Long);
+					}
+					else if (constantMultiply.FirstFactor != 1)
+					{
+						EmitAllocatedMultiplyByConstant(source, M68kRegister.D2, constantMultiply.FirstFactor);
+						EmitAllocatedMultiplyByConstant(M68kRegister.D2, M68kRegister.D0,
+							Math.Abs(constantMultiply.Factor) / constantMultiply.FirstFactor);
 					}
 					else
 					{
 						EmitAllocatedMultiplyByConstant(
 							source,
 							M68kRegister.D2,
-							constantMultiply.Factor);
+							Math.Abs(constantMultiply.Factor));
 						EmitAllocatedMove(
 							M68kRegister.D2,
 							M68kRegister.D0,
 							M68kMachineValueWidth.Long);
 					}
+					if (constantMultiply.Factor < 0) _assembler.EmitWord(0x4480); // NEG.L D0
 				}
 				else
 				{
@@ -4111,7 +4151,7 @@ internal sealed partial class M68kCodeGenerator
 			source,
 			destination,
 			M68kMachineValueWidth.Long);
-		var plan = SelectConstantMultiplyPlan(factor);
+		var plan = SelectConstantMultiplyPlan(factor, _request.Cpu == M68kCpuTarget.M68000);
 		var previousBit = plan.Terms[0].Bit;
 		for (var index = 1; index < plan.Terms.Length; index++)
 		{
@@ -4130,7 +4170,9 @@ internal sealed partial class M68kCodeGenerator
 			while (count != 0)
 			{
 				var chunk = Math.Min(count, 8);
-				EmitAllocatedShiftImmediate(destination, left: true, chunk);
+				if (chunk == 1 && _request.Cpu == M68kCpuTarget.M68000)
+					_assembler.EmitWord((ushort)(0xD080 | (int)destination << 9 | (int)destination));
+				else EmitAllocatedShiftImmediate(destination, left: true, chunk);
 				count -= chunk;
 			}
 		}

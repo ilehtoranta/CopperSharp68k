@@ -11321,7 +11321,7 @@ public sealed partial class CompilerExecutionTests
 		Assert.Equal(
 			"Console input/output example\nType text: ",
 			System.Text.Encoding.Latin1.GetString(eofOutput));
-		Assert.Equal((31_366L, 3_102L, 17_760L, 1_836L),
+		Assert.Equal((31_364L, 3_102L, 17_760L, 1_836L),
 			(input.Cycles, input.Instructions, eof.Cycles, eof.Instructions));
 	}
 

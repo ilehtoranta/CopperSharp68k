@@ -28,7 +28,7 @@ internal sealed partial class M68kCodeGenerator
 				// The selected shift/add multiply reads its source and writes D2
 				// and D0 (only D0 for 0/1). D3 belongs to the unused general helper.
 				var clobbers = instruction.Clobbers.Remove(M68kRegister.D3);
-				return _allocatedConstantMultiplies[instruction.Id].Factor <= 1
+				return _allocatedConstantMultiplies[instruction.Id].Factor is -1 or 0 or 1
 					? clobbers.Remove(M68kRegister.D2) : clobbers;
 			});
 		var registers = M68kAllocatedPreservationAnalysis.RequiredRegisters(

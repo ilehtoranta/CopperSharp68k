@@ -230,6 +230,8 @@ internal sealed partial class M68kAssembler
 			"add.w\td" + (opcode & 7) + ",d" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0xB080, static opcode =>
 			"cmp.l\td" + (opcode & 7) + ",d" + ((opcode >> 9) & 7)),
+		new(0xF1F8, 0xB010, static opcode =>
+			"cmp.b\t(a" + (opcode & 7) + "),d" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0xB090, static opcode =>
 			"cmp.l\t(a" + (opcode & 7) + "),d" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0xB088, static opcode =>
@@ -2789,7 +2791,7 @@ internal sealed partial class M68kAssembler
 	{
 		var mode = (context.Opcode >> 3) & 7;
 		var wordAddress = (context.Opcode & 0xF1C0) is 0xD0C0 or 0x90C0 && mode is 0 or 2 or 3 or 5;
-		var wordCompare = (context.Opcode & 0xF1C0) == 0xB040 && mode is 2 or 5;
+		var wordCompare = (context.Opcode & 0xF1C0) == 0xB040 && mode is 2 or 5 or 6;
 		var mnemonic = wordAddress ? ((context.Opcode & 0x4000) != 0 ? "adda.w" : "suba.w") :
 			wordCompare ? "cmp.w" : LongMemoryArithmeticMnemonic(context.Opcode);
 		if (mnemonic is null ||
@@ -2901,6 +2903,12 @@ internal sealed partial class M68kAssembler
 		}
 
 		var binary = opcode & 0xF1F8;
+		if (binary is 0xB108 or 0xB148 or 0xB188)
+		{
+			var width = binary == 0xB108 ? "b" : binary == 0xB148 ? "w" : "l";
+			instruction = new(context.RenderText ? $"cmpm.{width}\t(a{opcode & 7})+,(a{opcode >> 9 & 7})+" : string.Empty, 2);
+			return true;
+		}
 		if ((opcode & 0x0138) == 0x0110 && (opcode & 0xC0) != 0xC0 &&
 			(opcode & 0xF000) is 0x8000 or 0xB000 or 0xC000)
 		{

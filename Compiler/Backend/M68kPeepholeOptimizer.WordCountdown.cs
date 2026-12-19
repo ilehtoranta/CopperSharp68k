@@ -22,6 +22,8 @@ internal sealed partial class M68kPeepholeOptimizer
             int counter = index;
             int header = i + 1;
             var first = code[header];
+            if (!addressIndex && start <= ushort.MaxValue && first.Opcode == (0x4A80 | counter) &&
+                TryFoldReverseLoop(code, i, start + 1, counter, dataflow)) return true;
             // Copies into an unused comparison operand can survive allocation.
             if (addressIndex)
             {
@@ -79,7 +81,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 : null;
             if (addressIndex && parallel is null) continue;
             var pointer = parallel is null && !variable && start == 0
-                ? PlanPointerInduction(code, bodyIndex, end - 2, counter, after.LiveAddressBefore, dataflow)
+                ? PlanPointerInduction(code, bodyIndex, end - 2, counter, after.LiveAddressBefore, dataflow, allowStride: true)
                 : null;
             int boundMask = variable ? 1 << bound : 0;
             if (!IsIndependentLoopBody(code, i, bodyIndex, end, counter, boundMask, pointer, parallel, dataflow, out bool readsBound) ||
@@ -154,7 +156,22 @@ internal sealed partial class M68kPeepholeOptimizer
                 if (plan.Initialize != 0) _buffer.WriteWord(init.Offset, plan.Initialize);
                 MoveLabelsToOffset(body + 2, plan.End, body);
                 _buffer.WriteWord(body, plan.Load);
-                _buffer.RemoveBytes(body + 2, plan.End - body - 2);
+                int at = body + 2;
+                if (plan.Displacement != 0) { _buffer.WriteWord(at, plan.Displacement); at += 2; }
+                // Address-register ADDQ and LEA preserve the load's flags.
+                int reg = plan.Load & 7;
+                if (plan.Advance is > 0 and <= 8)
+                {
+                    _buffer.WriteWord(at, 0x5088 | (plan.Advance & 7) << 9 | reg);
+                    at += 2;
+                }
+                else if (plan.Advance > 8)
+                {
+                    _buffer.WriteWord(at, 0x41E8 | reg << 9 | reg);
+                    _buffer.WriteWord(at + 2, plan.Advance);
+                    at += 4;
+                }
+                if (at < plan.End) _buffer.RemoveBytes(at, plan.End - at);
             }
             MoveLabelsToOffset(first.Offset, body, body);
             _buffer.RemoveBytes(seed + setupBytes, body - seed - setupBytes);

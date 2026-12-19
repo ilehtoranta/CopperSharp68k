@@ -930,6 +930,16 @@ internal sealed class M68kInstructionDataflow
 				return;
 			}
 
+			if ((opcode & 0xF1F8) is 0xB108 or 0xB148 or 0xB188)
+			{
+				// CMPM reads both streams in order and advances both pointers.
+				int post = (opcode & 0xFFC0) | 0x18;
+				AddEffectiveAddress((ushort)(post | (opcode & 7)), EffectiveAddressAccess.Read);
+				AddEffectiveAddress((ushort)(post | (opcode >> 9 & 7)), EffectiveAddressAccess.Read);
+				WriteMoveConditions();
+				return;
+			}
+
 			if ((opcode & 0xF000) is 0x8000 or 0x9000 or 0xB000 or 0xC000 or 0xD000)
 			{
 				ClassifyArithmetic(opcode);
@@ -1381,7 +1391,7 @@ internal sealed class M68kInstructionDataflow
 			// This size is consumed for A7 postincrement/predecrement. Byte
 			// accesses advance the stack by two bytes on every supported CPU.
 			0x5000 when (opcode & 0xC0) != 0xC0 => (opcode & 0xC0) == 0x80 ? 4 : 2,
-			0x9000 or 0xD000 when (opcode & 0xC0) != 0xC0 => (opcode & 0xC0) == 0x80 ? 4 : 2,
+			0x9000 or 0xB000 or 0xD000 when (opcode & 0xC0) != 0xC0 => (opcode & 0xC0) == 0x80 ? 4 : 2,
 			0x2000 => 4,
 			0x3000 => 2,
 			0x4000 => ((opcode >> 6) & 3) == 2 ? 4 : 2,

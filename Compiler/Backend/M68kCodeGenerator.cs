@@ -479,6 +479,7 @@ internal sealed partial class M68kCodeGenerator
 		foreach (var export in exports)
 			if (export.HunkResidentSegment) EmitHunkResidentSegment(export);
 		EmitSwitchAddressTables();
+		EmitConstantSwitchTables();
 		var enableWholeImageRomSizeOptimizations =
 			_request.EffectiveCodeSizeOptions is not null &&
 			_request.Cpu == M68kCpuTarget.M68000 &&

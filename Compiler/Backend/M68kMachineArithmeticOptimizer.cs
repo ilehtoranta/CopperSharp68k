@@ -49,6 +49,7 @@ internal static class M68kMachineArithmeticOptimizer
 		// The remaining strength reductions select MC68000 instructions only.
 		CombineDivisions(function, cpu, module);
 		if (cpu != M68kCpuTarget.M68000) return plans;
+		if (module != null) M68kMachineLoopOptimizer.HoistLoopLoads(function, module);
 		var ranges = new M68kIntegerRangeAnalysis(function);
 		ranges.ProveArrayAccesses();
 		foreach (var block in function.Blocks)
@@ -188,6 +189,7 @@ internal static class M68kMachineArithmeticOptimizer
 				};
 			}
 		}
+		M68kMachineOptimizer.ScheduleIntegerExpressions(function);
 		M68kMachineIrVerifier.Verify(function);
 		return plans;
 	}

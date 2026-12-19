@@ -192,6 +192,33 @@ register for DBRA when both original values die on exit. A freestanding
 68000 root can reuse unreserved A2–A5 under the frame planner's existing
 save policy.
 
+### Strided reads and descending loops
+
+For a zero-based constant loop the MC68000 pass tracks the byte stride
+and field offset through a chain of shifts, doubling and quick additions.
+It also recognizes an unsigned word multiply by a positive MOVEQ constant
+when the index stays in 0–65,535. The first read uses the original base
+plus the field displacement. ADDQ advances the pointer by up to eight
+bytes and LEA handles larger signed-word displacements. A dead longword
+load can feed ADD, SUB, AND or OR directly.
+
+Descending loops starting at a constant 0–65,535 and testing for a negative
+index can keep the starting value as the DBRA seed. The index and flags
+must be dead on exit. For a contiguous read or copy, LEA sets each pointer
+one element past the last access and predecrement preserves descending
+order, including when source and destination overlap. If the end offset
+does not fit a signed word the pass can still shorten the countdown.
+
+These are complete 64-iteration functions from `M68kStreamLoopTests` measured
+on Copper68k's MC68000 model.
+
+| Fixture | Code bytes before → after | Cycles before → after |
+| --- | ---: | ---: |
+| Every second longword | 34 → 22 | 5,290 → 2,100 |
+| Longword at offset 4 in a 12-byte record | 38 → 26 | 8,644 → 2,356 |
+| Reverse longword sum | 30 → 24 | 4,666 → 1,724 |
+| Backward longword copy | 40 → 30 | 7,106 → 2,128 |
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the
@@ -212,6 +239,43 @@ finds a match at index 42 in a 64-element array.
 | Combine (two inputs and one output) | 72 → 40 | 10,806 → 3,230 |
 | FindZero | 38 → 24 | 3,484 → 1,002 |
 
+### Memory-to-memory comparisons
+
+On the MC68000, two indexed byte, word or longword loads with a common
+zero-based index and a constant trip count of 1–65,536 can use CMPM
+with DBEQ or DBNE. The loop initializes A0 and A1 once. CMPM advances
+both streams, reading the left operand first. This reverses the subtraction
+order, so only equality and inequality qualify. Both exits must discard
+the flags, the counter, temporary results and both address registers.
+An extra loop entry or a modified base register also prevents the fold.
+
+The `M68kThroughputTests` equality fixtures compare 64 equal elements
+on Copper68k's MC68000 model. The tests also check early exits, a mismatch
+on the final element and aliased inputs.
+
+| Element | Code bytes before → after | Cycles before → after |
+| --- | ---: | ---: |
+| Byte | 42 → 30 | 4,948 → 1,484 |
+| Word | 52 → 30 | 6,744 → 1,484 |
+| Longword | 52 → 30 | 7,896 → 1,996 |
+
+For a runtime length, the compiler requires a stable unsigned word bound.
+SUBQ.W followed by BCS skips both reads for zero. If the bound remains
+live, a copy supplies the countdown. When an unused zero extension came
+from a dead register, DBcc can consume that register's low word directly.
+The comparison can use two explicit loads or a memory source, including
+a brief long index on the second pointer.
+
+The runtime cases in `M68kStreamLoopTests` measure 64 equal elements on
+the same model. They also exercise zero with inaccessible buffers, lengths
+1, 32,768 and 65,535, and mismatches at both ends.
+
+| Runtime comparison | Code bytes before → after | Cycles before → after |
+| --- | ---: | ---: |
+| Byte | 50 → 40 | 4,968 → 1,516 |
+| Word | 56 → 34 | 6,124 → 1,504 |
+| Longword | 56 → 34 | 7,276 → 2,016 |
+
 ### Counted loop size
 
 The original constant loop control instructions occupy at least 14 bytes with short
@@ -231,6 +295,12 @@ costs time on very short runs. A proven positive bound allows direct entry
 when the body needs neither the first comparison flags nor a temporary
 produced by the test. Independent entries and address references into the
 loop prevent rotation.
+
+For a known positive limit up to 32,767, the rotated comparison can
+use CMPI.W if the body leaves the zero-based counter unchanged until
+the unit increment. Every tested value and its difference from the
+limit fit a signed word. This preserves NZVC and saves two bytes
+without reserving a data register for the limit.
 
 ### Narrow arithmetic
 

@@ -22,6 +22,18 @@ public sealed class VolatileExecutionTests
 			yield return [cpu, mode];
 	}
 
+	[Fact]
+	public void LoopReadsVolatileFieldOnEveryIteration()
+	{
+		var result = Compile(nameof(VolatileFixtures.SumFlag), M68kCpuTarget.M68000,
+			M68kPeepholeOptimizationMode.FixedPoint);
+		var address = FieldAddress(result, nameof(VolatileFixtures.Flag));
+		var bus = new ObservedBus();
+		bus.ReadScript[address] = n => (uint)n;
+		Assert.Equal(36u, Execute(result, M68kCpuTarget.M68000, bus));
+		Assert.Equal(8, bus.ReadCounts[address]);
+	}
+
 	[Theory]
 	[MemberData(nameof(Targets))]
 	public void StaticReadsObserveChangingValuesAndZeroStoresDoNotReadMemory(M68kCpuTarget target, M68kPeepholeOptimizationMode mode)
@@ -458,6 +470,13 @@ public sealed class VolatileExecutionTests
 public static class VolatileFixtures
 {
 	public static volatile int Flag;
+	public static int SumFlag()
+	{
+		Flag = 0; // Keep a writable field relocation for the scripted bus.
+		int sum = 0;
+		for (int i = 0; i < 8; i++) sum += Flag;
+		return sum;
+	}
 	public static int Payload;
 	public static volatile object? Reference;
 	public static volatile float Single;
