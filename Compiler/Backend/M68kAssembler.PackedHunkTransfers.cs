@@ -22,11 +22,16 @@ internal sealed partial class M68kAssembler
 			rewritten = moved;
 			while (TryRelaxInRange(rewritten) is { } relaxed) rewritten = relaxed;
 		}
+		if (TryMovePackedCallerAndTarget(rewritten ?? packed, sizeLimit) is { } paired)
+		{
+			rewritten = paired;
+			while (TryRelaxInRange(rewritten) is { } relaxed) rewritten = relaxed;
+		}
 		return rewritten;
 
 		HunkFunctionTableLayout? TryRelaxInRange(HunkFunctionTableLayout layout)
 		{
-			var transfers = Transfers(layout).Where(fixup =>
+			var transfers = GetPackedHunkTransfers(layout).Where(fixup =>
 				Word(PlaceHunkLabel(layout, fixup.Target, _labels[fixup.Target]) - layout.Place(fixup.Offset)))
 				.ToArray();
 			if (transfers.Length == 0) return null;
@@ -45,7 +50,7 @@ internal sealed partial class M68kAssembler
 		HunkFunctionTableLayout? TryMoveCallTarget(HunkFunctionTableLayout layout)
 		{
 			var closed = SafeHunkCodeEnds(_buffer.DataStartOffset!.Value).ToHashSet();
-			var groups = Transfers(layout).Where(transfer => transfer.CanRelaxToPcRelative)
+			var groups = GetPackedHunkTransfers(layout).Where(transfer => transfer.CanRelaxToPcRelative)
 				.GroupBy(transfer => transfer.Target, StringComparer.Ordinal)
 				.Where(group => group.Count() > 1 && !movedTargets.Contains(group.Key))
 				.OrderByDescending(group => group.Count()).ThenBy(group => _labels[group.Key]);
@@ -95,21 +100,21 @@ internal sealed partial class M68kAssembler
 			return null;
 		}
 
-		IEnumerable<AddressFixup> Transfers(HunkFunctionTableLayout layout)
-		{
-			var operands = GetExecutableInstructionStream()
-				.Where(instruction => instruction.IsDecoded && instruction.Length == 6 &&
-					instruction.Opcode is 0x4EB9 or 0x4EF9)
-				.Select(instruction => instruction.Offset + 2).ToHashSet();
-			var destinations = GetInstructionRewriteDestinations();
-			return _addresses.Where(fixup => !fixup.External && fixup.Addend == 0 &&
-				(fixup.CanRelaxToPcRelative || fixup.RelaxAfterLayout) &&
-				operands.Contains(fixup.Offset) && layout.Place(fixup.Offset) > ushort.MaxValue &&
-				(fixup.Offset < layout.Method || fixup.Offset >= layout.MethodEnd) &&
-				!_labels.HasOffset(fixup.Offset) && !_labels.HasOffset(fixup.Offset + 2) &&
-				!destinations.Contains(fixup.Offset + 2));
-		}
-
 		static bool Word(int displacement) => displacement is >= short.MinValue and <= short.MaxValue;
+	}
+
+	private IEnumerable<AddressFixup> GetPackedHunkTransfers(HunkFunctionTableLayout layout, bool longOnly = true)
+	{
+		var operands = GetExecutableInstructionStream()
+			.Where(instruction => instruction.IsDecoded && instruction.Length == 6 &&
+				instruction.Opcode is 0x4EB9 or 0x4EF9)
+			.Select(instruction => instruction.Offset + 2).ToHashSet();
+		var destinations = GetInstructionRewriteDestinations();
+		return _addresses.Where(fixup => !fixup.External && fixup.Addend == 0 &&
+			(fixup.CanRelaxToPcRelative || fixup.RelaxAfterLayout) && operands.Contains(fixup.Offset) &&
+			(!longOnly || layout.Place(fixup.Offset) > ushort.MaxValue) &&
+			(fixup.Offset < layout.Method || fixup.Offset >= layout.MethodEnd) &&
+			!_labels.HasOffset(fixup.Offset) && !_labels.HasOffset(fixup.Offset + 2) &&
+			!destinations.Contains(fixup.Offset + 2));
 	}
 }

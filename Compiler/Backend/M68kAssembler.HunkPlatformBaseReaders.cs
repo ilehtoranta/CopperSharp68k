@@ -56,6 +56,8 @@ internal sealed partial class M68kAssembler
 
 	private readonly record struct HunkMethodMove(int Start, int End, int Slot)
 	{
+		public bool Contains(int offset) => offset >= Start && offset < End;
+
 		public int Place(int offset) => offset < Start || offset >= Slot ? offset :
 			offset < End ? offset + Slot - End : offset - (End - Start);
 	}
@@ -101,22 +103,29 @@ internal sealed partial class M68kAssembler
 	}
 
 	private Dictionary<int, bool> FindWidenedCalls(HunkMethodMove move, IEnumerable<BranchFixup>? branches = null) =>
+		FindWidenedCalls(move.Place, move.Contains, branches);
+
+	private Dictionary<int, bool> FindWidenedCalls(Func<int, int> place, Func<int, bool> moves,
+		IEnumerable<BranchFixup>? branches) =>
 		(branches ?? _branches).Where(branch =>
 		{
 			var source = branch.OpcodeOffset;
 			var target = _labels[branch.Target];
 			var opcode = _buffer.ReadWord(source);
 			return branch.CanRelaxToShort && (opcode & 0xFF00) == 0x6100 && (opcode & 255) != 0 &&
-				(source < move.Start || source >= move.End) && target >= move.Start && target < move.End &&
-				!FitsByte(move.Place(target) - (move.Place(source) + 2));
+				moves(target) && !FitsByte(place(target) - (place(source) + 2));
 		}).ToDictionary(branch => branch.OpcodeOffset, _ => false);
 
 	private HunkFunctionTableLayout? TryRewritePackedHunkLayout(HunkFunctionTableLayout packed,
 		IReadOnlyDictionary<int, bool> widths, HunkMethodMove? move, PlatformBaseAccess? load,
-		int sizeLimit, IReadOnlyList<AddressFixup>? transfers = null)
+		int sizeLimit, IReadOnlyList<AddressFixup>? transfers = null, HunkMethodMove? callerMove = null)
 	{
 		transfers ??= [];
-		int Rotate(int offset) => move?.Place(offset) ?? offset;
+		int Rotate(int offset)
+		{
+			var placed = callerMove?.Place(offset) ?? offset;
+			return move?.Place(placed) ?? placed;
+		}
 		var widened = widths.Where(pair => !pair.Value).Select(pair => Rotate(pair.Key)).OrderDescending().ToArray();
 		var shortened = widths.Where(pair => pair.Value).Select(pair => Rotate(pair.Key)).ToArray();
 		if (Offset + 2 * (widened.Length - shortened.Length - transfers.Count - (load.HasValue ? 1 : 0)) > sizeLimit)
@@ -168,8 +177,8 @@ internal sealed partial class M68kAssembler
 			!RetainsFixupsAndAlignment(PlacePacked, LabelPacked, replaced, branchWidths: widths))
 			return null;
 
-		if (move is { } range)
-			_buffer.RotateCodeRanges(range.Start, range.End, range.Slot, Rotate, RotateLabel);
+		if (callerMove is { } callerRange) ApplyMove(callerRange);
+		if (move is { } range) ApplyMove(range);
 		foreach (var source in widened)
 		{
 			_buffer.InsertBytes(source + 2, 2, shiftBoundaryLabels: true, shiftBoundaryAnchors: true);
@@ -201,6 +210,11 @@ internal sealed partial class M68kAssembler
 			RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.PlaceHunkPlatformBaseSlots),
 				2 * (shortened.Length - widened.Length));
 		return adjusted;
+
+		void ApplyMove(HunkMethodMove range) =>
+			_buffer.RotateCodeRanges(range.Start, range.End, range.Slot, range.Place,
+				(label, offset) => IsMethodEnd(label, offset) ?
+					range.Place(offset - 1) + 1 : range.Place(offset));
 
 		static int EditsBefore(int[] offsets, int offset)
 		{
