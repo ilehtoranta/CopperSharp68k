@@ -11,6 +11,52 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class HunkCallTargetPlacementTests
 {
 	[Fact]
+	public void PackedLookupRelaxesACallBelowTheShortRelocationCeiling()
+	{
+		const string lookup = "lookup";
+		const string caller = "caller";
+		var a = new M68kAssembler
+		{
+			GeneratedCodeSizeOptions = new() { PlaceHunkCallTargets = true },
+			CompactHunkAddresses = true,
+		};
+		a.EmitJmp(caller, external: false);
+		a.Mark(M68kAssembler.HunkTableInsertionLabel);
+		Pad(0x6800);
+		a.Mark(caller);
+		a.EmitJsr(lookup, external: false);
+		a.EmitWord(0x4E75);
+		Pad(0x16000);
+		a.Mark(lookup);
+		a.EmitWord(0x41FA);
+		a.EmitPcRelativeWord("table");
+		a.EmitWord(0x7000);
+		a.EmitWord(0x4E75);
+		a.Mark(lookup + ":end");
+		a.MarkDataStart();
+		a.EmitLong(0);
+		a.Mark("table");
+		a.EmitAddress(caller);
+		a.EmitAddress(caller);
+		a.TrackHunkFunctionAddressTable(lookup, lookup + ":end", "table", 2);
+
+		var image = a.Link(0, new Dictionary<string, uint>(), accountForRelocations: true);
+		var source = image.Labels[caller];
+		var code = image.Bytes.AsSpan(source);
+		var placedLookup = image.Labels[lookup];
+		Assert.True(placedLookup < source);
+		Assert.True(source + 2 <= ushort.MaxValue);
+		Assert.Equal(0x6100, BinaryPrimitives.ReadUInt16BigEndian(code));
+		Assert.Equal(placedLookup, source + 2 + BinaryPrimitives.ReadInt16BigEndian(code[2..]));
+		Assert.DoesNotContain(image.Relocations, relocation => relocation.Offset == source + 2);
+
+		void Pad(int end)
+		{
+			while (a.Offset < end) a.EmitWord(0x4E71);
+		}
+	}
+
+	[Fact]
 	public void PackedHunkMovesALateCallerEarlierWithoutBreakingItsIncomingBranch()
 	{
 		const string caller = "method:caller";

@@ -32,11 +32,15 @@ internal sealed partial class M68kAssembler
 			rewritten = caller;
 			while (TryRelaxInRange(rewritten) is { } relaxed) rewritten = relaxed;
 		}
+		// Moving callers can expose new word-displacement transfers below
+		// the short-relocation ceiling. Remove those after settling layout.
+		while (TryRelaxInRange(rewritten ?? packed, includeShortRelocations: true) is { } compact)
+			rewritten = compact;
 		return rewritten;
 
-		HunkFunctionTableLayout? TryRelaxInRange(HunkFunctionTableLayout layout)
+		HunkFunctionTableLayout? TryRelaxInRange(HunkFunctionTableLayout layout, bool includeShortRelocations = false)
 		{
-			var transfers = GetPackedHunkTransfers(layout).Where(fixup =>
+			var transfers = GetPackedHunkTransfers(layout, longOnly: !includeShortRelocations).Where(fixup =>
 				Word(PlaceHunkLabel(layout, fixup.Target, _labels[fixup.Target]) - layout.Place(fixup.Offset)))
 				.ToArray();
 			if (transfers.Length == 0) return null;
@@ -44,10 +48,12 @@ internal sealed partial class M68kAssembler
 			// Some packed layouts can only accept a subset at the signed
 			// displacement boundary. Preserve all existing fixups in either case.
 			var widths = new Dictionary<int, bool>();
-			var result = TryRewritePackedHunkLayout(layout, widths, null, null, sizeLimit, transfers);
+			var result = TryRewritePackedHunkLayout(layout, widths, null, null, sizeLimit, transfers,
+				allowShortRelocationSavings: includeShortRelocations);
 			if (result is not null) return result;
 			foreach (var transfer in transfers)
-				if (TryRewritePackedHunkLayout(layout, widths, null, null, sizeLimit, [transfer]) is { } single)
+				if (TryRewritePackedHunkLayout(layout, widths, null, null, sizeLimit, [transfer],
+					allowShortRelocationSavings: includeShortRelocations) is { } single)
 					return single;
 			return null;
 		}
