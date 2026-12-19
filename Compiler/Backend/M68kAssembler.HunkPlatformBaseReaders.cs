@@ -124,12 +124,13 @@ internal sealed partial class M68kAssembler
 	private HunkFunctionTableLayout? TryRewritePackedHunkLayout(HunkFunctionTableLayout packed,
 		IReadOnlyDictionary<int, bool> widths, HunkMethodMove? move, PlatformBaseAccess? load,
 		int sizeLimit, IReadOnlyList<AddressFixup>? transfers = null, HunkMethodMove? callerMove = null,
-		bool allowShortRelocationSavings = false)
+		bool allowShortRelocationSavings = false, HunkMethodMove? dependencyMove = null)
 	{
 		transfers ??= [];
 		int Rotate(int offset)
 		{
-			var placed = callerMove?.Place(offset) ?? offset;
+			var dependencyPosition = dependencyMove?.Place(offset) ?? offset;
+			var placed = callerMove?.Place(dependencyPosition) ?? dependencyPosition;
 			return move?.Place(placed) ?? placed;
 		}
 		var widened = widths.Where(pair => !pair.Value).Select(pair => Rotate(pair.Key)).OrderDescending().ToArray();
@@ -183,6 +184,7 @@ internal sealed partial class M68kAssembler
 			!RetainsFixupsAndAlignment(PlacePacked, LabelPacked, replaced, branchWidths: widths))
 			return null;
 
+		if (dependencyMove is { } dependencyRange) ApplyMove(dependencyRange);
 		if (callerMove is { } callerRange) ApplyMove(callerRange);
 		if (move is { } range) ApplyMove(range);
 		foreach (var source in widened)

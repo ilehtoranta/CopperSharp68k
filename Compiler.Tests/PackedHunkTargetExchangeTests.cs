@@ -10,12 +10,15 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class PackedHunkTargetExchangeTests
 {
-	[Fact]
-	public void MovesCallTargetWithoutDisplacingAnInterveningWordBranch()
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void MovesCallTargetWithoutDisplacingAnInterveningWordBranch(bool moveCallee)
 	{
 		const string target = "method:target";
 		const string partner = "method:partner";
 		const string pinned = "method:pinned";
+		const string callee = "method:callee";
 		var a = new M68kAssembler
 		{
 			GeneratedCodeSizeOptions = new() { PlaceHunkCallTargets = true },
@@ -23,15 +26,30 @@ public sealed class PackedHunkTargetExchangeTests
 		};
 		a.EmitJmp("late", external: false);
 		a.Mark(M68kAssembler.HunkTableInsertionLabel);
+		if (moveCallee)
+		{
+			FenceAt(0x1000, "method:callee-fence");
+			a.Mark(callee);
+			CloseAt(0x1002, callee);
+		}
 		Pad(0x2500);
 		a.Mark("early");
 		a.EmitBsr(target);
 		a.EmitBsr(target);
 		a.EmitWord(0x4E75);
+		if (moveCallee)
+		{
+			FenceAt(0x2800, "method:callee-landing");
+			Pad(0x2FE0);
+			a.Mark("near");
+			a.EmitBsr(target);
+			a.EmitWord(0x4E75);
+		}
 		Pad(0x3000 - 2);
 		a.Mark("method:target-fence");
 		CloseAt(0x3000, "method:target-fence");
 		a.Mark(target);
+		if (moveCallee) a.EmitBsr(callee);
 		a.EmitWord(0x7001);
 		CloseAt(0x3008, target);
 		Pad(0x5000);
@@ -77,6 +95,12 @@ public sealed class PackedHunkTargetExchangeTests
 		AssertCall(image.Labels["early"] + 4, target);
 		AssertCall(image.Labels["late"], target);
 		AssertCall(image.Labels["late"] + 4, target);
+		if (moveCallee)
+		{
+			Assert.Equal(image.Labels["method:callee-landing:end"], image.Labels[callee]);
+			AssertCall(image.Labels[target], callee);
+			AssertCall(image.Labels["near"], target);
+		}
 
 		void AssertCall(int source, string destination)
 		{
@@ -84,6 +108,13 @@ public sealed class PackedHunkTargetExchangeTests
 			Assert.Equal(0x6100, BinaryPrimitives.ReadUInt16BigEndian(code));
 			Assert.Equal(image.Labels[destination],
 				source + 2 + BinaryPrimitives.ReadInt16BigEndian(code[2..]));
+		}
+
+		void FenceAt(int fence, string label)
+		{
+			Pad(fence - 2);
+			a.Mark(label);
+			CloseAt(fence, label);
 		}
 
 		void CloseAt(int fence, string label)
