@@ -3,6 +3,7 @@
 - SPDX-License-Identifier: MIT
  */
 
+using System.Buffers.Binary;
 using Copper68k;
 using CopperSharp.Compiler.Backend;
 
@@ -73,6 +74,102 @@ public sealed class HunkPlatformBaseSlotTests
 			a.EmitWord(0x2C79); // MOVEA.L abs.l,A6
 			a.EmitAddress(slot);
 			a.EmitWord(0x4E75);
+		}
+	}
+
+	[Fact]
+	public void PacksTheFunctionTableAndMovesOneWritableBaseForTheLateReaders()
+	{
+		const string slot = "_TestBase";
+		const string boundary = "method:boundary";
+		const string lookup = "method:lookup";
+		const string first = "method:read-first";
+		const string second = "method:read-second";
+		const string initialize = "method:initialize";
+		var a = new M68kAssembler
+		{
+			CompactHunkAddresses = true,
+			GeneratedCodeSizeOptions = new() { PlaceHunkPlatformBaseSlots = true },
+		};
+		a.EmitJmp(initialize, external: false);
+		var entryEnd = a.Offset;
+		a.Mark(M68kAssembler.HunkTableInsertionLabel);
+		Pad(0x10800);
+		a.Mark(boundary);
+		a.EmitWord(0x4E75);
+		a.Mark(boundary + ":end");
+		Pad(0x11100);
+		EmitRead(first);
+		Pad(0x11200);
+		a.Mark(initialize);
+		a.EmitWord(0x23CE); // MOVE.L A6,abs.l
+		a.EmitAddress(slot, storeAddressScratchRegister: M68kRegister.A2);
+		a.EmitWord(0x4E75);
+		a.Mark(initialize + ":end");
+		Pad(0x11800);
+		EmitRead(second);
+		Pad(0x19000);
+		a.Mark(lookup);
+		a.EmitWord(0x41FA); // LEA table(PC),A0
+		a.EmitPcRelativeWord("table");
+		a.EmitWord(0x7000); // MOVEQ #0,D0
+		a.EmitWord(0x4E75);
+		a.Mark(lookup + ":end");
+		Pad(0x1B000);
+		a.MarkDataStart();
+		a.EmitLong(0);
+		a.Mark("table");
+		a.EmitAddress(first);
+		a.EmitAddress(second);
+		a.TrackHunkFunctionAddressTable(lookup, lookup + ":end", "table", 2);
+		a.MarkWritableDataStart();
+		a.Mark(slot);
+		a.EmitLong(0x11223344);
+		a.TrackHunkPlatformBaseSlot(slot);
+		var originalBytes = a.Offset;
+
+		const uint origin = 0x21000, stack = 0x3F000, sentinel = 0x800;
+		var image = a.Link(origin, new Dictionary<string, uint>(), accountForRelocations: true);
+		Assert.Equal(originalBytes - 4, image.Bytes.Length);
+		Assert.Equal(entryEnd, image.Labels[lookup]);
+		Assert.Equal(image.Labels[boundary + ":end"], image.Labels[slot]);
+		Assert.All(new[] { first, second }, label =>
+			Assert.Equal(0x2C7A, BinaryPrimitives.ReadUInt16BigEndian(image.Bytes.AsSpan(image.Labels[label]))));
+		Assert.Equal(0x23CE, BinaryPrimitives.ReadUInt16BigEndian(image.Bytes.AsSpan(image.Labels[initialize])));
+		Assert.Equal(origin + (uint)image.Labels[slot],
+			BinaryPrimitives.ReadUInt32BigEndian(image.Bytes.AsSpan(image.Labels[initialize] + 2)));
+		Assert.Single(image.Relocations.Where(relocation => relocation.Offset > ushort.MaxValue));
+
+		var bus = new TestBus(0x40000);
+		image.Bytes.CopyTo(bus.Memory, (int)origin);
+		using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+		Assert.Equal(0x11223344u, Run(first, 0));
+		Assert.Equal(0xCAFEBABEu, Run(initialize, 0xCAFEBABE));
+		Assert.Equal(0xCAFEBABEu, Run(second, 0));
+
+		uint Run(string entry, uint input)
+		{
+			bus.WriteLong(stack, sentinel);
+			cpu.Reset(origin + (uint)image.Labels[entry], stack);
+			cpu.State.A[6] = input;
+			for (var i = 0; i < 10 && cpu.State.ProgramCounter != sentinel; i++)
+				cpu.ExecuteInstruction();
+			Assert.Equal(sentinel, cpu.State.ProgramCounter);
+			return cpu.State.A[6];
+		}
+
+		void EmitRead(string label)
+		{
+			a.Mark(label);
+			a.EmitWord(0x2C79); // MOVEA.L abs.l,A6
+			a.EmitAddress(slot);
+			a.EmitWord(0x4E75);
+			a.Mark(label + ":end");
+		}
+
+		void Pad(int end)
+		{
+			while (a.Offset < end) a.EmitWord(0x4E71);
 		}
 	}
 
