@@ -48,6 +48,12 @@ internal sealed partial class M68kAssembler
 				TryPlacePackedTailCopy(rewritten, maskSavings) is { } copied)
 				rewritten = copied;
 		}
+		if (TryPlacePackedTargetWithEarlyDependencies(rewritten ?? packed) is { } movedWithDependencies)
+		{
+			rewritten = movedWithDependencies;
+			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
+				rewritten = compact;
+		}
 		return rewritten;
 
 		HunkFunctionTableLayout? TryRelaxInRange(HunkFunctionTableLayout layout, bool includeShortRelocations = false)
