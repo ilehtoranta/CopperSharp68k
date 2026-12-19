@@ -36,6 +36,18 @@ internal sealed partial class M68kAssembler
 		// the short-relocation ceiling. Remove those after settling layout.
 		while (TryRelaxInRange(rewritten ?? packed, includeShortRelocations: true) is { } compact)
 			rewritten = compact;
+		var beforeMasks = Offset;
+		if (GeneratedCodeSizeOptions?.FoldRepeatedRegisterMasks == true &&
+			FoldPackedRegisterMasks(rewritten ?? packed) is { } masked)
+		{
+			var maskSavings = beforeMasks - Offset;
+			rewritten = masked;
+			while (TryCompactPackedUnconditionalBranches(rewritten) is { } branches)
+				rewritten = branches;
+			if (GeneratedCodeSizeOptions.DuplicateFarCallLeaf &&
+				TryPlacePackedTailCopy(rewritten, maskSavings) is { } copied)
+				rewritten = copied;
+		}
 		return rewritten;
 
 		HunkFunctionTableLayout? TryRelaxInRange(HunkFunctionTableLayout layout, bool includeShortRelocations = false)
@@ -112,6 +124,31 @@ internal sealed partial class M68kAssembler
 		}
 
 		static bool Word(int displacement) => displacement is >= short.MinValue and <= short.MaxValue;
+	}
+
+	private HunkFunctionTableLayout? TryCompactPackedUnconditionalBranches(HunkFunctionTableLayout layout)
+	{
+		var destinations = GetInstructionRewriteDestinations();
+		var widths = _branches.Where(branch =>
+		{
+			var source = branch.OpcodeOffset;
+			if (source < layout.Slot || (source >= layout.Method && source < layout.MethodEnd) ||
+				_buffer.ReadWord(source) is not (0x6000 or 0x6100) ||
+				_labels.HasOffset(source + 2) || destinations.Contains(source + 2)) return false;
+			var operand = layout.Place(source) + 2;
+			var target = PlaceHunkLabel(layout, branch.Target, _labels[branch.Target]);
+			return FitsByte(target - operand - (target >= operand + 2 ? 2 : 0));
+		}).ToDictionary(branch => branch.OpcodeOffset, _ => true);
+		if (widths.Count == 0) return null;
+
+		// BRA and BSR have the same MC68000 timings at either width.
+		var compact = TryRewritePackedHunkLayout(layout, widths, null, null, Offset);
+		if (compact is not null) return compact;
+		foreach (var source in widths.Keys)
+			if (TryRewritePackedHunkLayout(layout, new Dictionary<int, bool> { [source] = true },
+				null, null, Offset) is { } single)
+				return single;
+		return null;
 	}
 
 	private IEnumerable<AddressFixup> GetPackedHunkTransfers(HunkFunctionTableLayout layout, bool longOnly = true)

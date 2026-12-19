@@ -197,7 +197,7 @@ internal sealed partial class M68kAssembler
 	}
 
 	private bool TryReadClone(string target, int slot, int budget, int maximumBodyBytes, out FarCallLeaf clone,
-		bool includeRelativeCalls = false, bool extendedClones = false)
+		bool includeRelativeCalls = false, bool extendedClones = false, bool allowIndirectClear = false)
 	{
 		clone = default;
 		if (!_labels.TryGetValue(target, out var start) ||
@@ -258,7 +258,8 @@ internal sealed partial class M68kAssembler
 				(!includeRelativeCalls ||
 					(instructions[^1].Opcode != 0x6000 && !(extendedClones && instructions[^1].Opcode == 0x4EF9)) ||
 				 !exits.Any(exit => exit.OpcodeOffset == instructions[^1].Offset))) ||
-			instructions.Any(instruction => !IsClonableLeafInstruction(instruction, localBranches, includeRelativeCalls, extendedClones) &&
+			instructions.Any(instruction => !IsClonableLeafInstruction(instruction, localBranches,
+				includeRelativeCalls, extendedClones, allowIndirectClear) &&
 				!exits.Any(exit => exit.OpcodeOffset == instruction.Offset && instruction.IsDecoded)))
 			return false;
 
@@ -324,7 +325,7 @@ internal sealed partial class M68kAssembler
 
 	private bool IsClonableLeafInstruction(
 		M68kEmittedInstruction instruction,
-		IReadOnlyDictionary<int, int> branches, bool includeRelativeCalls, bool extendedClones)
+		IReadOnlyDictionary<int, int> branches, bool includeRelativeCalls, bool extendedClones, bool allowIndirectClear)
 	{
 		if (!instruction.IsDecoded) return false;
 		if (instruction.Kind == M68kInstructionKind.Return) return instruction.Opcode == 0x4E75;
@@ -338,6 +339,10 @@ internal sealed partial class M68kAssembler
 		var opcode = instruction.Opcode;
 		var mode = (opcode >> 3) & 7;
 		if (extendedClones && (opcode & 0xFFF8) == 0x0800) return true; // BTST #n,Dn
+		// A CLR through an address register still touches the same memory
+		// when the copy runs with the original call frame.
+		if (allowIndirectClear && mode is 2 or 5 && (opcode & 0xFF00) == 0x4200 &&
+			(opcode & 0x00C0) != 0x00C0) return true;
 		// These MOVEM encodings save and restore the original call frame.
 		if (opcode is 0x48E7 or 0x4CDF) return true;
 		// Comparisons and tests using (An) or d16(An) read the same address
@@ -392,7 +397,8 @@ internal sealed partial class M68kAssembler
 			_addresses.All(RetainsAddressAddend);
 	}
 
-	private void PlaceLeafClone(int slot, string target, FarCallLeaf clone, IReadOnlyList<AddressFixup> transfers, IReadOnlyList<BranchFixup>? exits = null)
+	private void PlaceLeafClone(int slot, string target, FarCallLeaf clone, IReadOnlyList<AddressFixup> transfers,
+		IReadOnlyList<BranchFixup>? exits = null, string? absoluteTail = null)
 	{
 		var methodEnds = _labels.MethodEndLabelNames.Where(label => _labels[label] == slot).ToArray();
 		_buffer.InsertBytes(slot, clone.Bytes.Length, shiftBoundaryLabels: true, shiftBoundaryAnchors: true);
@@ -410,6 +416,9 @@ internal sealed partial class M68kAssembler
 		if (exits is not null)
 			foreach (var exit in exits)
 				_branches.Add(new(slot + exit.OpcodeOffset - clone.Start, exit.Target, CanRelaxToShort: false));
+		if (absoluteTail is not null)
+			_addresses.Add(new(slot + clone.Bytes.Length - 4, absoluteTail,
+				External: false, CanRelaxToPcRelative: false));
 
 		var offsets = transfers.Select(fixup => fixup.Offset < slot ? fixup.Offset : fixup.Offset + clone.Bytes.Length).ToArray();
 		ReplaceFarTransfersWithWordBranches(offsets, entry);

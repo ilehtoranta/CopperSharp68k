@@ -796,6 +796,9 @@ public sealed record M68kCodeSizeOptions
 	/// <summary>Remove consecutive identical integer sign extensions and reuse their space for HUNK calls.</summary>
 	public bool FoldRepeatedSignExtensions { get; init; }
 
+	/// <summary>Remove consecutive identical data-register masks after packing a HUNK.</summary>
+	public bool FoldRepeatedRegisterMasks { get; init; }
+
 	/// <summary>Reuse redundant MOVE-result tests for late PC-relative HUNK call copies within the current size.</summary>
 	public bool CompactLateHunkCalls { get; init; }
 
