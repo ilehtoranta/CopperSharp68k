@@ -3854,7 +3854,7 @@ public sealed class M68kInstructionDataflowTests
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
 		Assert.DoesNotContain("subq.l\t#4,d2", assembly, StringComparison.Ordinal);
 		Assert.Contains("moveq\t#4,d2", assembly, StringComparison.Ordinal);
-		Assert.Contains("sub.l\td2,d2", assembly, StringComparison.Ordinal);
+		Assert.Contains("sub.w\td2,d2", assembly, StringComparison.Ordinal);
 	}
 
 	[Fact]
@@ -6349,7 +6349,7 @@ public sealed class M68kInstructionDataflowTests
 	}
 
 	[Fact]
-	public void FoldsZeroExtendedWordIncrementIntoWordAdd()
+	public void ZeroExtendedWordIncrementKeepsTheCarryIntoBitSixteen()
 	{
 		var assembler = new M68kAssembler();
 		assembler.Mark("increment");
@@ -6365,8 +6365,9 @@ public sealed class M68kInstructionDataflowTests
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
 		Assert.Contains("C68K_increment:", assembly, StringComparison.Ordinal);
-		Assert.Contains("moveq\t#1,d0", assembly, StringComparison.Ordinal);
-		Assert.Contains("add.w\td1,d0", assembly, StringComparison.Ordinal);
+		Assert.Contains("moveq\t#0,d0", assembly, StringComparison.Ordinal);
+		Assert.Contains("move.w\td1,d0", assembly, StringComparison.Ordinal);
+		Assert.Contains("addq.l\t#1,d0", assembly, StringComparison.Ordinal);
 		Assert.DoesNotContain("andi.l\t#$0000FFFF,d1", assembly, StringComparison.Ordinal);
 		Assert.DoesNotContain("add.l\td1,d0", assembly, StringComparison.Ordinal);
 	}

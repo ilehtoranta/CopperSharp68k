@@ -6,6 +6,97 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kCountedMoveLoopTests
 {
     [Theory]
+    [InlineData(1, "")]
+    [InlineData(2, "")]
+    [InlineData(4, "")]
+    [InlineData(4, "pointer")]
+    [InlineData(4, "scratch")]
+    [InlineData(4, "displacement")]
+    [InlineData(4, "wrong-stride")]
+    [InlineData(4, "base-use")]
+    public void ScaledIndexNeedsMatchingStrideAndDeadScratch(int width, string guard)
+    {
+        var a = new M68kAssembler();
+        a.EmitWord(0x7400);
+        a.Mark("test");
+        a.EmitWord(0x0C82); a.EmitLong(64);
+        a.EmitBranch(M68kCondition.GreaterOrEqual, "exit");
+        if (width > 1)
+        {
+            a.EmitWord(0x2802); // MOVE.L D2,D4
+            a.EmitWord(width == 2 || guard == "wrong-stride" ? (ushort)0xE38C : (ushort)0xE58C);
+        }
+        a.EmitWord(width switch { 1 => 0x1630, 2 => 0x3630, _ => 0x2630 });
+        a.EmitWord(width == 1 ? (ushort)0x2800 : guard == "displacement" ? (ushort)0x4804 : (ushort)0x4800);
+        if (guard == "base-use") a.EmitWord(0x2A08); // MOVE.L A0,D5
+        a.EmitWord(0x5282);
+        a.EmitBranch(M68kCondition.True, "test");
+        a.Mark("exit");
+        a.SetInstructionEffects(a.Offset, new((ushort)(guard == "scratch" ? 24 : guard == "base-use" ? 40 : 8), 0,
+            (ushort)(guard == "pointer" ? 129 : 128), 128, M68kConditionCodeSet.None,
+            M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+        a.EmitWord(0x4E75);
+        a.OptimizeForM68000();
+        var text = a.RenderAssembly(M68kCpuTarget.M68000);
+        Assert.Equal(guard == "", text.Contains("(a0)+"));
+        Assert.Equal(guard == "", text.Contains("dbra"));
+    }
+
+    [Theory]
+    [InlineData(7, 8)]
+    [InlineData(7, 64)]
+    [InlineData(127, 128)]
+    [InlineData(127, 65663)]
+    [InlineData(32768, 98304)]
+    [InlineData(int.MaxValue - 1, int.MaxValue)]
+    public void NonzeroStartRestoresUpperBound(int start, int end)
+    {
+        var result = Build(end, true, start: start);
+        Assert.Contains("dbra", result.Text);
+        var state = Execute(result.Code);
+        Assert.Equal((uint)end, state.Counter);
+        Assert.Equal(0x20000u + (uint)(end - start), state.Destination);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(0x8000)]
+    [InlineData(0xffff)]
+    public void RuntimeWordLimitSkipsZeroAndPreservesBodyOperand(int trips)
+    {
+        var original = Build(0, false, "variable");
+        var optimized = Build(0, true, "variable");
+        Assert.Contains("dbra", optimized.Text);
+        Assert.Contains("bcs", optimized.Text);
+        Assert.True(optimized.Code.Length <= original.Code.Length);
+        var state = Execute(optimized.Code, (uint)trips | 0xabcd0000);
+        Assert.Equal(0x20000u + (uint)trips, state.Destination);
+        Assert.Equal(Execute(original.Code, (uint)trips | 0xabcd0000).Bytes, state.Bytes);
+    }
+
+    [Theory]
+    [InlineData("unbounded")]
+    [InlineData("bound-entry")]
+    [InlineData("changed-bound")]
+    [InlineData("live-index")]
+    [InlineData("incoming-flags")]
+    [InlineData("external-entry")]
+    public void ExtendedLoopsRequireCompleteProof(string guard)
+        => Assert.DoesNotContain("dbra", Build(6, true, guard).Text);
+
+    [Theory]
+    [InlineData("nested", 0x97u, 12)]
+    [InlineData("conditional", 0x97u, 6)]
+    [InlineData("conditional", 0u, 0)]
+    public void InternalBranchesPreserveTripCount(string guard, uint value, int writes)
+    {
+        var optimized = Build(6, true, guard);
+        Assert.Contains("dbra\td2", optimized.Text);
+        Assert.Equal(0x20000u + (uint)writes, Execute(optimized.Code, value).Destination);
+    }
+
+    [Theory]
     [InlineData(1, false)]
     [InlineData(2, true)]
     [InlineData(127, true)]
@@ -62,17 +153,33 @@ public sealed class M68kCountedMoveLoopTests
     public void IneligibleLoopsRetainTheirControlFlow(int count, string guard)
         => Assert.DoesNotContain("dbra", Build(count, true, guard).Text);
 
-    private static (byte[] Code, string Text) Build(int count, bool optimize, string guard = "", bool relaxed = false)
+    private static (byte[] Code, string Text) Build(int count, bool optimize, string guard = "", bool relaxed = false,
+        int start = 0)
     {
         var a = new M68kAssembler();
+        bool variable = guard is "variable" or "unbounded" or "changed-bound" or "live-index" or "bound-entry";
+        const string latch = "method:fixture:BB0004";
+        if (guard == "external-entry") a.EmitBranch(M68kCondition.Equal, latch);
         if (guard == "header") a.EmitBranch(M68kCondition.Equal, "test");
         a.Mark("start");
-        a.EmitWord(0x7400); // MOVEQ #0,D2
+        if (variable && guard != "unbounded") { a.EmitWord(0x0283); a.EmitLong(0xffff); }
+        if (guard == "bound-entry") a.Mark("unmasked");
+        if (start <= 127) a.EmitWord((ushort)(0x7400 | start));
+        else { a.EmitWord(0x243C); a.EmitLong((uint)start); }
         a.Mark("test");
-        a.EmitWord(0x0C82); a.EmitLong(unchecked((uint)count));
+        if (variable) a.EmitWord(0xB483); // CMP.L D3,D2
+        else { a.EmitWord(0x0C82); a.EmitLong(unchecked((uint)count)); }
         a.EmitBranch(guard == "condition" ? M68kCondition.GreaterThan :
             relaxed ? M68kCondition.CarryClear : M68kCondition.GreaterOrEqual, "exit");
         a.Mark(guard == "entry" ? "independent" : "method:fixture:BB0002");
+        if (guard == "nested")
+        {
+            a.EmitWord(0x7801);
+            a.Mark("method:fixture:BB0003");
+        }
+        if (guard == "conditional") a.EmitWord(0x2803); // MOVE.L D3,D4 sets Z
+        if (guard is "conditional" or "incoming-flags") a.EmitBranch(M68kCondition.Equal, latch);
+        if (guard == "changed-bound") a.EmitWord(0x5383);
         if (guard == "effects")
             a.SetInstructionEffects(a.Offset, new(8, 0, 1, 1, M68kConditionCodeSet.None,
                 M68kConditionCodeSet.All, M68kMemorySet.None, M68kMemorySet.Indirect, 0, false, false));
@@ -88,10 +195,12 @@ public sealed class M68kCountedMoveLoopTests
             _ => 0x10C3        // MOVE.B D3,(A0)+
         });
         if (guard == "indexed") a.EmitWord(0x2800);
+        if (guard == "nested") a.EmitDbra(4, "method:fixture:BB0003");
+        if (guard is "conditional" or "incoming-flags" or "external-entry") a.Mark(latch);
         a.EmitWord(guard == "stride" ? (ushort)0x5482 : (ushort)0x5282);
         a.EmitBranch(M68kCondition.True, "test");
         a.Mark("exit");
-        if (guard == "dead") a.EmitWord(0x7400);
+        if (guard == "dead" || variable && guard != "live-index") a.EmitWord(0x7400);
         if (guard == "flags")
             a.SetInstructionEffects(a.Offset, new(255, 0, 255, 128, M68kConditionCodeSet.All,
                 M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
@@ -104,7 +213,7 @@ public sealed class M68kCountedMoveLoopTests
         return (result.Bytes, a.RenderAssembly(cpu));
     }
 
-    private static (uint Counter, uint Destination, byte[] Bytes, long Cycles) Execute(byte[] code)
+    private static (uint Counter, uint Destination, byte[] Bytes, long Cycles) Execute(byte[] code, uint value = 0x97)
     {
         var bus = new TestBus(0x81000);
         code.CopyTo(bus.Memory, 0x10000);
@@ -113,7 +222,7 @@ public sealed class M68kCountedMoveLoopTests
         cpu.Reset(0x10000, 0x80000);
         cpu.State.A[0] = 0x20000;
         cpu.State.D[2] = 0xDEADBEEF;
-        cpu.State.D[3] = 0x97;
+        cpu.State.D[3] = value;
         for (int i = 0; i < 400000 && cpu.State.ProgramCounter != 0x1000; i++) cpu.ExecuteInstruction();
         Assert.Equal(0x1000u, cpu.State.ProgramCounter);
         return (cpu.State.D[2], cpu.State.A[0], bus.Memory.AsSpan(0x20000, 65537).ToArray(), cpu.State.Cycles);

@@ -13,7 +13,7 @@ namespace CopperSharp.Compiler.Backend;
 /// not the currently occupied register: narrow arithmetic still has its original
 /// wrapping semantics, and a phi containing an unbounded backedge stays unknown.
 /// </summary>
-internal sealed class M68kIntegerRangeAnalysis
+internal sealed partial class M68kIntegerRangeAnalysis
 {
 	internal readonly record struct Bounds(long Minimum, long Maximum)
 	{
@@ -35,6 +35,7 @@ internal sealed class M68kIntegerRangeAnalysis
 			.ToDictionary(static pair => pair.value, static pair => pair.instruction);
 		_phis = function.Blocks.SelectMany(static block => block.Phis)
 			.ToDictionary(static phi => phi.Definition);
+		AnalyzeCountedLoops();
 	}
 
 	public bool TryGetConstant(int value, out int constant)
@@ -169,6 +170,7 @@ internal sealed class M68kIntegerRangeAnalysis
 			}
 		}
 		if (NarrowBounds(machineValue.Kind) is { } typed) return typed;
+		if (_invariantInputs.TryGetValue(value, out int seed)) return Get(seed);
 		if (_phis.TryGetValue(value, out var phi))
 		{
 			var inputs = phi.Inputs.Values.Select(Get).ToArray();

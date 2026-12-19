@@ -1751,6 +1751,7 @@ internal sealed partial class M68kCodeGenerator
 			machineFunction.PreserveCalleeSavedRegisters =
 				!_rootOnlyMethods.Contains(method.Identity);
 			machineFunction.PreferInPlaceImmediateShifts = _request.Cpu == M68kCpuTarget.M68000;
+			machineFunction.PreferLoopCallRegisters = _request.Cpu == M68kCpuTarget.M68000;
 			machineFunction.DeferLoopQuickConstants = _request.Cpu == M68kCpuTarget.M68000;
 			bool romTransfers = SupportsGeneratedCodeSizeProfile && _request.OutputFormat == M68kOutputFormat.KickstartRom &&
 				_request.CodeSizeOptimizations!.OptimizeRomRegisterTransfers;
@@ -1857,8 +1858,6 @@ internal sealed partial class M68kCodeGenerator
 		M68kCallAbiLowering.FinalizeLogicalCalls(machineFunction);
 		FoldNativeMemoryLogicalOperands(method, machineFunction);
 		_integerArithmeticPlans = M68kMachineArithmeticOptimizer.Run(machineFunction, _request.Cpu, _module,
-			SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.ShareArithmeticCores &&
-			!machineFunction.HasExceptionHandlers && !machineFunction.HasDynamicStackAllocation,
 			SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.NarrowOperations);
 		var allocatedFunction = M68kRegisterAllocatorPipeline.Run(
 			machineFunction,
@@ -10077,16 +10076,12 @@ internal sealed partial class M68kCodeGenerator
 	private void EmitArrayBoundsCheck()
 	{
 		var arrayValid = UniqueLabel("array_nonnull");
-		var indexNonNegative = UniqueLabel("array_index_nonnegative");
 		var indexValid = UniqueLabel("array_index_valid");
 		_assembler.EmitWord(0x2408); // MOVE.L A0,D2
 		_assembler.EmitBranch(M68kCondition.NotEqual, arrayValid);
 		EmitExceptionRaise(reason: 1, hasException: false);
 		_assembler.Mark(arrayValid);
-		_assembler.EmitWord(0x4A81); // TST.L D1
-		_assembler.EmitBranch(M68kCondition.Plus, indexNonNegative);
-		EmitExceptionRaise(reason: 2, hasException: false);
-		_assembler.Mark(indexNonNegative);
+		EmitArrayIndexSignCheck(M68kRegister.D1);
 		_assembler.EmitWord(0x2428); // MOVE.L 8(A0),D2
 		_assembler.EmitWord(0x0008);
 		_assembler.EmitWord(0xB282); // CMP.L D2,D1

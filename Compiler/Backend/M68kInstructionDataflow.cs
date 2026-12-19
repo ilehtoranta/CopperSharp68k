@@ -123,6 +123,7 @@ internal sealed class M68kInstructionDataflow
 	}
 
 	internal IReadOnlyList<M68kEmittedInstruction> Instructions => _instructions;
+	internal IReadOnlyList<int> PredecessorsOf(int instructionIndex) => _predecessors[instructionIndex];
 
 	internal bool TryGetFacts(int offset, out M68kInstructionDataflowFacts facts)
 	{

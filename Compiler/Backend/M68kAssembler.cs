@@ -1670,7 +1670,7 @@ internal sealed partial class M68kAssembler
 			var isNonReturning = opcode == 0x4AFC; // ILLEGAL
 			if (branches.TryGetValue(offset, out var branch))
 			{
-				kind = (opcode & 0xFFF8) == 0x51C8
+				kind = (opcode & 0xF0F8) == 0x50C8
 					? M68kInstructionKind.Dbcc
 					: (opcode & 0xFF00) == 0x6100
 						? M68kInstructionKind.Call
@@ -2451,9 +2451,16 @@ internal sealed partial class M68kAssembler
 		{
 			var target = context.RenderText
 				? AssemblySymbol(DisplayLabel(branch.Target, context.DisplayLabels)) : string.Empty;
-			if ((context.Opcode & 0xFFF8) == 0x51C8)
+			if ((context.Opcode & 0xF0F8) == 0x50C8)
 			{
-				instruction = new((context.RenderText ? $"dbra\td{context.Opcode & 7},{target}" : string.Empty), 4);
+				var cc = (M68kCondition)((context.Opcode >> 8) & 15);
+				var db = cc switch
+				{
+					M68kCondition.False => "dbra",
+					M68kCondition.True => "dbt",
+					_ => "d" + ConditionMnemonic(cc)
+				};
+				instruction = new((context.RenderText ? $"{db}\td{context.Opcode & 7},{target}" : string.Empty), 4);
 				return true;
 			}
 

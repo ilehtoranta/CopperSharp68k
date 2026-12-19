@@ -15,6 +15,24 @@ clobbers and no conflicting precolored neighbor. Once those checks pass, it
 does not use the generic singleton-color pressure rejection. Values live across
 clobbering calls still move to preserved homes; this is not a weaker ABI contract.
 
+## MC68000 loop accumulators at calls
+
+When a loop passes an accumulator to a function and copies the result
+back through the same ABI register, the allocator checks whether that
+register can hold the accumulator throughout the loop. It can exchange
+D0 with D1 or A0 with A1 across the connected interference graph.
+This handles multiple short-lived values blocking the same register.
+
+The exchange runs only after a spill-free allocation. Every affected
+group must accept the new register, including all call-clobber constraints.
+Fixed registers, pairs, spill temporaries and already satisfied copy
+preferences are protected. Values that survive the call keep their
+preserved homes. In `LoopAndCallFixture.CallLoop` the two inputs stay
+in D3 and D4 while the accumulator stays in D0. The register exchange
+reduced the cost of 64 iterations from 7,384 to 6,608 emulated cycles.
+With call-aware DBRA and compact input loads the loop takes 4,924 cycles
+including setup and return.
+
 ## Register priority for MC68000 loop constants
 
 The allocator already tries D0 and D1 before preserved data registers.

@@ -21,6 +21,7 @@ public sealed class ConstrainedStaticCallAbiTests
 		{
 			AssemblyPath = typeof(ConstrainedStaticCallAbiFixture).Assembly.Location,
 			EntryPoint = typeof(ConstrainedStaticCallAbiFixture).FullName + "::Entry",
+			IncludedExportNames = [],
 			Cpu = M68kCpuTarget.M68000,
 			ClrPolicy = M68kClrPolicy.Always,
 			ExceptionMode = M68kExceptionMode.Yolo,

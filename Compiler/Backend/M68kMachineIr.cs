@@ -446,6 +446,9 @@ internal sealed record M68kMachineInstruction(
 {
 	public M68kMachineBulkCopy? BulkCopy { get; init; }
 
+	// Proven on the normal path before register allocation and spill rewriting.
+	public bool ArrayBoundsProven { get; init; }
+
 	// A long native memory load can use MOVEA without changing its memory
 	// operation. Eligibility still checks every consumer before widening it.
 	public bool AllowsAddressRegisterResult { get; init; }
@@ -624,6 +627,7 @@ internal sealed class M68kMachineFunction
 	public bool OptimizeRegisterCopies { get; set; }
 
 	public bool PreferInPlaceImmediateShifts { get; set; }
+	public bool PreferLoopCallRegisters { get; set; }
 
 	public bool DeferLoopQuickConstants { get; set; }
 

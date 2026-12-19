@@ -3582,7 +3582,7 @@ internal sealed partial class M68kCodeGenerator
 		{
 			var array = allocated.Allocation.Registers[instruction.Uses[0]].Register;
 			var index = allocated.Allocation.Registers[instruction.Uses[1]].Register;
-			EmitAllocatedArrayBoundsCheck(instruction.Uses[0], array, index);
+			EmitAllocatedArrayBoundsCheck(instruction, array, index);
 			EmitAllocatedMultiplyByConstant(index, M68kRegister.D1, addressLayout.Size);
 			EmitAllocatedIndexedAddress(array, M68kRegister.D1,
 				allocated.Allocation.Registers[instruction.Definitions.Single()].Register, 1, (sbyte)M68kRuntimeAbi.ArrayDataOffset);
@@ -3630,7 +3630,7 @@ internal sealed partial class M68kCodeGenerator
 				allocated.Allocation.Registers[instruction.Uses[2]].Register);
 		}
 		EmitAllocatedArrayBoundsCheck(
-			instruction.Uses[0],
+			instruction,
 			baseRegister,
 			indexRegister);
 		if (_request.Cpu == M68kCpuTarget.M68000)
@@ -3767,7 +3767,7 @@ internal sealed partial class M68kCodeGenerator
 		}
 		var array = allocated.Allocation.Registers[instruction.Uses[0]].Register;
 		var index = allocated.Allocation.Registers[instruction.Uses[1]].Register;
-		EmitAllocatedArrayBoundsCheck(instruction.Uses[0], array, index);
+		EmitAllocatedArrayBoundsCheck(instruction, array, index);
 		EmitAllocatedMultiplyByConstant(index, M68kRegister.D1, layout.Size);
 		EmitAllocatedAddImmediate(
 			M68kRegister.D1,
@@ -3819,7 +3819,7 @@ internal sealed partial class M68kCodeGenerator
 				"Aggregate array base/index do not satisfy their fixed ABI.");
 		}
 		EmitAllocatedArrayBoundsCheck(
-			instruction.Uses[0],
+			instruction,
 			array,
 			index);
 		EmitAllocatedMultiplyByConstant(
@@ -5202,8 +5202,20 @@ internal sealed partial class M68kCodeGenerator
 			_assembler.EmitWord(unchecked((ushort)displacement));
 	}
 
+	private void EmitArrayIndexSignCheck(M68kRegister indexRegister)
+	{
+		// Managed lengths are nonnegative Int32 values. Every negative index
+		// already fails the unsigned comparison against the length below.
+		if (_request.Cpu == M68kCpuTarget.M68000) return;
+		var valid = UniqueLabel("array_index_nonnegative");
+		_assembler.EmitWord((ushort)(0x4A80 | (int)indexRegister)); // TST.L Dindex
+		_assembler.EmitBranch(M68kCondition.Plus, valid);
+		EmitExceptionRaise(reason: 2, hasException: false);
+		_assembler.Mark(valid);
+	}
+
 	private void EmitAllocatedArrayBoundsCheck(
-		int arrayValue,
+		M68kMachineInstruction instruction,
 		M68kRegister baseRegister,
 		M68kRegister indexRegister)
 	{
@@ -5213,13 +5225,10 @@ internal sealed partial class M68kCodeGenerator
 			throw new InvalidOperationException(
 				"Allocated array access has invalid base or index registers.");
 		}
-		EmitAllocatedRequireNonNull(arrayValue, baseRegister);
-		var indexNonNegative = UniqueLabel("allocated_array_index_nonnegative");
+		if (instruction.ArrayBoundsProven) return;
+		EmitAllocatedRequireNonNull(instruction.Uses[0], baseRegister);
+		EmitArrayIndexSignCheck(indexRegister);
 		var indexValid = UniqueLabel("allocated_array_index_valid");
-		_assembler.EmitWord((ushort)(0x4A80 | (int)indexRegister)); // TST.L Dindex
-		_assembler.EmitBranch(M68kCondition.Plus, indexNonNegative);
-		EmitExceptionRaise(reason: 2, hasException: false);
-		_assembler.Mark(indexNonNegative);
 		_assembler.EmitWord((ushort)(
 			0xB0A8 |
 			((int)indexRegister << 9) |
@@ -6762,7 +6771,7 @@ internal sealed partial class M68kCodeGenerator
 		}
 		var internalCallOffset = _assembler.Offset;
 		_assembler.EmitCall(MethodLabel(definition));
-		AnnotateAllocatedInternalRegisterCallEffects(internalCallOffset, definition);
+		AnnotateAllocatedInternalRegisterCallEffects(internalCallOffset, definition, allocated, instruction);
 		if (!_applicationLeafMethods.Contains(definition.Identity))
 			RegisterCurrentUnwindSite(instruction.MayThrow, instruction.IsSafepoint);
 		else if (instruction.MayThrow && _usesExceptionRuntime ||
@@ -6802,13 +6811,16 @@ internal sealed partial class M68kCodeGenerator
 		return true;
 	}
 
-	private void AnnotateAllocatedInternalRegisterCallEffects(int offset, CilMethod method)
+	private void AnnotateAllocatedInternalRegisterCallEffects(int offset, CilMethod method,
+		M68kAllocatedFunction allocated, M68kMachineInstruction instruction)
 	{
-		// The explicit freestanding ABI has no hidden GC/exception arguments.
-		// Publish its actual inputs before peephole liveness instead of treating
-		// every scratch register as an argument to an internal BSR.
-		if (method.InternalRegisterAbi is null || _usesExceptionRuntime ||
-			_memoryManagement != M68kMemoryManagement.None) return;
+		// Also publish ordinary register-only loop calls with no hidden
+		// GC/exception arguments. DBRA needs both the inputs and clobbers.
+		if (_usesExceptionRuntime || _memoryManagement != M68kMemoryManagement.None) return;
+		if (method.InternalRegisterAbi is null &&
+			(_request.Cpu != M68kCpuTarget.M68000 || _request.RuntimeProfile != M68kRuntimeProfile.Freestanding ||
+			!allocated.Function.Blocks.Any(b => b.LoopDepth > 0 && b.Instructions.Contains(instruction)) ||
+			!GetInternalCallAbi(method).IsRegisterOnly)) return;
 		ushort data = 0, address = 0xFC; // Keep implicit preserved platform bases live.
 		foreach (var argument in GetInternalCallAbi(method).Arguments)
 		{
@@ -10032,7 +10044,7 @@ internal sealed partial class M68kCodeGenerator
 				var index = Use(1);
 				var destination = Definition();
 				EmitAllocatedArrayBoundsCheck(
-					instruction.Uses[0],
+					instruction,
 					stringBase,
 					index);
 				if (_request.Cpu == M68kCpuTarget.M68000)
@@ -13276,7 +13288,12 @@ internal sealed partial class M68kCodeGenerator
 		var usesData = function.RequiresCalleeSaves
 			? calleeSavedData
 			: (ushort)(function.ReservedRegisters.Bits & M68kRegisterSet.Data.Bits);
-		var usesAddress = calleeSavedAddress;
+		// In a freestanding root the allocator already owns A2-A5. Preserve
+		// reserved bases, A6 and SP, and add the actual return register below.
+		var usesAddress = !function.RequiresCalleeSaves && _request.Cpu == M68kCpuTarget.M68000 &&
+			_request.RuntimeProfile == M68kRuntimeProfile.Freestanding
+			? (ushort)(0xC0 | function.ReservedRegisters.Bits >> 8)
+			: calleeSavedAddress;
 		var returnType = method.Signature.ReturnType;
 		if (GetInternalCallAbi(method).ReturnBufferStackOffset is null &&
 			!returnType.IsVoid)

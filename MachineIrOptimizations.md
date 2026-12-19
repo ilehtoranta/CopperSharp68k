@@ -84,6 +84,62 @@ managed roots, and unknown heap memory have distinct memory-object identities.
 Unknown calls, safepoints, volatile operations, throwing operations, and escaped
 frame addresses invalidate applicable facts.
 
+## MC68000 arithmetic reuse across blocks
+
+After dead code removal, the MC68000 pass looks for an existing 32-bit
+add, subtract, multiply, AND, OR or XOR on every incoming path. It treats
+coalescible scalar copies and equal integer constants as equivalent during
+lookup, preserving the original operands and their register constraints.
+One available result replaces the repeated expression directly. If two
+single-successor predecessors supply different results for the same
+expression, a phi selects the corresponding result at the join.
+
+The search follows at most eight blocks on each incoming path and stops
+at calls, memory effects, clobbers, throwing operations and backedges.
+It skips exception-handling functions and loop blocks. The pass never
+inserts a calculation on a path missing the expression.
+
+At input 64, the `M68kValueFlowTests` fixture `Repeated` reuses the value
+tested by a branch and goes from 30 to 24 code bytes and 110 to 98 emulated
+MC68000 cycles. `Join` merges the two arms' sums and goes from 36 to 30
+code bytes and 110 to 94 cycles.
+
+## MC68000 array guards and integer ranges
+
+Array and string index checks use one unsigned comparison with the
+nonnegative length. A negative index fails that comparison. The null
+check still precedes the length read. The allocated emitter can omit a
+check for a repeated array and index in a block, a proven constant index
+into a known allocation, or a unit-stride loop guarded by the length of
+that same array. Reference store type checks remain independent.
+
+The range analyzer recognizes a two-block loop with a strict comparison,
+a nonnegative constant start and a positive constant increment or decrement.
+For constant limits it computes separate ranges for the header and the
+body, including the final update at the header. It rejects possible wraparound.
+Unchanged loop inputs retain their original bounds. These loop and array
+proofs skip methods with exception handlers.
+
+The arithmetic selector uses these facts to choose word multiplies.
+Power-of-two index scales stay eligible for shifts and pointer induction.
+For a runtime divisor, the selector requires a nonzero signed or unsigned
+word and a quotient that fits the corresponding word for every input.
+It checks the divisor nearest zero against both signed dividend endpoints.
+This also applies to remainder-only uses, since quotient overflow invalidates
+the packed result. A quotient and remainder can share one DIVS.W or DIVU.W.
+
+`M68kRangeSelectionTests` measures full generated code bytes and emulated
+MC68000 cycles. The array fixture includes allocation and exception support.
+The first two cases run 64 iterations. The arithmetic fixtures use input 64.
+
+| Fixture | Code bytes | Cycles |
+|---|---:|---:|
+| Array store and load | 1,028 → 846 | 13,192 → 8,328 |
+| Loop index times masked scale | 70 → 38 | 14,706 → 5,976 |
+| Signed quotient and remainder | 138 → 40 | 418 → 266 |
+| Unsigned 17-bit dividend | 92 → 38 | 322 → 252 |
+| Negative divisor, remainder first | 146 → 42 | 486 → 274 |
+
 ## Whole-program calls
 
 Raw functions are collected before any method is allocated or emitted. The

@@ -1292,6 +1292,64 @@ public sealed class M68kMachineOptimizerTests
 		Assert.Equal(1, statistics.CommonExpressionsRemoved);
 	}
 
+	[Theory]
+	[InlineData("commuted", true)]
+	[InlineData("dead", false)]
+	[InlineData("missing", false)]
+	[InlineData("ordered", false)]
+	[InlineData("call", false)]
+	[InlineData("throw", false)]
+	[InlineData("other-cpu", false)]
+	public void ArithmeticReuseRequiresAvailableResultsOnBothArms(string scenario, bool reuse)
+	{
+		var function = new M68kMachineFunction("arithmetic-join", 0);
+		var entry = AddBlock(function, 0, 0);
+		var left = AddBlock(function, 1, 10);
+		var right = AddBlock(function, 2, 20);
+		var join = AddBlock(function, 3, 30);
+		Connect(entry, left);
+		Connect(entry, right);
+		Connect(left, join);
+		Connect(right, join);
+		int x = CreateLong(function).Id, y = CreateLong(function).Id;
+		int a = CreateLong(function).Id, b = CreateLong(function).Id;
+		int duplicate = CreateLong(function).Id;
+		int modified = CreateLong(function).Id, selected = CreateLong(function).Id, result = CreateLong(function).Id;
+		var operation = scenario == "ordered" ? M68kMachineOperation.Subtract : M68kMachineOperation.Add;
+		entry.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Argument, 0, definitions: [x], argumentIndex: 0));
+		entry.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Argument, 0, definitions: [y], argumentIndex: 1));
+		entry.Instructions.Add(function.CreateInstruction(M68kMachineOperation.ConditionalBranch, 1, uses: [x]));
+		left.Instructions.Add(function.CreateInstruction(operation, 10, uses: [x, y], definitions: [a]));
+		left.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Xor, 11, uses: [a, x], definitions: [modified]));
+		left.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Branch, 12));
+		right.Instructions.Add(function.CreateInstruction(
+			scenario == "missing" ? M68kMachineOperation.Or : operation, 20, uses: [y, x], definitions: [b]));
+		if (scenario == "call") right.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Call, 21));
+		right.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Branch, 22));
+		join.Phis.Add(new M68kMachinePhi(selected, new Dictionary<int, int>
+			{ [left.Id] = modified, [right.Id] = scenario == "dead" ? x : b }));
+		join.Instructions.Add(function.CreateInstruction(operation, 30, uses: [x, y], definitions: [duplicate],
+			mayThrow: scenario == "throw"));
+		join.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Xor, 31, uses: [selected, duplicate], definitions: [result]));
+		join.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Return, 32, uses: [result]));
+
+		var statistics = M68kMachineOptimizer.Run(function,
+			scenario == "other-cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
+
+		Assert.Equal(reuse ? 1 : 0, statistics.CommonExpressionsRemoved);
+		if (reuse)
+		{
+			var phi = Assert.Single(join.Phis, phi => phi.Definition == duplicate);
+			Assert.Equal(a, phi.Inputs[left.Id]);
+			Assert.Equal(b, phi.Inputs[right.Id]);
+		}
+		else
+		{
+			Assert.Contains(function.Blocks.SelectMany(block => block.Instructions),
+				op => op.Operation == operation && op.Definitions.Contains(duplicate));
+		}
+	}
+
 	[Fact]
 	public void DeadCodeKeepsThrowSafepointAndVolatileBoundaries()
 	{

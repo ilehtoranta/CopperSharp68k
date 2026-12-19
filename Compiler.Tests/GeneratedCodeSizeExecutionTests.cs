@@ -158,8 +158,17 @@ public sealed class GeneratedCodeSizeExecutionTests
         var before = AmigaM68kCompiler.Compile(request);
         var after = AmigaM68kCompiler.Compile(request with { CodeSizeOptimizations = new() {
             ShareArithmeticCores = pass == "ShareArithmeticCores", InlineMemoryHelpers = pass == "InlineMemoryHelpers" } });
-        Assert.True(after.Code.Length < before.Code.Length);
-        Assert.Contains("pass=" + (entry == "BoundedArithmeticEntry" ? "BoundedRegisterDivision" : pass), after.Map);
+        if (entry == "BoundedArithmeticEntry")
+        {
+            // A proven word division is selected even without arithmetic core sharing.
+            Assert.Equal(before.Code, after.Code);
+            Assert.Contains("pass=BoundedRegisterDivision", after.Map);
+        }
+        else
+        {
+            Assert.True(after.Code.Length < before.Code.Length);
+            Assert.Contains("pass=" + pass, after.Map);
+        }
         foreach (var model in new[] { M68kCpuModel.M68000, M68kCpuModel.M68020, M68kCpuModel.M68040 })
         foreach (var load in new uint[] { 0x10000, 0x20000 })
         foreach (var a in new uint[] { 0, 1, 97, 127, 128, 255, 65535, 0x7fffffff, 0x80000000, uint.MaxValue })
@@ -168,7 +177,13 @@ public sealed class GeneratedCodeSizeExecutionTests
             // BCHG in the unchanged signed-negative-divisor prefix. The
             // unsigned fixture covers those same core operands on all CPUs.
             if (entry == "ArithmeticEntry" && model != M68kCpuModel.M68000 && b >= 0x80000000) continue;
-            Assert.Equal(Guest(before, model, load, a, b, rom), Guest(after, model, load, a, b, rom));
+            var actual = Guest(after, model, load, a, b, rom);
+            Assert.Equal(Guest(before, model, load, a, b, rom), actual);
+            if (entry == "BoundedArithmeticEntry")
+            {
+                uint x = a & 65535, y = (b & 255) + 1;
+                Assert.Equal(x / y + x % y, actual[0]);
+            }
         }
     }
 

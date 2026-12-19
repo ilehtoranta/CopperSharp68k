@@ -13,8 +13,12 @@ namespace CopperSharp.Compiler.Backend;
 internal enum M68kIntegerArithmeticKind
 {
 	UnsignedPowerOfTwoDivision,
+	SignedPowerOfTwoDivision,
+	PowerOfTwoMultiply,
+	ShiftSubtractMultiply,
 	SignedWordDivision,
 	UnsignedWordDivision,
+	SignedRegisterWordDivision,
 	UnsignedRegisterWordDivision,
 	SignedWordMultiply,
 	UnsignedWordMultiply,
@@ -38,7 +42,7 @@ internal static class M68kMachineArithmeticOptimizer
 {
 	public static IReadOnlyDictionary<int, M68kIntegerArithmeticPlan> Run(
 		M68kMachineFunction function, M68kCpuTarget cpu, CompilationModule? module = null,
-		bool boundedRegisterDivision = false, bool narrowOperations = false)
+		bool narrowOperations = false)
 	{
 		var plans = new Dictionary<int, M68kIntegerArithmeticPlan>();
 		// Pairing is also useful for native long division on 68020 and later.
@@ -46,6 +50,7 @@ internal static class M68kMachineArithmeticOptimizer
 		CombineDivisions(function, cpu, module);
 		if (cpu != M68kCpuTarget.M68000) return plans;
 		var ranges = new M68kIntegerRangeAnalysis(function);
+		ranges.ProveArrayAccesses();
 		foreach (var block in function.Blocks)
 		{
 			for (var index = 0; index < block.Instructions.Count; index++)
@@ -78,37 +83,55 @@ internal static class M68kMachineArithmeticOptimizer
 					var unsigned = IsUnsigned(instruction);
 					if (unsigned && BitOperations.IsPow2(unchecked((uint)divisor)))
 						plan = new(M68kIntegerArithmeticKind.UnsignedPowerOfTwoDivision, divisor);
-					else if (ranges.Get(left) is { } dividend)
-					{
-						if (!unsigned && divisor is >= short.MinValue and <= short.MaxValue &&
-							FitsSignedWord(dividend.Minimum / divisor) &&
-							FitsSignedWord(dividend.Maximum / divisor))
-							plan = new(M68kIntegerArithmeticKind.SignedWordDivision, divisor);
-						else if (unsigned && divisor is > 0 and <= ushort.MaxValue &&
-							dividend.Minimum >= 0 && dividend.Maximum / divisor <= ushort.MaxValue)
-							plan = new(M68kIntegerArithmeticKind.UnsignedWordDivision, divisor);
-					}
+					else if (ranges.Get(left) is { } dividend &&
+						CanUseWordDivision(dividend, new(divisor, divisor), unsigned))
+						plan = new(unsigned ? M68kIntegerArithmeticKind.UnsignedWordDivision :
+							M68kIntegerArithmeticKind.SignedWordDivision, divisor);
+					// Prefer a proven single DIVS.W where available. Otherwise
+					// replace the full software routine. Preserve MIN_VALUE / -1.
+					if (plan is null && !unsigned && divisor != -1 &&
+						BitOperations.IsPow2((uint)Math.Abs((long)divisor)))
+						plan = new(M68kIntegerArithmeticKind.SignedPowerOfTwoDivision, divisor);
 				}
-				else if (boundedRegisterDivision && instruction.Operation is M68kMachineOperation.Divide or M68kMachineOperation.Remainder &&
-					IsUnsigned(instruction) && ranges.Get(left) is { IsUnsignedWord: true } &&
-					ranges.Get(right) is { Minimum: >= 1, Maximum: <= ushort.MaxValue })
-					plan = new(M68kIntegerArithmeticKind.UnsignedRegisterWordDivision);
+				else if (instruction.Operation is M68kMachineOperation.Divide or M68kMachineOperation.Remainder &&
+					ranges.Get(left) is { } numerator && ranges.Get(right) is { } denominator &&
+					CanUseWordDivision(numerator, denominator, IsUnsigned(instruction)))
+					plan = new(IsUnsigned(instruction) ? M68kIntegerArithmeticKind.UnsignedRegisterWordDivision :
+						M68kIntegerArithmeticKind.SignedRegisterWordDivision);
 				else if (instruction.Operation == M68kMachineOperation.Multiply &&
 					instruction.SourceInstruction?.OpCode != OpCodes.Mul_Ovf &&
 					instruction.SourceInstruction?.OpCode != OpCodes.Mul_Ovf_Un)
 				{
 					var lhs = ranges.Get(left);
 					var rhs = ranges.Get(right);
-					if (lhs is { IsUnsignedWord: true } && rhs is { IsUnsignedWord: true })
+					// Keep scaled indices as shifts so pointer induction can
+					// eliminate the scale altogether, even for word-sized indices.
+					// Leave constant pairs to the fixed displacement fold.
+					bool fixedLeft = ranges.TryGetConstant(left, out int leftScale);
+					bool fixedRight = ranges.TryGetConstant(right, out int rightScale);
+					bool unsignedWords = lhs is { IsUnsignedWord: true } && rhs is { IsUnsignedWord: true };
+					bool signedWords = lhs is { IsSignedWord: true } && rhs is { IsSignedWord: true };
+					bool fixedWords = fixedLeft && fixedRight && (unsignedWords || signedWords);
+					if (!fixedWords && fixedRight && BitOperations.IsPow2((uint)Math.Abs((long)rightScale)))
+						plan = new(M68kIntegerArithmeticKind.PowerOfTwoMultiply, rightScale, 0);
+					else if (!fixedWords && fixedLeft && BitOperations.IsPow2((uint)Math.Abs((long)leftScale)))
+						plan = new(M68kIntegerArithmeticKind.PowerOfTwoMultiply, leftScale, 1);
+					else if (unsignedWords)
 						plan = new(M68kIntegerArithmeticKind.UnsignedWordMultiply);
-					else if (lhs is { IsSignedWord: true } && rhs is { IsSignedWord: true })
+					else if (signedWords)
 						plan = new(M68kIntegerArithmeticKind.SignedWordMultiply);
 					else
 					{
 						for (var operand = 0; operand < 2; operand++)
 						{
-							if (ranges.TryGetConstant(instruction.Uses[1 - operand], out var factor) &&
-								factor > ushort.MaxValue &&
+							if (!ranges.TryGetConstant(instruction.Uses[1 - operand], out var factor)) continue;
+							// x * (1 - 2^k) fits one shift and a subtraction.
+							if (factor is >= -255 and < 0 && BitOperations.IsPow2(1 - factor))
+							{
+								plan = new(M68kIntegerArithmeticKind.ShiftSubtractMultiply, factor, operand);
+								break;
+							}
+							if (factor > ushort.MaxValue &&
 								ranges.Get(instruction.Uses[operand]) is { IsSignedWord: true } bounded &&
 								TryFactorWordMultiply(factor, bounded, out var wordFactor, out var remaining))
 							{
@@ -153,14 +176,13 @@ internal static class M68kMachineArithmeticOptimizer
 						};
 				}
 
-				// Division retains D0; word products use the allocated result.
-				// D2 is scratch only for the factored
-				// product or a paired remainder-first division. Paired quotient-first
-				// division explicitly defines D3 instead of making it an invisible
-				// scratch clobber. The old D4-D6 saves/spills can therefore disappear.
+				// Division retains D0. Paired divisions explicitly define D2 or
+				// D3 as a second result. Only the factored and shift/subtract
+				// products need a separate D2 scratch register.
 				block.Instructions[index] = instruction with
 				{
-					Clobbers = plan.Kind == M68kIntegerArithmeticKind.FactoredWordMultiply
+					Clobbers = plan.Kind is M68kIntegerArithmeticKind.FactoredWordMultiply or
+						M68kIntegerArithmeticKind.ShiftSubtractMultiply
 						? M68kRegisterSet.From(M68kRegister.D2)
 						: M68kRegisterSet.None
 				};
@@ -190,6 +212,22 @@ internal static class M68kMachineArithmeticOptimizer
 	}
 
 	private static bool FitsSignedWord(long value) => value is >= short.MinValue and <= short.MaxValue;
+
+	internal static bool CanUseWordDivision(M68kIntegerRangeAnalysis.Bounds dividend,
+		M68kIntegerRangeAnalysis.Bounds divisor, bool unsigned)
+	{
+		// DIVx.W takes a long dividend but packs the quotient and remainder
+		// into two words. Even a remainder-only use needs a fitting quotient.
+		if (unsigned)
+			return divisor.IsUnsignedWord && divisor.Minimum > 0 && dividend.Minimum >= 0 &&
+				dividend.Maximum / divisor.Minimum <= ushort.MaxValue;
+		if (!divisor.IsSignedWord || divisor.Minimum <= 0 && divisor.Maximum >= 0 ||
+			dividend.Minimum < int.MinValue || dividend.Maximum > int.MaxValue) return false;
+		// The divisor closest to zero maximizes the quotient magnitude.
+		// Use long arithmetic so MinValue / -1 fails the fit test safely.
+		long closest = divisor.Minimum > 0 ? divisor.Minimum : divisor.Maximum;
+		return FitsSignedWord(dividend.Minimum / closest) && FitsSignedWord(dividend.Maximum / closest);
+	}
 
 	private static bool TryFactorWordMultiply(int factor, M68kIntegerRangeAnalysis.Bounds bounds,
 		out int wordFactor, out int remaining)

@@ -207,11 +207,14 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				TryOptimizeDataRegisterImmediate(dataflow) ||
 				TrySynthesizeSizeFirstDataRegisterConstant(dataflow) ||
 				TryUseDestructiveQuickImmediate(dataflow) ||
+				TryReuseComparisonFlags(dataflow) ||
 				TryReplaceCompareZeroWithTest() ||
 				TryUseRegisterCompareForSmallImmediate(dataflow) ||
 				TryDistributeMoveQuickAcrossConditionalBranch(dataflow) ||
 				TryReplaceAddressNullCheckWithTest(dataflow) ||
 				TryCarryNativeRowAddress(dataflow) ||
+				TryFoldScaledFieldOffset(dataflow) ||
+				TryFoldConditionalCountdown(dataflow) ||
 				TryFoldCountedLoop(dataflow) ||
 				TryFoldM68000RegisterTransfers(dataflow) ||
 				TryFoldWordCountdown(dataflow) ||
@@ -322,7 +325,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 						TryRemoveGeneratedTransport(dataflow) ||
 						TryCompactGeneratedMemory(dataflow) ||
 						TryDeferGeneratedNormalization(dataflow) ||
-						TryRemoveDeadInstruction(dataflow);
+						TryRemoveDeadInstruction(dataflow) ||
+						TryRotateIndexLoop(dataflow);
 				}
 			}
 			finally
@@ -1271,7 +1275,6 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			var use = instructions[index + 1];
 			if ((immediate.Opcode & 0xF1FF) != 0x203C ||
 				immediate.Length != 6 ||
-				HasLabelAt(use.Offset) ||
 				!dataflow.TryGetFacts(use.Offset, out var useFacts))
 			{
 				continue;
@@ -1297,7 +1300,11 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 					out var operandBytes) &&
 				use.Length == 2)
 			{
-				if (operandBytes != 4 && HasAddressFixup(immediate))
+				// IL markers often separate a constant from a narrow operation.
+				// Keep independently reachable uses and relocation operands intact.
+				if (HasLabelAt(use.Offset) && (_cpu != M68kCpuTarget.M68000 || operandBytes != 2) ||
+					operandBytes != 4 && HasAddressFixup(immediate) ||
+					operandBytes == 2 && !CanFoldRegisterTransfer(instructions, index, index + 1))
 				{
 					continue;
 				}
@@ -1309,6 +1316,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				}
 				else
 				{
+					MoveLabelsToOffset(immediate.Offset + 2, use.Offset + 2, immediate.Offset);
 					_buffer.WriteWord(
 						immediate.Offset + 2,
 						unchecked((ushort)value));
@@ -1317,6 +1325,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				return true;
 			}
 
+			if (HasLabelAt(use.Offset)) continue;
 			var sizeCode = (use.Opcode >> 12) & 0x0F;
 			var destinationMode = (use.Opcode >> 6) & 7;
 			var destinationRegister = (use.Opcode >> 9) & 7;
@@ -9085,11 +9094,17 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				continue;
 			}
 
-			// MOVEQ has already cleared the destination's upper word. A word add
-			// therefore produces the same zero-extended ushort result without
-			// first normalizing a source whose upper word is otherwise dead.
-			_buffer.WriteWord(add.Offset, (ushort)(add.Opcode - 0x40));
-			_buffer.RemoveBytes(mask.Offset, mask.Length);
+			// A nonzero addend can carry out of the word. Zero-extend into
+			// the result register, then add at full width (65535 + 1 = 65536).
+			int amount = moveQuick.Opcode & 127;
+			int result = moveQuick.Opcode >> 9 & 7;
+			if (amount > 8 || !CanFoldRegisterTransfer(instructions, index, index + 2)) continue;
+			_buffer.WriteWord(mask.Offset, 0x7000 | result << 9);
+			_buffer.WriteWord(mask.Offset + 2, 0x3000 | result << 9 | (mask.Opcode & 7));
+			if (amount != 0) _buffer.WriteWord(mask.Offset + 4, 0x5080 | (amount & 7) << 9 | result);
+			int keep = amount == 0 ? 4 : 6;
+			MoveLabelsToOffset(mask.Offset + 2, add.Offset + 2, mask.Offset);
+			_buffer.RemoveBytes(mask.Offset + keep, add.Offset + 2 - mask.Offset - keep);
 			return true;
 		}
 
@@ -9098,18 +9113,29 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 
 	private bool TryNarrowAddition(M68kInstructionDataflow dataflow)
 	{
-		foreach (var instruction in dataflow.Instructions)
+		// Select consumers before producers. ADD.L carries a precise sum
+		// range through the CFG, while ADD.W may leave any low word behind.
+		// Narrowing a producer first would discard the proof for its users.
+		var instructions = dataflow.Instructions;
+		bool propagate = _cpu == M68kCpuTarget.M68000;
+		for (int n = 0; n < instructions.Count; n++)
 		{
-			if (!dataflow.TryGetFacts(instruction.Offset, out var facts) ||
-				!facts.ConditionsAreDeadAfter)
+			var instruction = instructions[propagate ? instructions.Count - 1 - n : n];
+			var opcode = instruction.Opcode;
+			bool subtract = propagate && (opcode & 0xF1F8) == 0x9080;
+			if (!subtract && (opcode & 0xF1F8) != 0xD080 && (opcode & 0xFFF8) != 0x0680) continue;
+			if (!instruction.IsDecoded || HasInternalLabel(instruction) || HasAddressFixup(instruction) ||
+				_assembler.TryGetInstructionEffects(instruction.Offset, out _) ||
+				!dataflow.TryGetFacts(instruction.Offset, out var facts) || !facts.ConditionsAreDeadAfter)
 			{
 				continue;
 			}
 
-			var opcode = instruction.Opcode;
 			if ((opcode & 0xFFF8) == 0x0680 &&
 				instruction.Length == 6)
 			{
+				if (!CanFoldAcrossUnreferencedIlLabels(instruction.Offset, instruction.Offset + 6) ||
+					_assembler.HasReturnAddressInRange(instruction.Offset + 1, instruction.Offset + 6)) continue;
 				var destination = opcode & 7;
 				if (!PreservesUpperWord(
 					dataflow.GetDataValueBefore(instruction.Offset, destination),
@@ -9123,7 +9149,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				return true;
 			}
 
-			if ((opcode & 0xF1F8) != 0xD080)
+			if (instruction.Length != 2)
 			{
 				continue;
 			}
@@ -9132,12 +9158,12 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			var destinationRegister = (opcode >> 9) & 7;
 			if (!PreservesUpperWord(
 				dataflow.GetDataValueBefore(instruction.Offset, destinationRegister),
-				dataflow.GetDataValueBefore(instruction.Offset, source)))
+				dataflow.GetDataValueBefore(instruction.Offset, source), subtract))
 			{
 				continue;
 			}
 
-			_buffer.WriteWord(instruction.Offset, opcode - 0x40); // ADD.L Dm,Dn -> ADD.W Dm,Dn
+			_buffer.WriteWord(instruction.Offset, opcode - 0x40); // ADD/SUB.L Dm,Dn -> ADD/SUB.W Dm,Dn
 			return true;
 		}
 
@@ -9171,7 +9197,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 
 	private static bool PreservesUpperWord(
 		M68kValueRange destination,
-		M68kValueRange source)
+		M68kValueRange source, bool subtract = false)
 	{
 		if (!TrySplitWordRange(destination, out var destinationLowMinimum, out var destinationLowMaximum, out _) ||
 			!TrySplitWordRange(source, out var sourceLowMinimum, out var sourceLowMaximum, out var sourceUpper))
@@ -9179,8 +9205,12 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			return false;
 		}
 
-		var minimumCarry = destinationLowMinimum + sourceLowMinimum > ushort.MaxValue;
-		var maximumCarry = destinationLowMaximum + sourceLowMaximum > ushort.MaxValue;
+		// Both addition and subtraction preserve the high half if the
+		// source high half plus the low-half carry or borrow is zero mod 2^16.
+		var minimumCarry = subtract ? destinationLowMaximum < sourceLowMinimum :
+			destinationLowMinimum + sourceLowMinimum > ushort.MaxValue;
+		var maximumCarry = subtract ? destinationLowMinimum < sourceLowMaximum :
+			destinationLowMaximum + sourceLowMaximum > ushort.MaxValue;
 		return minimumCarry == maximumCarry &&
 			((sourceUpper + (minimumCarry ? 1u : 0u)) & ushort.MaxValue) == 0;
 	}

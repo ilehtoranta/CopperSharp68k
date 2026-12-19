@@ -1421,6 +1421,8 @@ internal static class M68kGraphColoringAllocator
 				groupNeighbors, graph, allocatedGroups);
 		}
 
+		if (function.PreferLoopCallRegisters && spilledGroups.Count == 0)
+			ImproveLoopCallLocations(function, groups, groupForValue, groupNeighbors, graph, allocatedGroups);
 		if (spilledGroups.Count == 0)
 			ImproveFlexibleLoadLocations(function, groups, groupForValue, groupNeighbors, graph, allocatedGroups);
 		var allocated = new Dictionary<int, M68kAllocatedLocation>();
@@ -1439,6 +1441,74 @@ internal static class M68kGraphColoringAllocator
 			}
 		}
 		return new M68kAllocationResult(allocated, spilled);
+	}
+
+	private static void ImproveLoopCallLocations(M68kMachineFunction function,
+		IReadOnlyDictionary<int, AllocationGroup> groups, IReadOnlyDictionary<int, int> groupForValue,
+		IReadOnlyDictionary<int, HashSet<int>> neighbors, M68kInterferenceGraph graph,
+		Dictionary<int, M68kAllocatedLocation> allocated)
+	{
+		// A loop accumulator can miss its ABI register because several short-lived
+		// temporaries use it at different points. Exchange the two volatile colors
+		// on the entire connected component, or leave every assignment alone.
+		var calls = function.Blocks.Where(b => b.LoopDepth > 0)
+			.SelectMany(b => b.Instructions).Where(i => i.Operation == M68kMachineOperation.Call &&
+				i.Definitions.Length == 1 && function.Values[i.Definitions[0]].PrecoloredRegister != null)
+			.ToArray();
+		if (calls.Length == 0) return;
+		var inputs = new Dictionary<int, int>();
+		var outputs = new Dictionary<int, int>();
+		foreach (var copy in function.Blocks.Where(b => b.LoopDepth > 0).SelectMany(b => b.Instructions))
+		{
+			if (copy.Operation != M68kMachineOperation.Copy || !copy.AllowCopyCoalescing ||
+				copy.Uses is not [var input] || copy.Definitions is not [var output]) continue;
+			if (function.Values[output].PrecoloredRegister != null) inputs[output] = groupForValue[input];
+			if (function.Values[input].PrecoloredRegister != null) outputs[input] = groupForValue[output];
+		}
+		var attempts = 0;
+		foreach (var call in calls)
+		{
+			var result = call.Definitions[0];
+			var destination = groupForValue[result];
+			if (!outputs.TryGetValue(result, out var source) ||
+				!call.Uses.Any(arg => function.Values[arg].PrecoloredRegister == function.Values[result].PrecoloredRegister &&
+					inputs.TryGetValue(arg, out var group) && group == source)) continue;
+			var from = allocated[source];
+			var to = allocated[destination];
+			if (from == to || groups[destination].IsPair ||
+				!((IsData(from.Register) && IsData(to.Register)) ||
+				  (IsAddress(from.Register) && IsAddress(to.Register)))) continue;
+			if (++attempts > 64) break;
+			var component = new HashSet<int> { source };
+			var queue = new Queue<int>();
+			queue.Enqueue(source);
+			bool legal = true;
+			while (queue.TryDequeue(out var id))
+			{
+				var group = groups[id];
+				var replacement = Swap(id);
+				if (group.IsPair || group.IsSpillTemporary || group.PrecoloredRegister != null ||
+					!CandidateIsAvailable(group, replacement.Register, group.ForbiddenRegisters))
+				{
+					legal = false;
+					break;
+				}
+				foreach (var neighbor in neighbors[id])
+					if (allocated[neighbor].OccupiedRegisters.Contains(replacement.Register) && component.Add(neighbor))
+						queue.Enqueue(neighbor);
+			}
+			// The requested copy disappears. Never break an existing affinity,
+			// even on a different path or at the loop's phi edges.
+			if (!legal || graph.CopyPreferences.Any(p =>
+				allocated[groupForValue[p.Left]] == allocated[groupForValue[p.Right]] &&
+				component.Contains(groupForValue[p.Left]) != component.Contains(groupForValue[p.Right]))) continue;
+			foreach (var id in component) allocated[id] = Swap(id);
+
+			M68kAllocatedLocation Swap(int id) => allocated[id] == from ? to : from;
+		}
+
+		static bool IsData(M68kRegister r) => r is M68kRegister.D0 or M68kRegister.D1;
+		static bool IsAddress(M68kRegister r) => r is M68kRegister.A0 or M68kRegister.A1;
 	}
 
 	private static void ImproveFlexibleLoadLocations(M68kMachineFunction function,

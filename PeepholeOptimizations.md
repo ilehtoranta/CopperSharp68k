@@ -154,23 +154,130 @@ and data-access traces on three CPU models.
 
 ## MC68000 counted loops and address setup
 
-The 68000 pass recognizes a zero-based longword counter with a constant
-exclusive bound from 1 through 65,536, a signed or unsigned greater-or-equal
-exit, a straight-line body, and an increment by one. It loads
-the low word with the bound minus one and branches back with `DBRA`. The
-body must neither read nor write the counter. If the full counter is live
-on exit, the pass restores the original final value once after the loop.
-The pass skips live exit flags, additional entry points, stack accesses,
-indexed operands and instructions with explicit effects. Supported bodies
-include moves, longword addition, subtraction and logical operations, and
-immediate long shifts and rotates. Operations that consume an incoming flag,
-including ADDX and rotate through extend, stay in the original loop form.
+For a longword counter incremented by one, the 68000 pass accepts nonnegative
+constant starts and exclusive bounds with 1 through 65,536 trips. It seeds
+the low word with `bound - start - 1` and branches back with `DBRA`. A live
+counter on exit is restored to the original bound. Forward conditional
+branches may skip work inside the body if their flags are produced there.
+An inner DBRA may branch within the outer body using a distinct register.
+The pass skips live exit flags, additional entry points, stack accesses and
+instructions with explicit effects, except for verified internal calls.
 
-The original control instructions occupy at least 14 bytes with short
+A constant bound may also come from MOVEQ followed by CMP.L if the
+temporary dies on both successors. A direct, returning JSR or BSR
+inside a constant loop can stay in place when its annotated ABI neither
+reads nor overwrites the counter. The call must have balanced stack
+effects and no input flags. Unknown calls, external calls, unwind sites
+and pointer induction across calls are excluded.
+
+For zero-based loops with a register bound, the pass looks for an AND mask
+or a byte or word load into a cleared register proving a range of 0–65,535.
+SUBQ.W followed by BCS skips a zero count. DBRA reuses the bound register
+if it is dead in the body and on exit. Otherwise the counter receives a
+copy. The original index must be dead on exit and the bound must be stable.
+
+The body normally cannot observe the counter. One exception is a leading
+load using `base + index * width` in a zero-based constant loop. When the
+stride matches the access width and the address and scratch values die,
+the pass moves base setup outside the loop and uses postincrement. It also
+handles an existing brief long index or a load folded into longword
+ADD, SUB, AND or OR. All reads stay in their original order.
+
+For several zero-based array streams, the compiler tracks which address
+register belongs to each pending access. It can reuse a dead address base
+or initialize a separate scratch register once. Each stream advances
+by the operand width. Loads and stores retain their order even if the
+arrays overlap. An address-register index can use its dead comparison
+register for DBRA when both original values die on exit. A freestanding
+68000 root can reuse unreserved A2–A5 under the frame planner's existing
+save policy.
+
+### Conditional countdowns
+
+A forward Bcc followed by a backward DBRA can use DBcc and move the
+exit branch after the loop. A true condition leaves the counter alone.
+If the branches have the same exit the extra Bcc disappears. A
+zero-based bounded search can combine a postincrement load with this
+form when both exits discard the index, address scratch and flags.
+The branch after DBcc distinguishes a final-element match from exhaustion.
+
+These are complete 68000 functions measured with Copper68k in
+`M68kLoopAndCallTests`. The first three loops run 64 times. FindZero
+finds a match at index 42 in a 64-element array.
+
+| Fixture | Code bytes before → after | Cycles before → after |
+| --- | ---: | ---: |
+| CallLoop | 40 → 32 | 6,608 → 4,924 |
+| DotSum (sum of pairwise XORs) | 56 → 32 | 9,056 → 3,276 |
+| Combine (two inputs and one output) | 72 → 40 | 10,806 → 3,230 |
+| FindZero | 38 → 24 | 3,484 → 1,002 |
+
+### Counted loop size
+
+The original constant loop control instructions occupy at least 14 bytes with short
 branches. Replacement setup costs two or four bytes, DBRA costs four and
 restoring the final value costs zero, two or six. No case increases code
 size. A zero bound stays in the original loop form because entering the
 body with a DBRA counter of $FFFF would run it 65,536 times.
+
+### Rotation of ascending index loops
+
+After countdown selection, the MC68000 pass can move the test of a short,
+single-entry loop below its increment. This keeps the ascending index
+available to the body and replaces the exit branch and unconditional back
+edge with a single conditional back edge. A runtime bound keeps an initial
+branch to the test, so zero iterations still skip the body. That branch
+costs time on very short runs. A proven positive bound allows direct entry
+when the body needs neither the first comparison flags nor a temporary
+produced by the test. Independent entries and address references into the
+loop prevent rotation.
+
+### Narrow arithmetic
+
+The MC68000 pass visits consumers before producers to retain the range
+information from full-width sums. With dead condition codes, a word add or
+subtract can replace a long operation if every possible carry or borrow
+leaves the upper word unchanged. An immediate used by one word operation
+can fold through unreferenced IL markers. A mask alone gives no guarantee
+against carry. For example, adding one to a masked $FFFF must still yield
+$10000 when the caller uses the full result.
+
+`M68kValueFlowTests` checks compiled results against a reference and caps
+code bytes and emulated MC68000 cycles at input 64.
+
+| Fixture | Code bytes | Cycles |
+|---|---:|---:|
+| Dynamic (64 iterations) | 30 → 30 | 3,404 → 2,900 |
+| Index (64 iterations) | 28 → 26 | 3,392 → 2,862 |
+| Truncated (add, XOR, subtract) | 30 → 26 | 88 → 80 |
+| Bounded (two masked operands) | 26 → 26 | 92 → 88 |
+
+### Constant integer arithmetic
+
+The machine arithmetic pass selects shifts for unchecked products by signed
+powers of two and a shift and subtraction for small factors of the form
+`1 - 2^k`. Signed division by a power of two can bypass software division
+when the existing word division rule does not apply. A bias before ASR
+preserves truncation toward zero for negative dividends. When both quotient
+and remainder are needed, the emitter corrects the two results together
+for negative dividends with a nonzero residue. The divisor −1 remains on
+the existing path to preserve overflow handling.
+
+`M68kArithmeticLoopTests` compares generated code with C# results. The
+following Copper68k measurements use input 64. The nonzero loop starts
+at 7 and runs 57 trips. The other loops run 64 trips.
+
+| MC68000 fixture | Code bytes before → after | Cycles before → after |
+| --- | ---: | ---: |
+| Indexed sum | 40 → 20 | 6,220 → 1,588 |
+| Nonzero start | 26 → 18 | 3,138 → 1,408 |
+| Runtime byte count | 30 → 28 | 3,020 → 1,608 |
+| Multiply by −7 | 30 → 12 | 244 → 58 |
+| Signed division by 8 | 100 → 12 | 318 → 56 |
+| Signed remainder by 8 | 102 → 24 | 322 → 58 |
+| Quotient minus remainder by 8 | 112 → 36 | 346 → 100 |
+
+### Address setup
 
 For literal addresses representable as signed words, a 68000 longword
 pointer load can read absolute short memory directly. The temporary address
@@ -251,6 +358,33 @@ pointer and counter updates. Both new versions use postincrement and DBRA.
 | --- | ---: | ---: | ---: |
 | Unsigned right by 15 | 36 / 7,368 | 26 / 4,916 | 32 / 3,892 |
 | Left by 15 | 36 / 7,368 | 26 / 4,916 | 30 / 3,380 |
+
+## MC68000 invariant addresses and comparison flags
+
+For constant field indices, the optimizer can encode the product of two
+nonnegative MOVEQ literals as a displacement on the memory operand.
+The multiply temporaries and scratch address must be dead after use.
+In straight-line counted loops the DBRA target can skip a leading
+register MOVEA or displacement LEA when the base and destination remain
+unchanged. Duplicate setups disappear. A zero-trip guard still precedes
+the setup, and every memory read stays in its original iteration.
+
+A second register CMP or immediate CMPI can reuse the flags from a
+previous comparison across local branches. A bounded walk checks all
+incoming paths for identical operands and width, preserved operand
+registers and unchanged live flags. Reversed register operands qualify
+only when equality is the sole flag required. Independent entries,
+unresolved paths and backward edges stop the proof.
+
+The following Copper68k measurements cover complete MC68000 functions
+in `M68kLoopAndCallTests`. The two loops run 64 iterations, and the
+comparison takes the equality path with input 42.
+
+| Fixture | Original bytes | New bytes | Original cycles | New cycles |
+| --- | ---: | ---: | ---: | ---: |
+| FixedField | 36 | 22 | 7,492 | 1,844 |
+| TwoFields | 50 | 28 | 12,612 | 3,380 |
+| Compare | 32 | 26 | 84 | 70 |
 
 ## MC68000 repeated frame loads
 

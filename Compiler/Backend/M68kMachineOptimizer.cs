@@ -24,12 +24,12 @@ internal sealed record M68kMachineOptimizationStatistics(
 	bool ReachedRoundLimit);
 
 /// <summary>
-/// Target-independent SSA cleanup that runs before provenance tracking and
+/// SSA cleanup that runs before provenance tracking and
 /// register allocation. Every rewrite is deliberately independent of physical
 /// condition-code and register choices; those remain the responsibility of the
 /// allocated emitter and post-emission optimizer.
 /// </summary>
-internal static class M68kMachineOptimizer
+internal static partial class M68kMachineOptimizer
 {
 	private const int MaximumRounds = 16;
 
@@ -92,7 +92,8 @@ internal static class M68kMachineOptimizer
 			changed |= FoldConstantBranches(function, statistics);
 			changed |= RemoveUnreachableBlocks(function, statistics);
 			changed |= CleanControlFlow(function, statistics);
-			changed |= EliminateCommonExpressions(function, statistics);
+			var dominators = M68kControlFlowAnalysis.ComputeDominators(function);
+			changed |= EliminateCommonExpressions(function, statistics, dominators);
 			if (function.Blocks.All(static block => block.LoopDepth == 0))
 			{
 				changed |= M68kMachineMemoryAnalysis.Optimize(
@@ -100,6 +101,9 @@ internal static class M68kMachineOptimizer
 					statistics);
 			}
 			changed |= RemoveDeadInstructions(function, statistics);
+			// Only extend live ranges of results the incoming paths already need.
+			if (cpu == M68kCpuTarget.M68000)
+				changed |= ReuseAvailableArithmetic(function, statistics, dominators);
 			RemoveUnreferencedValues(function);
 		}
 		while (changed && rounds < MaximumRounds);
@@ -612,9 +616,9 @@ internal static class M68kMachineOptimizer
 
 	private static bool EliminateCommonExpressions(
 		M68kMachineFunction function,
-		MutableStatistics statistics)
+		MutableStatistics statistics,
+		IReadOnlyDictionary<int, HashSet<int>> dominators)
 	{
-		var dominators = M68kControlFlowAnalysis.ComputeDominators(function);
 		var expressions = new Dictionary<ExpressionKey, List<DefinitionSite>>();
 		var substitutions = new Dictionary<int, int>();
 		foreach (var block in function.Blocks)

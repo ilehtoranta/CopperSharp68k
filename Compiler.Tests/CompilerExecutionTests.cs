@@ -7925,6 +7925,7 @@ public sealed partial class CompilerExecutionTests
 	{
 		var result = M68kCompiler.Compile(new M68kCompilationRequest
 		{
+			IncludedExportNames = [],
 			AssemblyPath = FixtureAssembly,
 			EntryPoint = $"CopperSharp.Compiler.Tests.CompilerFixtures::{entry}",
 			MemoryManagement = M68kMemoryManagement.ManagedPoolMarkSweepGc,
@@ -11320,8 +11321,7 @@ public sealed partial class CompilerExecutionTests
 		Assert.Equal(
 			"Console input/output example\nType text: ",
 			System.Text.Encoding.Latin1.GetString(eofOutput));
-		// The input path saves three instructions. EOF bypasses that code.
-		Assert.Equal((32_374L, 3_270L, 18_462L, 1_953L),
+		Assert.Equal((31_366L, 3_102L, 17_760L, 1_836L),
 			(input.Cycles, input.Instructions, eof.Cycles, eof.Instructions));
 	}
 
@@ -15934,6 +15934,7 @@ public sealed partial class CompilerExecutionTests
 		{
 			var result = M68kCompiler.Compile(new M68kCompilationRequest
 			{
+				IncludedExportNames = [],
 				AssemblyPath = FixtureAssembly,
 				EntryPoint = $"CopperSharp.Compiler.Tests.CompilerFixtures::{entry}",
 				Cpu = target,
