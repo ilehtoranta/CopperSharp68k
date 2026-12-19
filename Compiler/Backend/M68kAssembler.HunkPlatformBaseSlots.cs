@@ -72,16 +72,16 @@ internal sealed partial class M68kAssembler
 		}
 	}
 
-	private HunkFunctionTableLayout? PlacePackedHunkPlatformBaseLoads(HunkFunctionTableLayout packed)
+	private HunkFunctionTableLayout? PlacePackedHunkPlatformBaseSlots(HunkFunctionTableLayout packed)
 	{
 		if (!CompactSameHunkAddresses || _longAlignmentLabels.Count != 0 ||
 			_buffer.DataStartOffset is not { } codeEnd ||
 			_buffer.WritableDataStartOffset is not { } writableStart)
 			return null;
 
-		var decodedLoads = GetExecutableInstructionStream()
+		var decodedAccesses = GetExecutableInstructionStream()
 			.Where(instruction => instruction.IsDecoded && instruction.Length == 6 &&
-				(instruction.Opcode & 0xF1FF) == 0x2079)
+				((instruction.Opcode & 0xF1FF) == 0x2079 || (instruction.Opcode & 0xFFF0) == 0x23C0))
 			.Select(instruction => instruction.Offset + 2).ToHashSet();
 		var destinations = GetInstructionRewriteDestinations();
 		var slots = SafeHunkCodeEnds(codeEnd)
@@ -95,14 +95,15 @@ internal sealed partial class M68kAssembler
 				_addresses.Any(fixup => fixup.Offset >= old && fixup.Offset < old + 4))
 				continue;
 
-			// A single PC-relative MOVEA preserves both the value and the
-			// register contract. Leave the export stores as single instructions.
-			var loads = ReadPlatformBaseAccesses(label, codeEnd).Where(access =>
-				decodedLoads.Contains(access.Fixup.Offset) &&
+			// Only initializers with a declared scratch register can rewrite
+			// their store. LEA d16(PC) and MOVE.L (An) use the same six bytes
+			// and 20 MC68000 cycles as a register store to abs.l.
+			var accesses = ReadPlatformBaseAccesses(label, codeEnd).Where(access =>
+				decodedAccesses.Contains(access.Fixup.Offset) &&
 				!destinations.Contains(access.Fixup.Offset + 2) &&
 				(access.Fixup.Offset < packed.Method || access.Fixup.Offset >= packed.MethodEnd)).ToArray();
 			foreach (var (slot, changes) in slots.Append(old).Select(slot => (
-					Slot: slot, Changes: loads.Where(access => FitsWord(
+					Slot: slot, Changes: accesses.Where(access => FitsWord(
 						packed.Place(slot) - packed.Place(access.Fixup.Offset))).ToArray()))
 				.Where(candidate => candidate.Changes.Any(access => packed.Place(access.Fixup.Offset) > ushort.MaxValue))
 				.OrderByDescending(candidate => candidate.Changes.Count(access => packed.Place(access.Fixup.Offset) > ushort.MaxValue))
@@ -112,8 +113,10 @@ internal sealed partial class M68kAssembler
 			{
 				var move = slot != old;
 				var replaced = changes.Select(access => access.Fixup.Offset).ToHashSet();
+				var loads = changes.Where(access => access.StoreScratch < 0)
+					.Select(access => access.Fixup.Offset).ToArray();
 				int Place(int offset) => offset + (move && offset >= slot ? 4 : 0) -
-					(move && offset >= old + 4 ? 4 : 0) - 2 * changes.Count(access => offset >= access.Fixup.Offset + 4);
+					(move && offset >= old + 4 ? 4 : 0) - 2 * loads.Count(load => offset >= load + 4);
 				var slotAddress = Place(slot) - (move ? 4 : 0);
 				var adjusted = packed with
 				{

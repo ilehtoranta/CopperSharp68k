@@ -77,8 +77,10 @@ public sealed class HunkPlatformBaseSlotTests
 		}
 	}
 
-	[Fact]
-	public void PacksTheFunctionTableAndMovesOneWritableBaseForTheLateReaders()
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void PacksTheFunctionTableAndPreservesTheInitializerTiming(bool hasScratch)
 	{
 		const string slot = "_TestBase";
 		const string boundary = "method:boundary";
@@ -103,7 +105,7 @@ public sealed class HunkPlatformBaseSlotTests
 		Pad(0x11200);
 		a.Mark(initialize);
 		a.EmitWord(0x23CE); // MOVE.L A6,abs.l
-		a.EmitAddress(slot, storeAddressScratchRegister: M68kRegister.A2);
+		a.EmitAddress(slot, storeAddressScratchRegister: hasScratch ? M68kRegister.A2 : null);
 		a.EmitWord(0x4E75);
 		a.Mark(initialize + ":end");
 		Pad(0x11800);
@@ -135,10 +137,20 @@ public sealed class HunkPlatformBaseSlotTests
 		Assert.Equal(image.Labels[boundary + ":end"], image.Labels[slot]);
 		Assert.All(new[] { first, second }, label =>
 			Assert.Equal(0x2C7A, BinaryPrimitives.ReadUInt16BigEndian(image.Bytes.AsSpan(image.Labels[label]))));
-		Assert.Equal(0x23CE, BinaryPrimitives.ReadUInt16BigEndian(image.Bytes.AsSpan(image.Labels[initialize])));
-		Assert.Equal(origin + (uint)image.Labels[slot],
-			BinaryPrimitives.ReadUInt32BigEndian(image.Bytes.AsSpan(image.Labels[initialize] + 2)));
-		Assert.Single(image.Relocations.Where(relocation => relocation.Offset > ushort.MaxValue));
+		var initializer = image.Bytes.AsSpan(image.Labels[initialize]);
+		Assert.Equal(hasScratch ? 0x45FA : 0x23CE, BinaryPrimitives.ReadUInt16BigEndian(initializer));
+		var longRelocations = image.Relocations.Where(relocation => relocation.Offset > ushort.MaxValue);
+		if (hasScratch)
+		{
+			Assert.Equal(0x248E, BinaryPrimitives.ReadUInt16BigEndian(initializer[4..]));
+			Assert.Empty(longRelocations);
+		}
+		else
+		{
+			Assert.Equal(origin + (uint)image.Labels[slot],
+				BinaryPrimitives.ReadUInt32BigEndian(initializer[2..]));
+			Assert.Single(longRelocations);
+		}
 
 		var bus = new TestBus(0x40000);
 		image.Bytes.CopyTo(bus.Memory, (int)origin);
@@ -152,9 +164,11 @@ public sealed class HunkPlatformBaseSlotTests
 			bus.WriteLong(stack, sentinel);
 			cpu.Reset(origin + (uint)image.Labels[entry], stack);
 			cpu.State.A[6] = input;
+			var startCycles = cpu.State.Cycles;
 			for (var i = 0; i < 10 && cpu.State.ProgramCounter != sentinel; i++)
 				cpu.ExecuteInstruction();
 			Assert.Equal(sentinel, cpu.State.ProgramCounter);
+			if (entry == initialize) Assert.Equal(36, cpu.State.Cycles - startCycles);
 			return cpu.State.A[6];
 		}
 
