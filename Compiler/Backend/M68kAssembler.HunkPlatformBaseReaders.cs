@@ -1,0 +1,187 @@
+/*
+- Copyright (C) 2026 Ilkka Lehtoranta
+- SPDX-License-Identifier: MIT
+ */
+
+namespace CopperSharp.Compiler.Backend;
+
+internal sealed partial class M68kAssembler
+{
+	private HunkFunctionTableLayout? PlacePackedHunkPlatformBaseReaders(HunkFunctionTableLayout packed)
+	{
+		if (!CompactSameHunkAddresses || _longAlignmentLabels.Count != 0 ||
+			_buffer.DataStartOffset is not { } codeEnd || !GetEarlyBaseReads(packed, codeEnd).Any())
+			return null;
+
+		// Earlier HUNK layout changes can bring more word branches into byte
+		// range. Budget their savings for moving methods without growing code.
+		var sizeLimit = Offset;
+		var destinations = GetInstructionRewriteDestinations();
+		var shortBranches = _branches.Where(branch =>
+		{
+			var source = branch.OpcodeOffset;
+			if (!branch.CanRelaxToShort || !IsWordBranchOpcode(_buffer.ReadWord(source)) ||
+				source < packed.Slot || (source >= packed.Method && source < packed.MethodEnd) ||
+				source + 4 > codeEnd || _labels.HasOffset(source + 2) || destinations.Contains(source + 2))
+				return false;
+
+			var target = PlaceHunkLabel(packed, branch.Target, _labels[branch.Target]);
+			var operand = packed.Place(source) + 2;
+			return FitsByte(target - operand - (target >= operand + 2 ? 2 : 0));
+		}).ToDictionary(branch => branch.OpcodeOffset, _ => true);
+		HunkFunctionTableLayout? rewritten = null;
+		if (shortBranches.Count != 0 &&
+			TryRewritePackedHunkBaseReaders(packed, shortBranches, null, null, sizeLimit) is { } compact)
+			rewritten = compact;
+
+		while (TryMoveReader(rewritten ?? packed, sizeLimit) is { } moved) rewritten = moved;
+		return rewritten;
+	}
+
+	private IEnumerable<PlatformBaseAccess> GetEarlyBaseReads(HunkFunctionTableLayout packed, int codeEnd)
+	{
+		foreach (var label in _hunkPlatformBaseSlots)
+		{
+			var slot = _labels[label];
+			if (slot >= codeEnd || slot <= packed.Slot) continue;
+			foreach (var access in ReadPlatformBaseAccesses(label, codeEnd))
+			{
+				var operand = access.Fixup.Offset;
+				if ((access.Opcode & 0xF1FF) == 0x207A && packed.Place(operand) > ushort.MaxValue &&
+					packed.Place(slot) - packed.Place(operand) > short.MaxValue)
+					yield return access;
+			}
+		}
+	}
+
+	private readonly record struct HunkReaderMove(int Start, int End, int Slot)
+	{
+		public int Place(int offset) => offset < Start || offset >= Slot ? offset :
+			offset < End ? offset + Slot - End : offset - (End - Start);
+	}
+
+	private HunkFunctionTableLayout? TryMoveReader(HunkFunctionTableLayout packed, int sizeLimit)
+	{
+		var codeEnd = _buffer.DataStartOffset!.Value;
+		var slots = SafeHunkCodeEnds(codeEnd).Order().ToArray();
+		var closed = slots.ToHashSet();
+		var readOperands = GetExecutableInstructionStream().Where(instruction =>
+			instruction.IsDecoded && instruction.Length == 6 && (instruction.Opcode & 0xF1FF) == 0x2079)
+			.Select(instruction => instruction.Offset + 2).ToHashSet();
+		var destinations = GetInstructionRewriteDestinations();
+		foreach (var access in GetEarlyBaseReads(packed, codeEnd).OrderBy(access => access.Fixup.Offset))
+		{
+			var operand = access.Fixup.Offset;
+			if (!readOperands.Contains(operand) || destinations.Contains(operand + 2)) continue;
+			var baseSlot = _labels[access.Fixup.Target];
+			foreach (var endLabel in _labels.MethodEndLabelNames)
+			{
+				if (!_labels.TryGetValue(endLabel[..^4], out var start) ||
+					start <= packed.Slot || start > operand - 2 || !closed.Contains(start))
+					continue;
+				var end = _labels[endLabel];
+				if (end < operand + 4 || end >= baseSlot || !closed.Contains(end)) continue;
+
+				foreach (var slot in slots)
+				{
+					if (slot <= end || slot >= baseSlot || slot >= packed.Method) continue;
+					var move = new HunkReaderMove(start, end, slot);
+					if (baseSlot - move.Place(operand) > short.MaxValue) continue;
+
+					// Both BSR widths take 18 MC68000 cycles. Keep conditional
+					// branches and their fallthroughs at their original widths.
+					var widen = _branches.Where(branch =>
+					{
+						var source = branch.OpcodeOffset;
+						var target = _labels[branch.Target];
+						var opcode = _buffer.ReadWord(source);
+						return branch.CanRelaxToShort && (opcode & 0xFF00) == 0x6100 && (opcode & 255) != 0 &&
+							(source < start || source >= end) && target >= start && target < end &&
+							!FitsByte(move.Place(target) - (move.Place(source) + 2));
+					}).ToDictionary(branch => branch.OpcodeOffset, _ => false);
+					if (TryRewritePackedHunkBaseReaders(packed, widen, move, access, sizeLimit) is { } placed)
+						return placed;
+				}
+				break;
+			}
+		}
+		return null;
+	}
+
+	private HunkFunctionTableLayout? TryRewritePackedHunkBaseReaders(HunkFunctionTableLayout packed,
+		IReadOnlyDictionary<int, bool> widths, HunkReaderMove? move, PlatformBaseAccess? load, int sizeLimit)
+	{
+		int Rotate(int offset) => move?.Place(offset) ?? offset;
+		var widened = widths.Where(pair => !pair.Value).Select(pair => Rotate(pair.Key)).OrderDescending().ToArray();
+		var shortened = widths.Where(pair => pair.Value).Select(pair => Rotate(pair.Key)).ToArray();
+		if (Offset + 2 * (widened.Length - shortened.Length - (load.HasValue ? 1 : 0)) > sizeLimit)
+			return null;
+
+		var removals = shortened.Select(source => source + 4).ToList();
+		if (load is { } reader) removals.Add(Rotate(reader.Fixup.Offset) + 4);
+		int Translate(int offset) => offset + 2 * widened.Count(source => source + 2 <= offset) -
+			2 * removals.Count(end => end <= offset);
+		int Place(int offset) => Translate(Rotate(offset));
+		bool IsMethodEnd(string label, int offset) => label.EndsWith(":end", StringComparison.Ordinal) &&
+			_labels.TryGetValue(label[..^4], out var start) && start < offset;
+		int RotateLabel(string label, int offset) => IsMethodEnd(label, offset) ?
+			Rotate(offset - 1) + 1 : Rotate(offset);
+
+		var adjusted = packed with
+		{
+			Method = Place(packed.Method),
+			MethodEnd = Place(packed.MethodEnd),
+			Table = Place(packed.Table),
+			TableEnd = Place(packed.TableEnd),
+		};
+		int PlacePacked(int offset) => adjusted.Place(Place(offset));
+		int LabelPacked(string label)
+		{
+			var old = _labels[label];
+			var position = Translate(RotateLabel(label, old));
+			return IsMethodEnd(label, old) ? adjusted.Place(position - 1) + 1 : adjusted.Place(position);
+		}
+		var replaced = load is { } access ? new HashSet<int> { access.Fixup.Offset } : null;
+		if (Place(packed.Slot) != packed.Slot ||
+			adjusted.MethodEnd - adjusted.Method != packed.MethodEnd - packed.Method ||
+			adjusted.Place(adjusted.TableEnd - 4) > ushort.MaxValue ||
+			(load is { } change && LabelPacked(change.Fixup.Target) - PlacePacked(change.Fixup.Offset)
+				is < short.MinValue or > short.MaxValue) ||
+			!RetainsFixupsAndAlignment(PlacePacked, LabelPacked, replaced, branchWidths: widths))
+			return null;
+
+		var oldLongs = _addresses.Count(fixup => !fixup.External && packed.Place(fixup.Offset) > ushort.MaxValue);
+		var newLongs = _addresses.Count(fixup => !fixup.External && replaced?.Contains(fixup.Offset) != true &&
+			PlacePacked(fixup.Offset) > ushort.MaxValue);
+		if (newLongs > oldLongs || (load.HasValue && newLongs == oldLongs)) return null;
+
+		if (move is { } range)
+			_buffer.RotateCodeRanges(range.Start, range.End, range.Slot, Rotate, RotateLabel);
+		foreach (var source in widened)
+		{
+			_buffer.InsertBytes(source + 2, 2, shiftBoundaryLabels: true, shiftBoundaryAnchors: true);
+			_buffer.WriteWord(source, _buffer.ReadWord(source) & 0xFF00);
+		}
+
+		var removed = new List<(int Offset, int Count)>(shortened.Length);
+		foreach (var old in shortened)
+		{
+			var source = old + 2 * widened.Count(wide => wide + 2 <= old);
+			_buffer.WriteWord(source, _buffer.ReadWord(source) | 1);
+			removed.Add((source + 2, 2));
+		}
+		_buffer.RemoveByteRanges(removed);
+		if (load is { } selected)
+		{
+			var rebased = selected with { Fixup = selected.Fixup with { Offset = Place(selected.Fixup.Offset) } };
+			var slot = _labels[rebased.Fixup.Target];
+			MoveHunkPlatformBaseSlot(rebased.Fixup.Target, slot, slot, [rebased]);
+		}
+		RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.PlaceHunkPlatformBaseSlots),
+			2 * (shortened.Length - widened.Length));
+		return adjusted;
+	}
+
+	private static bool FitsByte(int displacement) =>
+		displacement is >= sbyte.MinValue and <= sbyte.MaxValue and not 0;
+}

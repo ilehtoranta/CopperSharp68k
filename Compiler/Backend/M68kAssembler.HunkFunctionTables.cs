@@ -180,16 +180,19 @@ internal sealed partial class M68kAssembler
 		RetainsFixupsAndAlignment(layout.Place, label => PlaceHunkLabel(layout, label, _labels[label]));
 
 	private bool RetainsFixupsAndAlignment(Func<int, int> place, Func<string, int> placeLabel,
-		IReadOnlySet<int>? replacedAddresses = null, IReadOnlyDictionary<int, string>? retargetedBranches = null)
+		IReadOnlySet<int>? replacedAddresses = null, IReadOnlyDictionary<int, string>? retargetedBranches = null,
+		IReadOnlyDictionary<int, bool>? branchWidths = null)
 	{
-		// Check the already relaxed widths. No call may gain an absolute
-		// transfer, an extra jump, or a wider instruction to enable packing.
+		// Use the emitted branch widths unless a layout rewrite explicitly
+		// supplies the proposed widths for the affected instructions.
 		bool FitsBranch(BranchFixup branch)
 		{
 			var target = retargetedBranches?.GetValueOrDefault(branch.OpcodeOffset) ?? branch.Target;
 			var displacement = placeLabel(target) -
 				(place(branch.OpcodeOffset) + 2);
-			return IsShortBranchOpcode(_buffer.ReadWord(branch.OpcodeOffset))
+			var shortBranch = branchWidths?.TryGetValue(branch.OpcodeOffset, out var proposedWidth) == true
+				? proposedWidth : IsShortBranchOpcode(_buffer.ReadWord(branch.OpcodeOffset));
+			return shortBranch
 				? displacement is >= sbyte.MinValue and <= sbyte.MaxValue and not 0
 				: displacement is >= short.MinValue and <= short.MaxValue;
 		}

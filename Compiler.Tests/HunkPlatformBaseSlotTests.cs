@@ -188,6 +188,86 @@ public sealed class HunkPlatformBaseSlotTests
 	}
 
 	[Theory]
+	[InlineData(1, true)]
+	[InlineData(2, false)]
+	public void MovesALateBaseReaderOnlyWhenWidenedCallsFitItsSizeSavings(int calls, bool moves)
+	{
+		const string slot = "_TestBase";
+		const string caller = "method:caller";
+		const string reader = "method:reader";
+		const string lookup = "method:lookup";
+		var a = new M68kAssembler
+		{
+			CompactHunkAddresses = true,
+			GeneratedCodeSizeOptions = new() { PlaceHunkPlatformBaseSlots = true },
+		};
+		a.EmitJmp(caller, external: false);
+		var entryEnd = a.Offset;
+		a.Mark(M68kAssembler.HunkTableInsertionLabel);
+		Pad(0x107E0);
+		a.Mark(caller);
+		for (var i = 0; i < calls; i++) a.EmitBsr(reader);
+		a.EmitWord(0x4E75);
+		a.Mark(caller + ":end");
+		Pad(0x107FE);
+		a.Mark("method:before-reader");
+		a.EmitWord(0x4E75);
+		a.Mark("method:before-reader:end");
+		a.Mark(reader);
+		a.EmitWord(0x2C79); // MOVEA.L abs.l,A6
+		a.EmitAddress(slot);
+		a.EmitWord(0x4E75);
+		a.Mark(reader + ":end");
+		Pad(0x12000);
+		a.Mark("method:boundary");
+		a.EmitWord(0x4E75);
+		a.Mark("method:boundary:end");
+		Pad(0x19100);
+		a.Mark(slot);
+		a.EmitLong(0x11223344);
+		a.TrackHunkPlatformBaseSlot(slot);
+		Pad(0x1A000);
+		a.Mark(lookup);
+		a.EmitWord(0x41FA);
+		a.EmitPcRelativeWord("table");
+		a.EmitWord(0x7000);
+		a.EmitWord(0x4E75);
+		a.Mark(lookup + ":end");
+		Pad(0x1B000);
+		a.MarkDataStart();
+		a.EmitLong(0);
+		a.Mark("table");
+		a.EmitAddress(caller);
+		a.EmitAddress(reader);
+		a.TrackHunkFunctionAddressTable(lookup, lookup + ":end", "table", 2);
+
+		const uint origin = 0x21000, stack = 0x3F000, sentinel = 0x800;
+		var image = a.Link(origin, new Dictionary<string, uint>(), accountForRelocations: true);
+		Assert.Equal(entryEnd, image.Labels[lookup]);
+		Assert.Equal(moves ? 0x2C7A : 0x2C79,
+			BinaryPrimitives.ReadUInt16BigEndian(image.Bytes.AsSpan(image.Labels[reader])));
+		Assert.Equal(moves, image.Labels[reader] == image.Labels["method:boundary:end"]);
+		Assert.Equal(moves ? 0 : 1, image.Relocations.Count(relocation => relocation.Offset > ushort.MaxValue));
+		Assert.Equal(moves, image.Bytes[image.Labels[caller] + 1] == 0);
+
+		var bus = new TestBus(0x40000);
+		image.Bytes.CopyTo(bus.Memory, (int)origin);
+		bus.WriteLong(stack, sentinel);
+		using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+		cpu.Reset(origin + (uint)image.Labels[caller], stack);
+		var before = cpu.State.Cycles;
+		for (var i = 0; i < 10 && cpu.State.ProgramCounter != sentinel; i++) cpu.ExecuteInstruction();
+		Assert.Equal(sentinel, cpu.State.ProgramCounter);
+		Assert.Equal(0x11223344u, cpu.State.A[6]);
+		Assert.Equal(16 + calls * (18 + 16 + (moves ? 16 : 20)), cpu.State.Cycles - before);
+
+		void Pad(int end)
+		{
+			while (a.Offset < end) a.EmitWord(0x4E71);
+		}
+	}
+
+	[Theory]
 	[InlineData(false, 6)]
 	[InlineData(true, 8)]
 	public void RemovesRepeatedMoveqOnlyOnTheStorePath(bool alternateEntry, int bodyBytes)
