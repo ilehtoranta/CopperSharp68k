@@ -10,8 +10,10 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class PackedHunkRelocationOperandTests
 {
-	[Fact]
-	public void MovesAdjacentBodiesToUseShortRelocationsWithoutRewritingInstructions()
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void MovesAdjacentBodiesToUseShortRelocationsWithoutRewritingInstructions(bool exchange)
 	{
 		const string wrapper = "method:wrapper";
 		const string target = "method:target";
@@ -26,9 +28,25 @@ public sealed class PackedHunkRelocationOperandTests
 		a.Mark(entry);
 		a.EmitJmp(wrapper, external: false);
 		a.Mark(M68kAssembler.HunkTableInsertionLabel);
+		if (exchange)
+		{
+			Pad(0x7E06);
+			a.Mark("crossing");
+			a.EmitBsr("pinned");
+			a.EmitWord(0x4E75);
+		}
 		Pad(0xFD00 - 2);
 		a.Mark(landing);
 		Return(landing);
+		if (exchange)
+		{
+			a.Mark("method:partner");
+			Pad(0xFD14);
+			Return("method:partner");
+			Pad(0xFE00);
+			a.Mark("pinned");
+			a.EmitWord(0x4E75);
+		}
 		Pad(0x10300 - 2);
 		a.Mark("method:before-wrapper");
 		Return("method:before-wrapper");
@@ -73,6 +91,14 @@ public sealed class PackedHunkRelocationOperandTests
 		Assert.Contains(image.Relocations, relocation => relocation.Offset == movedTarget + 2);
 		Assert.Contains(image.Relocations, relocation => relocation.Offset == movedTarget + 8);
 		Assert.DoesNotContain(image.Relocations, relocation => relocation.Offset > ushort.MaxValue);
+		if (exchange)
+		{
+			Assert.True(image.Labels["method:partner"] > ushort.MaxValue);
+			var crossing = image.Labels["crossing"];
+			Assert.Equal(0x6100, BinaryPrimitives.ReadUInt16BigEndian(image.Bytes.AsSpan(crossing)));
+			Assert.Equal(image.Labels["pinned"],
+				crossing + 2 + BinaryPrimitives.ReadInt16BigEndian(image.Bytes.AsSpan(crossing + 2)));
+		}
 
 		void Return(string label)
 		{
