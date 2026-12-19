@@ -7,7 +7,8 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kAssembler
 {
-	private HunkFunctionTableLayout? TryPackHunkRelocationOperands(HunkFunctionTableLayout layout)
+	private HunkFunctionTableLayout? TryPackHunkRelocationOperands(HunkFunctionTableLayout layout,
+		bool allowRangeExchange = false)
 	{
 		const int firstLongOffset = ushort.MaxValue + 1;
 		var closed = SafeHunkCodeEnds(_buffer.DataStartOffset!.Value)
@@ -15,7 +16,7 @@ internal sealed partial class M68kAssembler
 		var operands = _addresses.Where(fixup => !fixup.External &&
 			fixup.Offset > layout.Slot && fixup.Offset < layout.Method)
 			.Select(fixup => layout.Place(fixup.Offset)).Distinct().Order().ToArray();
-		var candidates = new List<(HunkMethodMove Move, int Gain)>();
+		var candidates = new List<(HunkMethodMove Move, HunkMethodMove? First, int Gain)>();
 
 		for (var index = 0; index + 1 < closed.Length; index++)
 		{
@@ -29,7 +30,8 @@ internal sealed partial class M68kAssembler
 			{
 				var end = closed[next];
 				var packedEnd = layout.Place(end);
-				if (LowerBound(packedEnd) == LowerBound(packedStart)) continue;
+				var bodyBytes = end - start;
+				if (Count(packedStart, packedEnd) == 0) continue;
 				foreach (var landing in closed)
 				{
 					var packedLanding = layout.Place(landing);
@@ -37,10 +39,33 @@ internal sealed partial class M68kAssembler
 					if (packedStart - packedLanding > short.MaxValue) continue;
 					var broughtBelow = Count(packedStart,
 						Math.Min(packedEnd, packedStart + firstLongOffset - packedLanding));
-					var pushedAbove = Count(Math.Max(packedLanding, firstLongOffset - (end - start)),
+					var pushedAbove = Count(Math.Max(packedLanding, firstLongOffset - bodyBytes),
 						firstLongOffset);
 					if (broughtBelow > pushedAbove)
-						candidates.Add((new(start, end, landing), broughtBelow - pushedAbove));
+						candidates.Add((new(start, end, landing), null, broughtBelow - pushedAbove));
+					if (!allowRangeExchange || broughtBelow == 0) continue;
+					// Swap a nearby-sized early range back above the cutoff.
+					// This leaves the intervening code nearly in place.
+					const int sizeTolerance = 128;
+					var firstEnd = LowerBound(closed, landing + Math.Max(2, bodyBytes - sizeTolerance));
+					var lastEnd = landing + bodyBytes + sizeTolerance;
+					for (var candidate = firstEnd; candidate < closed.Length &&
+						closed[candidate] < start && closed[candidate] <= lastEnd; candidate++)
+					{
+						var earlyEnd = closed[candidate];
+						var packedEarlyEnd = layout.Place(earlyEnd);
+						if (packedEarlyEnd > firstLongOffset) break;
+						var movedUp = Count(Math.Max(packedLanding,
+							firstLongOffset - (end - earlyEnd)), packedEarlyEnd);
+						var shift = bodyBytes - (earlyEnd - landing);
+						var newCut = Math.Clamp(firstLongOffset - shift, packedEarlyEnd, packedStart);
+						var gain = broughtBelow - movedUp + Count(firstLongOffset, newCut);
+						if (gain <= 0) continue;
+						var first = new HunkMethodMove(start, end, landing);
+						var exchange = new HunkMethodMove(landing + bodyBytes,
+							earlyEnd + bodyBytes, end);
+						candidates.Add((exchange, first, gain));
+					}
 				}
 			}
 		}
@@ -48,17 +73,19 @@ internal sealed partial class M68kAssembler
 		// A pure rotation preserves opcodes and branch widths. The common
 		// rewriter checks every relative reference before committing the move.
 		var widths = new Dictionary<int, bool>();
-		foreach (var (move, _) in candidates.OrderByDescending(candidate => candidate.Gain)
-			.ThenBy(candidate => candidate.Move.Start - candidate.Move.Slot))
-			if (TryRewritePackedHunkLayout(layout, widths, move, null, Offset) is { } placed)
+		foreach (var (move, first, _) in candidates.OrderByDescending(candidate => candidate.Gain)
+			.ThenBy(candidate => Math.Abs((candidate.First ?? candidate.Move).Start -
+				(candidate.First ?? candidate.Move).Slot)))
+			if (TryRewritePackedHunkLayout(layout, widths, move, null, Offset, callerMove: first,
+				requireLongRelocationSavings: true) is { } placed)
 				return placed;
 		return null;
 
-		int LowerBound(int offset)
+		static int LowerBound(int[] offsets, int offset)
 		{
-			var index = Array.BinarySearch(operands, offset);
+			var index = Array.BinarySearch(offsets, offset);
 			return index < 0 ? ~index : index;
 		}
-		int Count(int start, int end) => LowerBound(end) - LowerBound(start);
+		int Count(int start, int end) => LowerBound(operands, end) - LowerBound(operands, start);
 	}
 }

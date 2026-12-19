@@ -124,7 +124,8 @@ internal sealed partial class M68kAssembler
 	private HunkFunctionTableLayout? TryRewritePackedHunkLayout(HunkFunctionTableLayout packed,
 		IReadOnlyDictionary<int, bool> widths, HunkMethodMove? move, PlatformBaseAccess? load,
 		int sizeLimit, IReadOnlyList<AddressFixup>? transfers = null, HunkMethodMove? callerMove = null,
-		bool allowShortRelocationSavings = false, HunkMethodMove? dependencyMove = null)
+		bool allowShortRelocationSavings = false, HunkMethodMove? dependencyMove = null,
+		bool requireLongRelocationSavings = false)
 	{
 		transfers ??= [];
 		int Rotate(int offset)
@@ -180,7 +181,8 @@ internal sealed partial class M68kAssembler
 		var oldLongs = _addresses.Count(fixup => !fixup.External && packed.Place(fixup.Offset) > ushort.MaxValue);
 		var newLongs = _addresses.Count(fixup => !fixup.External && !replaced.Contains(fixup.Offset) &&
 			PlacePacked(fixup.Offset) > ushort.MaxValue);
-		if (newLongs > oldLongs || (!allowShortRelocationSavings && replaced.Count != 0 && newLongs == oldLongs) ||
+		if (newLongs > oldLongs || (newLongs == oldLongs &&
+			(requireLongRelocationSavings || (!allowShortRelocationSavings && replaced.Count != 0))) ||
 			!RetainsFixupsAndAlignment(PlacePacked, LabelPacked, replaced, branchWidths: widths))
 			return null;
 
