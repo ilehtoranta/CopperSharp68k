@@ -54,6 +54,14 @@ internal sealed partial class M68kAssembler
 			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
 				rewritten = compact;
 		}
+		if (TryPackHunkRelocationOperands(rewritten ?? packed) is { } relocated)
+			rewritten = relocated;
+		if (TryPlacePackedBranchCluster(rewritten ?? packed) is { } cluster)
+		{
+			rewritten = cluster;
+			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
+				rewritten = compact;
+		}
 		return rewritten;
 
 		HunkFunctionTableLayout? TryRelaxInRange(HunkFunctionTableLayout layout, bool includeShortRelocations = false)
