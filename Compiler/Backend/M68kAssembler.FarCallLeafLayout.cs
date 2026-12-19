@@ -419,10 +419,17 @@ internal sealed partial class M68kAssembler
 
 	private void ReplaceFarTransfersWithWordBranches(int[] offsets, string target)
 	{
-		var transferred = offsets.ToHashSet();
-		_addresses.RemoveAll(fixup => transferred.Contains(fixup.Offset));
 		var removals = new List<(int Offset, int Count)>(offsets.Length);
-		foreach (var offset in offsets)
+		RewriteFarTransfersAsWordBranches(offsets.Select(operand => (operand, target)).ToArray(), removals);
+		_buffer.RemoveByteRanges(removals);
+	}
+
+	private void RewriteFarTransfersAsWordBranches(IReadOnlyList<(int Operand, string Target)> transfers,
+		List<(int Offset, int Count)> removals)
+	{
+		var transferred = transfers.Select(transfer => transfer.Operand).ToHashSet();
+		_addresses.RemoveAll(fixup => transferred.Contains(fixup.Offset));
+		foreach (var (offset, target) in transfers)
 		{
 			var call = offset - 2;
 			_buffer.WriteWord(call, _buffer.ReadWord(call) == 0x4EB9 ? 0x6100 : 0x6000);
@@ -430,7 +437,6 @@ internal sealed partial class M68kAssembler
 			_branches.Add(new(call, target, CanRelaxToShort: false));
 			removals.Add((call + 4, 2));
 		}
-		_buffer.RemoveByteRanges(removals);
 	}
 
 	private static string LeafCloneLabel(string target) => "generated:hunk-far-call-leaf:" + target;

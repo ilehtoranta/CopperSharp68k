@@ -1847,6 +1847,9 @@ internal sealed partial class M68kAssembler
 			callTargetLayout = PlacePackedHunkPlatformBaseReaders(platformLayout ?? packed) ??
 				platformLayout ?? callTargetLayout;
 		}
+		if (accountForRelocations && GeneratedCodeSizeOptions?.PlaceHunkCallTargets == true &&
+			(callTargetLayout ?? SelectHunkFunctionTableLayout()) is { } transferLayout)
+			callTargetLayout = RelaxPackedHunkTransfers(transferLayout) ?? callTargetLayout;
 		EnsureBssLongAlignment();
 		var layout = accountForRelocations ? callTargetLayout ?? SelectHunkFunctionTableLayout() : null;
 		int Place(int offset) => layout?.Place(offset) ?? offset;

@@ -383,6 +383,7 @@ internal readonly record struct AddressFixup(
 	int Addend = 0,
 	bool CanRelaxToPcRelative = true,
 	M68kRegister? StoreAddressScratchRegister = null,
-	bool NativeTailRestore = false);
+	bool NativeTailRestore = false,
+	bool RelaxAfterLayout = false);
 
 internal readonly record struct PcRelativeFixup(int DisplacementOffset, string Target);

@@ -117,6 +117,42 @@ public sealed class M68kTerminalEpilogueMergerTests
 	}
 
 	[Fact]
+	public void RelaxesRegionalJumpOnlyAfterPackedHunkLayout()
+	{
+		var assembler = CreateEnabledAssembler();
+		assembler.EnableRegionalTerminalReuse = true;
+		assembler.CompactHunkAddresses = true;
+		assembler.GeneratedCodeSizeOptions = new() { PlaceHunkCallTargets = true };
+		assembler.EmitJmp("first", external: false);
+		var slot = assembler.Offset;
+		assembler.Mark(M68kAssembler.HunkTableInsertionLabel);
+		while (assembler.Offset < 0x10200) assembler.EmitWord(0x4E71);
+		EmitBranchReferencedFailureMethod(assembler, "first");
+		EmitBranchReferencedFailureMethod(assembler, "second");
+		for (var i = 0; i < 17_000; i++) assembler.EmitWord(0x4E71);
+		assembler.Mark("lookup");
+		assembler.EmitWord(0x41FA);
+		assembler.EmitPcRelativeWord("table");
+		assembler.EmitWord(0x7000);
+		assembler.EmitWord(0x4E75);
+		assembler.Mark("lookup:end");
+		assembler.MarkDataStart();
+		assembler.EmitLong(0);
+		assembler.Mark("table");
+		assembler.EmitAddress("first");
+		assembler.EmitAddress("second");
+		assembler.TrackHunkFunctionAddressTable("lookup", "lookup:end", "table", 2);
+
+		assembler.OptimizeForM68000();
+		Assert.Equal(1, assembler.PeepholeOptimizationStatistics.TerminalTrampolines);
+
+		var image = assembler.Link(0, new Dictionary<string, uint>(), accountForRelocations: true);
+		Assert.Equal(slot, image.Labels["lookup"]);
+		Assert.Contains(image.Labels.Keys, label => label.StartsWith("__m68k_regional_epilogue_", StringComparison.Ordinal));
+		Assert.All(image.Relocations, relocation => Assert.True(relocation.Offset <= ushort.MaxValue));
+	}
+
+	[Fact]
 	public void KeepsRegionalJumpAbsoluteAcrossAlignmentRegion()
 	{
 		var assembler = CreateEnabledAssembler();

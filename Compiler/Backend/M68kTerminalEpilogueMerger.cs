@@ -203,7 +203,7 @@ internal sealed partial class M68kTerminalEpilogueMerger
 		// is not stable across final alignment: a later relaxation before its source
 		// can be absorbed by an aligned label between source and target, increasing
 		// the displacement again. The six-byte transfer remains smaller than every
-		// admitted regional candidate and is independent of final layout distance.
+		// admitted candidate. The packed HUNK linker can relax it after layout.
 		RefreshIndexes();
 		var instructions = _assembler.GetExecutableInstructionStream()
 			.ToDictionary(static instruction => instruction.Offset);
@@ -242,7 +242,8 @@ internal sealed partial class M68kTerminalEpilogueMerger
 					group.TailLabel,
 					External: false,
 					Addend: 0,
-					CanRelaxToPcRelative: false));
+					CanRelaxToPcRelative: false,
+					RelaxAfterLayout: true));
 				removals.Add((candidate.Start + 6, length - 6));
 				trampolines++;
 				branchBytesAdded += 6;

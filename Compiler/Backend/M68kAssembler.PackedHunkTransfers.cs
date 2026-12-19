@@ -1,0 +1,115 @@
+/*
+- Copyright (C) 2026 Ilkka Lehtoranta
+- SPDX-License-Identifier: MIT
+ */
+
+namespace CopperSharp.Compiler.Backend;
+
+internal sealed partial class M68kAssembler
+{
+	private HunkFunctionTableLayout? RelaxPackedHunkTransfers(HunkFunctionTableLayout packed)
+	{
+		if (!CompactSameHunkAddresses || _longAlignmentLabels.Count != 0 ||
+			_buffer.DataStartOffset is not { } codeEnd)
+			return null;
+
+		var sizeLimit = Offset;
+		var movedTargets = new HashSet<string>(StringComparer.Ordinal);
+		HunkFunctionTableLayout? rewritten = null;
+		while (TryRelaxInRange(rewritten ?? packed) is { } relaxed) rewritten = relaxed;
+		while (TryMoveCallTarget(rewritten ?? packed) is { } moved)
+		{
+			rewritten = moved;
+			while (TryRelaxInRange(rewritten) is { } relaxed) rewritten = relaxed;
+		}
+		return rewritten;
+
+		HunkFunctionTableLayout? TryRelaxInRange(HunkFunctionTableLayout layout)
+		{
+			var transfers = Transfers(layout).Where(fixup =>
+				Word(PlaceHunkLabel(layout, fixup.Target, _labels[fixup.Target]) - layout.Place(fixup.Offset)))
+				.ToArray();
+			if (transfers.Length == 0) return null;
+
+			// Some packed layouts can only accept a subset at the signed
+			// displacement boundary. Preserve all existing fixups in either case.
+			var widths = new Dictionary<int, bool>();
+			var result = TryRewritePackedHunkLayout(layout, widths, null, null, sizeLimit, transfers);
+			if (result is not null) return result;
+			foreach (var transfer in transfers)
+				if (TryRewritePackedHunkLayout(layout, widths, null, null, sizeLimit, [transfer]) is { } single)
+					return single;
+			return null;
+		}
+
+		HunkFunctionTableLayout? TryMoveCallTarget(HunkFunctionTableLayout layout)
+		{
+			var closed = SafeHunkCodeEnds(_buffer.DataStartOffset!.Value).ToHashSet();
+			var groups = Transfers(layout).Where(transfer => transfer.CanRelaxToPcRelative)
+				.GroupBy(transfer => transfer.Target, StringComparer.Ordinal)
+				.Where(group => group.Count() > 1 && !movedTargets.Contains(group.Key))
+				.OrderByDescending(group => group.Count()).ThenBy(group => _labels[group.Key]);
+			foreach (var group in groups)
+			{
+				var start = _labels[group.Key];
+				if (start <= layout.Slot || !closed.Contains(start) ||
+					!_labels.TryGetValue(group.Key + ":end", out var end) ||
+					end <= start || !closed.Contains(end))
+					continue;
+
+				var incident = _branches.Where(branch => InMethod(branch.OpcodeOffset) ||
+					InMethod(_labels[branch.Target])).ToArray();
+				foreach (var (move, transfers) in closed.Where(slot => slot > end && slot < layout.Method)
+					.Select(slot =>
+					{
+						var move = new HunkMethodMove(start, end, slot);
+						var target = layout.Place(move.Place(start));
+						return (Move: move, Transfers: group.Where(transfer =>
+							Word(target - layout.Place(move.Place(transfer.Offset)))).ToArray());
+					})
+					.Where(candidate => candidate.Transfers.Length != 0)
+					.OrderByDescending(candidate => candidate.Transfers.Length)
+					.ThenBy(candidate => candidate.Move.Slot))
+				{
+					// Reject unreachable incoming and outgoing edges before
+					// projecting the whole image. The final check uses exact widths.
+					var slack = 2 * (incident.Length + transfers.Length);
+					if (incident.Any(branch =>
+					{
+						var displacement = layout.Place(move.Place(_labels[branch.Target])) -
+							layout.Place(move.Place(branch.OpcodeOffset)) - 2;
+						return displacement < short.MinValue - slack || displacement > short.MaxValue + slack;
+					}))
+						continue;
+
+					if (TryRewritePackedHunkLayout(layout, FindWidenedCalls(move, incident), move, null, sizeLimit,
+						transfers) is { } placed)
+					{
+						movedTargets.Add(group.Key);
+						return placed;
+					}
+				}
+
+				bool InMethod(int offset) => offset >= start && offset < end;
+			}
+			return null;
+		}
+
+		IEnumerable<AddressFixup> Transfers(HunkFunctionTableLayout layout)
+		{
+			var operands = GetExecutableInstructionStream()
+				.Where(instruction => instruction.IsDecoded && instruction.Length == 6 &&
+					instruction.Opcode is 0x4EB9 or 0x4EF9)
+				.Select(instruction => instruction.Offset + 2).ToHashSet();
+			var destinations = GetInstructionRewriteDestinations();
+			return _addresses.Where(fixup => !fixup.External && fixup.Addend == 0 &&
+				(fixup.CanRelaxToPcRelative || fixup.RelaxAfterLayout) &&
+				operands.Contains(fixup.Offset) && layout.Place(fixup.Offset) > ushort.MaxValue &&
+				(fixup.Offset < layout.Method || fixup.Offset >= layout.MethodEnd) &&
+				!_labels.HasOffset(fixup.Offset) && !_labels.HasOffset(fixup.Offset + 2) &&
+				!destinations.Contains(fixup.Offset + 2));
+		}
+
+		static bool Word(int displacement) => displacement is >= short.MinValue and <= short.MaxValue;
+	}
+}
