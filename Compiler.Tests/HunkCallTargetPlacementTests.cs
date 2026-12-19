@@ -11,6 +11,66 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class HunkCallTargetPlacementTests
 {
 	[Fact]
+	public void MovesTheTargetOfASingleLongHunkCall()
+	{
+		const string target = "method:target";
+		const string caller = "caller";
+		var a = new M68kAssembler
+		{
+			GeneratedCodeSizeOptions = new() { PlaceHunkCallTargets = true },
+			CompactHunkAddresses = true,
+		};
+		a.EmitJmp(caller, external: false);
+		a.Mark(M68kAssembler.HunkTableInsertionLabel);
+		FenceAt(0x3000, "method:before-target");
+		a.Mark(target);
+		a.EmitWord(0x7001);
+		a.EmitWord(0x4E75);
+		a.Mark(target + ":end");
+		FenceAt(0xA000, "method:landing");
+		Pad(0x11E00);
+		a.Mark(caller);
+		a.EmitJsr(target, external: false);
+		a.EmitWord(0x4E75);
+		Pad(0x17000);
+		a.Mark("lookup");
+		a.EmitWord(0x41FA);
+		a.EmitPcRelativeWord("table");
+		a.EmitWord(0x7000);
+		a.EmitWord(0x4E75);
+		a.Mark("lookup:end");
+		a.MarkDataStart();
+		a.EmitLong(0);
+		a.Mark("table");
+		a.EmitAddress(target);
+		a.EmitAddress(caller);
+		a.TrackHunkFunctionAddressTable("lookup", "lookup:end", "table", 2);
+		var originalBytes = a.Offset;
+
+		var image = a.Link(0, new Dictionary<string, uint>(), accountForRelocations: true);
+		var source = image.Labels[caller];
+		var code = image.Bytes.AsSpan(source);
+		Assert.Equal(originalBytes - 2, image.Bytes.Length);
+		Assert.Equal(image.Labels["method:landing:end"], image.Labels[target]);
+		Assert.Equal(0x6100, BinaryPrimitives.ReadUInt16BigEndian(code));
+		Assert.Equal(image.Labels[target], source + 2 + BinaryPrimitives.ReadInt16BigEndian(code[2..]));
+		Assert.DoesNotContain(image.Relocations, relocation => relocation.Offset > ushort.MaxValue);
+
+		void FenceAt(int end, string label)
+		{
+			Pad(end - 2);
+			a.Mark(label);
+			a.EmitWord(0x4E75);
+			a.Mark(label + ":end");
+		}
+
+		void Pad(int end)
+		{
+			while (a.Offset < end) a.EmitWord(0x4E71);
+		}
+	}
+
+	[Fact]
 	public void PackedLookupRelaxesACallBelowTheShortRelocationCeiling()
 	{
 		const string lookup = "lookup";

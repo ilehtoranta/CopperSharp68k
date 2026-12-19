@@ -80,6 +80,14 @@ internal sealed partial class M68kAssembler
 			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
 				rewritten = compact;
 		}
+		// Once larger groups have settled, a lone long call can justify a
+		// move without changing the layout chosen for those groups first.
+		while (TryMoveCallTarget(rewritten ?? packed, singleTargetOnly: true) is { } singleTarget)
+		{
+			rewritten = singleTarget;
+			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
+				rewritten = compact;
+		}
 		return rewritten;
 
 		HunkFunctionTableLayout? TryRelaxInRange(HunkFunctionTableLayout layout, bool includeShortRelocations = false)
@@ -102,12 +110,13 @@ internal sealed partial class M68kAssembler
 			return null;
 		}
 
-		HunkFunctionTableLayout? TryMoveCallTarget(HunkFunctionTableLayout layout)
+		HunkFunctionTableLayout? TryMoveCallTarget(HunkFunctionTableLayout layout, bool singleTargetOnly = false)
 		{
 			var closed = SafeHunkCodeEnds(_buffer.DataStartOffset!.Value).ToHashSet();
 			var groups = GetPackedHunkTransfers(layout).Where(transfer => transfer.CanRelaxToPcRelative)
 				.GroupBy(transfer => transfer.Target, StringComparer.Ordinal)
-				.Where(group => group.Count() > 1 && !movedTargets.Contains(group.Key))
+				.Where(group => (singleTargetOnly ? group.Count() == 1 : group.Count() > 1) &&
+					!movedTargets.Contains(group.Key))
 				.OrderByDescending(group => group.Count()).ThenBy(group => _labels[group.Key]);
 			foreach (var group in groups)
 			{
@@ -142,7 +151,8 @@ internal sealed partial class M68kAssembler
 					}))
 						continue;
 
-					if (TryRewritePackedHunkLayout(layout, FindWidenedCalls(move, incident), move, null, sizeLimit,
+					if (TryRewritePackedHunkLayout(layout, FindWidenedCalls(move, incident), move, null,
+						singleTargetOnly ? Offset : sizeLimit,
 						transfers) is { } placed)
 					{
 						movedTargets.Add(group.Key);
