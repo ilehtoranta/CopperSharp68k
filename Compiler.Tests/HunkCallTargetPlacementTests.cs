@@ -116,8 +116,10 @@ public sealed class HunkCallTargetPlacementTests
 		}
 	}
 
-	[Fact]
-	public void PackedHunkMovesALateCallerEarlierWithoutBreakingItsIncomingBranch()
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void PackedHunkMovesALateCallerEarlierWithoutBreakingItsIncomingBranch(bool singleCall)
 	{
 		const string caller = "method:caller";
 		const string first = "first";
@@ -131,17 +133,17 @@ public sealed class HunkCallTargetPlacementTests
 		a.EmitJmp(observer, external: false);
 		var slot = a.Offset;
 		a.Mark(M68kAssembler.HunkTableInsertionLabel);
-		Pad(0x5000);
+		Pad(singleCall ? 0x9000 : 0x5000);
 		a.Mark(first);
 		a.EmitWord(0x4E75);
-		Pad(0x8000);
+		Pad(singleCall ? 0x9800 : 0x8000);
 		a.Mark(second);
 		a.EmitWord(0x4E75);
-		CloseMethodAt(0xC000 - 2, "method:landing");
+		CloseMethodAt((singleCall ? 0x10100 : 0xC000) - 2, "method:landing");
 		CloseMethodAt(0x11800 - 2, "method:before-caller");
 		a.Mark(caller);
 		a.EmitJsr(first, external: false);
-		a.EmitJsr(second, external: false);
+		if (!singleCall) a.EmitJsr(second, external: false);
 		a.EmitWord(0x4E75);
 		a.Mark(caller + ":end");
 		Pad(0x13000);
@@ -164,14 +166,15 @@ public sealed class HunkCallTargetPlacementTests
 		var originalBytes = a.Offset;
 
 		var image = a.Link(0, new Dictionary<string, uint>(), accountForRelocations: true);
+		var callCount = singleCall ? 1 : 2;
 		Assert.Equal(slot, image.Labels["lookup"]);
-		Assert.Equal(originalBytes - 4, image.Bytes.Length);
+		Assert.Equal(originalBytes - 2 * callCount, image.Bytes.Length);
 		Assert.Equal(image.Labels["method:landing:end"], image.Labels[caller]);
-		Assert.Equal(image.Labels[caller] + 10, image.Labels[caller + ":end"]);
+		Assert.Equal(image.Labels[caller] + 4 * callCount + 2, image.Labels[caller + ":end"]);
 		Assert.DoesNotContain(image.Relocations, relocation => relocation.Offset > ushort.MaxValue);
 		AssertCall(image.Labels[observer], caller);
 		AssertCall(image.Labels[caller], first);
-		AssertCall(image.Labels[caller] + 4, second);
+		if (!singleCall) AssertCall(image.Labels[caller] + 4, second);
 
 		void AssertCall(int source, string destination)
 		{

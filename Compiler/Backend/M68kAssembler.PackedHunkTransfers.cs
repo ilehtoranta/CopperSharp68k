@@ -88,6 +88,14 @@ internal sealed partial class M68kAssembler
 			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
 				rewritten = compact;
 		}
+		// Once larger groups have settled, reconsider closed callers with a
+		// single remaining long transfer against the final displacement ranges.
+		while (TryMovePackedCallerEarlier(rewritten ?? packed, Offset, singleCallOnly: true) is { } singleCaller)
+		{
+			rewritten = singleCaller;
+			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
+				rewritten = compact;
+		}
 		return rewritten;
 
 		HunkFunctionTableLayout? TryRelaxInRange(HunkFunctionTableLayout layout, bool includeShortRelocations = false)

@@ -7,7 +7,8 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kAssembler
 {
-	private HunkFunctionTableLayout? TryMovePackedCallerEarlier(HunkFunctionTableLayout layout, int sizeLimit)
+	private HunkFunctionTableLayout? TryMovePackedCallerEarlier(HunkFunctionTableLayout layout, int sizeLimit,
+		bool singleCallOnly = false)
 	{
 		var slots = SafeHunkCodeEnds(_buffer.DataStartOffset!.Value)
 			.Where(slot => slot > layout.Slot && slot < layout.Method).OrderDescending().ToArray();
@@ -21,7 +22,7 @@ internal sealed partial class M68kAssembler
 			.Distinct()
 			.Select(method => (method.Start, method.End, Calls: transfers.Where(transfer =>
 				transfer.Offset >= method.Start && transfer.Offset < method.End).ToArray()))
-			.Where(method => method.Calls.Length > 1)
+			.Where(method => singleCallOnly ? method.Calls.Length == 1 : method.Calls.Length > 1)
 			.OrderByDescending(method => method.Calls.Length).ThenByDescending(method => method.Start);
 
 		foreach (var (start, end, calls) in callers)
