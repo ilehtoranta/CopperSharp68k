@@ -597,10 +597,15 @@ internal sealed partial class M68kPeepholeOptimizer
     {
         factor = code[i].Opcode & 7;
         if ((code[i].Opcode & 0xFFF8) != 0x2200 || code[i + 1].Opcode != (0x2000 | y)) return false;
+        return IsLongProduct(code, i + 2);
+    }
+
+    private static bool IsLongProduct(IReadOnlyList<M68kEmittedInstruction> code, int i)
+    {
         ReadOnlySpan<ushort> product = [0x2400, 0x2601, 0x4842, 0x4843, 0xC4C1, 0xC6C0, 0xD443,
             0x4842, 0x4242, 0xC0C1, 0xD082];
         for (int j = 0; j < product.Length; j++)
-            if (code[i + 2 + j].Opcode != product[j]) return false;
+            if (code[i + j].Opcode != product[j]) return false;
         return true;
     }
 }

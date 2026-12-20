@@ -610,6 +610,54 @@ of one element in either direction.
 | Compact signed words below threshold | 78 → 52 | 5,974 → 2,302 |
 | Copy nonzero bytes at their original indices | 50 → 40 | 5,122 → 2,710 |
 
+### Conditional updates, saturation and distances
+
+On the MC68000, a conditional update can read through `(An)+` and
+store back at a negative displacement. The pointer advances once on
+either path. A skipped update performs no write. A compound assignment
+such as `if (p[i] != 0) p[i]--` keeps the second read on the taken path.
+
+For clamps to an unsigned byte or word, one unsigned comparison
+detects both negative inputs and values above the upper limit.
+On the out-of-range path, `SPL` selects zero or all ones. Signed
+word clamps can test whether sign extension reproduces the input.
+Saturating byte addition and subtraction use carry and borrow to
+select the replacement byte. Both inputs are read before the store,
+including when the output overlaps an input.
+
+Absolute differences use a short branch around `NEG`. Byte differences
+fit a signed word. Word differences need a longword subtraction, but
+their magnitudes fit an unsigned word. This lets a squared distance
+use one `MULU.W` even for 32,767 minus −32,768. The sum retains the
+original 32-bit wraparound. Longword differences test the sign of
+the wrapped subtraction result.
+
+The pass checks loop entries, register and flag liveness, and the
+original access widths. Runtime counts must fit an unsigned word.
+The zero-count branch precedes all buffer accesses. The replacement
+must fit in the original loop. `M68kClampTests` measures complete
+Release functions on Copper68k's MC68000 model using 64 mixed samples.
+The tests also exercise empty buffers, overlapping arrays, extrema
+and counts through 65,535.
+
+| Operation | Code bytes before → after | Emulated cycles before → after |
+| --- | ---: | ---: |
+| Decrement nonzero bytes | 46 → 36 | 5,530 → 2,684 |
+| Decrement nonzero bytes with a second read | 48 → 40 | 5,994 → 3,380 |
+| Decrement positive signed words | 56 → 36 | 6,194 → 2,348 |
+| Clear bit 3 when set | 52 → 42 | 5,466 → 2,964 |
+| Clamp signed words to unsigned bytes | 78 → 46 | 9,056 → 3,254 |
+| Clamp signed longwords to signed words | 84 → 52 | 10,118 → 4,372 |
+| Clamp words in place to −100…100 | 72 → 48 | 9,570 → 4,406 |
+| Saturating addition of two byte streams | 78 → 44 | 8,726 → 2,982 |
+| Saturating subtraction of two byte streams | 70 → 44 | 8,174 → 2,990 |
+| Store absolute differences of unsigned words | 82 → 54 | 10,508 → 3,600 |
+| Sum absolute differences of unsigned bytes | 60 → 46 | 7,066 → 3,238 |
+| Sum absolute differences of signed words | 70 → 48 | 8,540 → 4,080 |
+| Sum absolute differences of signed longwords | 64 → 40 | 8,668 → 3,692 |
+| Sum squared differences of unsigned bytes | 54 → 40 | 9,082 → 5,618 |
+| Sum squared differences of signed words | 90 → 46 | 21,218 → 7,198 |
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the

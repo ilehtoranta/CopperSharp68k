@@ -7,6 +7,118 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // The branch skips a store to the element just read. Postincrement
+    // exactly once and use a displacement on the update edge. A compound
+    // assignment that reads the element again must keep that second read.
+    private static GuardedReduction? PlanConditionalUpdate(IReadOnlyList<M68kEmittedInstruction> code,
+        int at, int skip, int end, StreamPointer input, int cursor, int index)
+    {
+        int store = code[end - 1].Opcode;
+        int size = StreamMove(input.Stride);
+        int width = input.Stride switch { 1 => 0, 2 => 0x40, _ => 0x80 };
+        if ((store & 0xF1F8) != (size | 0x80)) return null;
+        int pos = skip + 1;
+        if (!TryStreamPointer(code, ref pos, end, index, out var output) || pos >= end ||
+            output.Base != input.Base || output.Stride != input.Stride || output.Offset != 0 ||
+            output.Scratch == 0 || output.Cursor != (store >> 9 & 7)) return null;
+        int sample = code[at].Opcode >> 9 & 7;
+        if (code[at].Opcode == (0x7000 | sample << 9)) at++;
+        int move = size | sample << 9;
+        if (at >= skip || code[at++].Opcode != (move | input.LoadMode)) return null;
+        int condition = code[skip].Opcode >> 8 & 15, inputs = 0, literal = -1;
+        var setup = new List<int>();
+        var test = new List<int> { move | 0x18 | cursor };
+        if (at + 1 == skip && code[at].Opcode == (0x4A00 | width | sample)) at++;
+        else if (at + 1 == skip && code[at].Opcode == (0x0800 | sample) &&
+            code[at].ExtensionWord < input.Stride * 8 && condition is 6 or 7)
+        {
+            test.Add(0x0800 | sample);
+            test.Add(code[at++].ExtensionWord);
+        }
+        else if (at < skip)
+        {
+            int compare = code[skip - 1].Opcode, rhs = compare & 7;
+            if (rhs == sample || compare != (0xB000 | width | sample << 9 | rhs)) return null;
+            if (at + 2 == skip && ReadScanConstant(code[at], rhs, out int limit))
+            {
+                at++;
+                literal = rhs;
+                if (limit != 0 || (store & 7) == rhs)
+                {
+                    if (input.Stride == 1) limit = (sbyte)limit;
+                    LoadScanConstant(setup, rhs, limit);
+                    test.Add(compare);
+                }
+            }
+            else
+            {
+                inputs = 1 << rhs;
+                test.Add(compare);
+            }
+            at++;
+        }
+        if (at != skip) return null;
+        int value = store & 7, displacement = -input.Stride & 65535;
+        var update = new List<int>();
+        if (pos == end - 1)
+        {
+            // Replace out-of-range values with the comparison limit.
+            if (literal != value || (output.Temp & (1 << value)) != 0) return null;
+        }
+        else
+        {
+            bool reload = code[pos].Opcode == (size | value << 9 | output.LoadMode);
+            if (reload)
+            {
+                if (literal == value) return null;
+                update.Add(size | value << 9 | 0x28 | cursor);
+                update.Add(displacement);
+                pos++;
+            }
+            else if (value != sample || (output.Temp & (1 << sample)) != 0) return null;
+            if (pos + 2 == end - 1)
+            {
+                int logic = code[pos + 1].Opcode;
+                bool xor = (logic & 0xF1FF) == (0xB100 | width | value);
+                int mask = xor ? logic >> 9 & 7 : logic & 7;
+                if (mask == value || mask == sample || literal == mask ||
+                    !ReadScanConstant(code[pos], mask, out int bits) ||
+                    !xor && logic != (0xC000 | value << 9 | width | mask) &&
+                    logic != (0x8000 | value << 9 | width | mask)) return null;
+                LoadScanConstant(setup, mask, bits);
+                update.Add(logic);
+            }
+            else if (pos + 1 == end - 1)
+            {
+                int op = code[pos].Opcode;
+                if ((op & 0xF0FF) != (0x5000 | width | value) &&
+                    op != (0x4400 | width | value) && op != (0x4600 | width | value)) return null;
+                update.Add(op);
+            }
+            else return null;
+        }
+        update.Add(size | cursor << 9 | 0x140 | value);
+        update.Add(displacement);
+        return new(-1, inputs, setup, test, condition, update);
+    }
+
+    private static bool ReadScanConstant(M68kEmittedInstruction op, int reg, out int value)
+    {
+        if ((op.Opcode & 0xFF00) == (0x7000 | reg << 9))
+        {
+            value = unchecked((sbyte)op.Opcode);
+            return true;
+        }
+        value = unchecked((int)op.ExtensionLong);
+        return op.Opcode == (0x203C | reg << 9) && op.Length == 6;
+    }
+
+    private static void LoadScanConstant(List<int> words, int reg, int value)
+    {
+        if (value is >= -128 and <= 127) words.Add(0x7000 | reg << 9 | (value & 255));
+        else words.AddRange([0x203C | reg << 9, value >> 16 & 65535, value & 65535]);
+    }
+
     // Follow the register copies on the store edge. An origin names
     // the register at loop entry, before allocation reused it for a
     // sample, scaled offset, updated output count or saved threshold.

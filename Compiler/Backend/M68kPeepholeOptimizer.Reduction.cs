@@ -126,6 +126,7 @@ internal sealed partial class M68kPeepholeOptimizer
                     bound, count, live, beforeUpdate)
                 ?? PlanGuardedSum(code, start, pos, skip, end - 1, index, input, cursor, count, flow)
                 ?? PlanConditionalCount(code, start, pos, skip, end - 1, input, cursor, count)
+                ?? PlanConditionalUpdate(code, pos, skip, end - 1, input, cursor, index)
                 ?? PlanFilteredStore(code, start, pos, skip, end - 1, input, cursor, index, live, beforeUpdate);
         if (plan is null) return false;
         int result = plan.Result < 0 ? 0 : 1 << plan.Result;
