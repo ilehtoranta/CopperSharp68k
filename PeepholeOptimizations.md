@@ -726,6 +726,68 @@ restoring the final value costs zero, two or six. No case increases code
 size. A zero bound stays in the original loop form because entering the
 body with a DBRA counter of $FFFF would run it 65,536 times.
 
+### Size-neutral unrolling, width conversions and register fills
+
+The MC68000 pass recognizes constants loaded for a CMP.L at either the
+top or bottom of a loop. After cursor allocation and transfer widening,
+it checks whether a fixed DBRA body can be repeated without increasing
+the code size. A two-byte body can run straight through for up to four
+iterations with the usual MOVEQ seed. For even counts from 130 through
+256, halving the count replaces a four-byte MOVE.W seed with a two-byte
+MOVEQ. The saved word pays for a second copy of the body.
+
+```asm
+    moveq   #127,d2
+.loop:
+    move.l  (a0)+,(a1)+
+    move.l  (a0)+,(a1)+
+    dbra    d2,.loop
+```
+
+This 256-element copy uses ten bytes including the seed. The pass
+requires a dead counter on exit, independent straight-line instructions
+and no observable flags from the seed. It preserves the sequence of
+reads and writes, including for overlapping copies.
+
+Mixed-width conversions use separate postincrement cursors. The input
+and output strides must match their respective access widths. Unsigned
+expansion clears a scratch register once. Signed byte expansion uses
+EXT.W and adds EXT.L only for a longword destination. For a signed
+word-to-long conversion, a spare address register can sign-extend the
+sample with MOVEA.W. Narrowing still reads the full source element.
+
+Rectangular fills accept a stable register value. With
+`WidenAlignedRamTransfers` enabled, the planner replicates its low byte
+or word once before the outer loop. It protects the row advances, both
+counters and live values. Fixed rectangles need at least eight complete
+longword stores to justify replication. When alignment or scratch
+registers are insufficient, the planner keeps the original store width.
+
+`M68kCompactLoopTests` measures complete Release functions on Copper68k's
+MC68000 model. The larger copies also benefit from recognizing the
+constant bound. Conversion cases use 64 elements and fills use 8 × 8
+rectangles. The last two rows keep widening disabled.
+
+| Operation | Code bytes before → after | Emulated cycles before → after |
+| --- | ---: | ---: |
+| Copy 4 longwords | 18 → 18 | 176 → 128 |
+| Copy 256 longwords | 46 → 20 | 31,824 → 6,456 |
+| Copy 192 bytes | 38 → 20 | 16,208 → 3,320 |
+| Unsigned byte to word | 46 → 28 | 5,220 → 1,748 |
+| Unsigned byte to long | 46 → 28 | 5,732 → 2,004 |
+| Signed byte to word | 48 → 30 | 5,980 → 2,004 |
+| Signed byte to long | 48 → 32 | 6,492 → 2,516 |
+| Unsigned word to long | 28 → 28 | 2,256 → 2,004 |
+| Signed word to long | 52 → 26 | 7,264 → 2,000 |
+| Word to byte | 44 → 28 | 4,964 → 1,748 |
+| Long to byte | 44 → 26 | 5,476 → 2,000 |
+| Fixed byte fill | 50 → 34 | 6,182 → 434 |
+| Fixed word fill | 52 → 34 | 6,694 → 596 |
+| Runtime byte fill | 68 → 72 | 6,674 → 1,042 |
+| Runtime word fill | 68 → 62 | 6,582 → 1,226 |
+| Runtime byte fill, original width | 68 → 50 | 6,674 → 1,492 |
+| Runtime word fill, original width | 68 → 52 | 6,582 → 1,500 |
+
 ### Rotation of ascending index loops
 
 After countdown selection, the MC68000 pass can move the test of a short,

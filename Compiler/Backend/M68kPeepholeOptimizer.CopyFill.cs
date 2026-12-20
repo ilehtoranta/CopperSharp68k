@@ -16,14 +16,22 @@ internal sealed partial class M68kPeepholeOptimizer
         for (int n = first; n < end; n++)
             if (code[n].Kind != M68kInstructionKind.Normal) return null;
         int store = code[end - 1].Opcode;
-        if ((store & 0xF1F8) is not (0x1080 or 0x3080 or 0x2080)) return null;
+        bool direct = (store & 0xF1F8) is 0x1090 or 0x3090 or 0x2090;
+        if (!direct && (store & 0xF1F8) is not (0x1080 or 0x3080 or 0x2080)) return null;
         int size = store & 0xF000, reg = store & 7, destination = store >> 9 & 7;
         int written = 1 << index, bases = 0, cursors = 0, pos = first;
         if (limit >= 0) written |= 1 << limit;
         var setup = new List<int>();
         if (!Cursor(destination)) return null;
         int transfer = size | destination << 9 | 0xC0; // MOVE.x source,(Ad)+
-        if (pos == end - 1)
+        if (direct)
+        {
+            // Earlier copy folding can already have removed the data
+            // temporary, leaving MOVE.x (As),(Ad).
+            if (reg == destination || !Cursor(reg) || pos != end - 1) return null;
+            transfer |= 0x18 | reg;
+        }
+        else if (pos == end - 1)
         {
             bases |= 1 << reg;
             transfer |= reg;
@@ -290,13 +298,11 @@ internal sealed partial class M68kPeepholeOptimizer
         if (test < start + 6 || test + 2 >= code.Count || code[test].Offset != target) return false;
         var check = code[test];
         int bodyEnd = test - 1, saved = -1;
-        int limit = -1, count = 0, bound = -1, latch = test + 1;
-        if ((check.Opcode & 0xF180) == 0x7000)
+        int bound = -1, latch = test + 1;
+        if (TryReadLoopLimit(check, out int limit, out int count))
         {
-            limit = check.Opcode >> 9 & 7;
             if (limit == counter || test + 3 >= code.Count ||
                 code[latch++].Opcode != (0xB080 | counter << 9 | limit)) return false;
-            count = check.Opcode & 127;
         }
         else if (check.Opcode == (0x0C80 | counter)) count = (int)check.ExtensionLong;
         else if ((check.Opcode & 0xFFF8) == (0xB080 | counter << 9))

@@ -2,6 +2,26 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // Both loop layouts can materialize the limit in a temporary before
+    // CMP.L. Large constants use MOVE.L and small ones fit MOVEQ.
+    private static bool TryReadLoopLimit(M68kEmittedInstruction op, out int reg, out int count)
+    {
+        reg = op.Opcode >> 9 & 7;
+        if ((op.Opcode & 0xF180) == 0x7000)
+        {
+            count = op.Opcode & 127;
+            return true;
+        }
+        if ((op.Opcode & 0xF1FF) == 0x203C && op.Length == 6 && op.ExtensionLong <= int.MaxValue)
+        {
+            count = (int)op.ExtensionLong;
+            return true;
+        }
+        reg = -1;
+        count = 0;
+        return false;
+    }
+
     // MOVE #start,Dn / CMP.L bound,Dn / BGE exit / body / ADDQ.L #1,Dn / BRA compare.
     // The low word holds trips - 1. Guard zero before entering a variable loop.
     private bool TryFoldCountedLoop(M68kInstructionDataflow dataflow)
@@ -64,26 +84,23 @@ internal sealed partial class M68kPeepholeOptimizer
                 partialCopy = first.Opcode >> 9 & 7;
                 header++;
             }
-            // MOVEQ #limit,Dt / CMP.L Dt,Dn is another constant header.
-            int quick = -1;
-            if ((code[header].Opcode & 0xF180) == 0x7000)
+            if (TryReadLoopLimit(code[header], out int limit, out int final))
             {
-                quick = code[header].Opcode >> 9 & 7;
-                if (quick == counter || code[header + 1].Opcode != (0xB080 | counter << 9 | quick)) continue;
+                if (limit == counter || code[header + 1].Opcode != (0xB080 | counter << 9 | limit)) continue;
                 header++;
             }
             var compare = code[header];
             var test = code[header + 1];
             int bound = compare.Opcode & 7;
-            int final = quick >= 0 ? code[header - 1].Opcode & 127 : (int)compare.ExtensionLong;
-            bool variable = quick < 0 && (compare.Opcode & 0xFFF8) == (0xB080 | operand << 9) && compare.Length == 2;
+            if (limit < 0) final = (int)compare.ExtensionLong;
+            bool variable = limit < 0 && (compare.Opcode & 0xFFF8) == (0xB080 | operand << 9) && compare.Length == 2;
             if (variable)
             {
                 if (start > 1 || start == 0 && init.Length != 2 || bound == counter || bound == operand ||
                     !addressIndex && header != i + 1 && operand == counter ||
                     !HasUnsignedWordBound(code, i, bound, dataflow)) continue;
             }
-            else if (quick < 0 && (compare.Opcode != (0x0C80 | counter) || compare.Length != 6) ||
+            else if (limit < 0 && (compare.Opcode != (0x0C80 | counter) || compare.Length != 6) ||
                 final <= start || final - start > 65536) continue;
             if (test.Kind != M68kInstructionKind.ConditionalBranch ||
                 (test.Opcode & 0xFF00) is not (0x6C00 or 0x6400) ||
@@ -100,8 +117,7 @@ internal sealed partial class M68kPeepholeOptimizer
             int body = code[bodyIndex].Offset;
             if (operand != counter && (!dataflow.TryGetFacts(body, out var entry) ||
                 ((entry.LiveDataBefore | after.LiveDataBefore) & (1 << operand)) != 0)) continue;
-            if (quick >= 0 && (!dataflow.TryGetFacts(body, out var before) ||
-                ((before.LiveDataBefore | after.LiveDataBefore) & (1 << quick)) != 0)) continue;
+            if (limit >= 0 && (after.LiveDataBefore & (1 << limit)) != 0) continue;
             if (add.Opcode != (0x5280 | index) || add.Length != 2 ||
                 back.Kind != M68kInstructionKind.UnconditionalBranch || (back.Opcode & 0xFF00) != 0x6000 ||
                 back.TargetOffset != first.Offset || !TryGetBranch(back.Offset, out var branch) ||
@@ -121,8 +137,13 @@ internal sealed partial class M68kPeepholeOptimizer
                 : start == 1 ? PlanWindow(code, bodyIndex, end - 2, index, countInBound ? bound : counter,
                     after.LiveAddressBefore, after.LiveDataBefore, start)
                 : start == 0 ? PlanStreamBody(code, bodyIndex, end - 2, index, countInBound ? bound : counter,
-                    quick, variable, after.LiveAddressBefore, after.LiveDataBefore, dataflow) : null;
+                    limit, variable, after.LiveAddressBefore, after.LiveDataBefore, dataflow) : null;
             if (variable && start == 1 && parallel is null) continue;
+            // A matched transfer can reuse the comparison register for a
+            // partial load when only the loaded bits reach the store.
+            if (limit >= 0 && parallel is not { Transfer: true } &&
+                (!dataflow.TryGetFacts(body, out var before) || (before.LiveDataBefore & (1 << limit)) != 0))
+                continue;
             if ((addressIndex || partialCopy >= 0) && parallel is null) continue;
             var pointer = parallel is null && !variable && start == 0
                 ? PlanPointerInduction(code, bodyIndex, end - 2, counter, after.LiveAddressBefore, dataflow, allowStride: true)

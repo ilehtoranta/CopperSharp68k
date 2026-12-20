@@ -52,7 +52,7 @@ public sealed class M68kCountedMoveLoopTests
     public void NonzeroStartRestoresUpperBound(int start, int end)
     {
         var result = Build(end, true, start: start);
-        Assert.Contains("dbra", result.Text);
+        Assert.Equal(end - start > 4, result.Text.Contains("dbra"));
         var state = Execute(result.Code);
         Assert.Equal((uint)end, state.Counter);
         Assert.Equal(0x20000u + (uint)(end - start), state.Destination);
@@ -99,16 +99,23 @@ public sealed class M68kCountedMoveLoopTests
     [Theory]
     [InlineData(1, false)]
     [InlineData(2, true)]
+    [InlineData(3, false)]
+    [InlineData(4, true)]
+    [InlineData(5, false)]
     [InlineData(127, true)]
     [InlineData(128, false)]
     [InlineData(129, true)]
+    [InlineData(130, true)]
+    [InlineData(255, true)]
+    [InlineData(256, false)]
+    [InlineData(258, true)]
     [InlineData(65535, false)]
     [InlineData(65536, true)]
     public void CountedMovesPreserveTripCountAndLiveIndex(int count, bool relaxed)
     {
         var original = Build(count, optimize: false, relaxed: relaxed);
         var optimized = Build(count, optimize: true, relaxed: relaxed);
-        Assert.Contains("dbra", optimized.Text);
+        Assert.Equal(count > 4, optimized.Text.Contains("dbra"));
         Assert.True(optimized.Code.Length <= original.Code.Length);
         var before = Execute(original.Code);
         var after = Execute(optimized.Code);
@@ -118,6 +125,37 @@ public sealed class M68kCountedMoveLoopTests
         Assert.Equal(before.Destination, after.Destination);
         Assert.Equal(before.Bytes, after.Bytes);
         Assert.True(after.Cycles < before.Cycles);
+    }
+
+    [Theory]
+    [InlineData(2, 2)]
+    [InlineData(4, 4)]
+    [InlineData(5, 1)]
+    [InlineData(129, 1)]
+    [InlineData(130, 2)]
+    [InlineData(255, 1)]
+    [InlineData(256, 2)]
+    [InlineData(258, 1)]
+    public void UnrollingFitsTheOriginalCountdown(int count, int moves)
+    {
+        var a = new M68kAssembler();
+        if (count <= 128) a.EmitWord((ushort)(0x7400 | (count - 1)));
+        else { a.EmitWord(0x343C); a.EmitWord((ushort)(count - 1)); }
+        a.Mark("body");
+        a.EmitWord(0x10C3);
+        a.EmitDbra(2, "body");
+        a.EmitWord(0x7400);
+        a.EmitWord(0x4E75);
+        byte[] before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        a.OptimizeForM68000();
+        byte[] after = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        Assert.True(after.Length <= before.Length);
+        Assert.Equal(moves, M68kInstructionDataflow.Analyze(a).Instructions.Count(i => i.Opcode == 0x10C3));
+        var original = Execute(before);
+        var optimized = Execute(after);
+        Assert.Equal(original.Destination, optimized.Destination);
+        Assert.Equal(original.Bytes, optimized.Bytes);
+        if (moves > 1) Assert.True(optimized.Cycles < original.Cycles);
     }
 
     [Theory]

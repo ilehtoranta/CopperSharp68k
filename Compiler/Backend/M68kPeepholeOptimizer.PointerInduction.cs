@@ -21,6 +21,8 @@ internal sealed partial class M68kPeepholeOptimizer
         // scratch consumes only the loaded bits. Other bodies need it dead.
         if (limit >= 0 && (!flow.TryGetFacts(code[first].Offset, out var entry) ||
             ((entry.LiveDataBefore | liveData) & (1 << limit)) != 0)) return null;
+        if (PlanStreamConversion(code, first, end, index, counter, liveAddresses, liveData) is { } conversion)
+            return conversion;
         if (PlanWindow(code, first, end, index, counter, liveAddresses, liveData, 0) is { } window)
             return window;
         if (PlanNarrowSum(code, first, end, index, counter, liveAddresses, liveData) is { } sum)

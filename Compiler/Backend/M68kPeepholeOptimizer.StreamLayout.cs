@@ -61,6 +61,66 @@ internal sealed partial class M68kPeepholeOptimizer
         return cursor;
     }
 
+    // Keep distinct cursors and preserve the original read and write
+    // widths, including when a narrowing store discards high bits.
+    private static ParallelPointers? PlanStreamConversion(IReadOnlyList<M68kEmittedInstruction> code,
+        int first, int end, int index, int counter, int liveAddresses, int liveData)
+    {
+        if (end - first is < 5 or > 12) return null;
+        int store = code[end - 1].Opcode, value = store & 7;
+        if ((store & 0xF1F8) is not (0x1080 or 0x3080 or 0x2080)) return null;
+        for (int i = first; i < end; i++)
+            if (code[i].Kind != M68kInstructionKind.Normal) return null;
+        int at = first;
+        if (!TryStreamPointer(code, ref at, end, index, out var dst) || dst.Scratch == 0 ||
+            dst.Offset != 0 || dst.Cursor != (store >> 9 & 7) ||
+            !TryStreamPointer(code, ref at, end, index, out var src) || src.Offset != 0 ||
+            src.Cursor == dst.Cursor || at >= end - 1 || src.Stride == dst.Stride ||
+            src.Stride is not (1 or 2 or 4) || dst.Stride is not (1 or 2 or 4) ||
+            (store & 0xF000) != Family(dst.Stride)) return null;
+        bool clear = code[at].Opcode == (0x7000 | value << 9);
+        if (clear) at++;
+        if (at >= end - 1 || code[at++].Opcode != (Family(src.Stride) | value << 9 | src.LoadMode))
+            return null;
+        bool signed = !clear && src.Stride < dst.Stride;
+        if (signed)
+        {
+            if (src.Stride == 1 && (at >= end - 1 || code[at++].Opcode != (0x4880 | value))) return null;
+            // The emitter can sign-extend all the way to 32 bits even
+            // when the destination only observes the low word.
+            if (at < end - 1 && code[at].Opcode == (0x48C0 | value)) at++;
+            else if (dst.Stride == 4) return null;
+        }
+        if (at != end - 1) return null;
+        int reserved = (1 << index) | (1 << counter);
+        int bases = (1 << dst.Base) | (1 << src.Base);
+        int temps = dst.Temp | src.Temp | (1 << value);
+        int scratch = dst.Scratch | src.Scratch;
+        if ((bases & reserved) != 0 || (temps & (bases | reserved | liveData)) != 0 ||
+            (scratch & (liveAddresses | ((bases | reserved) >> 8))) != 0) return null;
+
+        var setup = new List<int>();
+        int used = liveAddresses | (reserved >> 8);
+        int output = AllocateStreamCursor(dst, bases, scratch, ref used, setup);
+        int input = AllocateStreamCursor(src, bases, scratch, ref used, setup);
+        if (output < 0 || input < 0) return null;
+        int write = Family(dst.Stride) | output << 9 | 0xC0;
+        if (signed && src.Stride == 2 && (0x3F & ~used) != 0)
+        {
+            // MOVEA.W sign-extends the sample as part of the read.
+            int temp = System.Numerics.BitOperations.TrailingZeroCount((uint)(0x3F & ~used));
+            return new(setup, [0x3058 | temp << 9 | input, write | 8 | temp]);
+        }
+        if (clear && src.Stride < dst.Stride) setup.Add(0x7000 | value << 9);
+        var body = new List<int> { Family(src.Stride) | value << 9 | 0x18 | input };
+        if (signed && src.Stride == 1) body.Add(0x4880 | value);
+        if (signed && dst.Stride == 4) body.Add(0x48C0 | value);
+        body.Add(write | value);
+        return new(setup, body);
+
+        static int Family(int width) => width switch { 1 => 0x1000, 2 => 0x3000, _ => 0x2000 };
+    }
+
     // Two ordered assignments, one side walking adjacent fields of the
     // same record. Do not combine the two reads, even for aligned buffers.
     private static ParallelPointers? PlanChannelPair(IReadOnlyList<M68kEmittedInstruction> code,

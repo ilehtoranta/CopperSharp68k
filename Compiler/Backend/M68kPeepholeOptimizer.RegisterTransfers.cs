@@ -17,7 +17,8 @@ internal sealed partial class M68kPeepholeOptimizer
                 (TryAllocateLoopBase(code, i, head, dataflow) ||
                  _assembler.GeneratedCodeSizeOptions?.WidenAlignedRamTransfers == true &&
                  TryWidenCountedTransfer(code, i, head, dataflow) ||
-                 TryFoldDbraSetup(code, i, head, dataflow))) return true;
+                 TryFoldDbraSetup(code, i, head, dataflow) ||
+                 TryUnrollFixedDbra(code, i, head, dataflow))) return true;
             if (first.Length != 2) continue;
             if ((first.Opcode & 0xFFF8) == 0x48C0)
             {
@@ -53,6 +54,65 @@ internal sealed partial class M68kPeepholeOptimizer
             return true;
         }
         return false;
+    }
+
+    // Spend only the bytes saved by removing the counter or shortening
+    // its seed. Keep postincrements and all memory accesses in order.
+    private bool TryUnrollFixedDbra(IReadOnlyList<M68kEmittedInstruction> code, int latch, int head,
+        M68kInstructionDataflow flow)
+    {
+        int body = InstructionIndexAtOrAfter(code, head);
+        int counter = code[latch].Opcode & 7, bit = 1 << counter;
+        if (body < 1 || body >= latch || code[body].Offset != head || latch - body > 3) return false;
+        int first = body - 1;
+        while (first >= 0 && first >= body - 5)
+        {
+            int op = code[first].Opcode;
+            if ((op & 0xFF80) == (0x7000 | counter << 9) || op == (0x303C | counter << 9)) break;
+            if (code[first].Kind != M68kInstructionKind.Normal) return false;
+            first--;
+        }
+        if (first < 0 || first < body - 5) return false;
+        var seed = code[first];
+        int trips = 1 + (seed.Length == 2 ? seed.Opcode & 127 : seed.ExtensionWord);
+        int bytes = code[latch].Offset - head;
+        bool full = (trips - 1) * bytes <= seed.Length + 4;
+        // Two copies of a one-word body fit when MOVE.W #n-1 becomes
+        // MOVEQ #n/2-1. Odd counts would require an extra tail.
+        if (!full && (bytes != 2 || seed.Length != 4 || trips is < 130 or > 256 || (trips & 1) != 0))
+            return false;
+        int start = seed.Offset, exit = code[latch + 1].Offset;
+        if (!TryGetBranch(code[latch].Offset, out var repeat) ||
+            !flow.TryGetFacts(start, out var init) ||
+            (init.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
+            !flow.TryGetFacts(exit, out var after) || (after.LiveDataBefore & bit) != 0 ||
+            !HasSingleLoopEntry(start, exit, repeat, start, start)) return false;
+        for (int i = first; i <= latch; i++)
+        {
+            var op = code[i];
+            if (!op.IsDecoded || op.Offset + op.Length != code[i + 1].Offset || HasInternalLabel(op) ||
+                HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+            if (i == first || i == latch) continue;
+            if (op.Kind != M68kInstructionKind.Normal || op.Length != 2 || !IsCountedLoopInstruction(op.Opcode) ||
+                !flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier ||
+                ((facts.Effects.UsesData | facts.Effects.DefinesData) & bit) != 0) return false;
+        }
+
+        MoveLabelsToOffset(start + 2, exit, start);
+        int at = start;
+        if (!full)
+        {
+            _buffer.WriteWord(at, 0x7000 | counter << 9 | (trips / 2 - 1));
+            at += 2;
+        }
+        for (int i = first + 1; i < body; i++, at += 2) _buffer.WriteWord(at, code[i].Opcode);
+        if (full) _buffer.Branches.Remove(repeat);
+        else _buffer.Labels[repeat.Target] = at;
+        for (int n = 0; n < (full ? trips : 2); n++)
+            for (int i = body; i < latch; i++, at += 2) _buffer.WriteWord(at, code[i].Opcode);
+        // The paired form leaves the original DBRA at its exact offset.
+        if (full && at < exit) _buffer.RemoveBytes(at, exit - at);
+        return true;
     }
 
     // Run after widening, which may still need the zero-extended length.

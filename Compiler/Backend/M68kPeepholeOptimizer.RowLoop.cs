@@ -200,16 +200,27 @@ internal sealed partial class M68kPeepholeOptimizer
         // avoids overflowing on two independent 65,536-trip counts.
         bool flatten = counts.Mask == 0 && plan.Advances.Count == 0 && rows <= 65536 / columns;
         if (flatten) columns *= rows;
-        int move = plan.Operation, mode = move & 0xFFF;
+        int move = plan.Operation;
         bool bytes = move >> 12 == 1;
         int group = bytes ? 4 : 2;
         bool wide = (bytes || move >> 12 == 3) && plan.EvenPitch &&
             (columnReg >= 0 || columns >= group) &&
             _assembler.GeneratedCodeSizeOptions?.WidenAlignedRamTransfers == true && GeneratedSizeEligible(begin, exit);
+        var words = plan.Setup;
+        if (wide && plan.Literal is null && (move & 0x38) == 0)
+        {
+            // The pattern survives both loops. Keep both counters,
+            // live inputs, runtime bounds and precomputed gaps intact.
+            var pattern = new List<int>();
+            if (counts.Mask == 0 && (flatten ? 1L : rows) * (columns / group) < 8 ||
+                !ReplicateFillRegister(pattern, ref move, plan.Outer, plan.ProtectedData))
+                wide = false;
+            else words.AddRange(pattern);
+        }
+        int mode = move & 0xFFF;
         int remainder = wide ? (columnReg >= 0 ? mask : columns) & (group - 1) : 0;
         bool partial = columnReg >= 0 && remainder != 0;
         bool word = (remainder & (group / 2)) != 0, tail = bytes && (remainder & 1) != 0;
-        var words = plan.Setup;
         if (plan.Literal is int literal)
         {
             if (wide) EmitFillLiteral(words, move, FillPair(move, literal));
@@ -316,7 +327,7 @@ internal sealed partial class M68kPeepholeOptimizer
     }
 
     private sealed record RowPlan(List<int> Setup, List<int> Advances, int Operation, int Outer, int Inner,
-        bool EvenPitch, int? Literal);
+        bool EvenPitch, int? Literal, int ProtectedData);
 
     // Value = base + x * column stride + y * row stride + constant. Register
     // numbers 8..14 name An. Only add an unscaled base to an affine offset.
@@ -336,14 +347,25 @@ internal sealed partial class M68kPeepholeOptimizer
         bool addressSum = latch >= body + 2 && (last & 0xF1F8) == 0xD1C0 &&
             (code[latch - 2].Opcode & 0xFFF8) == (0x2030 | (last & 7) << 9);
         bool sum = (last & 0xF1F8) == 0xD090;
-        if (!sum && !addressSum && (last & 0xF1F8) is not (0x1080 or 0x2080 or 0x3080)) return null;
+        bool indexedStore = (last & 0xF1F8) is 0x1180 or 0x3180;
+        if (!sum && !addressSum && !indexedStore && (last & 0xF1F8) is not (0x1080 or 0x2080 or 0x3080)) return null;
         int width = sum || addressSum || last >> 12 == 2 ? 4 : last >> 12 == 3 ? 2 : 1;
         int value = sum ? last >> 9 & 7 : last & 7;
         bool copy = !sum && latch >= body + 2 &&
             (code[latch - 2].Opcode & 0xFFC0) == ((last & 0xF000) | value << 9);
         int finish = latch - (copy || addressSum ? 2 : 1);
+        if (indexedStore && copy && code[latch - 1].ExtensionWord >> 12 == value) return null;
         int indices = (1 << x) | (1 << y);
         int written = controls, bases = 0, cursors = 0, updated = 0;
+        // A narrow register copy immediately before the store only
+        // transports the fill value. It is not a second memory access.
+        if (copy && (code[finish].Opcode & 0x38) == 0)
+        {
+            if ((indices & (1 << value)) != 0) return null;
+            written |= 1 << value;
+            value = code[finish].Opcode & 7;
+            copy = false;
+        }
         int? literal = null;
         bool evenPitch = true;
         var setup = new List<int>();
@@ -399,7 +421,8 @@ internal sealed partial class M68kPeepholeOptimizer
         }
 
         int dest = addressSum ? code[finish].Opcode & 7 : sum ? last & 7 : last >> 9 & 7;
-        int cursor = addressSum ? LoadCursor(code[finish]) : Cursor(regs[8 + dest], dest);
+        int cursor = addressSum ? LoadCursor(code[finish]) :
+            indexedStore ? IndexedCursor(code[latch - 1], dest) : Cursor(regs[8 + dest], dest);
         if (cursor < 0) return null;
         int operation;
         if (addressSum)
@@ -427,8 +450,15 @@ internal sealed partial class M68kPeepholeOptimizer
             }
             else
             {
-                if (!regs[value].Literal) return null;
-                literal = regs[value].Constant;
+                var fill = regs[value];
+                if (fill.Literal) literal = fill.Constant;
+                else
+                {
+                    if (fill.Base is < 0 or >= 8 || fill.X != 0 || fill.Y != 0 || fill.Constant != 0 ||
+                        (updated & (1 << fill.Base)) != 0) return null;
+                    value = fill.Base;
+                    bases |= 1 << value;
+                }
                 operation |= value;
             }
         }
@@ -449,19 +479,21 @@ internal sealed partial class M68kPeepholeOptimizer
         int outer = counts.RowReg >= 0 ? counts.RowReg : TakeRegister();
         int inner = TakeRegister();
         if (outer < 0 || inner < 0) return null;
+        int protectedData = (live & 255) | counts.Mask | (1 << inner);
         foreach (var (an, bytes, factor) in gaps)
         {
             // Form (pitch - columns) * width once. Long arithmetic keeps
             // negative gaps and widths above 32767 exact.
             int gap = TakeRegister();
             if (gap < 0 || bytes % width != 0 || bytes / width is < -128 or > 127) return null;
+            protectedData |= 1 << gap;
             setup.Add(factor >= 0 ? 0x2000 | gap << 9 | factor : 0x7000 | gap << 9 | (bytes / width & 255));
             setup.Add(0x9080 | gap << 9 | counts.ColumnReg);
             if (width == 2) setup.Add(0xD080 | gap << 9 | gap);
             if (width == 4) setup.Add(0xE588 | gap);
             advances.Add(0xD1C0 | an << 9 | gap);
         }
-        return new(setup, advances, operation, outer, inner, evenPitch, literal);
+        return new(setup, advances, operation, outer, inner, evenPitch, literal, protectedData);
 
         int TakeRegister()
         {
@@ -474,16 +506,17 @@ internal sealed partial class M68kPeepholeOptimizer
         int LoadCursor(M68kEmittedInstruction load)
         {
             int src = load.Opcode & 7;
-            var address = regs[8 + src];
-            if ((load.Opcode & 0x38) == 0x30)
-            {
-                if (load.Length != 4 || (load.ExtensionWord & 0x8FFF) != 0x0800) return -1;
-                var offset = regs[load.ExtensionWord >> 12];
-                if (offset.Base != -1 || address.Y != 0 && offset.Y != 0 && address.Factor != offset.Factor) return -1;
-                address = address.Plus(offset);
-            }
-            else if ((load.Opcode & 0x38) != 0x10) return -1;
-            return Cursor(address, src);
+            if ((load.Opcode & 0x38) == 0x30) return IndexedCursor(load, src);
+            return (load.Opcode & 0x38) == 0x10 ? Cursor(regs[8 + src], src) : -1;
+        }
+
+        int IndexedCursor(M68kEmittedInstruction op, int reg)
+        {
+            if (op.Length != 4 || (op.ExtensionWord & 0x8FFF) != 0x0800) return -1;
+            var address = regs[8 + reg];
+            var offset = regs[op.ExtensionWord >> 12];
+            if (offset.Base != -1 || address.Y != 0 && offset.Y != 0 && address.Factor != offset.Factor) return -1;
+            return Cursor(address.Plus(offset), reg);
         }
 
         void Reset()
