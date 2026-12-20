@@ -23,7 +23,7 @@ internal sealed partial class M68kPeepholeOptimizer
             ((entry.LiveDataBefore | liveData) & (1 << limit)) != 0)) return null;
         if (PlanWindow(code, first, end, index, counter, liveAddresses, liveData, 0) is { } window)
             return window;
-        if (PlanSignedWordSum(code, first, end, index, counter, liveAddresses, liveData) is { } sum)
+        if (PlanNarrowSum(code, first, end, index, counter, liveAddresses, liveData) is { } sum)
             return sum;
         if (PlanLookup(code, first, end, index, counter, liveAddresses, liveData) is { } lookup)
             return lookup;

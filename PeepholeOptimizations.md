@@ -417,6 +417,64 @@ MC68000 model using 8 × 8 rectangles or 64 signed words.
 | Signed word subtraction | 46 → 36 | 4,956 → 1,504 |
 | Fixed signed word sum | 38 → 22 | 5,444 → 1,464 |
 
+### Aligned rectangles, unsigned sums and DBRA setup
+
+With `WidenAlignedRamTransfers` enabled, the MC68000 row planner can
+copy four bytes or two words per MOVE.L and replicate a fill constant
+once per rectangle. The caller must guarantee even base addresses,
+nonoverlapping copies and ordinary RAM where access width is unobservable.
+The compiler checks that both row strides preserve alignment. A byte
+stride of unknown parity keeps byte transfers.
+
+The planner computes row advances from the original width. Fixed widths
+use a longword loop followed by any remaining word and byte. A single
+longword needs no inner counter. For runtime widths the planner rotates
+the remainder into the high bits of the count once per rectangle. Each
+row can consume a leading word, enter at DBRA to skip zero complete
+groups, and finish with a byte. A width mask such as `n & 0xFFFC` can
+eliminate both remainder tests. Short rows may cost more with these
+tests, particularly when the width is smaller than one longword.
+
+Unsigned byte and word sums and differences use a zeroed data register.
+Each load replaces just the low byte or word. The upper bits stay clear
+and arithmetic uses the full 32-bit accumulator, including on overflow.
+
+```asm
+    moveq   #0,d0
+.loop:
+    move.w  (a0)+,d0
+    add.l   d0,d3
+    dbra    d5,.loop
+```
+
+After transfer widening, a guarded DBRA loop can discard a redundant
+zero extension if only SUBQ.W and DBRA consume the counter and it is dead
+on both exits. The pass reuses the original register when available.
+If the body needs that register as scratch, an adjacent MOVE.L can load
+the counter directly while preserving the original memory access.
+
+`M68kWideRowTests` measures complete Release functions on Copper68k's
+MC68000 model. Rectangles are 8 × 8 unless indicated. One-dimensional
+loops process 64 elements with widening disabled.
+
+| Operation | Code bytes before → after | Emulated cycles before → after |
+| --- | ---: | ---: |
+| Fixed byte copy | 28 → 28 | 1,736 → 808 |
+| Fixed word copy | 30 → 30 | 1,736 → 1,288 |
+| Fixed byte copy, 7 columns | 30 → 28 | 1,560 → 616 |
+| Fixed byte fill | 24 → 28 | 1,404 → 612 |
+| Runtime byte copy | 60 → 68 | 1,832 → 1,208 |
+| Runtime byte copy, width divisible by four | 64 → 64 | 1,844 → 922 |
+| Runtime word copy | 66 → 68 | 1,852 → 1,562 |
+| Runtime word copy, variable pitches | 86 → 88 | 1,916 → 1,626 |
+| Runtime byte fill | 50 → 62 | 1,484 → 996 |
+| Runtime word fill | 52 → 58 | 1,492 → 1,210 |
+| Runtime unsigned byte sum | 38 → 28 | 3,676 → 1,740 |
+| Runtime unsigned word sum | 42 → 28 | 4,444 → 1,740 |
+| Fixed unsigned word sum | 34 → 22 | 4,522 → 1,716 |
+| One-dimensional byte copy | 28 → 24 | 1,496 → 1,488 |
+| Signed word sum | 32 → 28 | 1,496 → 1,488 |
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the
@@ -569,8 +627,8 @@ Register-supplied fills replicate the low byte or word into a longword
 once before the loop. A word pattern needs one free data register. A byte
 pattern can also use its original register if dead on exit, or a second
 free data register if the original value remains live. Fixed register
-fills require eight or more complete longword stores. Fixed counts with
-partial groups retain their original width.
+fills require eight or more complete longword stores. One-dimensional
+fixed counts with partial groups retain their original width.
 
 For a proven unsigned 16-bit runtime count, a leading word and a trailing
 byte handle remainders without crossing the end of the buffer. Entry at

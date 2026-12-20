@@ -16,7 +16,8 @@ internal sealed partial class M68kPeepholeOptimizer
             if ((first.Opcode & 0xFFF8) == 0x51C8 && first.TargetOffset is { } head && head < first.Offset &&
                 (TryAllocateLoopBase(code, i, head, dataflow) ||
                  _assembler.GeneratedCodeSizeOptions?.WidenAlignedRamTransfers == true &&
-                 TryWidenCountedTransfer(code, i, head, dataflow))) return true;
+                 TryWidenCountedTransfer(code, i, head, dataflow) ||
+                 TryFoldDbraSetup(code, i, head, dataflow))) return true;
             if (first.Length != 2) continue;
             if ((first.Opcode & 0xFFF8) == 0x48C0)
             {
@@ -52,6 +53,94 @@ internal sealed partial class M68kPeepholeOptimizer
             return true;
         }
         return false;
+    }
+
+    // Run after widening, which may still need the zero-extended length.
+    // SUBQ.W and DBRA consume only the low word. Check every other use
+    // of the bound, including the empty and nonempty exits, before
+    // discarding the extension or reusing the original count register.
+    private bool TryFoldDbraSetup(IReadOnlyList<M68kEmittedInstruction> code, int latch, int head,
+        M68kInstructionDataflow flow)
+    {
+        int body = InstructionIndexAtOrAfter(code, head);
+        int counter = code[latch].Opcode & 7, bit = 1 << counter;
+        int exit = code[latch + 1].Offset;
+        if (body >= latch || code[body].Offset != head || latch - body > 32 ||
+            !TryGetBranch(code[latch].Offset, out var repeat) ||
+            !flow.TryGetFacts(exit, out var after) || (after.LiveDataBefore & bit) != 0) return false;
+
+        int sub = body - 2;
+        while (sub >= 1 && sub >= body - 16 &&
+            code[sub].Opcode != (0x5340 | counter) && code[sub].Opcode != (0x5540 | counter)) sub--;
+        if (sub < 1 || sub < body - 16 || (code[sub + 1].Opcode & 0xFF00) != 0x6500 ||
+            code[sub + 1].TargetOffset is not { } empty || empty < exit ||
+            !flow.TryGetFacts(empty, out var zero) || (zero.LiveDataBefore & bit) != 0) return false;
+
+        int seed = sub - 1;
+        while (seed >= 0 && seed >= sub - 16)
+        {
+            if (!flow.TryGetFacts(code[seed].Offset, out var step)) return false;
+            if (((step.Effects.UsesData | step.Effects.DefinesData) & bit) != 0) break;
+            seed--;
+        }
+        if (seed < 0 || seed < sub - 16) return false;
+        var init = code[seed];
+        bool mask = init.Opcode == (0x0280 | counter) && init.ExtensionLong == 65535;
+        int src = init.Opcode & 7;
+        if (!mask && (seed == 0 || src == counter || (init.Opcode & 0xFFF8) != (0x3000 | counter << 9) ||
+            code[seed - 1].Opcode != (0x7000 | counter << 9))) return false;
+        int first = mask ? seed : seed - 1;
+        int start = code[first].Offset;
+        if (!flow.TryGetFacts(init.Offset, out var initialized) ||
+            (initialized.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
+            !HasSingleLoopEntry(start, exit, repeat, head, code[latch].Offset)) return false;
+        int busy = after.LiveDataBefore | zero.LiveDataBefore;
+        for (int i = first; i <= latch; i++)
+        {
+            var op = code[i];
+            if (!op.IsDecoded || op.Offset + op.Length != code[i + 1].Offset || HasInternalLabel(op) ||
+                HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                !flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier) return false;
+            if (i <= seed || i == sub || i == latch) continue;
+            if (i == sub + 1)
+            {
+                if (!TryGetBranch(op.Offset, out _)) return false;
+                continue;
+            }
+            // A second dimension may have its own empty check and a
+            // nested loop. Neither may jump back into the setup.
+            if (op.Kind != M68kInstructionKind.Normal &&
+                (i < sub || op.Kind is not (M68kInstructionKind.ConditionalBranch or
+                    M68kInstructionKind.UnconditionalBranch or M68kInstructionKind.Dbcc) ||
+                 !TryGetBranch(op.Offset, out _) || op.TargetOffset is not { } target ||
+                 target != exit && (i < body || target < head || target > code[latch].Offset ||
+                     !TryInstructionAt(code, target, out _)))) return false;
+            int registers = facts.Effects.UsesData | facts.Effects.DefinesData;
+            if ((registers & bit) != 0) return false;
+            busy |= registers;
+        }
+        int remove = init.Offset + init.Length - start;
+        if (!mask && (busy & (1 << src)) == 0)
+        {
+            _buffer.WriteWord(code[sub].Offset, (code[sub].Opcode & ~7) | src);
+            _buffer.WriteWord(code[latch].Offset, 0x51C8 | src);
+        }
+        else if (!mask)
+        {
+            // A sample or fill may overwrite the source during the loop.
+            // Redirect an adjacent dead MOVE.L result, keeping its read
+            // width and position. Otherwise keep just the low-word copy.
+            if (first > 0 && flow.PredecessorsOf(first) is [var pred] && pred == first - 1 &&
+                (initialized.LiveDataAfter & (1 << src)) == 0 &&
+                (code[first - 1].Opcode & 0xFFC0) == (0x2000 | src << 9) &&
+                CanFoldRegisterTransfer(code, first - 1, seed) &&
+                !HasNamedEntry(code[first - 1].Offset, init.Offset + 2))
+                _buffer.WriteWord(code[first - 1].Offset, 0x2000 | counter << 9 | (code[first - 1].Opcode & 63));
+            else remove = 2;
+        }
+        MoveLabelsToOffset(start, start + remove, start + remove);
+        _buffer.RemoveBytes(start, remove);
+        return true;
     }
 
     // Pointer induction exposes the final cursor only after allocation.

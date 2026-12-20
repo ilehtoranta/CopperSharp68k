@@ -14,10 +14,11 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kRuntimeRowTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(nameof(RuntimeRowFixture.Rows), 1, 60, 1832)]
-    [InlineData(nameof(RuntimeRowFixture.Words), 2, 66, 1852)]
+    // The three-column case deliberately overlaps the two rectangles.
+    [InlineData(nameof(RuntimeRowFixture.Rows), 1, 60, 1832, false)]
+    [InlineData(nameof(RuntimeRowFixture.Words), 2, 66, 1852, false)]
     [InlineData(nameof(RuntimeRowFixture.Packed), 1, 46, 1676)]
-    [InlineData(nameof(RuntimeRowFixture.Pitched), 2, 86, 1916)]
+    [InlineData(nameof(RuntimeRowFixture.Pitched), 2, 86, 1916, false)]
     [InlineData(nameof(RuntimeRowFixture.Advance), 1, 74, 1876)]
     [InlineData(nameof(RuntimeRowFixture.RowFill), 4, 52, 1752)]
     [InlineData(nameof(RuntimeRowFixture.RowSum), 4, 56, 1892)]
