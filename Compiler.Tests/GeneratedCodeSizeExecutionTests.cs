@@ -317,7 +317,6 @@ public sealed class GeneratedCodeSizeExecutionTests
         };
         var baseline = AmigaM68kCompiler.Compile(request with { CodeSizeOptimizations = new() });
         var candidate = AmigaM68kCompiler.Compile(request with { CodeSizeOptimizations = new() { SimplifyLoopPhis = true } });
-        Assert.True(candidate.Code.Length < baseline.Code.Length);
         foreach (var target in new[] { M68kCpuTarget.M68020, M68kCpuTarget.M68040 }) {
             var unsupported = request with { Cpu = target };
             Assert.Equal(AmigaM68kCompiler.Compile(unsupported with { CodeSizeOptimizations = new() }).Image,
@@ -329,6 +328,7 @@ public sealed class GeneratedCodeSizeExecutionTests
         var application = request with { RuntimeProfile = M68kRuntimeProfile.Application, OutputFormat = M68kOutputFormat.Hunk };
         Assert.Equal(AmigaM68kCompiler.Compile(application with { CodeSizeOptimizations = new() }).Image,
             AmigaM68kCompiler.Compile(application with { CodeSizeOptimizations = new() { SimplifyLoopPhis = true } }).Image);
+        Assert.True(candidate.Code.Length < baseline.Code.Length, $"LoopPhi baseline {baseline.Code.Length}; candidate {candidate.Code.Length}");
     }
 
     private static LinkedCode Raw(ushort[] words, bool enabled)

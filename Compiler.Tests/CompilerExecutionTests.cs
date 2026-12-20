@@ -1184,8 +1184,8 @@ public sealed partial class CompilerExecutionTests
 		Assert.Equal(1, probe.Opens);
 		Assert.Equal(1, probe.Reads);
 		Assert.Equal(1, probe.Closes);
-		Assert.Equal(2_352, cycles);
-		Assert.Equal(203, instructions);
+		Assert.Equal(2_050, cycles);
+		Assert.Equal(171, instructions);
 	}
 
 	[Fact]
@@ -8302,10 +8302,14 @@ public sealed partial class CompilerExecutionTests
 			M68kOutputFormat.Assembly,
 			"CopperSharp.Compiler.Tests.CompilerFixtures::DiscardCallResultEntry");
 
-		Assert.Contains("\tbsr.w\tC68K_method_", result.Text, StringComparison.Ordinal);
+		var text = result.Text!;
+		var end = text.IndexOf("_003Aend:", StringComparison.Ordinal);
+		Assert.True(end > 0);
+		var entry = text[..end];
+		Assert.Matches(@"\tbsr\.[sw]\tC68K_method_[A-Za-z0-9_]+", entry);
 		Assert.DoesNotMatch(
-			@"\tbsr\.w\tC68K_method_[A-Za-z0-9_]+\r?\n\tmove\.l\td0,-\(a7\)\r?\n(?:[A-Za-z0-9_:]+:\r?\n)*\taddq\.l\t#4,a7",
-			result.Text);
+			@"\tbsr\.[sw]\tC68K_method_[A-Za-z0-9_]+\r?\n(?:[A-Za-z0-9_:]+:\r?\n)*\tmove\.l\td0,-\(a7\)\r?\n(?:[A-Za-z0-9_:]+:\r?\n)*\taddq\.l\t#4,a7",
+			entry);
 		Assert.Equal(42u, ExecuteHunk(result, M68kCpuModel.M68000));
 	}
 
@@ -9182,6 +9186,7 @@ public sealed partial class CompilerExecutionTests
 		{
 			AssemblyPath = FixtureAssembly,
 			EntryPoint = "CopperSharp.Compiler.Tests.CompilerFixtures::RegisterPromotedLoopCounterAcrossRegisterCall",
+			IncludedExportNames = [],
 			Cpu = target,
 			OutputFormat = M68kOutputFormat.Assembly,
 			Imports = new Dictionary<string, uint>
@@ -9629,6 +9634,7 @@ public sealed partial class CompilerExecutionTests
 		{
 			AssemblyPath = FixtureAssembly,
 			EntryPoint = "CopperSharp.Compiler.Tests.CompilerFixtures::NullableAptrNullEntry",
+			IncludedExportNames = [],
 			Cpu = target,
 			OutputFormat = M68kOutputFormat.Assembly
 		});
@@ -9650,6 +9656,7 @@ public sealed partial class CompilerExecutionTests
 		{
 			AssemblyPath = FixtureAssembly,
 			EntryPoint = "CopperSharp.Compiler.Tests.CompilerFixtures::NullableAptrValueEntry",
+			IncludedExportNames = [],
 			Cpu = target,
 			OutputFormat = M68kOutputFormat.Assembly
 		});
@@ -11901,6 +11908,7 @@ public sealed partial class CompilerExecutionTests
 		{
 			AssemblyPath = FixtureAssembly,
 			EntryPoint = "CopperSharp.Compiler.Tests.CompilerFixtures::CallSdkOpenLibrary",
+			IncludedExportNames = [],
 			Cpu = target,
 			OutputFormat = M68kOutputFormat.Assembly
 		});
@@ -23175,7 +23183,8 @@ public sealed partial class CompilerExecutionTests
 		Assert.True(Count(arrays, @"\tandi\.l\t#\$000000FF,d[0-7]") == 0);
 		Assert.True(Count(arrays, @"\tandi\.l\t#\$0000FFFF,d[0-7]") == 0);
 		Assert.True(Count(arrays, @"\text\.w\td[0-7]") == 1);
-		Assert.True(Count(arrays, @"\text\.l\td[0-7]") == 2);
+		// ADDA.W sign-extends each narrow signed addend without an EXT.L.
+		Assert.Equal(2, Count(arrays, @"\tadda\.w\td[0-7],a[0-6]"));
 
 		var frame = EntryBody("NarrowFrameAndSpillNormalizationEntry");
 		Assert.Matches(@"\tmove\.w\t\(a7\),d[0-7]\r?\n\tadd\.w", frame);

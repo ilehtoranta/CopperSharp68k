@@ -12,7 +12,7 @@ namespace CopperSharp.Compiler.Tests;
 
 internal static class CoreLibCharacterFixtureBuilder
 {
-	public static string CreateObjectInlineArrayHelper(string directory, bool extraInstruction)
+	public static string CreateObjectInlineArrayHelper(string directory, bool extraInstruction, bool nullProbe = false, bool forwarded = false)
 	{
 		var assembly = new PersistedAssemblyBuilder(new AssemblyName("ObjectInlineArrayProbe"), typeof(object).Assembly);
 		var module = assembly.DefineDynamicModule("ObjectInlineArrayProbe");
@@ -32,6 +32,12 @@ internal static class CoreLibCharacterFixtureBuilder
 			il.Emit(OpCodes.Ldc_I4_1);
 			il.Emit(OpCodes.Stsfld, marker);
 		}
+		if (nullProbe)
+		{
+			il.Emit(OpCodes.Ldarg_0);
+			il.Emit(OpCodes.Ldind_U1);
+			il.Emit(OpCodes.Pop);
+		}
 		il.Emit(OpCodes.Ldarg_0);
 		il.Emit(OpCodes.Call, asRef.MakeGenericMethod(arguments[0]));
 		il.Emit(OpCodes.Call, asType.MakeGenericMethod(arguments));
@@ -46,6 +52,12 @@ internal static class CoreLibCharacterFixtureBuilder
 		entryIl.Emit(OpCodes.Ldloca, buffer);
 		entryIl.Emit(OpCodes.Initobj, bufferType);
 		entryIl.Emit(OpCodes.Ldloca, buffer);
+		if (forwarded)
+		{
+			var address = entryIl.DeclareLocal(bufferType.MakeByRefType());
+			entryIl.Emit(OpCodes.Stloc, address);
+			entryIl.Emit(OpCodes.Ldloc, address);
+		}
 		entryIl.Emit(OpCodes.Ldc_I4_4);
 		entryIl.Emit(OpCodes.Call, helper.MakeGenericMethod(bufferType, typeof(object)));
 		entryIl.Emit(OpCodes.Pop);

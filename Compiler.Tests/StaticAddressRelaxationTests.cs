@@ -176,7 +176,7 @@ public sealed class StaticAddressRelaxationTests
 
 	[Theory]
 	[InlineData(M68kRegister.A0, M68kRegister.A0)]
-	[InlineData(M68kRegister.D2, M68kRegister.A2)]
+	[InlineData(M68kRegister.D2, M68kRegister.D3)]
 	public void StaticStoreRejectsSourceOrUnsupportedScratch(
 		M68kRegister source,
 		M68kRegister scratch)

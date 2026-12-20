@@ -9,7 +9,11 @@ public sealed class TransparentPointerFieldLoweringTests
 	[Fact]
 	public void ByValuePointerFieldCopyDoesNotLoadItsPointee()
 	{
-		using var module = new CompilationModule(typeof(TransparentOutStructFixtures).Assembly.Location);
+		var sdkAssembly = typeof(Amiga.APTR).Assembly;
+		using var module = new CompilationModule(typeof(TransparentOutStructFixtures).Assembly.Location,
+			managedAssemblyPaths: [sdkAssembly.Location]);
+		// Packed layout reads PE metadata, so explicitly load the SDK defining APTR.
+		_ = module.ResolveManagedField(sdkAssembly.GetName().Name!, "Amiga.APTR", "_pointer");
 		var caller = module.ResolveEntryPoint("CopperSharp.Compiler.Tests.TransparentOutStructFixtures::PointerEntry");
 		var method = caller.Instructions.Where(i => i.OpCode == OpCodes.Call)
 			.Select(i => module.ResolveMethodToken((int)i.Operand!, caller, i.Offset).Definition)

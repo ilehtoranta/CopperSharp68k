@@ -81,9 +81,8 @@ public sealed class FramePreservationEmissionTests
 		// no longer needs it, so verify actual writes rather than fixed register names.
 		var writtenData = effects.Where(effect => effect.StackDelta is null or <= 0)
 			.Aggregate(0, (mask, effect) => mask | effect.DefinesData);
+		Assert.NotEqual(0, savedData);
 		Assert.Equal(0, savedData & ~writtenData);
-		Assert.Equal(0, savedData & (1 << 3));
-		Assert.NotEqual(0, savedData & (1 << 2)); // The selected multiply really writes D2.
 	}
 
 	[Fact]

@@ -749,17 +749,20 @@ public sealed class FrameworkImplementationPackTests
 	}
 
 	[Theory]
-	[InlineData(false)]
-	[InlineData(true)]
-	public void ExperimentalObjectInlineArraySubstitutionRequiresTheCompleteHelperBody(bool extraInstruction)
+	[InlineData(false, false, false)]
+	[InlineData(true, false, false)]
+	[InlineData(false, true, false)]
+	[InlineData(true, true, false)]
+	[InlineData(false, true, true)]
+	public void ExperimentalObjectInlineArraySubstitutionRequiresTheCompleteHelperBody(bool extraInstruction, bool nullProbe, bool forwarded)
 	{
 		using var pack = CoreLibPack.Create();
-		var path = CoreLibCharacterFixtureBuilder.CreateObjectInlineArrayHelper(pack.Directory, extraInstruction);
+		var path = CoreLibCharacterFixtureBuilder.CreateObjectInlineArrayHelper(pack.Directory, extraInstruction, nullProbe, forwarded);
 		var catalog = FrameworkImplementationPackLoader.Load(new M68kFrameworkImplementationPackOptions(pack.ManifestPath) { EnableUnlistedManagedBodies = true });
 		using var module = new CompilationModule(path, frameworkImplementationPack: catalog);
 		var entry = module.ResolveEntryPoint("ObjectInlineArrayProbe::Entry");
 		var call = entry.Instructions.Single(instruction => instruction.OpCode == System.Reflection.Emit.OpCodes.Call);
-		if (extraInstruction)
+		if (extraInstruction || forwarded)
 		{
 			var error = Assert.Throws<M68kCompilationException>(() => module.ResolveMethodToken((int)call.Operand!, entry, call.Offset));
 			Assert.Equal(M68kDiagnosticIds.UnsupportedSignature, error.DiagnosticId);

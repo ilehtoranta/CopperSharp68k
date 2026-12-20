@@ -6029,7 +6029,7 @@ internal sealed partial class CompilationModule : IDisposable
 			MethodReference.ForDefinition(GetMethod(handle));
 	}
 
-	private bool TryResolveObjectInlineArrayHelper(EntityHandle handle, ImmutableArray<CilType> arguments, out MethodReference result)
+	private bool TryResolveObjectInlineArrayHelper(EntityHandle handle, ImmutableArray<CilType> arguments, CilMethod caller, int ilOffset, out MethodReference result)
 	{
 		result = null!;
 		if (FrameworkImplementationPack?.EnableUnlistedManagedBodies != true || handle.Kind != HandleKind.MethodDefinition ||
@@ -6045,6 +6045,15 @@ internal sealed partial class CompilationModule : IDisposable
 			method.Signature.ParameterTypes is not [{ Kind: CilTypeKind.ManagedPointer, ElementType: { } parameterBuffer }, var index] ||
 			parameterBuffer.DisplayName != buffer.DisplayName || index.DisplayName != "int") return false;
 		var ops = method.Instructions;
+		if (ops.Count >= 3 && ops[0].OpCode == OpCodes.Ldarg_0 &&
+			ops[1].OpCode == OpCodes.Ldind_U1 && ops[2].OpCode == OpCodes.Pop)
+		{
+			// Newer Roslyn helpers probe the buffer for null before projecting it.
+			// The intrinsic does not do that read: admit this shape only for a
+			// proven local address on every path to this particular call site.
+			if (!HasDirectInlineArrayLocalAddress(caller, ilOffset, buffer)) return false;
+			ops = ops.Skip(3).ToArray();
+		}
 		var span = method.Name == "InlineArrayAsReadOnlySpan" && method.Signature.ReturnType.DisplayName == "System.ReadOnlySpan`1<object>";
 		var element = method.Name == "InlineArrayElementRef" && method.Signature.ReturnType is { Kind: CilTypeKind.ManagedPointer, ElementType.DisplayName: "object" };
 		if (span && ops.Count == 6 && ops[0].OpCode == OpCodes.Ldarg_0 && ops[3].OpCode == OpCodes.Ldarg_1 && ops[5].OpCode == OpCodes.Ret &&
@@ -6079,6 +6088,32 @@ internal sealed partial class CompilationModule : IDisposable
 				(name != "Add" || member.Signature.ParameterTypes is [_, var offset] && offset.Equals(FrameworkTypeId.Primitive("System.Int32"))) &&
 				FrameworkImplementationProfile.TryCreateTargetRuntimeOverride(member, true, out var binding) && binding.Target == expectedTarget;
 		}
+	}
+
+
+	private static bool HasDirectInlineArrayLocalAddress(CilMethod caller, int ilOffset, CilType buffer)
+	{
+		var ops = caller.Instructions;
+		var index = 0;
+		while (index < ops.Count && ops[index].Offset != ilOffset) index++;
+		if (index < 2 || index == ops.Count || ops[index].OpCode != OpCodes.Call) return false;
+		var address = ops[index - 2];
+		var scalar = ops[index - 1];
+		if (address.OpCode != OpCodes.Ldloca && address.OpCode != OpCodes.Ldloca_S ||
+			address.NextOffset != scalar.Offset || scalar.NextOffset != ilOffset ||
+			scalar.OpCode != OpCodes.Ldc_I4 && scalar.OpCode != OpCodes.Ldc_I4_S &&
+			(scalar.OpCode.Value < OpCodes.Ldc_I4_M1.Value || scalar.OpCode.Value > OpCodes.Ldc_I4_8.Value))
+			return false;
+		var local = address.Operand switch { byte b => (int)b, ushort u => u, _ => -1 };
+		if ((uint)local >= (uint)caller.Locals.Length || (caller.Locals[local].Kind, caller.Locals[local].DisplayName) != (buffer.Kind, buffer.DisplayName)) return false;
+		bool EntersAfterAddress(int target) => target == scalar.Offset || target == ilOffset;
+		return !ops.Any(instruction =>
+			instruction.OpCode.OperandType is OperandType.InlineBrTarget or OperandType.ShortInlineBrTarget &&
+			instruction.Operand is int target && EntersAfterAddress(target) ||
+			instruction.OpCode == OpCodes.Switch && instruction.Operand is int[] targets &&
+			targets.Any(EntersAfterAddress)) &&
+			!caller.ExceptionRegions.Any(region =>
+				EntersAfterAddress(region.HandlerOffset) || EntersAfterAddress(region.FilterOffset));
 	}
 
 	private MethodReference ResolveMethodSpecification(
@@ -6125,7 +6160,7 @@ internal sealed partial class CompilationModule : IDisposable
 					return MethodReference.ForIntrinsic($"intrinsic:runtime-enum-{enumName.ToLowerInvariant()}", enumSignature) with { ConstructedDeclaringType = enumType };
 			}
 		}
-		if (TryResolveObjectInlineArrayHelper(specification.Method, arguments, out var inlineArrayHelper))
+		if (TryResolveObjectInlineArrayHelper(specification.Method, arguments, caller, ilOffset, out var inlineArrayHelper))
 			return inlineArrayHelper;
 		if (specification.Method.Kind == HandleKind.MethodDefinition)
 		{
