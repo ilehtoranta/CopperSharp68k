@@ -318,6 +318,60 @@ to 30 bytes and 1,500 cycles. Multiply timings depend on the fixture data.
 | Reverse longword copy | 48 → 40 | 7,134 → 2,176 |
 | Reverse longword sum | 38 → 36 | 4,694 → 1,772 |
 
+### Direct cursor loads, nested rows and Q15
+
+After pointer induction selects the cursor, a 68000 DBRA loop can load
+its base directly into that address register. The read stays in its
+original position. The data temporary and the flags written by MOVE.L
+must be dead, and the cursor must be available all the way from the load
+to the old MOVEA.L. For a zero-trip guard the exit must also discard both
+registers. This saves two bytes and four cycles per eliminated transfer.
+
+Fixed rectangular copies, constant fills and longword sums can carry
+their pointers between rows. The compiler tracks the byte offset as a
+function of the row and column indices, including explicit constant
+pointer advances at the end of each row. Each column must advance by the
+access width. ADDQ or LEA skips row padding without touching it. The two
+counts must each be in 1..65,536. With no padding and at most 65,536
+elements in total, one DBRA covers the entire rectangle. The original
+read and write order is preserved for overlapping buffers.
+
+For a signed Q15 scale such as `(short)((sample * gain) >> 15)`, doubling
+the product and swapping its halves puts bits 15..30 in the low word.
+The upper bits are immaterial for a word store or a subsequent EXT.L.
+The full-width expression retains the arithmetic shifts because multiplying
+two values of −32,768 gives +32,768 after shifting. The word result wraps
+to −32,768 in this case.
+
+```asm
+.loop:
+    move.w  (a1)+,d0
+    muls.w  d2,d0
+    add.l   d0,d0
+    swap    d0
+    move.w  d0,(a0)+
+    dbra    d3,.loop
+```
+
+Complete functions measured on Copper68k's MC68000 model use 64 elements
+or eight rows of eight elements. The first three cases use the existing
+stream fixtures. The remaining cases use `M68kRowLoopTests`.
+
+| Routine | Code bytes before → after | Cycles before → after |
+| --- | ---: | ---: |
+| Runtime byte copy | 32 → 28 | 1,504 → 1,496 |
+| Runtime longword sum | 30 → 28 | 1,620 → 1,616 |
+| Reverse word copy | 40 → 36 | 1,660 → 1,652 |
+| Indexed byte rows | 72 → 28 | 10,474 → 1,736 |
+| Indexed word rows | 78 → 30 | 12,204 → 1,736 |
+| Longword row sum | 52 → 28 | 7,326 → 1,792 |
+| Longword row fill | 50 → 26 | 7,446 → 1,660 |
+| Byte rows with explicit pointer advances | 56 → 28 | 5,574 → 1,736 |
+| Padded word rows with explicit pointer advances | 76 → 30 | 8,058 → 1,736 |
+| Contiguous longword rows | 74 → 18 | 9,034 → 1,976 |
+| Runtime Q15 scaling | 62 → 40 | 12,400 → 5,352 |
+| Fixed Q15 scaling | 58 → 30 | 12,896 → 5,320 |
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the

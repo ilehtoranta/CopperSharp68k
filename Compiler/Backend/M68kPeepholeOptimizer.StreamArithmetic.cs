@@ -70,8 +70,8 @@ internal sealed partial class M68kPeepholeOptimizer
         return new([setup], [load, op, family | cursor << 9 | 0xC0 | value]);
     }
 
-    // dst[i] = high16(src[i] * gain). Both operands are read as words,
-    // and the store discards everything except the swapped product's low word.
+    // Both factors are words. A word store discards everything except the
+    // swapped product's low half, including any overflow from Q15 doubling.
     private static ParallelPointers? PlanWordScale(IReadOnlyList<M68kEmittedInstruction> code,
         int first, int end, int index, int liveAddresses, int liveData)
     {
@@ -119,11 +119,18 @@ internal sealed partial class M68kPeepholeOptimizer
                 op.Opcode != (0x48C0 | gain) &&
                 !(op.Opcode == (0x0280 | gain) && op.ExtensionLong == 65535)) return null;
         }
-        int high = code[end - 3].Opcode, low = code[end - 2].Opcode;
+        int firstShift = code[end - 3].Opcode, secondShift = code[end - 2].Opcode;
         int swap = 0x4840 | value;
-        if (!(high == swap && low == (0x48C0 | value) ||
-              high == (0x4240 | value) && low == swap)) return null;
-        return new([], [0x3018 | value << 9 | src, mul, swap, 0x30C0 | dst << 9 | value]);
+        var loop = new List<int> { 0x3018 | value << 9 | src, mul };
+        // The scalar rule can run before the loop header is canonical.
+        if (IsQ15Shift(firstShift, secondShift, value) ||
+            firstShift == (0xD080 | value << 9 | value) && secondShift == swap)
+            loop.Add(0xD080 | value << 9 | value);
+        else if (!(firstShift == swap && secondShift == (0x48C0 | value) ||
+                   firstShift == (0x4240 | value) && secondShift == swap)) return null;
+        loop.Add(swap);
+        loop.Add(0x30C0 | dst << 9 | value);
+        return new([], loop);
     }
 
     // Bases 0..7 denote Dn copied into the cursor. Bases 8..14 are

@@ -14,10 +14,10 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kStreamArithmeticTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(nameof(StreamArithmeticFixture.Sum), 30, 1620)]
+    [InlineData(nameof(StreamArithmeticFixture.Sum), 28, 1616)]
     [InlineData(nameof(StreamArithmeticFixture.Stride), 32, 2132)]
     [InlineData(nameof(StreamArithmeticFixture.SumBoth), 42, 3308)]
-    [InlineData(nameof(StreamArithmeticFixture.Copy), 32, 1504)]
+    [InlineData(nameof(StreamArithmeticFixture.Copy), 28, 1496)]
     [InlineData(nameof(StreamArithmeticFixture.Fill), 28, 1232)]
     [InlineData(nameof(StreamArithmeticFixture.Signed), 40, 5420)]
     [InlineData(nameof(StreamArithmeticFixture.Unsigned), 40, 5482)]

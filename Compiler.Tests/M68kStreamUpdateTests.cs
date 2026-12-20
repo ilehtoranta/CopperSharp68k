@@ -122,7 +122,7 @@ public sealed class M68kStreamUpdateTests(ITestOutputHelper output)
     [InlineData(nameof(StreamUpdateFixture.UnsignedScale), 38, 5608)]
     [InlineData(nameof(StreamUpdateFixture.FixedScale), 28, 4808)]
     [InlineData(nameof(StreamUpdateFixture.ReverseCopy), 38, 1652)]
-    [InlineData(nameof(StreamUpdateFixture.ReverseWords), 40, 1660)]
+    [InlineData(nameof(StreamUpdateFixture.ReverseWords), 36, 1652)]
     [InlineData(nameof(StreamUpdateFixture.ReverseLongs), 40, 2176)]
     [InlineData(nameof(StreamUpdateFixture.ReverseSum), 36, 1772)]
     [InlineData(nameof(StreamUpdateFixture.Xor), 30, 1500, true)]

@@ -25,6 +25,8 @@ internal sealed partial class M68kPeepholeOptimizer
             int counter = index;
             int header = i + 1;
             var first = code[header];
+            if (start == 0 && first.Kind == M68kInstructionKind.UnconditionalBranch &&
+                TryFoldRowLoop(code, i, index, dataflow)) return true;
             if (!addressIndex && start == 0 && first.Kind == M68kInstructionKind.UnconditionalBranch &&
                 TryFoldBottomTestedTransfer(code, i, counter, dataflow)) return true;
             if (!addressIndex && start <= ushort.MaxValue && first.Opcode == (0x4A80 | counter) &&
@@ -341,14 +343,7 @@ internal sealed partial class M68kPeepholeOptimizer
         bool Interior(string label) => _buffer.Labels.TryGetValue(label, out int at) && at > start && at < exit;
         // Keep independently named entries stable even without local callers.
         // IL positions and allocated block boundaries are compiler markers.
-        IEnumerable<string> names = _assembler.AnalysisLabelNames ?? (IEnumerable<string>)_buffer.Labels.Keys;
-        foreach (var name in names)
-        {
-            if (name == back.Target || !Interior(name)) continue;
-            if (!name.StartsWith("method:", StringComparison.Ordinal) ||
-                !(name.Contains(":IL_", StringComparison.Ordinal) || name.Contains(":BB", StringComparison.Ordinal)))
-                return false;
-        }
+        if (HasNamedEntry(start, exit, back.Target)) return false;
         // Only the original back edge may enter the comparison. Also protect
         // label-plus-addend references spanning any part of the shortened loop.
         var entries = _addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer);

@@ -13,6 +13,8 @@ internal sealed partial class M68kPeepholeOptimizer
         for (int i = 0; i + 1 < code.Count; i++)
         {
             var first = code[i];
+            if ((first.Opcode & 0xFFF8) == 0x51C8 && first.TargetOffset is { } head &&
+                head < first.Offset && TryAllocateLoopBase(code, i, head, dataflow)) return true;
             if (first.Length != 2) continue;
             if ((first.Opcode & 0xFFF8) == 0x48C0)
             {
@@ -47,6 +49,71 @@ internal sealed partial class M68kPeepholeOptimizer
             _buffer.RemoveBytes(copy.Offset, 2);
             return true;
         }
+        return false;
+    }
+
+    // Pointer induction exposes the final cursor only after allocation.
+    // Extend its lifetime back to the original load, without moving that
+    // read across another access or across the zero-trip guard.
+    private bool TryAllocateLoopBase(IReadOnlyList<M68kEmittedInstruction> code, int latch,
+        int head, M68kInstructionDataflow flow)
+    {
+        int body = InstructionIndexAtOrAfter(code, head);
+        if (body >= latch || code[body].Offset != head || !flow.TryGetFacts(head, out var entry)) return false;
+        int used = 0;
+        for (int i = body - 1; i >= 1 && i >= body - 8; i--)
+        {
+            var copy = code[i];
+            if (copy.Kind != M68kInstructionKind.Normal || !flow.TryGetFacts(copy.Offset, out var facts) ||
+                facts.Effects.IsBarrier) break;
+            int cursor = copy.Opcode >> 9 & 7, temp = copy.Opcode & 7;
+            int address = 1 << cursor, data = 1 << temp;
+            bool candidate = (copy.Opcode & 0xF1F8) == 0x2040 && cursor != 7 &&
+                (entry.LiveAddressBefore & address) != 0 && (used & address) == 0 &&
+                (facts.LiveDataAfter & data) == 0;
+            used |= facts.Effects.DefinesAddress & ~facts.Effects.UsesAddress;
+            if (!candidate || HasInternalLabel(copy) || HasAddressFixup(copy) ||
+                _assembler.TryGetInstructionEffects(copy.Offset, out _)) continue;
+            for (int j = i - 1; j >= 0 && j >= i - 16; j--)
+            {
+                var op = code[j];
+                if (!op.IsDecoded || op.Offset + op.Length != code[j + 1].Offset ||
+                    flow.PredecessorsOf(j + 1) is not [var pred] || pred != j ||
+                    HasInternalLabel(op) || HasAddressFixup(op) ||
+                    _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                    !flow.TryGetFacts(op.Offset, out var step)) break;
+                if (op.Kind == M68kInstructionKind.ConditionalBranch && (op.Opcode & 0xF000) == 0x6000 &&
+                    op.TargetOffset == code[latch].Offset + code[latch].Length &&
+                    flow.TryGetFacts(op.TargetOffset.Value, out var exit) &&
+                    ((exit.LiveAddressBefore & address) | (exit.LiveDataBefore & data)) == 0) continue;
+                if (op.Kind != M68kInstructionKind.Normal || step.Effects.IsBarrier ||
+                    (step.Effects.DefinesAddress & address) != 0) break;
+                if ((op.Opcode & 0xFFC0) == (0x2000 | temp << 9))
+                {
+                    if ((step.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
+                        !CanFoldAcrossUnreferencedIlLabels(op.Offset, copy.Offset + 2, allowUnreferencedMarkers: true) ||
+                        HasNamedEntry(op.Offset, copy.Offset + 2) ||
+                        _assembler.HasReturnAddressInRange(op.Offset + 1, copy.Offset + 2)) break;
+                    _buffer.WriteWord(op.Offset, 0x2040 | cursor << 9 | (op.Opcode & 63));
+                    MoveLabelsToOffset(copy.Offset, copy.Offset + 2, copy.Offset + 2);
+                    _buffer.RemoveBytes(copy.Offset, 2);
+                    return true;
+                }
+                if ((step.Effects.UsesAddress & address) != 0 ||
+                    ((step.Effects.UsesData | step.Effects.DefinesData) & data) != 0) break;
+            }
+        }
+        return false;
+    }
+
+    private bool HasNamedEntry(int start, int end, string? allowed = null)
+    {
+        IEnumerable<string> names = _assembler.AnalysisLabelNames ?? (IEnumerable<string>)_buffer.Labels.Keys;
+        foreach (var name in names)
+            if (name != allowed && _buffer.Labels.TryGetValue(name, out int offset) && offset > start && offset < end &&
+                !(name.StartsWith("method:", StringComparison.Ordinal) &&
+                  (name.Contains(":IL_", StringComparison.Ordinal) || name.Contains(":BB", StringComparison.Ordinal))))
+                return true;
         return false;
     }
 
