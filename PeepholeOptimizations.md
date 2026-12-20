@@ -516,6 +516,50 @@ marked fixed. Branch costs vary with the sample sequence.
 | Count nonzero bytes | 42 → 28 | 4,686 → 1,990 |
 | Count bytes above 127 | 44 → 28 | 4,446 → 1,928 |
 
+### Combined extrema, masked tests and single-buffer searches
+
+The MC68000 pass recognizes a single sample feeding two independent
+minimum and maximum updates in either order. Both comparisons run even
+when the first update succeeds, since the first element may set both
+results. The loop uses one postincrementing load and one DBRA. If both
+seeds fit the sample type, the comparisons can stay narrow. A word
+accumulator allocated to an address register can use a private data
+register during the scan and move back on the nonempty exit.
+
+Counts and searches share the same sample tests. A single bit in a
+byte can use `BTST #bit,(An)+`. Testing the sign bit can use TST and a
+sign condition. Word inputs retain word reads even when testing a low
+bit. Small multi-bit masks and equality checks can use narrow logical
+operations on a temporary.
+
+For runtime single-buffer searches, SUBQ.W checks the unsigned word
+length before the first read. TST, BTST or CMP supplies the flags for
+DBcc. When CMP reads the sample directly from memory, the condition
+is reversed to account for the operand order. Only an index-returning
+hit needs to convert the remaining counter back to an ascending index.
+The optimizer can put a private `return -1` between DBcc and index
+recovery so the latter falls through to the existing success block.
+
+`M68kScanTests` measures complete Release functions on Copper68k's
+MC68000 model. The extrema and counting cases use 64 mixed samples.
+Searches hit at index 63. Lengths are runtime values unless marked fixed.
+
+| Operation | Code bytes before → after | Emulated cycles before → after |
+| --- | ---: | ---: |
+| Unsigned byte min/max | 68 → 44 | 5,934 → 3,046 |
+| Unsigned word min/max | 84 → 50 | 7,852 → 3,062 |
+| Signed word min/max | 80 → 52 | 7,814 → 3,066 |
+| Signed long min/max | 72 → 50 | 6,996 → 3,578 |
+| Count bytes with bit 3 set | 46 → 30 | 4,830 → 2,184 |
+| Count words with bit 9 set | 54 → 32 | 6,206 → 2,564 |
+| Find byte with bit 3 set | 44 → 40 | 4,292 → 1,504 |
+| Fixed search for bit 3 | 40 → 30 | 4,780 → 1,472 |
+| Find byte with low nibble equal to 5 | 46 → 44 | 4,932 → 2,016 |
+| Find zero byte | 40 → 40 | 3,652 → 1,252 |
+| Find matching byte | 46 → 44 | 3,672 → 1,268 |
+| Find signed word below threshold | 48 → 44 | 4,436 → 1,268 |
+| Any nonzero byte | 40 → 34 | 3,652 → 1,240 |
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the

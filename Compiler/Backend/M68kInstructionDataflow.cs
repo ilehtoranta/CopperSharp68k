@@ -1221,7 +1221,7 @@ internal sealed class M68kInstructionDataflow
 					? EffectiveAddressAccess.Read
 					: EffectiveAddressAccess.ReadWrite);
 			_writesConditions = M68kConditionCodeSet.Zero;
-			_canRemoveWhenOutputsDead = operation == 0;
+			_canRemoveWhenOutputsDead = operation == 0 && ((opcode >> 3) & 7) != 3;
 		}
 
 		private void ClassifyShift(ushort opcode)

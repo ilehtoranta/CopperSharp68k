@@ -8,7 +8,11 @@ namespace CopperSharp.Compiler.Backend;
 internal sealed partial class M68kPeepholeOptimizer
 {
     private sealed record GuardedReduction(int Result, int Inputs, List<int> Setup,
-        List<int> Test, int Condition, List<int> Update, List<int>? Finish = null);
+        List<int> Test, int Condition, List<int> Update, List<int>? Finish = null,
+        FirstExtremum? First = null);
+
+    private sealed record FirstExtremum(int Result, BranchFixup Branch, int Condition,
+        int Move, int NextCompare);
 
     // The emitter places the increment before the test. Both the skip
     // and the back edge target it. Keep the update conditional, with
@@ -17,11 +21,16 @@ internal sealed partial class M68kPeepholeOptimizer
         int index, M68kInstructionDataflow flow)
     {
         var jump = code[start + 1];
-        var step = code[start + 2];
-        if ((jump.Opcode & 0xFF00) != 0x6000 || jump.TargetOffset != code[start + 3].Offset ||
-            step.Opcode != (0x5280 | index) || !TryGetBranch(jump.Offset, out var initial)) return false;
+        if ((jump.Opcode & 0xFF00) != 0x6000 || jump.TargetOffset is not { } target ||
+            target < code[start + 3].Offset || target - jump.Offset > 64 ||
+            !TryGetBranch(jump.Offset, out var initial)) return false;
+        int test = InstructionIndexAtOrAfter(code, target);
+        if (test + 2 >= code.Count || code[test].Offset != target) return false;
+        var step = code[test - 1];
+        bool split = test != start + 3;
+        if (step.Opcode != (0x5280 | index)) return false;
 
-        int at = start + 3, operand = index, bound = -1;
+        int at = test, operand = index, bound = -1;
         if (TryReadLoopLimit(code[at], out int limit, out int count))
         {
             if (index >= 8 || limit == index || code[++at].Opcode != (0xB080 | index << 9 | limit)) return false;
@@ -49,20 +58,27 @@ internal sealed partial class M68kPeepholeOptimizer
         int end = InstructionIndexAtOrAfter(code, exit);
         if (end < first + 4 || end >= code.Count || code[end].Offset != exit) return false;
         var back = code[end - 1];
-        if ((back.Opcode & 0xFF00) != 0x6000 || back.TargetOffset != step.Offset ||
+        if ((back.Opcode & 0xFF00) != 0x6000 || !split && back.TargetOffset != step.Offset ||
             !TryGetBranch(back.Offset, out var repeat) ||
             !HasSingleLoopEntry(begin, exit, repeat, jump.Offset, back.Offset)) return false;
 
-        int skip = -1, written = 0, beforeUpdate = 0;
+        int skip = -1, other = -1, written = 0, beforeUpdate = 0;
         for (int i = start; i < end; i++)
         {
             var op = code[i];
             if (!op.IsDecoded || op.Offset + op.Length != code[i + 1].Offset || HasInternalLabel(op) ||
                 HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
             if (i == start + 1 || i == at || i == end - 1) continue;
-            if (i >= first && op.Kind == M68kInstructionKind.ConditionalBranch)
+            if (op.Kind == M68kInstructionKind.ConditionalBranch)
             {
-                if (skip >= 0 || (op.Opcode & 0xF000) != 0x6000 || op.TargetOffset != step.Offset) return false;
+                if ((op.Opcode & 0xF000) != 0x6000) return false;
+                if (op.TargetOffset != step.Offset)
+                {
+                    if (other >= 0 || i < first) return false;
+                    other = i;
+                    continue;
+                }
+                if (skip >= 0) return false;
                 skip = i;
                 beforeUpdate = written;
                 continue;
@@ -70,23 +86,35 @@ internal sealed partial class M68kPeepholeOptimizer
             if (op.Kind != M68kInstructionKind.Normal || !flow.TryGetFacts(op.Offset, out var facts) ||
                 facts.Effects.IsBarrier || facts.Effects.ReadsConditions != M68kConditionCodeSet.None) return false;
             int defs = facts.Effects.DefinesData | facts.Effects.DefinesAddress << 8;
-            if (i >= first && (defs & (1 << index)) != 0) return false;
+            if (i != start && i != test - 1 && (defs & (1 << index)) != 0) return false;
             written |= defs;
         }
-        if (skip <= first || skip >= end - 2 || !TryGetBranch(code[skip].Offset, out var bypass)) return false;
-        int pos = first;
-        if (!TryStreamPointer(code, ref pos, skip, index, out var input) || input.Offset != 0 ||
-            input.Stride is not (1 or 2 or 4) || pos >= skip) return false;
+        if (skip < 0 || skip >= end - 2 || !TryGetBranch(code[skip].Offset, out var bypass)) return false;
         int live = after.LiveDataBefore | after.LiveAddressBefore << 8;
+        int pos = first;
+        if (split)
+        {
+            if (other <= first || skip <= start + 2 || skip >= test - 1) return false;
+            pos++; // Saved first result, verified by PlanExtremaPair.
+        }
+        else if (skip <= first || other >= skip) return false;
+        int limitRead = other < 0 ? skip : other;
+        if (!TryStreamPointer(code, ref pos, limitRead, index, out var input) || input.Offset != 0 ||
+            input.Stride is not (1 or 2 or 4) || pos >= limitRead) return false;
         int baseBit = 1 << input.Base;
         int boundBit = bound < 0 ? 0 : 1 << bound;
         if ((written & (baseBit | boundBit)) != 0 || (live & (1 << index)) != 0) return false;
         int cursor = input.Base >= 8 && (live & baseBit) == 0 ? input.Base - 8 : input.Cursor;
-        var plan = PlanExtremum(code, start, pos, skip, end - 1, index, input, cursor)
-            ?? PlanConditionalCount(code, start, pos, skip, end - 1, input, cursor, count);
-        if (plan is null || (beforeUpdate & (1 << plan.Result)) != 0 ||
-            (written & (plan.Inputs | (live & ~(1 << plan.Result)))) != 0) return false;
-        int reserved = live | plan.Inputs | baseBit | (1 << plan.Result) | (1 << index);
+        GuardedReduction? plan;
+        if (other >= 0)
+            plan = PlanExtremaPair(code, start, test, first, pos, other, skip, end - 1, input, cursor, flow);
+        else
+            plan = PlanExtremum(code, start, pos, skip, end - 1, index, input, cursor)
+                ?? PlanConditionalCount(code, start, pos, skip, end - 1, input, cursor, count);
+        if (plan is null || (beforeUpdate & (1 << plan.Result)) != 0) return false;
+        int results = (1 << plan.Result) | (plan.First is { } one ? 1 << one.Result : 0);
+        if ((written & (plan.Inputs | (live & ~results))) != 0) return false;
+        int reserved = live | plan.Inputs | baseBit | results | (1 << index);
         int counter = bound >= 0 && (reserved & boundBit) == 0 ? bound : index;
         if (counter >= 8 || (input.Scratch & (reserved >> 8)) != 0) return false;
         // A brief indexed load can advance its own An only if that base
@@ -95,6 +123,7 @@ internal sealed partial class M68kPeepholeOptimizer
         int cursorSetup = input.Base == cursor + 8 ? 0 : 0x2040 | cursor << 9 | input.Base;
         int seed = bound < 0 ? count <= 128 ? 2 : 4 : counter == bound ? 6 : 8;
         int words = plan.Setup.Count + plan.Test.Count + plan.Update.Count + (plan.Finish?.Count ?? 0);
+        if (plan.First != null) words += 4;
         if (seed + (cursorSetup == 0 ? 0 : 2) + 2 * words + 8 > exit - begin) return false;
 
         MoveLabelsToOffset(begin + 2, exit, begin);
@@ -116,6 +145,15 @@ internal sealed partial class M68kPeepholeOptimizer
         foreach (int word in plan.Setup) Write(word);
         _buffer.Labels[initial.Target] = at;
         foreach (int word in plan.Test) Write(word);
+        if (plan.First is { } part)
+        {
+            _buffer.Branches.Remove(part.Branch);
+            _buffer.Branches.Add(new(at, part.Branch.Target));
+            Write(0x6000 | part.Condition << 8); Write(0);
+            Write(part.Move);
+            _buffer.Labels[part.Branch.Target] = at;
+            Write(part.NextCompare);
+        }
         _buffer.Branches.Add(new(at, bypass.Target));
         Write(0x6000 | plan.Condition << 8); Write(0);
         foreach (int word in plan.Update) Write(word);
@@ -128,6 +166,132 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
 
         void Write(int word) { _buffer.WriteWord(at, word); at += 2; }
+    }
+
+    // Two independent comparisons of a single sample. In the split layout
+    // the first successful update and the entire second comparison precede
+    // the increment. Its second accumulator lives in An between iterations.
+    private GuardedReduction? PlanExtremaPair(IReadOnlyList<M68kEmittedInstruction> code,
+        int start, int test, int first, int at, int other, int skip, int end,
+        StreamPointer input, int cursor, M68kInstructionDataflow flow)
+    {
+        bool split = test != start + 3;
+        int size = input.Stride switch { 1 => 0x1000, 2 => 0x3000, _ => 0x2000 };
+        int sample = code[at].Opcode >> 9 & 7;
+        if (code[at++].Opcode != (size | sample << 9 | input.LoadMode) ||
+            !TryGetBranch(code[other].Offset, out var branch)) return null;
+        int result = split ? code[first].Opcode & 7 : -1;
+        int saved = split ? code[first].Opcode >> 9 & 7 : -1;
+        if (split && (input.Stride != 2 || code[first].Opcode != (0x2000 | saved << 9 | result) ||
+            saved == result || saved == sample || (input.Temp & (1 << saved)) != 0)) return null;
+
+        int condition = code[other].Opcode >> 8 & 15, second = code[skip].Opcode >> 8 & 15;
+        if (split) condition ^= 1;
+        if ((condition, second) is not ((12, 15) or (15, 12) or (4, 3) or (3, 4))) return null;
+        bool signed = input.Stride < 4 && at < other && (code[at].Opcode & 0xF1FF) == (0x2000 | sample);
+        if (!Compare(ref at, other, out int right)) return null;
+        // The fallthrough restores the saved value. A comparison through
+        // a copy could have reused its original register for the sample.
+        if (split && (right != saved || (code[other - 1].Opcode & 7) != saved)) return null;
+        if (!split) result = right;
+        int update = split ? start + 2 : other + 1;
+        at = update;
+        if (!Assign(ref at, result)) return null;
+        int next = at;
+        if (split)
+        {
+            if (code[other].TargetOffset != code[update].Offset || code[end].TargetOffset != code[next].Offset ||
+                other + 2 != end || code[other + 1].Opcode != (0x2000 | result << 9 | saved)) return null;
+        }
+        else if (code[other].TargetOffset != code[next].Offset) return null;
+        if (!Compare(ref at, skip, out int last) || last == result) return null;
+        at = skip + 1;
+        int accumulator = last;
+        if (split)
+        {
+            if (at + 2 != test - 1 || last < 8 ||
+                code[at + 1].Opcode != (0x2040 | (last - 8) << 9 | sample)) return null;
+            if (signed ? code[at].Opcode != (0x48C0 | sample) :
+                code[at].Opcode != (0x0280 | sample) || code[at].ExtensionLong != 65535) return null;
+            accumulator = saved;
+        }
+        else if (last >= 8 || !Assign(ref at, last) || at != end) return null;
+
+        // Only the two assignments and the split layout's restore may
+        // write the results. Reused comparison temporaries must be private.
+        for (int i = start; i < end; i++)
+        {
+            if (!flow.TryGetFacts(code[i].Offset, out var facts)) return null;
+            int defs = facts.Effects.DefinesData | facts.Effects.DefinesAddress << 8;
+            if ((defs & (1 << result)) != 0 && !(i >= update && i < next || split && i == other + 1))
+                return null;
+            if ((defs & (1 << last)) != 0 && !(i > skip && i < (split ? test - 1 : end))) return null;
+        }
+
+        var setup = new List<int>();
+        var finish = new List<int>();
+        var body = new List<int> { size | sample << 9 | 0x18 | cursor };
+        int cmp = 0xB080 | sample << 9, move = 0x2000 | sample;
+        bool narrow = input.Stride < 4 && (!signed || condition >= 12) &&
+            (Fits(start, result) && Fits(start - 1, last) || Fits(start, last) && Fits(start - 1, result));
+        if (narrow)
+        {
+            cmp = (input.Stride == 1 ? 0xB000 : 0xB040) | sample << 9;
+            move = size | sample;
+            if (!signed && condition >= 12)
+                (condition, second) = condition == 12 ? (4, 3) : (3, 4);
+            if (signed)
+            {
+                foreach (int reg in new[] { result, last })
+                {
+                    if (reg >= 8) continue; // MOVEA.W sign-extends the second result.
+                    if (input.Stride == 1) finish.Add(0x4880 | reg);
+                    finish.Add(0x48C0 | reg);
+                }
+            }
+        }
+        else if (signed)
+        {
+            if (input.Stride == 1) body.Add(0x4880 | sample);
+            body.Add(0x48C0 | sample);
+        }
+        else if (input.Stride < 4) setup.Add(0x7000 | sample << 9);
+        if (split)
+        {
+            setup.Add(0x2000 | saved << 9 | last);
+            finish.Add((signed && narrow ? 0x3040 : 0x2040) | (last - 8) << 9 | saved);
+        }
+        body.Add(cmp | result);
+        return new(last, 0, setup, body, second, [move | accumulator << 9], finish,
+            new(result, branch, condition, move | result << 9, cmp | accumulator));
+
+        bool Fits(int pos, int reg) => TryReductionSeed(code, pos, reg, out int seed) &&
+            (signed ? seed == (input.Stride == 1 ? (sbyte)seed : (short)seed) :
+                seed >= 0 && seed <= (input.Stride == 1 ? 255 : 65535));
+
+        bool Compare(ref int pos, int stop, out int rhs)
+        {
+            int op = code[stop - 1].Opcode;
+            int lhs = op >> 9 & 7;
+            rhs = op & 7;
+            if (pos > stop - 1 || op != (0xB080 | lhs << 9 | rhs) || lhs == rhs || rhs == sample) return false;
+            if (pos < stop - 1 && (code[pos].Opcode & 0xFFF0) == (0x2000 | rhs << 9))
+                rhs = code[pos++].Opcode & 15;
+            if (rhs == sample || (rhs >= 8 && (!split || stop != skip || rhs == 15))) return false;
+            return (input.Stride == 4 ? lhs == sample : Assign(ref pos, lhs)) && pos == stop - 1;
+        }
+
+        bool Assign(ref int pos, int reg)
+        {
+            if (reg == sample || pos >= end || reg >= 8) return false;
+            if (input.Stride == 4) return code[pos++].Opcode == (0x2000 | reg << 9 | sample);
+            if (!signed) return pos + 1 < end && code[pos++].Opcode == (0x7000 | reg << 9) &&
+                code[pos++].Opcode == (size | reg << 9 | sample);
+            return pos + (input.Stride == 1 ? 2 : 1) < end &&
+                code[pos++].Opcode == (0x2000 | reg << 9 | sample) &&
+                (input.Stride != 1 || code[pos++].Opcode == (0x4880 | reg)) &&
+                code[pos++].Opcode == (0x48C0 | reg);
+        }
     }
 
     private GuardedReduction? PlanExtremum(IReadOnlyList<M68kEmittedInstruction> code,
@@ -244,18 +408,80 @@ internal sealed partial class M68kPeepholeOptimizer
     {
         int increment = code[end - 1].Opcode, result = increment & 15;
         if (end != skip + 2 || (increment & 0xFFF0) != 0x5280 || result == 15) return null;
+        // A zero-initialized match count cannot overflow a word for
+        // runtime word bounds or fixed bounds through 65535.
+        if (result < 8 && count <= 65535 && TryReductionSeed(code, start, result, out int seed) && seed == 0)
+            increment = 0x5240 | result;
+        var predicate = PlanMaskTest(code, at, skip, input, cursor) ?? PlanSampleTest(code, at, skip, input, cursor);
+        return predicate == null ? null : new(result, predicate.Inputs, predicate.Setup,
+            predicate.Test, predicate.Condition, [increment]);
+    }
+
+    private sealed record ScanPredicate(int Inputs, List<int> Setup, List<int> Test, int Condition,
+        int Scratch = 0);
+
+    private static ScanPredicate? PlanMaskTest(IReadOnlyList<M68kEmittedInstruction> code,
+        int at, int skip, StreamPointer input, int cursor)
+    {
+        int condition = code[skip].Opcode >> 8 & 15;
+        if (condition is not (6 or 7) || at + 3 > skip || input.Stride is not (1 or 2)) return null;
+        int sample = code[at].Opcode >> 9 & 7;
+        int move = input.Stride == 1 ? 0x1000 : 0x3000;
+        if (code[at++].Opcode != (0x7000 | sample << 9) ||
+            code[at++].Opcode != (move | sample << 9 | input.LoadMode)) return null;
+        int read = move | sample << 9 | 0x18 | cursor;
+        int bits = 8 * input.Stride;
+        int mask, subtract = 0, masked = sample;
+        var literal = code[at++];
+        if (literal.Opcode == (0x0800 | sample))
+        {
+            if (literal.ExtensionWord >= bits) return null;
+            mask = 1 << literal.ExtensionWord;
+        }
+        else
+        {
+            if (literal.Opcode == (0x0280 | sample)) mask = (int)literal.ExtensionLong;
+            else
+            {
+                if (!TryReadLoopLimit(literal, out int temp, out mask) || temp == sample || at >= skip)
+                    return null;
+                if (mask == 127 && code[at].Opcode == (0x5240 | temp)) { mask++; at++; }
+                if (at >= skip) return null;
+                int and = code[at++].Opcode;
+                if (and == (0xC080 | temp << 9 | sample)) masked = temp;
+                else if (and != (0xC080 | sample << 9 | temp)) return null;
+            }
+            if (at < skip && (code[at].Opcode & 0xF1FF) == (0x5180 | masked))
+                subtract = code[at++].Opcode & 0x0E00 | 0x5100;
+        }
+        if (at != skip || mask <= 0 || mask >= (1 << bits)) return null;
+        if (subtract == 0 && (mask & (mask - 1)) == 0)
+        {
+            int bit = System.Numerics.BitOperations.TrailingZeroCount((uint)mask);
+            if (bit == bits - 1)
+                return new(0, [], [(bits == 8 ? 0x4A18 : 0x4A58) | cursor], condition == 6 ? 11 : 10);
+            // Memory BTST is byte-sized. Keep a word read intact, even
+            // when the selected bit happens to be in its low byte.
+            return bits == 8 ? new(0, [], [0x0818 | cursor, bit], condition) :
+                new(0, [], [read, 0x0800 | sample, bit], condition, 1 << sample);
+        }
+        int size = bits == 8 ? 0 : 0x40;
+        var body = new List<int> { read, 0x0200 | size | sample, mask };
+        if (subtract != 0) body.Add(subtract | size | sample);
+        return new(0, [], body, condition, 1 << sample);
+    }
+
+    private static ScanPredicate? PlanSampleTest(IReadOnlyList<M68kEmittedInstruction> code,
+        int at, int skip, StreamPointer input, int cursor)
+    {
         int sample = code[at].Opcode >> 9 & 7;
         int move = input.Stride switch { 1 => 0x1000, 2 => 0x3000, _ => 0x2000 };
         int size = input.Stride switch { 1 => 0, 2 => 0x40, _ => 0x80 };
         if (code[at++].Opcode != (move | sample << 9 | input.LoadMode)) return null;
         int condition = code[skip].Opcode >> 8 & 15;
-        // A zero-initialized match count cannot overflow a word for
-        // runtime word bounds or fixed bounds through 65535.
-        if (result < 8 && count <= 65535 && TryReductionSeed(code, start, result, out int seed) && seed == 0)
-            increment = 0x5240 | result;
         int test = 0x4A18 | size | cursor;
         if (at == skip || at + 1 == skip && code[at].Opcode == (0x4A00 | size | sample))
-            return new(result, 0, [], [test], condition, [increment]);
+            return new(0, [], [test], condition);
 
         int compare = code[skip - 1].Opcode;
         if ((compare & 0xFFF8) != (0xB000 | size | sample << 9)) return null;
@@ -270,7 +496,7 @@ internal sealed partial class M68kPeepholeOptimizer
             {
                 // Unsigned byte > 127 is exactly a set sign bit.
                 if (size == 0 && (copy & 255) == 127 && condition is 2 or 3)
-                    return new(result, 0, [], [test], condition == 3 ? 10 : 11, [increment]);
+                    return new(0, [], [test], condition == 3 ? 10 : 11);
                 setup.Add(copy);
             }
             else return null;
@@ -285,7 +511,8 @@ internal sealed partial class M68kPeepholeOptimizer
         };
         if (reversed < 0) return null;
         int inputs = setup.Count == 0 ? 1 << threshold : 0;
-        return new(result, inputs, setup, [0xB018 | size | threshold << 9 | cursor], reversed, [increment]);
+        return new(inputs, setup, [0xB018 | size | threshold << 9 | cursor], reversed,
+            inputs == 0 ? 1 << threshold : 0);
     }
 
     private bool TryReductionSeed(IReadOnlyList<M68kEmittedInstruction> code, int start, int reg, out int value)
@@ -294,7 +521,13 @@ internal sealed partial class M68kPeepholeOptimizer
         if (start == 0) return false;
         var seed = code[start - 1];
         int end = code[start].Offset + 2;
-        if (seed.Opcode == (0x203C | reg << 9)) value = unchecked((int)seed.ExtensionLong);
+        if (reg >= 8)
+        {
+            int address = reg - 8;
+            if (seed.Opcode == (0x307C | address << 9)) value = unchecked((short)seed.ExtensionWord);
+            else if (seed.Opcode != (0x91C8 | address << 9 | address)) return false;
+        }
+        else if (seed.Opcode == (0x203C | reg << 9)) value = unchecked((int)seed.ExtensionLong);
         else if ((seed.Opcode & 0xFF00) == (0x7000 | reg << 9)) value = unchecked((sbyte)seed.Opcode);
         else return false;
         return seed.IsDecoded && seed.Offset + seed.Length == code[start].Offset &&

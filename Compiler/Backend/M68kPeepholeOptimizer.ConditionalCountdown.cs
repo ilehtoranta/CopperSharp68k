@@ -111,9 +111,11 @@ internal sealed partial class M68kPeepholeOptimizer
         // The bound must be invariant even when dead on both exits.
         var pair = PlanMemoryComparison(code, first, i, counter, limitRegister, liveAddress,
             liveData | (bound < 0 ? 0 : 1 << bound));
-        var pointer = pair == null && bound < 0
+        var single = pair == null
+            ? PlanSingleScan(code, first, i, counter, bound, limitRegister, liveAddress, liveData, dataflow) : null;
+        var pointer = pair == null && single == null && bound < 0
             ? PlanPointerInduction(code, first, i, counter, liveAddress, dataflow) : null;
-        if (pair == null)
+        if (pair == null && single == null)
         {
             if (pointer is not { } plan || (plan.Load >> 12) is not (1 or 2 or 3) ||
                 limitRegister >= 0 && ((plan.BaseMask | liveData) & (1 << limitRegister)) != 0) return false;
@@ -123,8 +125,39 @@ internal sealed partial class M68kPeepholeOptimizer
                 code[i - 1].Opcode != (0x4A00 | size << 6 | (plan.Load >> 9 & 7)))) return false;
         }
         int at = init.Offset;
-        bool copyBound = bound >= 0;
-        if (returnIndex)
+        int preserve = liveData | (pair is { } inputs ? (1 << inputs.Left) | (1 << inputs.Right) :
+            single?.Inputs ?? 0);
+        bool privateBound = bound >= 0 && (preserve & (1 << bound)) == 0;
+        bool copyBound = bound >= 0 && (returnIndex || !privateBound);
+        if (privateBound && !returnIndex) counter = bound;
+        bool wordSource = false;
+        bool inlineMiss = false;
+        string recoverLabel = string.Empty;
+        if (single != null)
+        {
+            // A private MOVEQ #-1,D0 / RTS can stay between the DBcc
+            // and index recovery. Fall through to the original hit block
+            // instead of branching to a second copy of the return.
+            if (returnIndex) recoverLabel = initial.Target + ":recover";
+            inlineMiss = returnIndex && match == exit + 4 && latch + 2 < code.Count &&
+                code[latch + 1].Opcode == 0x70FF && code[latch + 2].Offset == exit + 2 &&
+                code[latch + 2].Opcode == 0x4E75 && !_buffer.Labels.ContainsKey(recoverLabel) &&
+                !_assembler.TryGetInstructionEffects(exit, out _) &&
+                !HasInternalLabel(code[latch + 1]) && !HasInternalLabel(code[latch + 2]) &&
+                !HasAddressFixup(code[latch + 1]) && !HasAddressFixup(code[latch + 2]) &&
+                HasSingleLoopEntry(at, match, repeat, jump.Offset, back.Offset);
+            int setup = bound >= 0 ? (copyBound ? 6 : 4) : count <= 128 ? 2 : returnIndex ? 6 : 4;
+            int finish = returnIndex ? 2 + (bound >= 0 || (count & (count - 1)) == 0 ? 4 : 6) +
+                (inlineMiss ? 0 : stop.Length)
+                : match == exit ? 0 : stop.Length;
+            int bytes = setup + 2 * (single.Setup.Count + single.Test.Count) + 4 + finish;
+            // Both internal branches are short. Budget the old local
+            // branches at their relaxed size as well.
+            if (bytes > 120 || bytes > exit - at - (jump.Length - 2) - (back.Length - 2) -
+                (inlineMiss ? stop.Length - 2 : 0)) return false;
+            stop = stop with { Opcode = (ushort)(0x6000 | single.Condition << 8 | (stop.Opcode & 255)) };
+        }
+        else if (returnIndex)
         {
             // DBcc leaves the counter unchanged on a hit. Only the hit edge
             // needs to convert the remaining count back to an ascending index.
@@ -133,31 +166,26 @@ internal sealed partial class M68kPeepholeOptimizer
             int recover = bound >= 0 ? 4 : (count & (count - 1)) == 0 ? 4 : 6;
             if (setup + cursors + 6 + 4 + recover + stop.Length > exit - at) return false;
         }
-        else if (bound >= 0 && pair is { } inputs)
+        // DBcc and hit-index recovery only read the low word of
+        // the original length. Clear just the returned index.
+        if (privateBound && (single != null || !returnIndex) && first >= 4 &&
+            code[first - 4].Opcode == (0x7000 | bound << 9) &&
+            (code[first - 3].Opcode & 0xFFF8) == (0x3000 | bound << 9))
         {
-            int preserve = liveData | (1 << inputs.Left) | (1 << inputs.Right);
-            if ((preserve & (1 << bound)) == 0)
+            int source = code[first - 3].Opcode & 7;
+            if (source != bound && source != counter &&
+                ((preserve | (single?.Scratch ?? 0)) & (1 << source)) == 0 &&
+                HasSingleLoopEntry(code[first - 4].Offset, inlineMiss ? match : exit,
+                    repeat, jump.Offset, back.Offset))
             {
-                copyBound = false;
-                counter = bound;
-                // HasUnsignedWordBound checked this prefix for alternate
-                // entries and effects. DBcc only needs the original low word.
-                if (first >= 4 && code[first - 4].Opcode == (0x7000 | bound << 9) &&
-                    (code[first - 3].Opcode & 0xFFF8) == (0x3000 | bound << 9))
-                {
-                    int source = code[first - 3].Opcode & 7;
-                    if (source != bound && (preserve & (1 << source)) == 0 &&
-                        HasSingleLoopEntry(code[first - 4].Offset, exit, repeat, jump.Offset, back.Offset))
-                    {
-                        counter = source;
-                        at = code[first - 4].Offset;
-                    }
-                }
+                if (returnIndex) { wordSource = true; bound = source; }
+                else counter = source;
+                at = code[first - 4].Offset;
             }
         }
-        // MOVE or CMPM supplies the branch flags directly. Neither exit
+        // The last sample operation supplies the flags directly. Neither exit
         // observes the X flag left by the original scaling or increment.
-        MoveLabelsToOffset(at + 2, exit, at);
+        MoveLabelsToOffset(at + 2, inlineMiss ? match : exit, at);
         _buffer.Branches.Remove(initial);
         _buffer.Branches.Remove(found);
         _buffer.Branches.Remove(repeat);
@@ -166,12 +194,17 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             // Borrow on 0 - 1 skips both reads. Reuse the initial jump's
             // private target for the original exhaustion path.
-            if (copyBound) Write(0x2000 | counter << 9 | bound);
+            if (wordSource)
+            {
+                Write(0x7000 | counter << 9);
+                Write(0x3000 | counter << 9 | bound);
+            }
+            else if (copyBound) Write(0x2000 | counter << 9 | bound);
             Write(0x5340 | counter);
             _buffer.Labels[initial.Target] = exit;
             _buffer.Branches.Add(new BranchFixup(at, initial.Target));
-            Write(0x6500);
-            Write(0);
+            if (single != null) Write(0x6502);
+            else { Write(0x6500); Write(0); }
         }
         else if (seed <= 127) Write(0x7000 | counter << 9 | seed);
         else if (returnIndex) { Write(0x203C | counter << 9); Write(0); Write(seed); }
@@ -181,17 +214,42 @@ internal sealed partial class M68kPeepholeOptimizer
             Write(0x2040 | streams.Left);  // MOVEA.L Dleft,A0
             if (streams.Right != 9) Write(0x2240 | streams.Right); // Dright or an existing A1
         }
-        else if (pointer is { Initialize: not 0 } single) Write(single.Initialize);
+        else if (single != null)
+        {
+            foreach (int word in single.Setup) Write(word);
+        }
+        else if (pointer is { Initialize: not 0 } stream) Write(stream.Initialize);
         _buffer.Labels[repeat.Target] = at;
-        Write(pair?.Compare ?? pointer!.Value.Load);
+        if (single != null)
+        {
+            foreach (int word in single.Test) Write(word);
+        }
+        else Write(pair?.Compare ?? pointer!.Value.Load);
         EmitConditionalCountdown(at, counter, repeat, stop, found, returnIndex || match == exit);
         at += 4;
         if (returnIndex)
         {
-            _buffer.Labels[initial.Target] = exit;
-            _buffer.Branches.Add(new BranchFixup(at, initial.Target));
-            Write((stop.Opcode & 0xFF00) ^ 0x0100); // Opposite condition: exhausted.
-            Write(0);
+            if (inlineMiss)
+            {
+                _buffer.Branches.Add(new(at, recoverLabel));
+                Write((stop.Opcode & 0xFF00) | 4);
+                _buffer.Labels[initial.Target] = at;
+                Write(0x70FF);
+                // Preserve the ABI's live register set at the relocated RTS.
+                if (_buffer.InstructionEffectOverrides.Remove(exit + 2, out var effects))
+                    _assembler.SetInstructionEffects(at, effects);
+                Write(0x4E75);
+                _assembler.AddGeneratedBranchLabel(recoverLabel, at);
+                _referencedLabelNames.Add(recoverLabel);
+                _unrelocatableLabelNames.Add(recoverLabel);
+            }
+            else
+            {
+                _buffer.Labels[initial.Target] = exit;
+                _buffer.Branches.Add(new BranchFixup(at, initial.Target));
+                Write(((stop.Opcode & 0xFF00) ^ 0x0100) | (single == null ? 0 : 2));
+                if (single == null) Write(0);
+            }
             if (bound < 0 && (count & seed) == 0)
             {
                 // For 2^k elements, seed - remaining is a k-bit complement.
@@ -204,15 +262,49 @@ internal sealed partial class M68kPeepholeOptimizer
                 if (bound >= 0) Write(0xD040 | counter << 9 | bound);
                 else { Write(0x0640 | counter); Write(count); }
             }
-            _buffer.Branches.Add(found with { OpcodeOffset = at });
-            Write(0x6000 | (stop.Opcode & 255));
-            if (stop.Length == 4) Write(0);
+            if (!inlineMiss)
+            {
+                _buffer.Branches.Add(found with { OpcodeOffset = at });
+                Write(0x6000 | (stop.Opcode & 255));
+                if (stop.Length == 4) Write(0);
+            }
         }
         else if (match != exit) at += stop.Length;
-        _buffer.RemoveBytes(at, exit - at);
+        int end = inlineMiss ? match : exit;
+        if (at < end) _buffer.RemoveBytes(at, end - at);
         return true;
 
         void Write(int word) { _buffer.WriteWord(at, word); at += 2; }
+    }
+
+    private static ScanPredicate? PlanSingleScan(IReadOnlyList<M68kEmittedInstruction> code,
+        int first, int stop, int index, int bound, int limit, int liveAddress, int liveData,
+        M68kInstructionDataflow flow)
+    {
+        int pos = first;
+        if (!TryStreamPointer(code, ref pos, stop, index, out var input) || pos >= stop ||
+            input.Stride is not (1 or 2 or 4) || input.Offset != 0) return null;
+        int basis = 1 << input.Base, live = liveData | liveAddress << 8;
+        int cursor = input.Base >= 8 && (live & basis) == 0 ? input.Base - 8 : input.Cursor;
+        if (cursor + 8 == input.Base && (live & basis) != 0) return null;
+        var predicate = PlanMaskTest(code, pos, stop, input, cursor);
+        if (predicate == null && bound >= 0)
+            predicate = PlanSampleTest(code, pos, stop, input, cursor);
+        if (predicate == null) return null;
+        int inputs = basis | predicate.Inputs | (bound < 0 ? 0 : 1 << bound);
+        int written = (1 << index) | (limit < 0 ? 0 : 1 << limit);
+        for (int i = first; i < stop; i++)
+        {
+            var op = code[i];
+            if (op.Kind != M68kInstructionKind.Normal || !flow.TryGetFacts(op.Offset, out var facts) ||
+                facts.Effects.IsBarrier || facts.Effects.ReadsConditions != M68kConditionCodeSet.None) return null;
+            int defs = facts.Effects.DefinesData | facts.Effects.DefinesAddress << 8;
+            if ((defs & (1 << index)) != 0) return null;
+            written |= defs;
+        }
+        if ((written & (inputs | live)) != 0) return null;
+        if (cursor + 8 != input.Base) predicate.Setup.Insert(0, 0x2040 | cursor << 9 | input.Base);
+        return predicate with { Inputs = basis | predicate.Inputs };
     }
 
     // Two indexed reads followed by an equality test. CMPM reads the left
