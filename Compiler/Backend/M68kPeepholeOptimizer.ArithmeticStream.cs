@@ -7,7 +7,7 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
-    // One entry, one DBRA and short local branches. Keep setup outside
+    // One entry, one DBcc and short local branches. Keep setup outside
     // both the back edge and the empty-input path.
     private sealed class ArithmeticStream
     {
@@ -16,6 +16,7 @@ internal sealed partial class M68kPeepholeOptimizer
         public readonly List<(int Site, int Target, string Label)> Branches = [];
         public int SpareData;
         public int Finish;
+        public int ExitCondition = 1; // DBF (DBRA) unless an explicit early exit matches.
 
         public int Branch(int condition)
         {
@@ -93,6 +94,9 @@ internal sealed partial class M68kPeepholeOptimizer
         int exit = code[end].Offset;
         if (!TryGetBranch(bottom ? entry.Offset : check.Offset, out var stop) ||
             !TryGetBranch(code[end - 1].Offset, out var repeat)) return false;
+        if (bottom && code[step - 1].TargetOffset == exit &&
+            TryFoldLimitedDistance(code, start, end, first, step, index, bound, count, stop, repeat, flow))
+            return true;
         if (bottom && code[step - 3].Kind == M68kInstructionKind.ConditionalBranch ||
             step >= first + 6 && (code[step - 5].Opcode & 0xF0F8) == 0x50C0)
             return TryFoldThresholdMask(code, start, end, first, step, index, bound, count, stop, repeat, flow);
@@ -101,6 +105,7 @@ internal sealed partial class M68kPeepholeOptimizer
         if (!ScanRegisters(code, start, end, index, step, bound, flow, branches,
                 out int live, out int written)) return false;
         var plan = PlanPrefix(code, start, end, first, step, index, bound, live, written, flow, out int inputs)
+            ?? PlanHistogram(code, first, step, index, live, written, out inputs)
             ?? PlanAverage(code, first, step, index, live, written, flow, out inputs)
             ?? PlanSquaredStream(code, start, end, first, step, index, live, written, flow, repeat.Target, out inputs);
         if (plan == null) return false;
@@ -180,7 +185,7 @@ internal sealed partial class M68kPeepholeOptimizer
         }
         foreach (int word in plan.Body) Write(word);
         _buffer.Branches.Add(new(at, loop, CanRelaxToShort: false));
-        Write(0x51C8 | counter); Write(0);
+        Write(0x50C8 | plan.ExitCondition << 8 | counter); Write(0);
         if (plan.Finish != 0) Write(plan.Finish);
         if (at < exit) _buffer.RemoveBytes(at, exit - at);
         return true;

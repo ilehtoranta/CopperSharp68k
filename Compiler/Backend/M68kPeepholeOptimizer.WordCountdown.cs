@@ -31,6 +31,8 @@ internal sealed partial class M68kPeepholeOptimizer
         for (int i = 0; i + 6 < code.Count; i++)
         {
             var init = code[i];
+            if (((init.Opcode & 0xF1FF) == 0x7000 || (init.Opcode & 0xF1F0) == 0x2040) &&
+                TryFoldZeroScan(code, i, dataflow)) return true;
             if ((init.Opcode & 0xFFF8) == 0x5380 && // SUBQ.L #1,Dn
                 HasUnsignedWordBound(code, i, init.Opcode & 7, dataflow) &&
                 TryFoldReverseLoop(code, i, null, init.Opcode & 7, dataflow)) return true;

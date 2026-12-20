@@ -218,6 +218,8 @@ internal sealed partial class M68kAssembler
 			"addx.w\td" + (opcode & 7) + ",d" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0xD180, static opcode =>
 			"addx.l\td" + (opcode & 7) + ",d" + ((opcode >> 9) & 7)),
+		new(0xF1F8, 0xB1C0, static opcode =>
+			"cmpa.l\td" + (opcode & 7) + ",a" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0xD1C0, static opcode =>
 			"adda.l\td" + (opcode & 7) + ",a" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0xD1D0, static opcode =>

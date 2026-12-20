@@ -710,6 +710,72 @@ all byte pairs for the runtime averages and blends.
 | Bit 3 to byte mask | 60 → 44 | 6,584 → 2,356 |
 | Unsigned word threshold to 0 or 1 | 62 → 44 | 7,266 → 2,402 |
 
+### Zero-terminated scans, histograms and early-exit distances
+
+A zero-terminated scan can use a four-byte loop on the MC68000.
+The memory test advances the cursor by exactly one element, including
+the final zero. The exit code subtracts the original base, divides the
+byte distance by the element width and discounts the terminator.
+A pointer loop instead backs up one element. These scans keep 32-bit
+lengths and never read beyond the terminator.
+
+```asm
+.loop:
+    tst.b   (a0)+
+    bne.s   .loop
+```
+
+For a histogram indexed by unsigned bytes, the largest offset into
+256 longword bins is 1,020. The pass uses a word index with an
+unscaled 68000 addressing mode and explicitly scales the key.
+`ADDQ` or `SUBQ` updates the bin at its original width. A byte bin
+needs one initial clear of the index register. Wider bins require
+clearing the upper byte on every trip because scaling can set it.
+A key mask can do that clearing as part of `AND.W`. Each sample
+is read before its bin is updated, even if the buffers overlap.
+
+```asm
+.loop:
+    moveq   #0,d0
+    move.b  (a0)+,d0
+    add.w   d0,d0
+    addq.w  #1,(a1,d0.w)
+    dbra    d2,.loop
+```
+
+When a loop already exits on a sum of absolute or squared differences,
+`DBcc` combines the threshold branch and the countdown. The comparison
+uses the updated 32-bit sum. The condition preserves signedness and
+the distinction between passing a limit and reaching it. The threshold
+and count exits must share a destination, with the index and flags
+dead there. A zero runtime count still skips both reads.
+
+`M68kSentinelTests` measures complete Release functions with 64 samples
+on Copper68k's MC68000 model. Distance measurements use the full loop
+with a limit of `int.MaxValue`. Additional tests place terminators and
+the last permitted distance sample at the end of RAM so an extra read
+fails. They also cover scans longer than 65,535 elements, empty inputs,
+overlapping histogram buffers and wrapping counters.
+
+| Operation | Code bytes before → after | Emulated cycles before → after |
+| --- | ---: | ---: |
+| Byte string length | 26 → 18 | 3,278 → 1,224 |
+| Character string length | 28 → 20 | 4,054 → 1,234 |
+| Longword scan | 26 → 20 | 4,314 → 1,496 |
+| Address of the terminating byte | 28 → 16 | 3,286 → 1,216 |
+| Pointer-based word length | 34 → 28 | 2,534 → 1,252 |
+| Byte histogram bins | 48 → 38 | 5,728 → 2,404 |
+| Word histogram bins | 52 → 40 | 6,244 → 2,912 |
+| Longword histogram bins | 52 → 40 | 7,524 → 3,808 |
+| Low-nibble word histogram | 56 → 44 | 7,012 → 3,172 |
+| Decrement word bins | 52 → 40 | 6,244 → 2,912 |
+| Fixed-length longword histogram | 42 → 28 | 6,838 → 3,772 |
+| Byte absolute differences with a signed limit | 82 → 56 | 9,666 → 3,666 |
+| Unsigned word absolute differences | 88 → 56 | 10,788 → 4,020 |
+| Byte absolute differences with an unsigned limit | 82 → 56 | 9,666 → 3,666 |
+| Byte squared differences | 74 → 54 | 10,850 → 5,854 |
+| Signed word squared differences | 100 → 60 | 22,524 → 7,588 |
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the
