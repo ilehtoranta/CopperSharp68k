@@ -322,9 +322,17 @@ public sealed class GeneratedCodeSizeExecutionTests
             Assert.Equal(AmigaM68kCompiler.Compile(unsupported with { CodeSizeOptimizations = new() }).Image,
                 AmigaM68kCompiler.Compile(unsupported with { CodeSizeOptimizations = new() { SimplifyLoopPhis = true } }).Image);
         }
-        foreach (var input in new uint[] { 0, 1, 7, uint.MaxValue })
-            Assert.Equal(Guest(baseline, M68kCpuModel.M68000, 0x10000, input, rom: rom),
-                Guest(candidate, M68kCpuModel.M68000, 0x10000, input, rom: rom));
+        // Cover zero trips, both loop arms, and unsigned wraparound. Check
+        // the actual result as well as equality of the guest observations.
+        foreach (var (input, expected) in new (uint Input, uint Expected)[] {
+            (0, 0x12345678), (1, 0x7ec74517), (2, 0x32541504),
+            (7, 0xd9ba6e6a), (0x80000007, 0x59ba6e6a), (uint.MaxValue, 0xb9430672)
+        }) {
+            var without = Guest(baseline, M68kCpuModel.M68000, 0x10000, input, rom: rom);
+            var with = Guest(candidate, M68kCpuModel.M68000, 0x10000, input, rom: rom);
+            Assert.Equal(expected, without[0]);
+            Assert.Equal(without, with);
+        }
         var application = request with { RuntimeProfile = M68kRuntimeProfile.Application, OutputFormat = M68kOutputFormat.Hunk };
         Assert.Equal(AmigaM68kCompiler.Compile(application with { CodeSizeOptimizations = new() }).Image,
             AmigaM68kCompiler.Compile(application with { CodeSizeOptimizations = new() { SimplifyLoopPhis = true } }).Image);
@@ -426,11 +434,14 @@ public static unsafe class GeneratedSizeFixtures
 {
     public static uint LoopPressureEntry() {
         var input = APTR.ReadUInt32(APTR.FromPointer(0x40000), 0);
-        var stable = input ^ 0x12345678;
-        var result = stable;
+        var result = input ^ 0x12345678;
+        // Keep two independent values live across a no-inline call on each arm.
+        // A single shared invariant no longer produces a size delta.
+        var addend = unchecked(input + 3u) ^ 0x1938ba40u;
+        var mask = unchecked(input + 4u) ^ 0x193905bfu;
         for (uint index = 0; index < (input & 7); index++) {
-            if ((index & 1) == 0) result = LoopPhiMix(unchecked(result + stable + index));
-            else result = LoopPhiMix(result ^ stable ^ input);
+            if ((index & 1) == 0) result = LoopPhiMix(unchecked(result + index + addend));
+            else result = LoopPhiMix(result ^ input ^ mask);
         }
         return result;
     }
