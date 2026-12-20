@@ -23,6 +23,8 @@ internal sealed partial class M68kPeepholeOptimizer
             ((entry.LiveDataBefore | liveData) & (1 << limit)) != 0)) return null;
         if (index < 8 && PlanInPlaceUpdate(code, first, end, index, liveAddresses, liveData) is { } update)
             return update;
+        if (index < 8 && PlanWordScale(code, first, end, index, liveAddresses, liveData) is { } scale)
+            return scale;
         if (index < 8 && PlanWordProduct(code, first, end, index, liveAddresses, liveData) is { } product)
             return product;
         if (index < 8 && PlanRecordSums(code, first, end, index, liveAddresses, liveData) is { } pair)

@@ -269,6 +269,55 @@ fixture's input data because the multiply cost depends on the operand.
 | Two longword sums in a 12-byte record | 54 → 28 | 14,160 → 3,008 |
 | Product sum of adjacent signed words | 58 → 26 | 12,548 → 5,496 |
 
+### In-place updates, fixed-point scaling and reverse streams
+
+On the MC68000, a load, register operation and store of the same array
+element can keep a single cursor. The default sequence postincrements on
+the store. For images that enable `FoldNativeRamUpdates`, the compiler can
+combine the three instructions into a memory operation such as
+`EOR.W D3,(A0)+`. Enable this option only for ordinary, unsynchronized RAM.
+Both forms require matching access widths and dead exit flags.
+
+Signed 32-bit shifts right by 16 can use SWAP and EXT.L when the shift
+flags are unused. A scaling loop that stores just the high word of a
+16 × 16 product needs only SWAP after MULS.W or MULU.W. For example,
+the signed loop for `dst[i] = (short)((src[i] * gain) >> 16)` uses
+the following instructions after the zero-length guard.
+
+```asm
+.loop:
+    move.w  (a1)+,d0
+    muls.w  d2,d0
+    swap    d0
+    move.w  d0,(a0)+
+    dbra    d3,.loop
+```
+
+Reverse copies and single-source reductions can use a runtime count
+proven to be in 0..65,535. The compiler saves the count, tests for borrow
+after subtracting one from its low word, and computes one-past pointers
+with longword arithmetic. Predecrement preserves the original descending
+order even for overlapping copies.
+
+`M68kStreamUpdateTests` measures complete 64-element routines on Copper68k's
+MC68000 model. The first three rows show the default settings. Enabling
+`FoldNativeRamUpdates` further reduces the word XOR to 30 bytes and 1,500
+cycles, the longword add to 30 bytes and 2,012 cycles, and the byte subtract
+to 30 bytes and 1,500 cycles. Multiply timings depend on the fixture data.
+
+| Routine | Code bytes before → after | Cycles before → after |
+| --- | ---: | ---: |
+| Word XOR | 42 → 34 | 4,956 → 2,012 |
+| Longword add | 42 → 34 | 5,476 → 2,780 |
+| Byte subtract | 38 → 34 | 4,188 → 2,012 |
+| Signed scaling | 62 → 38 | 12,528 → 4,840 |
+| Unsigned scaling | 68 → 38 | 11,888 → 5,608 |
+| Fixed-length signed scaling | 58 → 28 | 13,024 → 4,808 |
+| Reverse byte copy | 42 → 38 | 4,834 → 1,652 |
+| Reverse word copy | 48 → 40 | 6,110 → 1,660 |
+| Reverse longword copy | 48 → 40 | 7,134 → 2,176 |
+| Reverse longword sum | 38 → 36 | 4,694 → 1,772 |
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the

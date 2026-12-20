@@ -2626,7 +2626,13 @@ internal sealed partial class M68kCodeGenerator
 						TryEmitM68000LogicalShift(instruction.SourceInstruction!.OpCode, constantCount & 31,
 							destination, block.LoopDepth > 0 && !PreferCompactM68000Encoding(allocated, block)))
 						return;
-					if (constantCount == 16 && instruction.SourceInstruction!.OpCode == OpCodes.Shr_Un &&
+					if (_request.Cpu == M68kCpuTarget.M68000 && (constantCount & 31) == 16 &&
+						instruction.SourceInstruction!.OpCode == OpCodes.Shr &&
+						!instruction.ProducesConditionCodes && !instruction.ConsumesConditionCodes) {
+						// Signed high word, with the original bit 31 as the sign.
+						_assembler.EmitWord((ushort)(0x4840 | (int)destination)); // SWAP Dn
+						_assembler.EmitWord((ushort)(0x48C0 | (int)destination)); // EXT.L Dn
+					} else if (constantCount == 16 && instruction.SourceInstruction!.OpCode == OpCodes.Shr_Un &&
 						!instruction.ProducesConditionCodes && !instruction.ConsumesConditionCodes) {
 						// The IL result is the zero-extended high word. Neither C nor X
 						// is an output of this value-only machine operation.

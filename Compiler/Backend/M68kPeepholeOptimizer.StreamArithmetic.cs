@@ -70,6 +70,62 @@ internal sealed partial class M68kPeepholeOptimizer
         return new([setup], [load, op, family | cursor << 9 | 0xC0 | value]);
     }
 
+    // dst[i] = high16(src[i] * gain). Both operands are read as words,
+    // and the store discards everything except the swapped product's low word.
+    private static ParallelPointers? PlanWordScale(IReadOnlyList<M68kEmittedInstruction> code,
+        int first, int end, int index, int liveAddresses, int liveData)
+    {
+        if (end - first is < 11 or > 15) return null;
+        for (int n = first; n < end; n++)
+            if (code[n].Kind != M68kInstructionKind.Normal) return null;
+        int at = first;
+        if (!TryScaledIndex(code, ref at, end, index, false, out int dstOffset, out int stride, out _) ||
+            stride != 2 || at + 2 >= end) return null;
+        int address = code[at++].Opcode, dst = address & 7, storeCursor = address >> 9 & 7;
+        if ((address & 0xF1F8) != 0x2048 || dst == 7 || storeCursor == 7 || dst == storeCursor ||
+            code[at++].Opcode != (0xD1C0 | storeCursor << 9 | dstOffset) ||
+            !TryScaledIndex(code, ref at, end, index, false, out int srcOffset, out stride, out _) ||
+            stride != 2 || at >= end - 4) return null;
+
+        int src = code[at].Opcode & 7, loadCursor = src;
+        int value = code[end - 1].Opcode & 7;
+        if ((code[at].Opcode & 0xF1F8) == 0x2048)
+        {
+            loadCursor = code[at++].Opcode >> 9 & 7;
+            if (loadCursor == src || code[at++].Opcode != (0xD1C0 | loadCursor << 9 | srcOffset)) return null;
+            if (code[at].Opcode == (0x7000 | value << 9)) at++;
+            if (code[at++].Opcode != (0x3010 | value << 9 | loadCursor)) return null;
+        }
+        else
+        {
+            var read = code[at++];
+            if (read.Opcode != (0x3030 | value << 9 | src) || read.Length != 4 ||
+                read.ExtensionWord != (srcOffset << 12 | 0x0800)) return null;
+        }
+        int cursors = (1 << dst) | (1 << src) | (1 << storeCursor) | (1 << loadCursor);
+        if (src == dst || src == storeCursor || loadCursor == dst || loadCursor == storeCursor ||
+            (cursors & (liveAddresses | 0x80)) != 0) return null;
+
+        int mul = code[end - 4].Opcode, gain = mul & 7;
+        int scratch = (1 << dstOffset) | (1 << srcOffset) | (1 << value);
+        if (at > end - 4 || value == index || gain == index || (scratch & (liveData | (1 << gain))) != 0 ||
+            (mul & ~0x107) != (0xC0C0 | value << 9) ||
+            code[end - 1].Opcode != (0x3080 | storeCursor << 9 | value)) return null;
+        for (; at < end - 4; at++)
+        {
+            var op = code[at];
+            if (op.Opcode == (0x48C0 | value)) continue;
+            if ((liveData & (1 << gain)) != 0 ||
+                op.Opcode != (0x48C0 | gain) &&
+                !(op.Opcode == (0x0280 | gain) && op.ExtensionLong == 65535)) return null;
+        }
+        int high = code[end - 3].Opcode, low = code[end - 2].Opcode;
+        int swap = 0x4840 | value;
+        if (!(high == swap && low == (0x48C0 | value) ||
+              high == (0x4240 | value) && low == swap)) return null;
+        return new([], [0x3018 | value << 9 | src, mul, swap, 0x30C0 | dst << 9 | value]);
+    }
+
     // Bases 0..7 denote Dn copied into the cursor. Bases 8..14 are
     // existing address registers in a brief indexed operand.
     private readonly record struct StreamRead(int Base, int Cursor, int Scratch, int Opcode, int Stride, int Offset)
