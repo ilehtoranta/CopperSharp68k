@@ -264,6 +264,9 @@
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/achain</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/achain-flags</loc></url>
+  <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/amiga-dos-bitmap-block512</loc></url>
+  <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/amiga-dos-boot-header</loc></url>
+  <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/amiga-dos-root-block512</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/anchor-path</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/anchor-path-flags</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/assign-list</loc></url>
@@ -288,6 +291,7 @@
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/dos-boolean</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/dos-buffer-mode</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/dos-change-mode-target</loc></url>
+  <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/dos-classic-process-segments</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/dos-constants</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/dos-date-format</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/dos-date-time</loc></url>
@@ -306,6 +310,7 @@
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/dos-layout-achain</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/dos-layout-anchor-path</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/dos-layout-assign-list</loc></url>
+  <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/dos-layout-classic-process-segments</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/dos-layout-cli-proc-list</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/dos-layout-clidata</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/dos/dos-layout-clidata-item</loc></url>
@@ -433,6 +438,7 @@
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/exec/exec-layout-soft-int-list</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/exec/exec-layout-stack-swap-struct</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/exec/exec-layout-task</loc></url>
+  <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/exec/exec-layout-task-frame68k</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/exec/exec-layout-unit</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/exec/exec-list-type</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/exec/exec-lvo</loc></url>
@@ -451,6 +457,8 @@
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/exec/iostd-req</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/exec/library</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/exec/library-flags</loc></url>
+  <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/exec/library-register-frame</loc></url>
+  <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/exec/library-vector</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/exec/list</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/exec/list-2</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/exec/mem-chunk</loc></url>
@@ -558,6 +566,7 @@
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/graphics/font-flags</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/graphics/font-style</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/graphics/gels-info</loc></url>
+  <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/graphics/gfx-base-prefix</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/graphics/graphics</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/graphics/graphics-color-text-font-flags</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/graphics/graphics-constants</loc></url>
@@ -616,6 +625,7 @@
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/hardware/cia-control-bflags</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/hardware/cia-interrupt-flags</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/hardware/cia-register</loc></url>
+  <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/hardware/copper-instruction</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/hardware/custom-chip</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/hardware/custom-interrupt-flags</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/hardware/custom-pointer-register</loc></url>
@@ -640,6 +650,8 @@
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/hardware/rtc2000-control3-flags</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/hardware/rtc2000-register</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/hardware/rtc3000-register</loc></url>
+  <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/hardware/sprite-dma-control</loc></url>
+  <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/hardware/sprite-dma-line</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/icon</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/icon/icon</loc></url>
   <url><loc>https://ilehtoranta.github.io/CopperSharp68k/reference/icon/icon-aspect-ratio</loc></url>
