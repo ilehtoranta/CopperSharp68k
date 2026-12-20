@@ -1239,6 +1239,8 @@ internal sealed class M68kInstructionDataflow
 			{
 				UseData(opcode & 7);
 				DefineData(opcode & 7);
+				if ((opcode & 0x18) == 0x10) // ROXR/ROXL consume the previous X bit.
+					_readsConditions |= M68kConditionCodeSet.Extend;
 			}
 			var registerRotateWithoutExtend =
 				(opcode & 0xC0) != 0xC0 && (opcode & 0x18) == 0x18;

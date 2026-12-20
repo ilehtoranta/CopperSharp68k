@@ -14,6 +14,8 @@ internal sealed partial class M68kPeepholeOptimizer
         public readonly List<int> Setup = [];
         public readonly List<int> Body = [];
         public readonly List<(int Site, int Target, string Label)> Branches = [];
+        public int SpareData;
+        public int Finish;
 
         public int Branch(int condition)
         {
@@ -30,7 +32,7 @@ internal sealed partial class M68kPeepholeOptimizer
     {
         bound = -1;
         count = 0;
-        if (at + 4 >= code.Count) return false;
+        if (at + 3 >= code.Count) return false;
         int left = index;
         if ((code[at].Opcode & 0xF1FF) == (0x2000 | index))
         {
@@ -60,9 +62,57 @@ internal sealed partial class M68kPeepholeOptimizer
         return count is > 0 and <= 65536;
     }
 
+    // Accept either a test above the body or a jump down to the test.
+    // Both forms have one increment, one exit and a private back edge.
+    private bool TryFoldArithmeticStream(IReadOnlyList<M68kEmittedInstruction> code, int start,
+        int index, M68kInstructionDataflow flow)
+    {
+        int begin = code[start].Offset, at = start + 1;
+        var entry = code[at];
+        bool bottom = (entry.Opcode & 0xFF00) == 0x6000;
+        if (bottom)
+        {
+            if (entry.TargetOffset is not { } target || target <= entry.Offset || target - entry.Offset > 128)
+                return false;
+            at = InstructionIndexAtOrAfter(code, target);
+            if (at < start + 6 || at >= code.Count || code[at].Offset != target) return false;
+        }
+        int test = at;
+        if (!ReadScanLimit(code, start, index, ref at, flow, out int bound, out int count)) return false;
+        var check = code[at++];
+        if (at >= code.Count || check.TargetOffset is not { } to) return false;
+        int first = bottom ? start + 2 : at;
+        if (bottom ? (check.Opcode & 0xFF00) is not (0x6D00 or 0x6500) || to != code[first].Offset :
+            (check.Opcode & 0xFF00) is not (0x6C00 or 0x6400) || to <= check.Offset || to - check.Offset > 128)
+            return false;
+        int end = bottom ? at : InstructionIndexAtOrAfter(code, to);
+        int step = bottom ? test - 1 : end - 2;
+        if (end >= code.Count || step < first + 3 || code[step].Opcode != (0x5280 | index) ||
+            !bottom && (code[end].Offset != to || (code[end - 1].Opcode & 0xFF00) != 0x6000 ||
+                code[end - 1].TargetOffset != entry.Offset)) return false;
+        int exit = code[end].Offset;
+        if (!TryGetBranch(bottom ? entry.Offset : check.Offset, out var stop) ||
+            !TryGetBranch(code[end - 1].Offset, out var repeat)) return false;
+        if (bottom && code[step - 3].Kind == M68kInstructionKind.ConditionalBranch ||
+            step >= first + 6 && (code[step - 5].Opcode & 0xF0F8) == 0x50C0)
+            return TryFoldThresholdMask(code, start, end, first, step, index, bound, count, stop, repeat, flow);
+        if (!HasSingleLoopEntry(begin, exit, repeat, begin, code[end - 1].Offset)) return false;
+        List<BranchFixup> branches = [stop, repeat];
+        if (!ScanRegisters(code, start, end, index, step, bound, flow, branches,
+                out int live, out int written)) return false;
+        var plan = PlanPrefix(code, start, end, first, step, index, bound, live, written, flow, out int inputs)
+            ?? PlanAverage(code, first, step, index, live, written, flow, out inputs)
+            ?? PlanSquaredStream(code, start, end, first, step, index, live, written, flow, repeat.Target, out inputs);
+        if (plan == null) return false;
+        int counter = bound >= 0 && ((live | inputs) & (1 << bound)) == 0 ? bound : index;
+        if (counter >= 8 && plan.SpareData != 0)
+            counter = System.Numerics.BitOperations.TrailingZeroCount((uint)plan.SpareData);
+        return EmitArithmeticStream(begin, exit, counter, bound, count, plan, repeat.Target, stop.Target, branches);
+    }
+
     private bool ScanRegisters(IReadOnlyList<M68kEmittedInstruction> code, int start, int end,
         int index, int step, int bound, M68kInstructionDataflow flow, List<BranchFixup> branches,
-        out int live, out int written)
+        out int live, out int written, int flagConsumer = -1)
     {
         live = written = 0;
         if (!flow.TryGetFacts(code[end].Offset, out var after) ||
@@ -80,7 +130,8 @@ internal sealed partial class M68kPeepholeOptimizer
                 continue;
             }
             if (op.Kind != M68kInstructionKind.Normal || !flow.TryGetFacts(op.Offset, out var facts) ||
-                facts.Effects.IsBarrier || facts.Effects.ReadsConditions != M68kConditionCodeSet.None) return false;
+                facts.Effects.IsBarrier || i != flagConsumer && facts.Effects.ReadsConditions != M68kConditionCodeSet.None)
+                return false;
             int defs = facts.Effects.DefinesData | facts.Effects.DefinesAddress << 8;
             if (i != start && i != step && (defs & (1 << index)) != 0) return false;
             written |= defs;
@@ -93,6 +144,7 @@ internal sealed partial class M68kPeepholeOptimizer
         int cold = 0, int coldEnd = 0)
     {
         int seed = bound >= 0 ? (counter == bound ? 6 : 8) : count <= 128 ? 2 : 4;
+        if (plan.Finish != 0) seed += 2;
         if (counter >= 8 || seed + 2 * (plan.Setup.Count + plan.Body.Count) + 4 > exit - begin ||
             plan.Body.Count > 60 || plan.Branches.Any(b => b.Target <= b.Site + 1)) return false;
         MoveLabelsToOffset(begin + 2, exit, begin);
@@ -129,10 +181,56 @@ internal sealed partial class M68kPeepholeOptimizer
         foreach (int word in plan.Body) Write(word);
         _buffer.Branches.Add(new(at, loop, CanRelaxToShort: false));
         Write(0x51C8 | counter); Write(0);
+        if (plan.Finish != 0) Write(plan.Finish);
         if (at < exit) _buffer.RemoveBytes(at, exit - at);
         return true;
 
         void Write(int word) { _buffer.WriteWord(at, word); at += 2; }
+    }
+
+    private readonly record struct StreamSample(StreamPointer Pointer, int Value, bool Signed);
+
+    private static bool ReadStreamSample(IReadOnlyList<M68kEmittedInstruction> code,
+        ref int at, int end, StreamPointer pointer, out StreamSample sample)
+    {
+        sample = default;
+        if (at >= end || pointer.Offset != 0 || pointer.Stride is not (1 or 2 or 4)) return false;
+        int value = code[at].Opcode >> 9 & 7;
+        bool clear = code[at].Opcode == (0x7000 | value << 9);
+        if (clear) at++;
+        if (at >= end || code[at++].Opcode != (StreamMove(pointer.Stride) | value << 9 | pointer.LoadMode))
+            return false;
+        bool signed = !clear && pointer.Stride < 4;
+        if (signed)
+        {
+            if (at < end && (code[at].Opcode & 0xF1FF) == (0x2000 | value))
+                value = code[at++].Opcode >> 9 & 7;
+            if (pointer.Stride == 1 && (at >= end || code[at++].Opcode != (0x4880 | value))) return false;
+            if (at >= end || code[at++].Opcode != (0x48C0 | value)) return false;
+        }
+        sample = new(pointer, value, signed);
+        return true;
+    }
+
+    private static bool PreservesSamples(IReadOnlyList<M68kEmittedInstruction> code, int first,
+        int end, int samples, M68kInstructionDataflow flow)
+    {
+        for (int i = first; i < end; i++)
+            if (!flow.TryGetFacts(code[i].Offset, out var facts) ||
+                (facts.Effects.DefinesData & samples) != 0) return false;
+        return true;
+    }
+
+    private static bool CheckAccumulatorRegisters(IReadOnlyList<M68kEmittedInstruction> code, int start,
+        int end, int update, int accumulator, int bases, int live, int written, M68kInstructionDataflow flow)
+    {
+        int result = accumulator < 0 ? 0 : 1 << accumulator;
+        if ((written & (bases | (live & ~result))) != 0) return false;
+        if (accumulator < 0) return true;
+        for (int i = start; i < end; i++)
+            if (i != update && (!flow.TryGetFacts(code[i].Offset, out var facts) ||
+                ((facts.Effects.DefinesData | facts.Effects.DefinesAddress << 8) & result) != 0)) return false;
+        return true;
     }
 
     private static int StreamMove(int stride) => stride switch { 1 => 0x1000, 2 => 0x3000, _ => 0x2000 };

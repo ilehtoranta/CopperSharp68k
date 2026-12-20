@@ -59,8 +59,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryFoldClampedStream(code, i, index, dataflow)) return true;
             if (start == 0 && first.Kind == M68kInstructionKind.UnconditionalBranch &&
                 TryFoldAbsoluteStream(code, i, index, dataflow)) return true;
-            if (start == 0 && first.Kind == M68kInstructionKind.Normal &&
-                TryFoldSquaredStream(code, i, index, dataflow)) return true;
+            if (start == 0 && TryFoldArithmeticStream(code, i, index, dataflow)) return true;
             if (!addressIndex && start == 0 && first.Kind == M68kInstructionKind.UnconditionalBranch &&
                 TryFoldBottomTestedTransfer(code, i, counter, dataflow)) return true;
             if (!addressIndex && start <= ushort.MaxValue && first.Opcode == (0x4A80 | counter) &&

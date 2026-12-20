@@ -7,39 +7,15 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
-    private readonly record struct DistanceSample(StreamPointer Pointer, int Value, bool Signed);
-
-    private static bool ReadDistanceSample(IReadOnlyList<M68kEmittedInstruction> code,
-        ref int at, int end, StreamPointer pointer, out DistanceSample sample)
-    {
-        sample = default;
-        if (at >= end || pointer.Offset != 0 || pointer.Stride is not (1 or 2 or 4)) return false;
-        int value = code[at].Opcode >> 9 & 7;
-        bool clear = code[at].Opcode == (0x7000 | value << 9);
-        if (clear) at++;
-        if (at >= end || code[at++].Opcode != (StreamMove(pointer.Stride) | value << 9 | pointer.LoadMode))
-            return false;
-        bool signed = !clear && pointer.Stride < 4;
-        if (signed)
-        {
-            if (at < end && (code[at].Opcode & 0xF1FF) == (0x2000 | value))
-                value = code[at++].Opcode >> 9 & 7;
-            if (pointer.Stride == 1 && (at >= end || code[at++].Opcode != (0x4880 | value))) return false;
-            if (at >= end || code[at++].Opcode != (0x48C0 | value)) return false;
-        }
-        sample = new(pointer, value, signed);
-        return true;
-    }
-
     private static bool ReadDistanceInputs(IReadOnlyList<M68kEmittedInstruction> code,
         ref int at, int end, int index, M68kInstructionDataflow flow,
-        out DistanceSample left, out DistanceSample? right, out int result)
+        out StreamSample left, out StreamSample? right, out int result)
     {
         left = default;
         right = null;
         result = -1;
         if (!TryStreamPointer(code, ref at, end, index, out var src) ||
-            !ReadDistanceSample(code, ref at, end, src, out left)) return false;
+            !ReadStreamSample(code, ref at, end, src, out left)) return false;
         result = left.Value;
         int next = at;
         if (!TryStreamPointer(code, ref next, end, index, out var other)) return true;
@@ -51,11 +27,9 @@ internal sealed partial class M68kPeepholeOptimizer
             at = next + 1;
             return true;
         }
-        if (!ReadDistanceSample(code, ref next, end, other, out var second) || second.Signed != left.Signed)
+        if (!ReadStreamSample(code, ref next, end, other, out var second) || second.Signed != left.Signed)
             return false;
-        for (int i = at; i < next; i++)
-            if (!flow.TryGetFacts(code[i].Offset, out var facts) ||
-                (facts.Effects.DefinesData & (1 << result)) != 0) return false;
+        if (!PreservesSamples(code, at, next, 1 << result, flow)) return false;
         if (next < end && (code[next].Opcode & 0xF1FF) == (0x2000 | result))
             result = code[next++].Opcode >> 9 & 7;
         if (next >= end || result == second.Value ||
@@ -124,7 +98,7 @@ internal sealed partial class M68kPeepholeOptimizer
 
         int bases = (1 << left.Pointer.Base) | (right is { } r ? 1 << r.Pointer.Base : 0) |
             (output is { } dest ? 1 << dest.Base : 0);
-        if (!CheckDistanceRegisters(code, start, latch + 1, test - 2, acc, bases,
+        if (!CheckAccumulatorRegisters(code, start, latch + 1, test - 2, acc, bases,
             live, written, flow)) return false;
         int counter = bound >= 0 && ((live | bases) & (1 << bound)) == 0 ? bound : index;
         if (counter >= 8)
@@ -157,56 +131,42 @@ internal sealed partial class M68kPeepholeOptimizer
             initial.Target, branches, cold, coldEnd);
     }
 
-    private bool TryFoldSquaredStream(IReadOnlyList<M68kEmittedInstruction> code, int start,
-        int index, M68kInstructionDataflow flow)
+    private ArithmeticStream? PlanSquaredStream(IReadOnlyList<M68kEmittedInstruction> code, int start,
+        int end, int at, int step, int index, int live, int written, M68kInstructionDataflow flow,
+        string loop, out int bases)
     {
-        int at = start + 1;
-        if (!ReadScanLimit(code, start, index, ref at, flow, out int bound, out int count)) return false;
-        var done = code[at++];
-        if ((done.Opcode & 0xFF00) is not (0x6C00 or 0x6400) || done.TargetOffset is not { } exit ||
-            exit <= done.Offset || exit - done.Offset > 128) return false;
-        int end = InstructionIndexAtOrAfter(code, exit), begin = code[start].Offset;
-        if (end < at + 8 || end >= code.Count || code[end].Offset != exit ||
-            (code[end - 1].Opcode & 0xFF00) != 0x6000 || code[end - 1].TargetOffset != code[start + 1].Offset ||
-            code[end - 2].Opcode != (0x5280 | index) || !TryGetBranch(done.Offset, out var stop) ||
-            !TryGetBranch(code[end - 1].Offset, out var repeat) ||
-            !HasSingleLoopEntry(begin, exit, repeat, begin, code[end - 1].Offset)) return false;
-        int add = end - 3;
+        bases = 0;
+        int add = step - 1;
         if (!ReadDistanceInputs(code, ref at, add, index, flow, out var left, out var right, out int value) ||
-            right is not { } rhs || left.Pointer.Stride > 2) return false;
+            right is not { } rhs || left.Pointer.Stride > 2) return null;
         bool wide = left.Pointer.Stride == 2;
         if (wide)
         {
             if (value != 1 || at + 12 != add || code[at].Opcode != 0x2001 ||
-                !IsLongProduct(code, at + 1)) return false;
+                !IsLongProduct(code, at + 1)) return null;
         }
-        else if (at + 1 != add || code[at].Opcode != (0xC1C0 | value << 9 | value)) return false;
+        else if (at + 1 != add || code[at].Opcode != (0xC1C0 | value << 9 | value)) return null;
 
         int acc = Accumulator(code[add].Opcode, wide ? 0 : value);
-        int bases = (1 << left.Pointer.Base) | (1 << rhs.Pointer.Base);
-        List<BranchFixup> branches = [stop, repeat];
-        if (acc < 0 || !ScanRegisters(code, start, end, index, end - 2, bound, flow, branches,
-                out int live, out int written) ||
-            !CheckDistanceRegisters(code, start, end, add, acc, bases, live, written, flow)) return false;
-        int counter = bound >= 0 && ((live | bases) & (1 << bound)) == 0 ? bound : index;
+        bases = (1 << left.Pointer.Base) | (1 << rhs.Pointer.Base);
+        if (acc < 0 || !CheckAccumulatorRegisters(code, start, end, add, acc, bases, live, written, flow)) return null;
         int used = live >> 8;
         if (acc >= 8) used |= 1 << (acc - 8);
         var plan = new ArithmeticStream();
-        if (!EmitDistanceInputs(left, right, value, plan, bases, ref used, true)) return false;
+        if (!EmitDistanceInputs(left, right, value, plan, bases, ref used, true)) return null;
         // A byte difference fits MULS.W. For words, take the unsigned
         // magnitude first so even (+32767) - (-32768) squares exactly.
         if (wide)
         {
-            string multiply = repeat.Target + ":square";
-            if (_buffer.Labels.ContainsKey(multiply)) return false;
+            string multiply = loop + ":square";
+            if (_buffer.Labels.ContainsKey(multiply)) return null;
             int positive = plan.Branch(10);
             plan.Body.Add(0x4480 | value);
             plan.Join(positive, multiply);
         }
         plan.Body.Add((wide ? 0xC0C0 : 0xC1C0) | value << 9 | value);
         plan.Body.Add((code[add].Opcode & ~7) | value);
-        return EmitArithmeticStream(begin, exit, counter, bound, count, plan, repeat.Target,
-            stop.Target, branches);
+        return plan;
     }
 
     private static int Accumulator(int op, int value)
@@ -217,19 +177,7 @@ internal sealed partial class M68kPeepholeOptimizer
         return -1;
     }
 
-    private static bool CheckDistanceRegisters(IReadOnlyList<M68kEmittedInstruction> code, int start,
-        int end, int update, int accumulator, int bases, int live, int written, M68kInstructionDataflow flow)
-    {
-        int result = accumulator < 0 ? 0 : 1 << accumulator;
-        if ((written & (bases | (live & ~result))) != 0) return false;
-        if (accumulator < 0) return true;
-        for (int i = start; i < end; i++)
-            if (i != update && (!flow.TryGetFacts(code[i].Offset, out var facts) ||
-                ((facts.Effects.DefinesData | facts.Effects.DefinesAddress << 8) & result) != 0)) return false;
-        return true;
-    }
-
-    private static bool EmitDistanceInputs(DistanceSample left, DistanceSample? right, int result,
+    private static bool EmitDistanceInputs(StreamSample left, StreamSample? right, int result,
         ArithmeticStream plan, int bases, ref int used, bool square)
     {
         int first = AllocateStreamCursor(left.Pointer, bases, left.Pointer.Scratch, ref used, plan.Setup);

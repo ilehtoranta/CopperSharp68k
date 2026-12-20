@@ -25,6 +25,27 @@ public sealed class M68kInstructionDataflowTests
 	}
 
 	[Theory]
+	[InlineData(0xE210, 0xD101, "b")]
+	[InlineData(0xE250, 0xD141, "w")]
+	public void RoundedAveragePreservesTheCarryChain(int rotate, int round, string size)
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitWord((ushort)rotate);
+		assembler.EmitWord((ushort)round);
+		var text = assembler.RenderAssembly(M68kCpuTarget.M68000);
+		Assert.Contains($"roxr.{size}\t#1,d0", text);
+		Assert.Contains($"addx.{size}\td1,d0", text);
+		var code = assembler.GetInstructionStream();
+		var shift = M68kInstructionDataflow.GetEffects(code[0]);
+		Assert.Equal(M68kConditionCodeSet.Extend, shift.ReadsConditions);
+		Assert.Equal(M68kConditionCodeSet.All, shift.WritesConditions);
+		var add = M68kInstructionDataflow.GetEffects(code[1]);
+		Assert.Equal(M68kConditionCodeSet.Extend | M68kConditionCodeSet.Zero, add.ReadsConditions);
+		Assert.Equal(3, add.UsesData);
+		Assert.Equal(1, add.DefinesData);
+	}
+
+	[Theory]
 	[InlineData(0xD980)]
 	[InlineData(0x9980)]
 	public void ExtendArithmeticDefinesOnlyTheDestination(int opcode)

@@ -212,10 +212,18 @@ internal sealed partial class M68kAssembler
 		new(0xFFF8, 0x4ED0, static opcode => "jmp\t(a" + (opcode & 7) + ")"),
 		new(0xF100, 0x7000, static opcode =>
 			"moveq\t#" + unchecked((sbyte)(opcode & 0xFF)) + ",d" + ((opcode >> 9) & 7)),
+		new(0xF1F8, 0xD100, static opcode =>
+			"addx.b\td" + (opcode & 7) + ",d" + ((opcode >> 9) & 7)),
+		new(0xF1F8, 0xD140, static opcode =>
+			"addx.w\td" + (opcode & 7) + ",d" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0xD180, static opcode =>
 			"addx.l\td" + (opcode & 7) + ",d" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0xD1C0, static opcode =>
 			"adda.l\td" + (opcode & 7) + ",a" + ((opcode >> 9) & 7)),
+		new(0xF1F8, 0xD1D0, static opcode =>
+			"adda.l\t(a" + (opcode & 7) + "),a" + ((opcode >> 9) & 7)),
+		new(0xF1F8, 0x91D0, static opcode =>
+			"suba.l\t(a" + (opcode & 7) + "),a" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0xD1D8, static opcode =>
 			"adda.l\t(a" + (opcode & 7) + ")+,a" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0x91D8, static opcode =>
@@ -3052,6 +3060,8 @@ internal sealed partial class M68kAssembler
 			0xE080 => "asr.l",
 			0xE088 => "lsr.l",
 			0xE188 => "lsl.l",
+			0xE010 => "roxr.b",
+			0xE050 => "roxr.w",
 			0xE158 => "rol.w",
 			0xE098 => "ror.l",
 			0xE198 => "rol.l",

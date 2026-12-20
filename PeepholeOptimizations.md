@@ -658,6 +658,58 @@ and counts through 65,535.
 | Sum squared differences of unsigned bytes | 54 → 40 | 9,082 → 5,618 |
 | Sum squared differences of signed words | 90 → 46 | 21,218 → 7,198 |
 
+### Running sums, interpolation and threshold masks
+
+The MC68000 can keep a running sum in a register while storing each
+partial result through a postincrement cursor. Narrow stores use only
+the low byte or word. The full 32-bit accumulator survives for the
+next iteration and the return value. Signed word deltas can use
+`ADDA.W` or `SUBA.W` directly from memory. For an in-place update
+with identical input and output strides, the store advances the
+shared pointer after the read.
+
+An unsigned average can add at the original width. `ADD` sets X to
+the carry and `ROXR` shifts it into the top bit, preserving the extra
+bit of the sum. Rounding up uses `ADDX` with a zero register to add
+the low bit discarded by the rotate. Signed inputs use a wider sum
+and arithmetic right shift. A three-to-one blend computes
+`(3 * x + y) >> 2` with three additions and a shift. A midpoint
+written as `x + ((y - x) >> 1)` retains both reads of x when they
+occur in the original loop.
+
+For a byte mask, a comparison or bit test feeds `Scc` in a data
+register. A Boolean output adds `NEG.B` to map 255 to 1. Both forms
+perform one store per iteration. A branch to a separate literal
+can disappear only if that code has no other entry and rejoins at
+the same store.
+
+`M68kPrefixTests` measures complete Release functions with 64 mixed
+samples on Copper68k's MC68000 model. Further tests cover lengths
+through 65,535, empty inputs, overlapping buffers, wraparound and
+all byte pairs for the runtime averages and blends.
+
+| Operation | Code bytes before → after | Emulated cycles before → after |
+| --- | ---: | ---: |
+| Longword running sum | 56 → 30 | 8,044 → 2,396 |
+| In-place longword running sum | 54 → 28 | 8,036 → 2,388 |
+| Unsigned bytes to longword sums | 54 → 34 | 7,020 → 2,528 |
+| Signed word deltas to longword sums | 56 → 32 | 7,284 → 2,276 |
+| Unsigned word deltas to low words | 36 → 36 | 2,532 → 2,280 |
+| In-place byte delta decoding | 48 → 34 | 5,224 → 2,520 |
+| Unsigned byte average | 60 → 42 | 7,408 → 2,800 |
+| Unsigned word average | 76 → 42 | 10,236 → 2,800 |
+| Unsigned word average rounded up | 78 → 46 | 10,748 → 3,060 |
+| Signed word average | 74 → 50 | 9,852 → 3,956 |
+| In-place byte average | 56 → 38 | 7,392 → 2,784 |
+| Three-to-one byte blend | 74 → 52 | 12,292 → 3,704 |
+| Three-to-one word blend | 80 → 52 | 14,038 → 4,600 |
+| Byte midpoint with two reads of the first input | 76 → 52 | 10,228 → 4,084 |
+| Unsigned byte threshold to byte mask | 62 → 46 | 5,864 → 2,106 |
+| Signed word threshold to byte mask | 68 → 44 | 7,204 → 2,108 |
+| In-place byte threshold mask | 58 → 40 | 5,848 → 2,086 |
+| Bit 3 to byte mask | 60 → 44 | 6,584 → 2,356 |
+| Unsigned word threshold to 0 or 1 | 62 → 44 | 7,266 → 2,402 |
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the
