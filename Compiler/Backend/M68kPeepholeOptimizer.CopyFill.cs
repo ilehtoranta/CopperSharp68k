@@ -18,7 +18,7 @@ internal sealed partial class M68kPeepholeOptimizer
         int store = code[end - 1].Opcode;
         if ((store & 0xF1F8) is not (0x1080 or 0x3080 or 0x2080)) return null;
         int size = store & 0xF000, reg = store & 7, destination = store >> 9 & 7;
-        int written = 1 << index, bases = 0, pos = first;
+        int written = 1 << index, bases = 0, cursors = 0, pos = first;
         if (limit >= 0) written |= 1 << limit;
         var setup = new List<int>();
         if (!Cursor(destination)) return null;
@@ -38,7 +38,18 @@ internal sealed partial class M68kPeepholeOptimizer
                 if ((value.Opcode & 0xF100) == 0x7000 && (value.Opcode >> 9 & 7) == reg)
                     setup.Add(value.Opcode);
                 else if (value.Opcode == (0x203C | reg << 9) && value.Length == 6)
-                    setup.AddRange([value.Opcode, (int)(value.ExtensionLong >> 16), (int)(value.ExtensionLong & 65535)]);
+                {
+                    // Only the stored bits survive. In particular a word
+                    // fill with 65535 needs just MOVEQ #-1.
+                    int literal = size switch
+                    {
+                        0x1000 => unchecked((sbyte)value.ExtensionLong),
+                        0x3000 => unchecked((short)value.ExtensionLong),
+                        _ => unchecked((int)value.ExtensionLong)
+                    };
+                    if (literal is >= -128 and <= 127) setup.Add(0x7000 | reg << 9 | (literal & 255));
+                    else setup.AddRange([value.Opcode, (int)(value.ExtensionLong >> 16), (int)(value.ExtensionLong & 65535)]);
+                }
                 else return null;
                 transfer |= reg;
             }
@@ -50,7 +61,21 @@ internal sealed partial class M68kPeepholeOptimizer
                 transfer |= 0x18 | source;
             }
         }
-        if ((written & (liveData | bases)) != 0) return null;
+        if ((written & (liveData | bases)) != 0 || (cursors & (bases >> 8)) != 0) return null;
+        if ((transfer & 0x38) == 0x18)
+        {
+            // A dead An base can be its own cursor. Keep distinct cursors
+            // even when both pointers come from the same register.
+            for (int i = 1; i >= 0; i--)
+            {
+                int basis = setup[i] & 15;
+                if (basis < 8 || ((liveAddress | cursors) & (1 << (basis - 8))) != 0) continue;
+                cursors |= 1 << (basis - 8);
+                int shift = i == 0 ? 9 : 0;
+                transfer = (transfer & ~(7 << shift)) | (basis - 8) << shift;
+                setup.RemoveAt(i);
+            }
+        }
         return new(setup, [transfer], Transfer: true);
 
         bool Cursor(int address)
@@ -69,16 +94,16 @@ internal sealed partial class M68kPeepholeOptimizer
             }
             if (pos + 1 >= end - 1) return false;
             int move = code[pos++].Opcode;
-            if ((move & 0xFFF8) != (0x2040 | address << 9) ||
+            if ((move & 0xFFF0) != (0x2040 | address << 9) || (move & 15) == 15 ||
                 code[pos++].Opcode != (0xD1C0 | address << 9 | offset)) return false;
-            bases |= 1 << (move & 7);
+            bases |= 1 << (move & 15);
+            cursors |= 1 << address;
             setup.Add(move);
             return true;
         }
     }
 
-    // Only the transfer planner identifies a single MOVE and its optional
-    // literal. Leave runtime counts and partial groups at their original width.
+    // Fixed counts with a remainder stay narrow to avoid a separate tail.
     private int WidenTransfer(ParallelPointers? plan, int count, int first, int end)
     {
         if (plan is not { Transfer: true } || count <= 0 ||
@@ -93,16 +118,114 @@ internal sealed partial class M68kPeepholeOptimizer
             var setup = plan.Setup;
             if (setup.Count == 1) return count;
             int value = setup.Count == 2 ? unchecked((sbyte)setup[1]) : setup[3];
-            int pair = group == 4 ? (value & 255) * 257 : value & 65535;
+            int pair = FillPair(move, value);
             // Amortize the four extra bytes of an expanded MOVEQ.
             if (pair is not (0 or 65535) && setup.Count == 2 && count < 8)
                 return count;
             setup.RemoveRange(1, setup.Count - 1);
-            if (pair is 0 or 65535) setup.Add(0x7000 | (move & 7) << 9 | (pair & 255));
-            else setup.AddRange([0x203C | (move & 7) << 9, pair, pair]);
+            EmitFillLiteral(setup, move, pair);
         }
         plan.Body[0] = 0x2000 | (move & 0xFFF);
         return count / group;
+    }
+
+    private static int FillPair(int move, int value) =>
+        (move >> 12) == 1 ? (value & 255) * 257 : value & 65535;
+
+    private static void EmitFillLiteral(List<int> setup, int move, int pair)
+    {
+        if (pair is 0 or 65535) setup.Add(0x7000 | (move & 7) << 9 | (pair & 255));
+        else setup.AddRange([0x203C | (move & 7) << 9, pair, pair]);
+    }
+
+    // Run after cursor allocation so widened loops keep direct An loads.
+    // Accept only a guarded, single-transfer DBRA in opted-in generated code.
+    private bool TryWidenRuntimeTransfer(IReadOnlyList<M68kEmittedInstruction> code, int latch,
+        int head, M68kInstructionDataflow flow)
+    {
+        if (latch < 3 || code[latch - 1].Offset != head) return false;
+        int move = code[latch - 1].Opcode, counter = code[latch].Opcode & 7;
+        int dst = move >> 9 & 7, src = move & 7;
+        bool copy = (move & 0x38) == 0x18;
+        if ((move & 0xF1C0) is not (0x10C0 or 0x30C0) || dst == 7 ||
+            (copy ? src == dst || src == 7 : (move & 0x38) != 0 || src == counter)) return false;
+        int exit = code[latch + 1].Offset;
+        if (!flow.TryGetFacts(exit, out var after) || after.LiveConditionsBefore != M68kConditionCodeSet.None ||
+            (after.LiveDataBefore & (1 << counter)) != 0 || !TryGetBranch(code[latch].Offset, out var repeat))
+            return false;
+
+        int guard = latch - 2, pair = 0;
+        if (!copy)
+        {
+            // Hoisting a replicated literal across the zero test requires
+            // the destination register to be dead even on the empty path.
+            if ((after.LiveDataBefore & (1 << src)) != 0) return false;
+            var literal = code[guard--];
+            if ((literal.Opcode & 0xFF00) == (0x7000 | src << 9))
+                pair = FillPair(move, unchecked((sbyte)literal.Opcode));
+            else if (literal.Opcode == (0x203C | src << 9) && literal.Length == 6)
+                pair = FillPair(move, (int)literal.ExtensionLong);
+            else return false;
+        }
+        int lastSetup = guard;
+        while (guard > 0 && lastSetup - guard < 2 && (code[guard].Opcode & 0xF1F0) == 0x2040)
+        {
+            int cursor = code[guard--].Opcode >> 9 & 7;
+            if (cursor != dst && !(copy && cursor == src) || (after.LiveAddressBefore & (1 << cursor)) != 0)
+                return false;
+        }
+        if (guard < 1 || (code[guard].Opcode & 0xFF00) != 0x6500 || code[guard].TargetOffset != exit ||
+            code[guard - 1].Opcode != (0x5340 | counter) || !TryGetBranch(code[guard].Offset, out var leave) ||
+            !HasUnsignedWordBound(code, guard - 1, counter, flow, out int mask)) return false;
+        int start = code[guard - 1].Offset;
+        if (!GeneratedSizeEligible(start, exit) || !HasSingleLoopEntry(start, exit, repeat, start, start)) return false;
+        var words = new List<int>();
+        for (int n = guard - 1; n <= latch; n++)
+        {
+            var op = code[n];
+            if (!op.IsDecoded || op.Offset + op.Length != code[n + 1].Offset || HasInternalLabel(op) ||
+                HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+            if (n > guard && n <= lastSetup)
+            {
+                if ((op.Opcode & 15) == counter) return false;
+                words.Add(op.Opcode);
+            }
+        }
+        if (!copy) EmitFillLiteral(words, move, pair);
+
+        // Consume an optional word first, keeping the longword loop even.
+        // ROR.L #2 puts bit 1 in C and bit 0 in bit 30. DBRA changes
+        // only the low word, so doubling afterwards tests the final byte.
+        bool bytes = (move >> 12) == 1;
+        bool word = (mask & (bytes ? 2 : 1)) != 0, tail = bytes && (mask & 1) != 0;
+        words.Add((tail ? 0xE498 : bytes ? 0xE448 : 0xE248) | counter);
+        int skip = words.Count;
+        if (word) words.AddRange([0x6400, 0, 0x3000 | (move & 0xFFF)]);
+        // Enter at DBRA with the group count. Zero skips the MOVE.L.
+        int enter = words.Count;
+        words.AddRange([0x6000, 0, 0x2000 | (move & 0xFFF)]);
+        int check = words.Count;
+        words.AddRange([0x51C8 | counter, 0]);
+        if (tail) words.AddRange([0xD080 | counter << 9 | counter, 0x6A00, 0, move]);
+
+        string label = $"generated:transfer-check:{start:X}";
+        if (_buffer.Labels.ContainsKey(label)) return false;
+        _buffer.Branches.Remove(leave);
+        _buffer.Branches.Remove(repeat);
+        MoveLabelsToOffset(start + 2, exit, start);
+        int delta = words.Count * 2 - (exit - start);
+        if (delta > 0) _buffer.InsertBytes(start + 2, delta);
+        if (delta < 0) _buffer.RemoveBytes(start + 2, -delta);
+        for (int n = 0; n < words.Count; n++) _buffer.WriteWord(start + n * 2, words[n]);
+        _assembler.AddGeneratedBranchLabel(label, start + check * 2);
+        _referencedLabelNames.Add(label);
+        _unrelocatableLabelNames.Add(label);
+        _buffer.Labels[repeat.Target] = start + (check - 1) * 2;
+        if (word) _buffer.Branches.Add(new BranchFixup(start + skip * 2, label));
+        _buffer.Branches.Add(new BranchFixup(start + enter * 2, label));
+        _buffer.Branches.Add(new BranchFixup(start + check * 2, repeat.Target, CanRelaxToShort: false));
+        if (tail) _buffer.Branches.Add(new BranchFixup(start + (check + 3) * 2, leave.Target));
+        return true;
     }
 
     // Some layouts branch to the comparison first. Keep a zero-trip guard
@@ -113,11 +236,11 @@ internal sealed partial class M68kPeepholeOptimizer
         var init = code[start];
         var jump = code[start + 1];
         if ((jump.Opcode & 0xFF00) != 0x6000 || jump.TargetOffset is not { } target ||
-            target <= jump.Offset || target - jump.Offset > 40 || !TryGetBranch(jump.Offset, out var initial)) return false;
+            target <= jump.Offset || target - jump.Offset > 80 || !TryGetBranch(jump.Offset, out var initial)) return false;
         int test = InstructionIndexAtOrAfter(code, target);
-        if (test < start + 6 || test + 2 >= code.Count || code[test].Offset != target ||
-            code[test - 1].Opcode != (0x5280 | counter)) return false;
+        if (test < start + 6 || test + 2 >= code.Count || code[test].Offset != target) return false;
         var check = code[test];
+        int bodyEnd = test - 1, saved = -1;
         int limit = -1, count = 0, bound = -1, latch = test + 1;
         if ((check.Opcode & 0xF180) == 0x7000)
         {
@@ -131,39 +254,57 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             bound = check.Opcode & 7;
             if (bound == counter || !HasUnsignedWordBound(code, start, bound, flow)) return false;
+            // Register allocation may save the bound across two assignments
+            // that reuse its register, restoring it just before the test.
+            if ((code[bodyEnd].Opcode & 0xFFF8) == (0x2000 | bound << 9))
+            {
+                saved = code[bodyEnd--].Opcode & 7;
+                if (saved == counter || saved == bound || test + 4 >= code.Count ||
+                    (code[latch].Opcode & 0xFF00) is not (0x6C00 or 0x6400) ||
+                    code[latch].TargetOffset != code[test + 4].Offset ||
+                    !TryGetBranch(code[latch].Offset, out _) ||
+                    code[latch + 1].Opcode != (0x2000 | saved << 9 | bound)) return false;
+                latch += 2;
+            }
         }
         else return false;
         var back = code[latch];
         int exit = code[latch + 1].Offset;
-        if (bound < 0 && (count is <= 0 or > 65536) || (back.Opcode & 0xFF00) is not (0x6D00 or 0x6500) ||
+        if (code[bodyEnd].Opcode != (0x5280 | counter) || bound < 0 && (count is <= 0 or > 65536) ||
+            (saved >= 0 ? (back.Opcode & 0xFF00) != 0x6000 : (back.Opcode & 0xFF00) is not (0x6D00 or 0x6500)) ||
             back.TargetOffset != code[start + 2].Offset || !TryGetBranch(back.Offset, out var repeat) ||
             !flow.TryGetFacts(exit, out var after) || after.LiveConditionsBefore != M68kConditionCodeSet.None ||
             (after.LiveDataBefore & (1 << counter)) != 0 ||
             !flow.TryGetFacts(code[start + 2].Offset, out var entry) ||
             entry.LiveConditionsBefore != M68kConditionCodeSet.None ||
-            PlanStreamBody(code, start + 2, test - 1, counter, counter, limit, bound >= 0,
-                after.LiveAddressBefore, after.LiveDataBefore, flow) is not { } plan ||
             !HasSingleLoopEntry(init.Offset, exit, repeat, jump.Offset, back.Offset)) return false;
-        bool reuseBound = bound >= 0 && (after.LiveDataBefore & (1 << bound)) == 0;
+        if (saved >= 0 && (after.LiveDataBefore & ((1 << saved) | (1 << bound))) != 0) return false;
+        var plan = saved >= 0
+            ? PlanChannelPair(code, start + 2, bodyEnd, counter, counter, after.LiveAddressBefore, after.LiveDataBefore, saved)
+            : PlanStreamBody(code, start + 2, bodyEnd, counter, counter, limit, bound >= 0,
+                after.LiveAddressBefore, after.LiveDataBefore, flow);
+        if (plan is null) return false;
+        bool reuseBound = saved < 0 && bound >= 0 && (after.LiveDataBefore & (1 << bound)) == 0;
         for (int n = start; n <= latch; n++)
         {
             var op = code[n];
             if (!op.IsDecoded || op.Offset + op.Length != code[n + 1].Offset || HasInternalLabel(op) ||
                 HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
-            if (bound >= 0 && n >= start + 2 && n < test - 1)
+            if (saved < 0 && bound >= 0 && n >= start + 2 && n < bodyEnd)
             {
                 if (!flow.TryGetFacts(op.Offset, out var facts) ||
                     (facts.Effects.DefinesData & (1 << bound)) != 0) return false;
                 if ((facts.Effects.UsesData & (1 << bound)) != 0) reuseBound = false;
             }
         }
-        count = WidenTransfer(plan, count, code[start + 2].Offset, code[test - 1].Offset);
+        count = WidenTransfer(plan, count, code[start + 2].Offset, code[bodyEnd].Offset);
         int at = init.Offset;
         int setup = bound >= 0 ? (reuseBound ? 6 : 8) : count <= 128 ? 2 : 4;
         if (setup + 2 * (plan.Setup.Count + plan.Body.Count) + 4 > exit - at) return false;
         MoveLabelsToOffset(at + 2, exit, at);
         _buffer.Branches.Remove(initial);
         _buffer.Branches.Remove(repeat);
+        if (saved >= 0 && TryGetBranch(code[test + 1].Offset, out var done)) _buffer.Branches.Remove(done);
         if (bound >= 0)
         {
             if (reuseBound) counter = bound;

@@ -225,10 +225,15 @@ internal sealed partial class M68kPeepholeOptimizer
 
     private bool HasUnsignedWordBound(IReadOnlyList<M68kEmittedInstruction> code, int init,
         int bound, M68kInstructionDataflow dataflow)
+        => HasUnsignedWordBound(code, init, bound, dataflow, out _);
+
+    private bool HasUnsignedWordBound(IReadOnlyList<M68kEmittedInstruction> code, int init,
+        int bound, M68kInstructionDataflow dataflow, out int mask)
     {
         // Walk only a straight-line prefix. A partial write proves a range
         // only if all the untouched high bits were cleared first.
         int end = code[init].Offset + code[init].Length;
+        mask = ushort.MaxValue;
         bool partial = false;
         for (int i = init - 1; i >= 0 && i >= init - 8; i--)
         {
@@ -238,15 +243,32 @@ internal sealed partial class M68kPeepholeOptimizer
                 _assembler.TryGetInstructionEffects(op.Offset, out _) ||
                 !dataflow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier) return false;
             if ((facts.Effects.DefinesData & (1 << bound)) == 0) continue;
-            if (op.Opcode == (0x0280 | bound) && op.Length == 6 && op.ExtensionLong <= ushort.MaxValue ||
-                partial && op.Opcode == (0x7000 | bound << 9))
-                return CanFoldAcrossUnreferencedIlLabels(op.Offset, end) &&
-                    !_assembler.HasReturnAddressInRange(op.Offset + 1, end);
+            if ((op.Opcode & 0xFFF8) == (0xC080 | bound << 9) && i > 0)
+            {
+                var literal = code[i - 1];
+                int temp = op.Opcode & 7;
+                if (temp == bound || literal.Opcode != (0x203C | temp << 9) || literal.Length != 6 ||
+                    !literal.IsDecoded || literal.Kind != M68kInstructionKind.Normal ||
+                    literal.Offset + 6 != op.Offset || literal.ExtensionLong > ushort.MaxValue ||
+                    HasInternalLabel(literal) || HasAddressFixup(literal) ||
+                    _assembler.TryGetInstructionEffects(literal.Offset, out _)) return false;
+                if (!partial) mask = (int)literal.ExtensionLong;
+                return StraightLine(literal.Offset);
+            }
+            if (op.Opcode == (0x0280 | bound) && op.Length == 6 && op.ExtensionLong <= ushort.MaxValue)
+            {
+                if (!partial) mask = (int)op.ExtensionLong;
+                return StraightLine(op.Offset);
+            }
+            if (partial && op.Opcode == (0x7000 | bound << 9)) return StraightLine(op.Offset);
             if ((op.Opcode & 0xFFC0) != (0x1000 | bound << 9) &&
                 (op.Opcode & 0xFFC0) != (0x3000 | bound << 9)) return false;
             partial = true;
         }
         return false;
+
+        bool StraightLine(int offset) => CanFoldAcrossUnreferencedIlLabels(offset, end) &&
+            !_assembler.HasReturnAddressInRange(offset + 1, end);
     }
 
     private bool IsIndependentLoopBody(IReadOnlyList<M68kEmittedInstruction> code,

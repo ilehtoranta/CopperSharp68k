@@ -13,8 +13,10 @@ internal sealed partial class M68kPeepholeOptimizer
         for (int i = 0; i + 1 < code.Count; i++)
         {
             var first = code[i];
-            if ((first.Opcode & 0xFFF8) == 0x51C8 && first.TargetOffset is { } head &&
-                head < first.Offset && TryAllocateLoopBase(code, i, head, dataflow)) return true;
+            if ((first.Opcode & 0xFFF8) == 0x51C8 && first.TargetOffset is { } head && head < first.Offset &&
+                (TryAllocateLoopBase(code, i, head, dataflow) ||
+                 _assembler.GeneratedCodeSizeOptions?.WidenAlignedRamTransfers == true &&
+                 TryWidenRuntimeTransfer(code, i, head, dataflow))) return true;
             if (first.Length != 2) continue;
             if ((first.Opcode & 0xFFF8) == 0x48C0)
             {

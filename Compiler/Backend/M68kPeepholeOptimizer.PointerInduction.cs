@@ -21,6 +21,10 @@ internal sealed partial class M68kPeepholeOptimizer
         // scratch consumes only the loaded bits. Other bodies need it dead.
         if (limit >= 0 && (!flow.TryGetFacts(code[first].Offset, out var entry) ||
             ((entry.LiveDataBefore | liveData) & (1 << limit)) != 0)) return null;
+        if (index < 8 && PlanLookup(code, first, end, index, liveAddresses, liveData) is { } lookup)
+            return lookup;
+        if (PlanChannelPair(code, first, end, index, counter, liveAddresses, liveData) is { } channels)
+            return channels;
         if (index < 8 && PlanInPlaceUpdate(code, first, end, index, liveAddresses, liveData) is { } update)
             return update;
         if (index < 8 && PlanWordScale(code, first, end, index, liveAddresses, liveData) is { } scale)

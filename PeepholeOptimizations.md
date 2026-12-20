@@ -429,6 +429,21 @@ the same model. They also exercise zero with inaccessible buffers, lengths
 | Word | 56 → 34 | 6,124 → 1,504 |
 | Longword | 56 → 34 | 7,276 → 2,016 |
 
+### Byte lookups and two-channel streams
+
+The MC68000 planner recognizes `dst[i] = table[keys[i]]` for unsigned
+byte keys and byte, word or longword entries. It advances the key and
+output pointers with postincrement and reads the table through a word
+index. Even the largest longword offset fits in 1,020 bytes. Byte tables
+need just one zero extension before the loop.
+
+For two-channel splits and joins, the planner checks for adjacent fields
+at offsets zero and one element, a two-element stride on the interleaved
+side, and unit strides on both channels. The loop becomes two ordered
+`MOVE.x (An)+,(Am)+` instructions and DBRA. The first store still precedes
+the second read, including when buffers overlap. Both optimizations require
+available address registers and leave unmatched loops alone.
+
 ### Forward copies and fills
 
 On the MC68000, zero-based loops with a positive constant bound up to
@@ -450,8 +465,35 @@ access width is safe. The compiler cannot infer those properties from raw
 pointers. This option is separate from `FoldNativeRamUpdates`. The MC68000
 planner groups four bytes or two words per MOVE.L for constant counts
 divisible by the group size. It replicates literal fills before the loop.
-Runtime lengths, partial groups and externally supplied fill values retain
-their original width.
+Fixed counts with partial groups and externally supplied fill values
+retain their original width.
+
+For a proven unsigned 16-bit runtime count, a leading word and a trailing
+byte handle remainders without crossing the end of the buffer. Entry at
+DBRA skips the longword move when there are no whole groups. A byte count
+rotated right by two keeps its low bit above the DBRA counter for the final
+byte test. Count masks such as `n & 0xFFFC` for bytes remove unnecessary
+remainder handling. For small buffers the extra instructions can outweigh
+the savings.
+
+`M68kStreamLayoutTests` compares memory against sequential reference loops.
+The table gives whole-function Release code sizes and Copper68k MC68000
+cycles at 64 elements, with widening enabled for copies and fills. The
+baseline uses the same options.
+
+| Runtime loop | Code bytes before → after | Emulated cycles before → after |
+| --- | ---: | ---: |
+| Byte lookup | 52 → 38 | 5,748 → 2,412 |
+| Word palette | 60 → 40 | 7,536 → 2,920 |
+| Longword palette | 60 → 40 | 8,816 → 3,816 |
+| Split word pairs | 78 → 34 | 11,384 → 2,280 |
+| Join word pairs | 82 → 34 | 12,152 → 2,280 |
+| Byte copy | 28 → 38 | 1,496 → 606 |
+| Word copy | 50 → 32 | 6,496 → 1,064 |
+| Byte fill with 45 | 26 → 40 | 1,228 → 474 |
+| Word fill with 0x1234 | 30 → 34 | 1,236 → 804 |
+| Byte copy, count multiple of four | 44 → 32 | 4,208 → 598 |
+| Word fill, even count | 44 → 30 | 4,952 → 808 |
 
 ### In-place updates and three-buffer transforms
 

@@ -1,0 +1,417 @@
+/*
+- Copyright (C) 2026 Ilkka Lehtoranta
+- SPDX-License-Identifier: MIT
+ */
+
+using Amiga;
+using Copper68k;
+using CopperSharp.Compiler.Backend;
+using CopperSharp.Targets.Amiga;
+using Xunit.Abstractions;
+
+namespace CopperSharp.Compiler.Tests;
+
+public sealed class M68kStreamLayoutTests(ITestOutputHelper output)
+{
+    [Theory]
+    [InlineData(nameof(StreamLayoutFixture.Lookup), 38, 2412)]
+    [InlineData(nameof(StreamLayoutFixture.FixedLookup), 28, 2380)]
+    [InlineData(nameof(StreamLayoutFixture.Palette), 40, 2920)]
+    [InlineData(nameof(StreamLayoutFixture.Colors), 40, 3816)]
+    [InlineData(nameof(StreamLayoutFixture.Split), 34, 2280)]
+    [InlineData(nameof(StreamLayoutFixture.Join), 34, 2280)]
+    [InlineData(nameof(StreamLayoutFixture.FixedSplit), 24, 2248)]
+    [InlineData(nameof(StreamLayoutFixture.FixedJoin), 24, 2248)]
+    [InlineData(nameof(StreamLayoutFixture.SplitBytes), 38, 2292)]
+    [InlineData(nameof(StreamLayoutFixture.JoinBytes), 38, 2292)]
+    [InlineData(nameof(StreamLayoutFixture.SplitLongs), 34, 3304)]
+    [InlineData(nameof(StreamLayoutFixture.JoinLongs), 34, 3304)]
+    [InlineData(nameof(StreamLayoutFixture.Copy), 38, 606)]
+    [InlineData(nameof(StreamLayoutFixture.CopyWords), 32, 1064)]
+    [InlineData(nameof(StreamLayoutFixture.Fill), 40, 474)]
+    [InlineData(nameof(StreamLayoutFixture.FillZero), 36, 466)]
+    [InlineData(nameof(StreamLayoutFixture.FillWords), 34, 804)]
+    [InlineData(nameof(StreamLayoutFixture.GroupedCopy), 32, 598)]
+    [InlineData(nameof(StreamLayoutFixture.GroupedFill), 30, 808)]
+    [InlineData(nameof(StreamLayoutFixture.Copy), 28, 1496, false)]
+    [InlineData(nameof(StreamLayoutFixture.CopyWords), 28, 1496, false)]
+    [InlineData(nameof(StreamLayoutFixture.Fill), 26, 1228, false)]
+    public void CompiledLoop(string entry, int maxBytes, int maxCycles, bool widen = true)
+    {
+        bool transfer = entry.Contains("Copy") || entry.Contains("Fill");
+        var image = AmigaM68kCompiler.Compile(new()
+        {
+            AssemblyPath = typeof(StreamLayoutFixture).Assembly.Location,
+            EntryPoint = typeof(StreamLayoutFixture).FullName + "::" + entry, IncludedExportNames = [],
+            CodeSizeOptimizations = transfer && widen ? new() { WidenAlignedRamTransfers = true } : null,
+            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
+            ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
+        });
+        var asm = new M68kAssembler();
+        for (int n = 0; n < image.Code.Length; n += 2)
+            asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        output.WriteLine(asm.RenderAssembly(M68kCpuTarget.M68000));
+        Assert.InRange(image.Code.Length, 1, maxBytes);
+        var bus = new TestBus(0x180000);
+        ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
+        const int a = 0x20000;
+        int width = entry switch
+        {
+            nameof(StreamLayoutFixture.Colors) or nameof(StreamLayoutFixture.SplitLongs)
+                or nameof(StreamLayoutFixture.JoinLongs) => 4,
+            nameof(StreamLayoutFixture.Palette) or nameof(StreamLayoutFixture.Split)
+                or nameof(StreamLayoutFixture.FixedSplit) or nameof(StreamLayoutFixture.Join)
+                or nameof(StreamLayoutFixture.FixedJoin) or nameof(StreamLayoutFixture.CopyWords)
+                or nameof(StreamLayoutFixture.FillWords) or nameof(StreamLayoutFixture.GroupedFill) => 2,
+            _ => 1
+        };
+        bool split = entry.Contains("Split"), join = entry.Contains("Join");
+        int[] counts = entry.StartsWith("Fixed", StringComparison.Ordinal)
+            ? [64] : [64, 0, 1, 2, 3, 4, 5, 6, 7, 8, 13, 257, 32768, 65535];
+        foreach (int count in counts)
+        {
+            int b = (!transfer || !widen) && count == 13 ? a + width : 0xb0000;
+            int c = !transfer && count == 7 ? b + width : 0x100000;
+            bus.WriteLong(0x2000, count == 0 ? uint.MaxValue : a);
+            bus.WriteLong(0x2004, count == 0 ? uint.MaxValue : (uint)b);
+            bus.WriteLong(0x2008, count == 0 ? uint.MaxValue : (uint)c);
+            bus.WriteLong(0x200c, 0xdead0000u | (uint)count);
+            bus.WriteLong(0x170000, 0x1000);
+            for (int i = 0; i < Math.Max(1024, count * width); i++)
+            {
+                bus.Memory[a + i] = (byte)(13 * i + 71);
+                bus.Memory[a + i + count * width] = (byte)(19 * i + 207);
+                bus.Memory[b + i] = (byte)(37 * i + 185);
+                bus.Memory[c + i] = (byte)(57 * i + 94);
+            }
+            byte[] expected = (byte[])bus.Memory.Clone();
+            int elements = entry.StartsWith("Grouped", StringComparison.Ordinal) ? count & -(4 / width) : count;
+            for (int i = 0; i < elements; i++)
+            {
+                int offset = i * width;
+                if (split)
+                {
+                    Array.Copy(expected, a + 2 * offset, expected, b + offset, width);
+                    Array.Copy(expected, a + 2 * offset + width, expected, c + offset, width);
+                }
+                else if (join)
+                {
+                    Array.Copy(expected, b + offset, expected, a + 2 * offset, width);
+                    Array.Copy(expected, c + offset, expected, a + 2 * offset + width, width);
+                }
+                else if (!transfer)
+                    Array.Copy(expected, b + width * expected[a + i], expected, c + offset, width);
+                else if (entry.Contains("Copy"))
+                    Array.Copy(expected, a + offset, expected, b + offset, width);
+                else if (width == 1)
+                    expected[a + offset] = entry == nameof(StreamLayoutFixture.Fill) ? (byte)45 : (byte)0;
+                else
+                {
+                    expected[a + offset] = entry == nameof(StreamLayoutFixture.FillWords) ? (byte)0x12 : (byte)0xff;
+                    expected[a + offset + 1] = entry == nameof(StreamLayoutFixture.FillWords) ? (byte)0x34 : (byte)0xff;
+                }
+            }
+            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            cpu.Reset(0x10000 + image.EntryPoint, 0x170000);
+            for (int n = 0; n < 8000 + 80 * count && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
+            Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+            Assert.True(expected.AsSpan(a - 4, 0x140008).SequenceEqual(bus.Memory.AsSpan(a - 4, 0x140008)),
+                $"Unexpected memory at count {count}");
+            if (count == 64)
+            {
+                output.WriteLine($"BENCH {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
+            }
+        }
+    }
+    [Theory]
+    [InlineData("lookup", "", true)]
+    [InlineData("lookup", "signed-key", false)]
+    [InlineData("lookup", "live-cursor", false)]
+    [InlineData("lookup", "no-cursor", false)]
+    [InlineData("lookup", "live-scratch", false)]
+    [InlineData("lookup", "other-cpu", false)]
+    [InlineData("split", "", true)]
+    [InlineData("split", "wrong-offset", false)]
+    [InlineData("split", "wrong-stride", false)]
+    [InlineData("split", "different-base", false)]
+    [InlineData("split", "extra-entry", false)]
+    [InlineData("split", "live-cursor", false)]
+    [InlineData("split", "live-scratch", false)]
+    public void RequireExactStreamLayout(string kind, string guard, bool fold)
+    {
+        var a = new M68kAssembler();
+        a.EmitWord(0x0285); a.EmitLong(65535);
+        a.EmitWord(0x7800); // D4 = index
+        a.Mark("test");
+        a.EmitWord(0xB885);
+        a.EmitBranch(M68kCondition.GreaterOrEqual, "exit");
+        a.EmitWord(0x2243); a.EmitWord(0xD3C4); // A1 = D3 + index
+        if (kind == "lookup")
+        {
+            a.EmitWord(0x2042); a.EmitWord(0xD1C4); // A0 = D2 + index
+            a.EmitWord(guard == "signed-key" ? (ushort)0x70FF : (ushort)0x7000);
+            a.EmitWord(0x1010);
+            a.EmitWord(0x2041); a.EmitWord(0xD1C0); // A0 = D1 + key
+            a.EmitWord(0x1010); a.EmitWord(0x1280);
+        }
+        else
+        {
+            a.EmitWord(0x2004); a.EmitWord(0xD080);
+            a.EmitWord(0x2041); a.EmitWord(0xD1C0);
+            a.EmitWord(0x1010); a.EmitWord(0x1280);
+            if (guard == "extra-entry") a.Mark("external");
+            a.EmitWord(0x2242); a.EmitWord(0xD3C4); // A1 = D2 + index
+            a.EmitWord(0x2004);
+            a.EmitWord(guard == "wrong-stride" ? (ushort)0xE588 : (ushort)0xD080);
+            a.EmitWord(guard == "wrong-offset" ? (ushort)0x5480 : (ushort)0x5280);
+            a.EmitWord(guard == "different-base" ? (ushort)0x2046 : (ushort)0x2041);
+            a.EmitWord(0xD1C0);
+            a.EmitWord(0x1010); a.EmitWord(0x1280);
+        }
+        a.EmitWord(0x5284);
+        a.EmitBranch(M68kCondition.True, "test");
+        int addresses = guard switch { "live-cursor" => 129, "no-cursor" => 0xFC, _ => 128 };
+        Exit(a, guard == "live-scratch" ? 1 : 0, addresses);
+        a.OptimizeForCpu(guard == "other-cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
+        var code = M68kInstructionDataflow.Analyze(a).Instructions;
+        output.WriteLine(a.RenderAssembly(M68kCpuTarget.M68000));
+        int mode = kind == "lookup" ? 0x10F0 : 0x10D8;
+        Assert.Equal(fold, code.Any(i => (i.Opcode & 0xF1F8) == mode));
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("disabled", false)]
+    [InlineData("unowned", false)]
+    [InlineData("other-cpu", false)]
+    [InlineData("live-count", false)]
+    [InlineData("live-flags", false)]
+    [InlineData("full-width", false)]
+    [InlineData("extra-entry", false)]
+    [InlineData("same-cursor", false)]
+    [InlineData("unknown-fill", false)]
+    public void WidenOnlyGuardedRamTransfers(string guard, bool widen)
+    {
+        var a = new M68kAssembler
+        {
+            GeneratedCodeSizeOptions = new() { WidenAlignedRamTransfers = guard != "disabled" },
+            GeneratedCodeSizeRanges = guard == "unowned" ? [] : [("start", "end")]
+        };
+        a.Mark("start");
+        if (guard != "full-width") { a.EmitWord(0x0282); a.EmitLong(65535); }
+        a.EmitWord(0x5342);
+        if (guard == "extra-entry") a.Mark("external");
+        a.EmitBranch(M68kCondition.CarrySet, "exit");
+        a.Mark("body");
+        a.EmitWord(guard switch { "same-cursor" => 0x12D9, "unknown-fill" => 0x12C0, _ => 0x12D8 });
+        a.EmitDbra(2, "body");
+        Exit(a, guard == "live-count" ? 4 : 0, 128, guard == "live-flags");
+        a.Mark("end");
+        a.OptimizeForCpu(guard == "other-cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
+        var code = M68kInstructionDataflow.Analyze(a).Instructions;
+        Assert.Equal(widen, code.Any(i => (i.Opcode & 0xF1C0) == 0x20C0));
+    }
+
+    private static void Exit(M68kAssembler a, int data, int addresses, bool flags = false)
+    {
+        a.Mark("exit");
+        a.SetInstructionEffects(a.Offset, new((ushort)data, 0, (ushort)addresses, 128,
+            flags ? M68kConditionCodeSet.Zero : M68kConditionCodeSet.None, M68kConditionCodeSet.None,
+            M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+        a.EmitWord(0x4E75);
+    }
+}
+
+public static unsafe class StreamLayoutFixture
+{
+    public static void Lookup()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (byte*)APTR.ReadUInt32((APTR)0x2004, 0);
+        var c = (byte*)APTR.ReadUInt32((APTR)0x2008, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int i = 0; i < count; i++) c[i] = b[a[i]];
+    }
+
+    public static void FixedLookup()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (byte*)APTR.ReadUInt32((APTR)0x2004, 0);
+        var c = (byte*)APTR.ReadUInt32((APTR)0x2008, 0);
+        for (int i = 0; i < 64; i++) c[i] = b[a[i]];
+    }
+
+    public static void Palette()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (ushort*)APTR.ReadUInt32((APTR)0x2004, 0);
+        var c = (ushort*)APTR.ReadUInt32((APTR)0x2008, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int i = 0; i < count; i++) c[i] = b[a[i]];
+    }
+
+    public static void Colors()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (uint*)APTR.ReadUInt32((APTR)0x2004, 0);
+        var c = (uint*)APTR.ReadUInt32((APTR)0x2008, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int i = 0; i < count; i++) c[i] = b[a[i]];
+    }
+
+    public static void Split()
+    {
+        var a = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (ushort*)APTR.ReadUInt32((APTR)0x2004, 0);
+        var c = (ushort*)APTR.ReadUInt32((APTR)0x2008, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int i = 0; i < count; i++)
+        {
+            b[i] = a[2 * i];
+            c[i] = a[2 * i + 1];
+        }
+    }
+
+    public static void Join()
+    {
+        var a = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (ushort*)APTR.ReadUInt32((APTR)0x2004, 0);
+        var c = (ushort*)APTR.ReadUInt32((APTR)0x2008, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int i = 0; i < count; i++)
+        {
+            a[2 * i] = b[i];
+            a[2 * i + 1] = c[i];
+        }
+    }
+
+    public static void FixedSplit()
+    {
+        var a = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (ushort*)APTR.ReadUInt32((APTR)0x2004, 0);
+        var c = (ushort*)APTR.ReadUInt32((APTR)0x2008, 0);
+        for (int i = 0; i < 64; i++)
+        {
+            b[i] = a[2 * i];
+            c[i] = a[2 * i + 1];
+        }
+    }
+
+    public static void FixedJoin()
+    {
+        var a = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (ushort*)APTR.ReadUInt32((APTR)0x2004, 0);
+        var c = (ushort*)APTR.ReadUInt32((APTR)0x2008, 0);
+        for (int i = 0; i < 64; i++)
+        {
+            a[2 * i] = b[i];
+            a[2 * i + 1] = c[i];
+        }
+    }
+
+    public static void SplitBytes()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (byte*)APTR.ReadUInt32((APTR)0x2004, 0);
+        var c = (byte*)APTR.ReadUInt32((APTR)0x2008, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int i = 0; i < count; i++)
+        {
+            b[i] = a[2 * i];
+            c[i] = a[2 * i + 1];
+        }
+    }
+
+    public static void JoinBytes()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (byte*)APTR.ReadUInt32((APTR)0x2004, 0);
+        var c = (byte*)APTR.ReadUInt32((APTR)0x2008, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int i = 0; i < count; i++)
+        {
+            a[2 * i] = b[i];
+            a[2 * i + 1] = c[i];
+        }
+    }
+
+    public static void SplitLongs()
+    {
+        var a = (uint*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (uint*)APTR.ReadUInt32((APTR)0x2004, 0);
+        var c = (uint*)APTR.ReadUInt32((APTR)0x2008, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int i = 0; i < count; i++)
+        {
+            b[i] = a[2 * i];
+            c[i] = a[2 * i + 1];
+        }
+    }
+
+    public static void JoinLongs()
+    {
+        var a = (uint*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (uint*)APTR.ReadUInt32((APTR)0x2004, 0);
+        var c = (uint*)APTR.ReadUInt32((APTR)0x2008, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int i = 0; i < count; i++)
+        {
+            a[2 * i] = b[i];
+            a[2 * i + 1] = c[i];
+        }
+    }
+
+    public static void Copy()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (byte*)APTR.ReadUInt32((APTR)0x2004, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int i = 0; i < count; i++) b[i] = a[i];
+    }
+
+    public static void CopyWords()
+    {
+        var a = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (ushort*)APTR.ReadUInt32((APTR)0x2004, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int i = 0; i < count; i++) b[i] = a[i];
+    }
+
+    public static void Fill()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int i = 0; i < count; i++) a[i] = 45;
+    }
+
+    public static void FillZero()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int i = 0; i < count; i++) a[i] = 0;
+    }
+
+    public static void FillWords()
+    {
+        var a = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int i = 0; i < count; i++) a[i] = 0x1234;
+    }
+
+    public static void GroupedCopy()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (byte*)APTR.ReadUInt32((APTR)0x2004, 0);
+        int count = (int)(APTR.ReadUInt32((APTR)0x200c, 0) & 0xfffc);
+        for (int i = 0; i < count; i++) b[i] = a[i];
+    }
+
+    public static void GroupedFill()
+    {
+        var a = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (int)(APTR.ReadUInt32((APTR)0x200c, 0) & 0xfffe);
+        for (int i = 0; i < count; i++) a[i] = 0xffff;
+    }
+}

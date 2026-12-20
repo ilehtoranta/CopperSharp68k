@@ -853,6 +853,13 @@ internal sealed partial class M68kAssembler
 
 	internal IReadOnlyList<string>? AnalysisLabelNames => _analysisLabelNames;
 
+	internal void AddGeneratedBranchLabel(string name, int offset)
+	{
+		_labels.Add(name, offset);
+		if (_analysisLabelNames is not null)
+			_analysisLabelNames = [.. _analysisLabelNames, name];
+	}
+
 	internal (int Start, int End) GetAnalysisRange()
 	{
 		var start = _analysisStartLabel is { } startLabel &&
