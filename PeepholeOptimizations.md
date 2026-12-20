@@ -177,7 +177,7 @@ if it is dead in the body and on exit. Otherwise the counter receives a
 copy. The original index must be dead on exit and the bound must be stable.
 
 The body normally cannot observe the counter. One exception is a leading
-load using `base + index * width` in a zero-based constant loop. When the
+load using `base + index * width` in a zero-based counted loop. When the
 stride matches the access width and the address and scratch values die,
 the pass moves base setup outside the loop and uses postincrement. It also
 handles an existing brief long index or a load folded into longword
@@ -194,7 +194,7 @@ save policy.
 
 ### Strided reads and descending loops
 
-For a zero-based constant loop the MC68000 pass tracks the byte stride
+For a zero-based counted loop the MC68000 pass tracks the byte stride
 and field offset through a chain of shifts, doubling and quick additions.
 It also recognizes an unsigned word multiply by a positive MOVEQ constant
 when the index stays in 0–65,535. The first read uses the original base
@@ -218,6 +218,56 @@ on Copper68k's MC68000 model.
 | Longword at offset 4 in a 12-byte record | 38 → 26 | 8,644 → 2,356 |
 | Reverse longword sum | 30 → 24 | 4,666 → 1,724 |
 | Backward longword copy | 40 → 30 | 7,106 → 2,128 |
+
+### Runtime counts, dot products and interleaved records
+
+The MC68000 pass also applies pointer induction to straight-line loops
+with a proven unsigned word length. It accepts both an entry test and an
+initial jump to the latch. A zero count skips the cursor setup and all
+reads and writes. The pass checks the original body for writes to the
+bound before removing any address computations. If the bound remains
+live, a separate register supplies the countdown.
+
+For two word inputs and a long accumulator, the pass keeps the first
+load, folds the second into MULS.W or MULU.W and retains ADD.L or ADDA.L.
+Copies and extensions disappear only when the two low words reach the
+multiply unchanged and the temporary registers are dead on exit.
+The signed dot product in `M68kStreamArithmeticTests` has a ten-byte loop.
+
+```asm
+.loop:
+    move.w  (a2)+,d0
+    muls.w  (a1)+,d0
+    adda.l  d0,a0
+    dbra    d2,.loop
+```
+
+Two longword sums or a pair of word factors can use one cursor if their
+addresses have the same base and stride and select the first two adjacent
+fields of each record. Both postincrements occur in the original read order.
+ADDQ or LEA skips trailing padding. A live cursor, mismatched offsets or
+interference between an accumulator and the address calculation blocks
+the rewrite.
+
+These are complete 64-element functions on Copper68k's MC68000 model.
+The runtime cases also check zero with inaccessible pointers, one element,
+13 elements and lengths 32,768 and 65,535. Dot product timings use the
+fixture's input data because the multiply cost depends on the operand.
+
+| Fixture | Code bytes before → after | Cycles before → after |
+| --- | ---: | ---: |
+| Runtime sum | 38 → 30 | 4,316 → 1,620 |
+| Runtime sum of every second longword | 40 → 32 | 4,828 → 2,132 |
+| Runtime sum of pairwise XORs | 58 → 42 | 8,176 → 3,308 |
+| Runtime byte copy | 40 → 32 | 4,196 → 1,504 |
+| Runtime byte fill | 32 → 28 | 3,156 → 1,232 |
+| Runtime signed dot product | 62 → 40 | 10,554 → 5,420 |
+| Runtime unsigned dot product | 60 → 40 | 10,350 → 5,482 |
+| Fixed signed dot product | 60 → 30 | 11,296 → 5,388 |
+| Runtime pair of longword sums | 58 → 36 | 8,680 → 2,532 |
+| Fixed pair of longword sums | 50 → 26 | 8,630 → 2,496 |
+| Two longword sums in a 12-byte record | 54 → 28 | 14,160 → 3,008 |
+| Product sum of adjacent signed words | 58 → 26 | 12,548 → 5,496 |
 
 ### Conditional countdowns
 
@@ -275,6 +325,45 @@ the same model. They also exercise zero with inaccessible buffers, lengths
 | Byte | 50 → 40 | 4,968 → 1,516 |
 | Word | 56 → 34 | 6,124 → 1,504 |
 | Longword | 56 → 34 | 7,276 → 2,016 |
+
+### Forward copies and fills
+
+On the MC68000, zero-based loops with a positive constant bound up to
+65,536 or a proven runtime word length can use a single postincrementing
+MOVE and DBRA. The transfer
+planner handles an entry comparison or an initial branch to the latch.
+It places cursor setup and constant fill values before the loop. Each
+address calculation must match the transfer width, and every replaced
+scratch register must be dead on exit. Stack cursors, other entries,
+instruction effects and address fixups prevent the rewrite.
+
+Pointer copies preserve the element width and interleave each read
+with its write in forward order. This matters for overlapping ranges
+and byte buffers with odd addresses.
+
+### Returning a search index
+
+The index may now be live on the successful exit of an indexed search.
+The unsuccessful exit must still discard it. MOVE or CMPM supplies the
+flags to DBcc. On a hit, the remaining counter is `length - 1 - index`.
+For a power-of-two length, XOR with `length - 1` recovers the index.
+Other lengths use a word complement and addition. The high word is
+zero, including when a 65,536-element scan hits its final element.
+Variable-length comparisons retain the original unsigned word bound
+and skip both loads when it is zero.
+
+`M68kLoopKernelTests` measures complete code images and entry-to-return
+cycles on Copper68k's MC68000 model. These cases process 64 elements
+with no early match in the searches.
+
+| Fixture | Code bytes before → after | Cycles before → after |
+| --- | ---: | ---: |
+| Forward byte copy | 34 → 22 | 4,432 → 1,472 |
+| Byte fill | 24 → 18 | 3,234 → 1,200 |
+| Word fill | 36 → 22 | 5,436 → 1,208 |
+| Find zero byte | 34 → 34 | 3,908 → 1,214 |
+| First mismatch | 44 → 38 | 5,208 → 1,486 |
+| First mismatch with runtime length | 50 → 50 | 4,968 → 1,522 |
 
 ### Counted loop size
 

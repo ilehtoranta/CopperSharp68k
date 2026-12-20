@@ -89,7 +89,8 @@ internal sealed partial class M68kPeepholeOptimizer
             stop.TargetOffset is not { } match || match < exit || !TryInstructionAt(code, match, out _) ||
             !dataflow.TryGetFacts(exit, out var miss) || !dataflow.TryGetFacts(match, out var hit) ||
             (miss.LiveConditionsBefore | hit.LiveConditionsBefore) != M68kConditionCodeSet.None ||
-            ((miss.LiveDataBefore | hit.LiveDataBefore) & (1 << counter)) != 0) return false;
+            (miss.LiveDataBefore & (1 << counter)) != 0) return false;
+        bool returnIndex = (hit.LiveDataBefore & (1 << counter)) != 0;
         int first = InstructionIndexAtOrAfter(code, body);
         if (first < 2 || code[first].Offset != body) return false;
         var init = code[first - 2];
@@ -106,17 +107,33 @@ internal sealed partial class M68kPeepholeOptimizer
                 HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
         }
         ushort liveAddress = (ushort)(miss.LiveAddressBefore | hit.LiveAddressBefore);
-        int liveData = miss.LiveDataBefore | hit.LiveDataBefore;
+        int liveData = (miss.LiveDataBefore | hit.LiveDataBefore) & ~(1 << counter);
         // The bound must be invariant even when dead on both exits.
         var pair = PlanMemoryComparison(code, first, i, counter, limitRegister, liveAddress,
             liveData | (bound < 0 ? 0 : 1 << bound));
-        var pointer = pair == null && limitRegister < 0 && bound < 0
+        var pointer = pair == null && bound < 0
             ? PlanPointerInduction(code, first, i, counter, liveAddress, dataflow) : null;
-        if (pair == null && (pointer is not { } plan || plan.End != stop.Offset ||
-            (plan.Load >> 12) is not (1 or 2 or 3))) return false;
+        if (pair == null)
+        {
+            if (pointer is not { } plan || (plan.Load >> 12) is not (1 or 2 or 3) ||
+                limitRegister >= 0 && ((plan.BaseMask | liveData) & (1 << limitRegister)) != 0) return false;
+            // An explicit TST after the load sets the same NZVC as MOVE.
+            int size = (plan.Load >> 12) switch { 1 => 0, 3 => 1, _ => 2 };
+            if (plan.End != stop.Offset && (plan.End != code[i - 1].Offset ||
+                code[i - 1].Opcode != (0x4A00 | size << 6 | (plan.Load >> 9 & 7)))) return false;
+        }
         int at = init.Offset;
         bool copyBound = bound >= 0;
-        if (bound >= 0 && pair is { } inputs)
+        if (returnIndex)
+        {
+            // DBcc leaves the counter unchanged on a hit. Only the hit edge
+            // needs to convert the remaining count back to an ascending index.
+            int setup = bound >= 0 ? 8 : count <= 128 ? 2 : 6;
+            int cursors = pair is { } p ? (p.Right == 9 ? 2 : 4) : pointer!.Value.Initialize == 0 ? 0 : 2;
+            int recover = bound >= 0 ? 4 : (count & (count - 1)) == 0 ? 4 : 6;
+            if (setup + cursors + 6 + 4 + recover + stop.Length > exit - at) return false;
+        }
+        else if (bound >= 0 && pair is { } inputs)
         {
             int preserve = liveData | (1 << inputs.Left) | (1 << inputs.Right);
             if ((preserve & (1 << bound)) == 0)
@@ -157,6 +174,7 @@ internal sealed partial class M68kPeepholeOptimizer
             Write(0);
         }
         else if (seed <= 127) Write(0x7000 | counter << 9 | seed);
+        else if (returnIndex) { Write(0x203C | counter << 9); Write(0); Write(seed); }
         else { Write(0x303C | counter << 9); Write(seed); }
         if (pair is { } streams)
         {
@@ -166,8 +184,31 @@ internal sealed partial class M68kPeepholeOptimizer
         else if (pointer is { Initialize: not 0 } single) Write(single.Initialize);
         _buffer.Labels[repeat.Target] = at;
         Write(pair?.Compare ?? pointer!.Value.Load);
-        EmitConditionalCountdown(at, counter, repeat, stop, found, match == exit);
-        at += 4 + (match == exit ? 0 : stop.Length);
+        EmitConditionalCountdown(at, counter, repeat, stop, found, returnIndex || match == exit);
+        at += 4;
+        if (returnIndex)
+        {
+            _buffer.Labels[initial.Target] = exit;
+            _buffer.Branches.Add(new BranchFixup(at, initial.Target));
+            Write((stop.Opcode & 0xFF00) ^ 0x0100); // Opposite condition: exhausted.
+            Write(0);
+            if (bound < 0 && (count & seed) == 0)
+            {
+                // For 2^k elements, seed - remaining is a k-bit complement.
+                Write(0x0A40 | counter); // EORI.W #seed,Di
+                Write(seed);
+            }
+            else
+            {
+                Write(0x4640 | counter); // NOT.W: -remaining - 1
+                if (bound >= 0) Write(0xD040 | counter << 9 | bound);
+                else { Write(0x0640 | counter); Write(count); }
+            }
+            _buffer.Branches.Add(found with { OpcodeOffset = at });
+            Write(0x6000 | (stop.Opcode & 255));
+            if (stop.Length == 4) Write(0);
+        }
+        else if (match != exit) at += stop.Length;
         _buffer.RemoveBytes(at, exit - at);
         return true;
 

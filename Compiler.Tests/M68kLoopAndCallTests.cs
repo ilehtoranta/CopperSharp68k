@@ -102,7 +102,7 @@ public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
 
     [Theory]
     [InlineData("none", true)]
-    [InlineData("hit-index", false)]
+    [InlineData("hit-index", true)]
     [InlineData("miss-index", false)]
     [InlineData("pointer", false)]
     [InlineData("entry", false)]
@@ -129,7 +129,21 @@ public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
         a.OptimizeForCpu(scenario == "cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
         var code = M68kInstructionDataflow.Analyze(a).Instructions;
         Assert.Equal(optimized, code.Any(i => i.Opcode == 0x56CA));
-        if (optimized) Assert.Contains(code, i => i.Opcode == 0x343C && i.ExtensionWord == 65535);
+        if (scenario == "hit-index")
+        {
+            var bus = new TestBus(0x81000);
+            a.Link(0x10000, new Dictionary<string, uint>()).Bytes.CopyTo(bus.Memory, 0x10000);
+            bus.WriteLong(0x80000, 0x1000);
+            bus.Memory[0x2ffff] = 1;
+            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            cpu.Reset(0x10000, 0x80000);
+            cpu.State.A[0] = 0x20000;
+            cpu.State.D[2] = 0xdeadbeef;
+            for (int n = 0; n < 140000 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
+            Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+            Assert.Equal(65535u, cpu.State.D[2]);
+        }
+        else if (optimized) Assert.Contains(code, i => i.Opcode == 0x343C && i.ExtensionWord == 65535);
 
         void Return(string use)
         {

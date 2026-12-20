@@ -125,7 +125,7 @@ public sealed class M68kThroughputTests(ITestOutputHelper output)
     [InlineData("equal", true)]
     [InlineData("ordered", false)]
     [InlineData("address-live", false)]
-    [InlineData("index-live", false)]
+    [InlineData("index-live", true)]
     [InlineData("other-cpu", false)]
     [InlineData("extra-entry", false)]
     public void ComparisonNeedsDeadPointersAndEquality(string scenario, bool fold)

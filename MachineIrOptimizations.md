@@ -156,6 +156,21 @@ and entry-to-return cycles on Copper68k's MC68000 model. The loops run
 | Byte results | 116 → 40 | 132 → 80 |
 | Word results | 128 → 46 | 132 → 84 |
 
+### Loop-carried local struct fields
+
+The MC68000 local view pass follows a field address through copies used
+by compound assignments such as `state.Total += item`. A 32-bit integer
+field in a reference-free local struct can become an exact frame slot
+when every derived pointer use is a matching, nonvolatile 32-bit load or
+store. Field offsets must be four-byte aligned and within the frame home.
+An address passed to a call, written to memory, merged at a control-flow
+join or used at another width keeps the struct in memory.
+
+The existing memory SSA pass supplies the initial value and loop-header
+phi. This also covers zero-trip loops and two fields updated in sequence.
+The 64-iteration `M68kSelectionTests.Frame` case above fell further from
+58 to 26 code bytes and from 6,056 to 2,862 emulated MC68000 cycles.
+
 ## MC68000 arithmetic reuse across blocks
 
 After dead code removal, the MC68000 pass looks for an existing 32-bit

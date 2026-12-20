@@ -22,18 +22,37 @@ internal sealed partial class M68kPeepholeOptimizer
             int counter = index;
             int header = i + 1;
             var first = code[header];
+            if (!addressIndex && start == 0 && first.Kind == M68kInstructionKind.UnconditionalBranch &&
+                TryFoldBottomTestedTransfer(code, i, counter, dataflow)) return true;
             if (!addressIndex && start <= ushort.MaxValue && first.Opcode == (0x4A80 | counter) &&
                 TryFoldReverseLoop(code, i, start + 1, counter, dataflow)) return true;
             // Copies into an unused comparison operand can survive allocation.
+            int operand = counter;
+            int partialCopy = -1;
             if (addressIndex)
             {
                 if ((first.Opcode & 0xF1FF) != (0x2000 | index)) continue;
-                counter = first.Opcode >> 9 & 7;
+                operand = counter = first.Opcode >> 9 & 7;
+                header++;
+            }
+            else if ((first.Opcode & 0xF1FF) == (0x2000 | counter) &&
+                (code[header + 1].Opcode & 0xFFF8) == (0xB080 | (first.Opcode & 0xE00)))
+            {
+                operand = first.Opcode >> 9 & 7;
+                if (operand == counter) continue;
                 header++;
             }
             else if ((first.Opcode & 0xF1FF) == (0x2000 | counter) && first.Length == 2 &&
                 dataflow.TryGetFacts(first.Offset, out var copyFacts) &&
                 (copyFacts.LiveDataAfter & (1 << (first.Opcode >> 9 & 7))) == 0) header++;
+            else if (!addressIndex && start == 0 && (first.Opcode & 0xF1FF) == (0x2000 | counter) &&
+                code[header + 1].Opcode == (0x0C80 | counter))
+            {
+                // A later MOVE.W preserves the upper half of the copy. Only
+                // discard it when the product consumes just the low half.
+                partialCopy = first.Opcode >> 9 & 7;
+                header++;
+            }
             // MOVEQ #limit,Dt / CMP.L Dt,Dn is another constant header.
             int quick = -1;
             if ((code[header].Opcode & 0xF180) == 0x7000)
@@ -46,10 +65,11 @@ internal sealed partial class M68kPeepholeOptimizer
             var test = code[header + 1];
             int bound = compare.Opcode & 7;
             int final = quick >= 0 ? code[header - 1].Opcode & 127 : (int)compare.ExtensionLong;
-            bool variable = quick < 0 && (compare.Opcode & 0xFFF8) == (0xB080 | counter << 9) && compare.Length == 2;
+            bool variable = quick < 0 && (compare.Opcode & 0xFFF8) == (0xB080 | operand << 9) && compare.Length == 2;
             if (variable)
             {
-                if (start != 0 || init.Length != 2 || header != i + 1 || bound == counter ||
+                if (start != 0 || init.Length != 2 || addressIndex || bound == counter || bound == operand ||
+                    header != i + 1 && operand == counter ||
                     !HasUnsignedWordBound(code, i, bound, dataflow)) continue;
             }
             else if (quick < 0 && (compare.Opcode != (0x0C80 | counter) || compare.Length != 6) ||
@@ -67,6 +87,8 @@ internal sealed partial class M68kPeepholeOptimizer
             var back = code[end - 1];
             int bodyIndex = header + 2;
             int body = code[bodyIndex].Offset;
+            if (operand != counter && (!dataflow.TryGetFacts(body, out var entry) ||
+                ((entry.LiveDataBefore | after.LiveDataBefore) & (1 << operand)) != 0)) continue;
             if (quick >= 0 && (!dataflow.TryGetFacts(body, out var before) ||
                 ((before.LiveDataBefore | after.LiveDataBefore) & (1 << quick)) != 0)) continue;
             if (add.Opcode != (0x5280 | index) || add.Length != 2 ||
@@ -76,10 +98,12 @@ internal sealed partial class M68kPeepholeOptimizer
 
             bool restore = (after.LiveDataBefore & (1 << counter)) != 0;
             if (variable && restore || addressIndex && (restore || (after.LiveAddressBefore & (1 << (index - 8))) != 0)) continue;
-            var parallel = !variable && start == 0
-                ? PlanParallelPointers(code, bodyIndex, end - 2, index, counter, after.LiveAddressBefore, dataflow)
-                : null;
-            if (addressIndex && parallel is null) continue;
+            var parallel = partialCopy >= 0
+                ? PlanWordProduct(code, bodyIndex, end - 2, counter, after.LiveAddressBefore,
+                    after.LiveDataBefore, partialCopy)
+                : start == 0 ? PlanStreamBody(code, bodyIndex, end - 2, index, counter,
+                    quick, variable, after.LiveAddressBefore, after.LiveDataBefore, dataflow) : null;
+            if ((addressIndex || partialCopy >= 0) && parallel is null) continue;
             var pointer = parallel is null && !variable && start == 0
                 ? PlanPointerInduction(code, bodyIndex, end - 2, counter, after.LiveAddressBefore, dataflow, allowStride: true)
                 : null;
@@ -124,24 +148,6 @@ internal sealed partial class M68kPeepholeOptimizer
                         _buffer.RemoveBytes(duplicate.Offset, duplicate.Length);
                     }
             }
-            if (variable)
-            {
-                // SUBQ.W sets borrow only for a zero bound. BCS then takes the
-                // original exit. Keep the bound intact if the body needs it.
-                _buffer.WriteWord(test.Offset, 0x6500 | (test.Opcode & 255));
-                MoveLabelsToOffset(first.Offset, test.Offset, body);
-                if (reuseBound)
-                {
-                    _buffer.WriteWord(init.Offset, 0x5340 | bound);
-                    _buffer.RemoveBytes(compare.Offset, 2);
-                }
-                else
-                {
-                    _buffer.WriteWord(init.Offset, 0x2000 | counter << 9 | bound);
-                    _buffer.WriteWord(compare.Offset, 0x5340 | counter);
-                }
-                return true;
-            }
             if (parallel is not null)
             {
                 MoveLabelsToOffset(body + 2, add.Offset, body);
@@ -172,6 +178,21 @@ internal sealed partial class M68kPeepholeOptimizer
                     at += 4;
                 }
                 if (at < plan.End) _buffer.RemoveBytes(at, plan.End - at);
+            }
+            if (variable)
+            {
+                // Guard before setting up cursors, including on an empty range.
+                _buffer.WriteWord(test.Offset, 0x6500 | (test.Opcode & 255));
+                MoveLabelsToOffset(first.Offset, test.Offset, body);
+                int at = init.Offset;
+                if (!reuseBound)
+                {
+                    _buffer.WriteWord(at, 0x2000 | counter << 9 | bound);
+                    at += 2;
+                }
+                _buffer.WriteWord(at, 0x5340 | (reuseBound ? bound : counter));
+                _buffer.RemoveBytes(at + 2, test.Offset - at - 2);
+                return true;
             }
             MoveLabelsToOffset(first.Offset, body, body);
             _buffer.RemoveBytes(seed + setupBytes, body - seed - setupBytes);
@@ -236,7 +257,16 @@ internal sealed partial class M68kPeepholeOptimizer
             }
             if (HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
             if (i < body || i >= end - 2) continue;
-            if (parallel != null) continue; // Entire body validated by PlanParallelPointers.
+            if (parallel != null)
+            {
+                if (boundMask != 0)
+                {
+                    if (!dataflow.TryGetFacts(op.Offset, out var original) ||
+                        (original.Effects.DefinesData & boundMask) != 0) return false;
+                    readsBound |= (original.Effects.UsesData & boundMask) != 0;
+                }
+                continue;
+            }
             if (pointer is { } plan && op.Offset < plan.End) continue;
             // A forward conditional may skip work, but cannot skip the latch.
             // An already reduced inner DBRA must stay inside the outer body.

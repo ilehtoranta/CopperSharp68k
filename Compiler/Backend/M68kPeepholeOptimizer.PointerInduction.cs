@@ -11,6 +11,46 @@ internal sealed partial class M68kPeepholeOptimizer
 
     private sealed record ParallelPointers(List<int> Setup, List<int> Body);
 
+    private static ParallelPointers? PlanStreamBody(IReadOnlyList<M68kEmittedInstruction> code,
+        int first, int end, int index, int counter, int limit, bool variable, ushort liveAddresses,
+        int liveData, M68kInstructionDataflow flow)
+    {
+        if (index < 8 && PlanCopyOrFill(code, first, end, index, limit, liveAddresses, liveData) is { } transfer)
+            return transfer;
+        // The transfer matcher proves that any partial MOVE into the bound
+        // scratch consumes only the loaded bits. Other bodies need it dead.
+        if (limit >= 0 && (!flow.TryGetFacts(code[first].Offset, out var entry) ||
+            ((entry.LiveDataBefore | liveData) & (1 << limit)) != 0)) return null;
+        if (index < 8 && PlanWordProduct(code, first, end, index, liveAddresses, liveData) is { } product)
+            return product;
+        if (index < 8 && PlanRecordSums(code, first, end, index, liveAddresses, liveData) is { } pair)
+            return pair;
+        if (PlanParallelPointers(code, first, end, index, counter, liveAddresses, flow) is { } streams)
+            return streams;
+        if (!variable || index >= 8 ||
+            PlanPointerInduction(code, first, end, counter, liveAddresses, flow, allowStride: true) is not { } p)
+            return null;
+
+        var plan = new ParallelPointers([], [p.Load]);
+        if (p.Initialize != 0) plan.Setup.Add(p.Initialize);
+        if (p.Displacement != 0) plan.Body.Add(p.Displacement);
+        SkipPadding(plan.Body, p.Load & 7, p.Advance);
+        // Only retain independent register work after the indexed read.
+        for (int i = first; i < end; i++)
+        {
+            var op = code[i];
+            if (op.Offset < p.End) continue;
+            if (op.Kind != M68kInstructionKind.Normal || op.Length != 2 || !IsCountedLoopInstruction(op.Opcode) ||
+                !flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier ||
+                facts.Effects.ReadsConditions != M68kConditionCodeSet.None ||
+                (facts.Effects.UsesAddress | facts.Effects.DefinesAddress) != 0 ||
+                ((facts.Effects.UsesData | facts.Effects.DefinesData) & (1 << counter)) != 0 ||
+                (facts.Effects.DefinesData & p.BaseMask) != 0) return null;
+            plan.Body.Add(op.Opcode);
+        }
+        return (plan.Setup.Count + plan.Body.Count) * 2 <= code[end].Offset - code[first].Offset ? plan : null;
+    }
+
     // Consecutive array expressions often reuse one scratch An. Keep a dead
     // address base in its own register where possible. A store address can
     // be formed before either input is read, so track pending uses by An.
@@ -110,29 +150,28 @@ internal sealed partial class M68kPeepholeOptimizer
         return plan;
     }
 
-    // For a zero-based loop, recognize base + i * stride + displacement.
-    // Keep the address in the original An across the back edge. No additional
-    // register, speculative read or change to the order of accesses is needed.
-    private static PointerInduction? PlanPointerInduction(IReadOnlyList<M68kEmittedInstruction> code,
-        int body, int limit, int counter, ushort liveAddresses, M68kInstructionDataflow dataflow,
-        bool allowStride = false)
+    // Track the byte stride and displacement of a zero-based index as
+    // the emitter scales it for the record and then for the element.
+    private static bool TryScaledIndex(IReadOnlyList<M68kEmittedInstruction> code, ref int pos,
+        int limit, int counter, bool allowStride, out int index, out int scale, out int displacement)
     {
-        int pos = body, index = counter, scale = 1, displacement = 0, temporaries = 0;
+        index = counter;
+        scale = 1;
+        displacement = 0;
+        if (pos >= limit) return false;
         if ((code[pos].Opcode & 0xF1FF) == (0x2000 | counter))
         {
             index = code[pos++].Opcode >> 9 & 7;
-            if (index == counter || pos >= limit) return null;
-            temporaries = 1 << index;
+            if (index == counter || pos >= limit) return false;
         }
         else if (allowStride && (code[pos].Opcode & 0xF180) == 0x7000)
         {
-            // MOVEQ #stride,Dt / MULU.W Di,Dt. A zero-based constant DBRA
+            // MOVEQ #stride,Dt / MULU.W Di,Dt. A zero-based DBRA
             // candidate visits only 0..65535, so the word product is exact.
             index = code[pos].Opcode >> 9 & 7;
             scale = code[pos++].Opcode & 127;
             if (scale == 0 || index == counter || pos >= limit ||
-                code[pos++].Opcode != (0xC0C0 | index << 9 | counter)) return null;
-            temporaries = 1 << index;
+                code[pos++].Opcode != (0xC0C0 | index << 9 | counter)) return false;
         }
         if (index != counter)
         {
@@ -149,10 +188,25 @@ internal sealed partial class M68kPeepholeOptimizer
                 }
                 else if (allowStride && (op & 0xF1FF) == (0x5080 | index)) displacement += immediate;
                 else break;
-                if (scale > short.MaxValue || displacement > short.MaxValue) return null;
+                if (scale > short.MaxValue || displacement > short.MaxValue) return false;
                 pos++;
             }
-            if (pos >= limit) return null;
+        }
+        return pos < limit;
+    }
+
+    // Keep the address in the original An across the back edge. No additional
+    // register, speculative read or change to the order of accesses is needed.
+    private static PointerInduction? PlanPointerInduction(IReadOnlyList<M68kEmittedInstruction> code,
+        int body, int limit, int counter, ushort liveAddresses, M68kInstructionDataflow dataflow,
+        bool allowStride = false)
+    {
+        int pos = body, temporaries = 0;
+        if (!TryScaledIndex(code, ref pos, limit, counter, allowStride,
+            out int index, out int scale, out int displacement)) return null;
+        if (index != counter)
+        {
+            temporaries = 1 << index;
             if ((code[pos].Opcode & 0xF1FF) == (0x2000 | index))
             {
                 index = code[pos++].Opcode >> 9 & 7;

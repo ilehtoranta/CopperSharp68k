@@ -40,7 +40,7 @@ public sealed class M68kSelectionTests(ITestOutputHelper output)
 
     [Theory]
     [InlineData(nameof(SelectionFixture.Config), 50, 2822)]
-    [InlineData(nameof(SelectionFixture.Frame), 58, 6056)]
+    [InlineData(nameof(SelectionFixture.Frame), 26, 2862)]
     [InlineData(nameof(SelectionFixture.Times45), 18, 80)]
     [InlineData(nameof(SelectionFixture.Times85), 18, 84)]
     [InlineData(nameof(SelectionFixture.TimesNegative), 20, 86)]
