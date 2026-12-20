@@ -336,6 +336,8 @@ internal sealed partial class M68kPeepholeOptimizer
         if (saved >= 0 && (after.LiveDataBefore & ((1 << saved) | (1 << bound))) != 0) return false;
         var plan = saved >= 0
             ? PlanChannelPair(code, start + 2, bodyEnd, counter, counter, after.LiveAddressBefore, after.LiveDataBefore, saved)
+                ?? PlanSharedSample(code, start + 2, bodyEnd, counter, counter, after.LiveAddressBefore,
+                    after.LiveDataBefore, saved, bound)
             : PlanStreamBody(code, start + 2, bodyEnd, counter, counter, limit, bound >= 0,
                 after.LiveAddressBefore, after.LiveDataBefore, flow);
         if (plan is null) return false;

@@ -25,6 +25,8 @@ internal sealed partial class M68kPeepholeOptimizer
             return conversion;
         if (PlanWindow(code, first, end, index, counter, liveAddresses, liveData, 0) is { } window)
             return window;
+        if (PlanSharedSample(code, first, end, index, counter, liveAddresses, liveData) is { } shared)
+            return shared;
         if (PlanNarrowReduction(code, first, end, index, counter, liveAddresses, liveData) is { } reduction)
             return reduction;
         if (PlanLookup(code, first, end, index, counter, liveAddresses, liveData) is { } lookup)

@@ -560,6 +560,56 @@ Searches hit at index 63. Lengths are runtime values unless marked fixed.
 | Find signed word below threshold | 48 → 44 | 4,436 → 1,268 |
 | Any nonzero byte | 40 → 34 | 3,652 → 1,240 |
 
+### Winning indices, shared accumulators and conditional stores
+
+The MC68000 pass recognizes min/max loops that also save the winning
+index. It keeps the original strict or inclusive comparison so that
+ties select the same element. For an index seeded with -1, the runtime
+loop starts with the saved countdown equal to the length. A win copies
+the current DBRA counter. On exit, `length - 1 - saved` gives the index
+or -1 when no sample won. A zero length skips the scan and recovery.
+Fixed power-of-two scans with a data-register result can instead use XOR
+with `length - 1`. A full-width counter seed distinguishes the final
+index 65,535 from -1 in a 65,536-element scan.
+
+Two accumulators can share one postincrementing load when the original
+loop reads the sample once. Examples include sum and XOR, AND and OR,
+sum and sum of squares, sum and maximum, and sum and nonzero count.
+Unsigned samples can share a single clear before the loop unless the
+multiply overwrites the sample's upper bits. Signed word updates share
+one sign extension. A transfer scratch may hold an address-register
+accumulator across iterations when its old value is dead on exit.
+
+For `dst[written++] = x`, the destination cursor advances only on a
+match. The final byte distance divided by the element width gives the
+number written. For `dst[i] = x`, both paths advance the destination
+cursor and unmatched locations remain untouched. The pass verifies
+the stored sample, address, increment and restored registers before
+replacing the loop. Each iteration still reads before it writes, even
+when the buffers overlap.
+
+`M68kFilterTests` measures complete Release functions with 64 mixed
+samples on Copper68k's MC68000 model. The table uses separate input
+and output buffers. Additional tests cover exact overlap and an offset
+of one element in either direction.
+
+| Operation | Code bytes before → after | Emulated cycles before → after |
+| --- | ---: | ---: |
+| First unsigned byte maximum index | 52 → 50 | 4,382 → 2,308 |
+| Last unsigned word minimum index | 66 → 56 | 5,898 → 2,260 |
+| First signed word minimum index | 66 → 56 | 5,678 → 2,194 |
+| Fixed byte maximum index | 48 → 34 | 4,878 → 2,258 |
+| Unsigned word sum and XOR | 54 → 38 | 5,748 → 2,024 |
+| Unsigned word AND and OR | 60 → 46 | 6,260 → 2,036 |
+| Signed word sum and sum of squares | 56 → 42 | 8,444 → 5,232 |
+| Byte sum and nonzero count | 52 → 38 | 5,282 → 2,398 |
+| Unsigned word sum and maximum | 68 → 42 | 6,446 → 2,670 |
+| Compact nonzero bytes | 58 → 40 | 6,194 → 2,206 |
+| Compact nonzero words | 64 → 44 | 7,182 → 2,224 |
+| Compact bytes with bit 3 set | 60 → 44 | 5,742 → 2,732 |
+| Compact signed words below threshold | 78 → 52 | 5,974 → 2,302 |
+| Copy nonzero bytes at their original indices | 50 → 40 | 5,122 → 2,710 |
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the

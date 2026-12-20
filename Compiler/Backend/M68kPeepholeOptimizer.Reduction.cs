@@ -9,7 +9,8 @@ internal sealed partial class M68kPeepholeOptimizer
 {
     private sealed record GuardedReduction(int Result, int Inputs, List<int> Setup,
         List<int> Test, int Condition, List<int> Update, List<int>? Finish = null,
-        FirstExtremum? First = null);
+        FirstExtremum? First = null, int ExtraResults = 0, int Restored = 0, int Advance = 0,
+        bool FullCounter = false);
 
     private sealed record FirstExtremum(int Result, BranchFixup Branch, int Condition,
         int Move, int NextCompare);
@@ -31,18 +32,24 @@ internal sealed partial class M68kPeepholeOptimizer
         if (step.Opcode != (0x5280 | index)) return false;
 
         int at = test, operand = index, bound = -1;
+        if ((code[at].Opcode & 0xF1FF) == (0x2000 | index))
+        {
+            operand = code[at++].Opcode >> 9 & 7;
+            if (operand == index || at + 2 >= code.Count) return false;
+        }
         if (TryReadLoopLimit(code[at], out int limit, out int count))
         {
-            if (index >= 8 || limit == index || code[++at].Opcode != (0xB080 | index << 9 | limit)) return false;
+            if (operand >= 8 || limit == index || limit == operand ||
+                code[++at].Opcode != (0xB080 | operand << 9 | limit)) return false;
         }
-        else if (index < 8 && code[at].Opcode == (0x0C80 | index)) count = (int)code[at].ExtensionLong;
+        else if (index < 8 && code[at].Opcode == (0x0C80 | index))
+        {
+            if (operand != index && (!flow.TryGetFacts(code[test].Offset, out var copy) ||
+                (copy.LiveDataAfter & (1 << operand)) != 0)) return false;
+            count = (int)code[at].ExtensionLong;
+        }
         else
         {
-            if ((code[at].Opcode & 0xF1FF) == (0x2000 | index))
-            {
-                operand = code[at++].Opcode >> 9 & 7;
-                if (operand == index) return false;
-            }
             bound = code[at].Opcode & 7;
             if (operand >= 8 || code[at].Opcode != (0xB080 | operand << 9 | bound) ||
                 bound == index || bound == operand || !HasUnsignedWordBound(code, start, bound, flow, out _, 16))
@@ -89,13 +96,15 @@ internal sealed partial class M68kPeepholeOptimizer
             if (i != start && i != test - 1 && (defs & (1 << index)) != 0) return false;
             written |= defs;
         }
+        bool splitIndex = split && test == start + 4 && skip < 0 && other > first;
+        if (splitIndex) skip = other;
         if (skip < 0 || skip >= end - 2 || !TryGetBranch(code[skip].Offset, out var bypass)) return false;
         int live = after.LiveDataBefore | after.LiveAddressBefore << 8;
         int pos = first;
         if (split)
         {
-            if (other <= first || skip <= start + 2 || skip >= test - 1) return false;
-            pos++; // Saved first result, verified by PlanExtremaPair.
+            if (!splitIndex && (other <= first || skip <= start + 2 || skip >= test - 1)) return false;
+            pos++; // Saved first result, verified by the selected plan.
         }
         else if (skip <= first || other >= skip) return false;
         int limitRead = other < 0 ? skip : other;
@@ -103,17 +112,26 @@ internal sealed partial class M68kPeepholeOptimizer
             input.Stride is not (1 or 2 or 4) || pos >= limitRead) return false;
         int baseBit = 1 << input.Base;
         int boundBit = bound < 0 ? 0 : 1 << bound;
-        if ((written & (baseBit | boundBit)) != 0 || (live & (1 << index)) != 0) return false;
+        if ((written & baseBit) != 0 || (live & (1 << index)) != 0) return false;
         int cursor = input.Base >= 8 && (live & baseBit) == 0 ? input.Base - 8 : input.Cursor;
         GuardedReduction? plan;
-        if (other >= 0)
+        if (splitIndex)
+            plan = PlanSplitIndex(code, start, first, pos, skip, end - 1, index, input, cursor,
+                bound, count, live, flow);
+        else if (other >= 0)
             plan = PlanExtremaPair(code, start, test, first, pos, other, skip, end - 1, input, cursor, flow);
         else
             plan = PlanExtremum(code, start, pos, skip, end - 1, index, input, cursor)
-                ?? PlanConditionalCount(code, start, pos, skip, end - 1, input, cursor, count);
-        if (plan is null || (beforeUpdate & (1 << plan.Result)) != 0) return false;
-        int results = (1 << plan.Result) | (plan.First is { } one ? 1 << one.Result : 0);
-        if ((written & (plan.Inputs | (live & ~results))) != 0) return false;
+                ?? PlanWinningIndex(code, start, pos, skip, end - 1, index, input, cursor,
+                    bound, count, live, beforeUpdate)
+                ?? PlanGuardedSum(code, start, pos, skip, end - 1, index, input, cursor, count, flow)
+                ?? PlanConditionalCount(code, start, pos, skip, end - 1, input, cursor, count)
+                ?? PlanFilteredStore(code, start, pos, skip, end - 1, input, cursor, index, live, beforeUpdate);
+        if (plan is null) return false;
+        int result = plan.Result < 0 ? 0 : 1 << plan.Result;
+        if ((beforeUpdate & result) != 0) return false;
+        int results = result | plan.ExtraResults | (plan.First is { } one ? 1 << one.Result : 0);
+        if ((written & ~plan.Restored & (boundBit | plan.Inputs | (live & ~results))) != 0) return false;
         int reserved = live | plan.Inputs | baseBit | results | (1 << index);
         int counter = bound >= 0 && (reserved & boundBit) == 0 ? bound : index;
         if (counter >= 8 || (input.Scratch & (reserved >> 8)) != 0) return false;
@@ -121,9 +139,10 @@ internal sealed partial class M68kPeepholeOptimizer
         // is private to the loop. Otherwise use the original scratch.
         if (input.Scratch == 0 && ((live | plan.Inputs) & baseBit) != 0) return false;
         int cursorSetup = input.Base == cursor + 8 ? 0 : 0x2040 | cursor << 9 | input.Base;
-        int seed = bound < 0 ? count <= 128 ? 2 : 4 : counter == bound ? 6 : 8;
+        int seed = bound < 0 ? count <= 128 ? 2 : plan.FullCounter ? 6 : 4 : counter == bound ? 6 : 8;
         int words = plan.Setup.Count + plan.Test.Count + plan.Update.Count + (plan.Finish?.Count ?? 0);
         if (plan.First != null) words += 4;
+        if (plan.Advance != 0) words++;
         if (seed + (cursorSetup == 0 ? 0 : 2) + 2 * words + 8 > exit - begin) return false;
 
         MoveLabelsToOffset(begin + 2, exit, begin);
@@ -140,6 +159,7 @@ internal sealed partial class M68kPeepholeOptimizer
             Write(0x6500); Write(0);
         }
         else if (count <= 128) Write(0x7000 | counter << 9 | (count - 1));
+        else if (plan.FullCounter) { Write(0x203C | counter << 9); Write(0); Write(count - 1); }
         else { Write(0x303C | counter << 9); Write(count - 1); }
         if (cursorSetup != 0) Write(cursorSetup);
         foreach (int word in plan.Setup) Write(word);
@@ -158,6 +178,7 @@ internal sealed partial class M68kPeepholeOptimizer
         Write(0x6000 | plan.Condition << 8); Write(0);
         foreach (int word in plan.Update) Write(word);
         _buffer.Labels[bypass.Target] = at;
+        if (plan.Advance != 0) Write(plan.Advance);
         _buffer.Branches.Add(new(at, initial.Target, CanRelaxToShort: false));
         Write(0x51C8 | counter); Write(0);
         if (plan.Finish != null)
@@ -295,7 +316,8 @@ internal sealed partial class M68kPeepholeOptimizer
     }
 
     private GuardedReduction? PlanExtremum(IReadOnlyList<M68kEmittedInstruction> code,
-        int start, int at, int skip, int end, int index, StreamPointer input, int cursor)
+        int start, int at, int skip, int end, int index, StreamPointer input, int cursor,
+        bool indexed = false, bool sharedSum = false)
     {
         int condition = code[skip].Opcode >> 8 & 15;
         if (condition is not (2 or 3 or 4 or 5 or 12 or 13 or 14 or 15) || at >= skip - 1) return null;
@@ -308,6 +330,7 @@ internal sealed partial class M68kPeepholeOptimizer
         int sample = code[at].Opcode >> 9 & 7;
         if (at >= skip - 1 || code[at++].Opcode != (size | sample << 9 | input.LoadMode) ||
             sample == right || left == right) return null;
+        if (sharedSum) at++; // ADD.L/ADDA.L verified by PlanGuardedSum.
         int result = right;
         if (at < skip - 1 && (code[at].Opcode & 0xFFF8) == (0x2000 | right << 9))
             result = code[at++].Opcode & 7;
@@ -357,7 +380,7 @@ internal sealed partial class M68kPeepholeOptimizer
         // range. Compare unsigned low bits with the corresponding Bcc.
         // Sign-extend a narrow result only on the nonempty exit.
         if (input.Stride < 4 && (!signed || condition >= 12) &&
-            TryReductionSeed(code, start, result, out int seed) &&
+            TryReductionSeed(code, indexed ? start - 1 : start, result, out int seed) &&
             (signed ? seed == (input.Stride == 1 ? (sbyte)seed : (short)seed) :
                 seed >= 0 && seed <= (input.Stride == 1 ? 255 : 65535)))
         {
