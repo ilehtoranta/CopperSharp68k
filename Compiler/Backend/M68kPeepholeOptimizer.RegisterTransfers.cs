@@ -16,7 +16,7 @@ internal sealed partial class M68kPeepholeOptimizer
             if ((first.Opcode & 0xFFF8) == 0x51C8 && first.TargetOffset is { } head && head < first.Offset &&
                 (TryAllocateLoopBase(code, i, head, dataflow) ||
                  _assembler.GeneratedCodeSizeOptions?.WidenAlignedRamTransfers == true &&
-                 TryWidenRuntimeTransfer(code, i, head, dataflow))) return true;
+                 TryWidenCountedTransfer(code, i, head, dataflow))) return true;
             if (first.Length != 2) continue;
             if ((first.Opcode & 0xFFF8) == 0x48C0)
             {
@@ -84,8 +84,12 @@ internal sealed partial class M68kPeepholeOptimizer
                     HasInternalLabel(op) || HasAddressFixup(op) ||
                     _assembler.TryGetInstructionEffects(op.Offset, out _) ||
                     !flow.TryGetFacts(op.Offset, out var step)) break;
+                // A zero-trip edge may also skip the signed sum's final
+                // MOVE.L An,Dn. Both moved registers must be dead there.
                 if (op.Kind == M68kInstructionKind.ConditionalBranch && (op.Opcode & 0xF000) == 0x6000 &&
-                    op.TargetOffset == code[latch].Offset + code[latch].Length &&
+                    (op.TargetOffset == code[latch].Offset + code[latch].Length ||
+                     latch + 2 < code.Count && (code[latch + 1].Opcode & 0xF1F8) == 0x2008 &&
+                     op.TargetOffset == code[latch + 2].Offset) &&
                     flow.TryGetFacts(op.TargetOffset.Value, out var exit) &&
                     ((exit.LiveAddressBefore & address) | (exit.LiveDataBefore & data)) == 0) continue;
                 if (op.Kind != M68kInstructionKind.Normal || step.Effects.IsBarrier ||

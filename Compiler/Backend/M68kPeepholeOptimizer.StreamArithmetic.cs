@@ -7,6 +7,39 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // ADDA.W and SUBA.W sign-extend the memory operand into a 32-bit
+    // accumulator. Keep its transfer back to Dn on the nonempty path.
+    private static ParallelPointers? PlanSignedWordSum(IReadOnlyList<M68kEmittedInstruction> code,
+        int first, int end, int index, int counter, int liveAddresses, int liveData)
+    {
+        if (end - first is < 5 or > 9) return null;
+        int op = code[end - 1].Opcode, value = op & 7, sum = op >> 9 & 7;
+        if ((op & 0xF1F8) is not (0xD080 or 0x9080) || code[end - 2].Opcode != (0x48C0 | value))
+            return null;
+        for (int i = first; i < end; i++)
+            if (code[i].Kind != M68kInstructionKind.Normal) return null;
+        int at = first;
+        if (!TryStreamPointer(code, ref at, end, index, out var input) || at != end - 3 ||
+            input.Stride != 2 || input.Offset != 0 ||
+            code[at].Opcode != (0x3000 | value << 9 | input.LoadMode)) return null;
+        int temps = input.Temp | (1 << value);
+        int reserved = (1 << index) | (1 << counter);
+        int basis = 1 << input.Base;
+        if ((temps & (liveData | reserved | basis | (1 << sum))) != 0 ||
+            ((reserved | basis) & (1 << sum)) != 0 || (reserved & basis) != 0 ||
+            (input.Scratch & (liveAddresses | (reserved >> 8))) != 0) return null;
+
+        var setup = new List<int>();
+        int used = liveAddresses;
+        int cursor = AllocateStreamCursor(input, basis, input.Scratch, ref used, setup);
+        int free = 0x3F & ~used;
+        if (cursor < 0 || free == 0) return null;
+        int acc = System.Numerics.BitOperations.TrailingZeroCount((uint)free);
+        setup.Add(0x2040 | acc << 9 | sum);
+        int add = (op & 0xF000) | 0xD8 | acc << 9 | cursor;
+        return new(setup, [add], Finish: 0x2008 | sum << 9 | acc);
+    }
+
     // Load, update and store the same element. Only the low bits of the
     // temporary reach memory. The counted-loop checks require dead exit CCR.
     private ParallelPointers? PlanInPlaceUpdate(IReadOnlyList<M68kEmittedInstruction> code,

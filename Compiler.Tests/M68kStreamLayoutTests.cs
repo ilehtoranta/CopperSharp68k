@@ -191,7 +191,8 @@ public sealed class M68kStreamLayoutTests(ITestOutputHelper output)
     [InlineData("full-width", false)]
     [InlineData("extra-entry", false)]
     [InlineData("same-cursor", false)]
-    [InlineData("unknown-fill", false)]
+    [InlineData("register-fill", true)]
+    [InlineData("no-scratch", false)]
     public void WidenOnlyGuardedRamTransfers(string guard, bool widen)
     {
         var a = new M68kAssembler
@@ -205,9 +206,9 @@ public sealed class M68kStreamLayoutTests(ITestOutputHelper output)
         if (guard == "extra-entry") a.Mark("external");
         a.EmitBranch(M68kCondition.CarrySet, "exit");
         a.Mark("body");
-        a.EmitWord(guard switch { "same-cursor" => 0x12D9, "unknown-fill" => 0x12C0, _ => 0x12D8 });
+        a.EmitWord(guard switch { "same-cursor" => 0x12D9, "register-fill" or "no-scratch" => 0x12C0, _ => 0x12D8 });
         a.EmitDbra(2, "body");
-        Exit(a, guard == "live-count" ? 4 : 0, 128, guard == "live-flags");
+        Exit(a, guard switch { "live-count" => 4, "no-scratch" => 0xFB, _ => 0 }, 128, guard == "live-flags");
         a.Mark("end");
         a.OptimizeForCpu(guard == "other-cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
         var code = M68kInstructionDataflow.Analyze(a).Instructions;

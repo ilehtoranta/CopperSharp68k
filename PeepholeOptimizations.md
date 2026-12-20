@@ -372,6 +372,51 @@ stream fixtures. The remaining cases use `M68kRowLoopTests`.
 | Runtime Q15 scaling | 62 → 40 | 12,400 → 5,352 |
 | Fixed Q15 scaling | 58 → 30 | 12,896 → 5,320 |
 
+### Runtime rectangles and signed word sums
+
+The MC68000 row planner also accepts runtime dimensions proven to be
+unsigned 16-bit values. Each dimension has its own zero test. A nonempty
+rectangle uses nested DBRA loops, so the total element count can exceed
+65,536. The inner loop starts with a fresh copy of the column countdown.
+The planner computes the signed byte distance from each row end to the
+next row start once, using long arithmetic. This preserves the order of
+overlapping rows and handles a pitch smaller than the width.
+
+Supported forms include rectangular copies, constant fills and longword
+sums. The planner also recognizes the compiler's full multiply for
+`y * pitch + x` and the loop layout that saves the two bounds in private
+stack slots. It checks the complete multiply, spill and reload sequences
+before removing them. The optimization requires dead counters and enough
+registers for the cursors and row advances.
+
+For a 32-bit sum of signed words, a spare address register can hold the
+accumulator. ADDA.W and SUBA.W sign-extend each sample directly from
+memory. The loop copies the result back to its original register on the
+nonempty path. Unsigned samples and live condition codes prevent this
+rewrite.
+
+```asm
+.loop:
+    adda.w  (a0)+,a1
+    dbra    d5,.loop
+```
+
+`M68kRuntimeRowTests` measures complete Release functions on Copper68k's
+MC68000 model using 8 × 8 rectangles or 64 signed words.
+
+| Operation | Code bytes before → after | Emulated cycles before → after |
+| --- | ---: | ---: |
+| Byte copy, constant pitches | 88 → 60 | 11,026 → 1,832 |
+| Word copy, constant pitches | 94 → 66 | 12,090 → 1,852 |
+| Packed byte copy | 116 → 46 | 27,154 → 1,676 |
+| Word copy, runtime pitches | 170 → 86 | 33,674 → 1,916 |
+| Byte copy, explicit row advances | 94 → 74 | 5,906 → 1,876 |
+| Longword row fill | 62 → 52 | 7,170 → 1,752 |
+| Longword row sum | 64 → 56 | 6,770 → 1,892 |
+| Signed word sum | 42 → 32 | 4,948 → 1,496 |
+| Signed word subtraction | 46 → 36 | 4,956 → 1,504 |
+| Fixed signed word sum | 38 → 22 | 5,444 → 1,464 |
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the
@@ -465,8 +510,12 @@ access width is safe. The compiler cannot infer those properties from raw
 pointers. This option is separate from `FoldNativeRamUpdates`. The MC68000
 planner groups four bytes or two words per MOVE.L for constant counts
 divisible by the group size. It replicates literal fills before the loop.
-Fixed counts with partial groups and externally supplied fill values
-retain their original width.
+Register-supplied fills replicate the low byte or word into a longword
+once before the loop. A word pattern needs one free data register. A byte
+pattern can also use its original register if dead on exit, or a second
+free data register if the original value remains live. Fixed register
+fills require eight or more complete longword stores. Fixed counts with
+partial groups retain their original width.
 
 For a proven unsigned 16-bit runtime count, a leading word and a trailing
 byte handle remainders without crossing the end of the buffer. Entry at
@@ -494,6 +543,17 @@ baseline uses the same options.
 | Word fill with 0x1234 | 30 → 34 | 1,236 → 804 |
 | Byte copy, count multiple of four | 44 → 32 | 4,208 → 598 |
 | Word fill, even count | 44 → 30 | 4,952 → 808 |
+
+The following `M68kRuntimeRowTests` cases supply the fill value at runtime.
+They use the same emulator and 64 elements, with widening enabled on both
+builds. Replicating a byte costs more setup code than replicating a word.
+
+| Register fill | Code bytes before → after | Emulated cycles before → after |
+| --- | ---: | ---: |
+| Byte, runtime count | 28 → 50 | 1,240 → 520 |
+| Word, runtime count | 28 → 38 | 1,240 → 820 |
+| Byte, fixed count | 18 → 30 | 1,208 → 450 |
+| Word, fixed count | 18 → 24 | 1,208 → 772 |
 
 ### In-place updates and three-buffer transforms
 

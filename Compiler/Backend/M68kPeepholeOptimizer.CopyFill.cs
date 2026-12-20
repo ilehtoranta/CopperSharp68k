@@ -114,7 +114,7 @@ internal sealed partial class M68kPeepholeOptimizer
         if (group == 0 || count % group != 0) return count;
         if ((move & 0x38) == 0)
         {
-            // A register supplied from outside the loop has unknown upper bits.
+            // Handle register-supplied values after cursor allocation.
             var setup = plan.Setup;
             if (setup.Count == 1) return count;
             int value = setup.Count == 2 ? unchecked((sbyte)setup[1]) : setup[3];
@@ -138,12 +138,37 @@ internal sealed partial class M68kPeepholeOptimizer
         else setup.AddRange([0x203C | (move & 7) << 9, pair, pair]);
     }
 
+    // Build the pattern without assuming anything about the high bits
+    // of the input. A second dead register saves one byte-copy sequence.
+    private static bool ReplicateFillRegister(List<int> setup, ref int move, int counter, int live)
+    {
+        int src = move & 7;
+        int free = 255 & ~(live | (1 << counter) | (1 << src));
+        if (free == 0) return false;
+        int pattern = System.Numerics.BitOperations.TrailingZeroCount((uint)free);
+        int low = src;
+        setup.Add(0x2000 | pattern << 9 | src);
+        if ((move >> 12) == 1)
+        {
+            setup.Add(0xE148 | pattern); // LSL.W #8
+            setup.Add(0x1000 | pattern << 9 | src);
+            int spare = 255 & ~(live | (1 << counter) | (1 << pattern));
+            if (spare == 0) return false;
+            low = System.Numerics.BitOperations.TrailingZeroCount((uint)spare);
+            setup.Add(0x2000 | low << 9 | pattern);
+        }
+        setup.Add(0x4840 | pattern); // SWAP
+        setup.Add(0x3000 | pattern << 9 | low);
+        move = (move & ~7) | pattern;
+        return true;
+    }
+
     // Run after cursor allocation so widened loops keep direct An loads.
-    // Accept only a guarded, single-transfer DBRA in opted-in generated code.
-    private bool TryWidenRuntimeTransfer(IReadOnlyList<M68kEmittedInstruction> code, int latch,
+    // Accept only a single-transfer DBRA in opted-in generated code.
+    private bool TryWidenCountedTransfer(IReadOnlyList<M68kEmittedInstruction> code, int latch,
         int head, M68kInstructionDataflow flow)
     {
-        if (latch < 3 || code[latch - 1].Offset != head) return false;
+        if (latch < 2 || code[latch - 1].Offset != head) return false;
         int move = code[latch - 1].Opcode, counter = code[latch].Opcode & 7;
         int dst = move >> 9 & 7, src = move & 7;
         bool copy = (move & 0x38) == 0x18;
@@ -154,18 +179,21 @@ internal sealed partial class M68kPeepholeOptimizer
             (after.LiveDataBefore & (1 << counter)) != 0 || !TryGetBranch(code[latch].Offset, out var repeat))
             return false;
 
-        int guard = latch - 2, pair = 0;
+        int guard = latch - 2, pair = -1;
         if (!copy)
         {
-            // Hoisting a replicated literal across the zero test requires
-            // the destination register to be dead even on the empty path.
-            if ((after.LiveDataBefore & (1 << src)) != 0) return false;
-            var literal = code[guard--];
+            var literal = code[guard];
             if ((literal.Opcode & 0xFF00) == (0x7000 | src << 9))
                 pair = FillPair(move, unchecked((sbyte)literal.Opcode));
             else if (literal.Opcode == (0x203C | src << 9) && literal.Length == 6)
                 pair = FillPair(move, (int)literal.ExtensionLong);
-            else return false;
+            if (pair >= 0)
+            {
+                // Hoisting a literal across the zero test requires its
+                // destination to be dead even on the empty path.
+                if ((after.LiveDataBefore & (1 << src)) != 0) return false;
+                guard--;
+            }
         }
         int lastSetup = guard;
         while (guard > 0 && lastSetup - guard < 2 && (code[guard].Opcode & 0xF1F0) == 0x2040)
@@ -174,13 +202,15 @@ internal sealed partial class M68kPeepholeOptimizer
             if (cursor != dst && !(copy && cursor == src) || (after.LiveAddressBefore & (1 << cursor)) != 0)
                 return false;
         }
-        if (guard < 1 || (code[guard].Opcode & 0xFF00) != 0x6500 || code[guard].TargetOffset != exit ||
-            code[guard - 1].Opcode != (0x5340 | counter) || !TryGetBranch(code[guard].Offset, out var leave) ||
-            !HasUnsignedWordBound(code, guard - 1, counter, flow, out int mask)) return false;
-        int start = code[guard - 1].Offset;
+        if (guard < 0) return false;
+        bool fixedFill = !copy && pair < 0 && ((code[guard].Opcode & 0xFF80) == (0x7000 | counter << 9) ||
+            code[guard].Opcode == (0x303C | counter << 9));
+        int first = fixedFill ? guard : guard - 1;
+        if (first < 0) return false;
+        int start = code[first].Offset;
         if (!GeneratedSizeEligible(start, exit) || !HasSingleLoopEntry(start, exit, repeat, start, start)) return false;
         var words = new List<int>();
-        for (int n = guard - 1; n <= latch; n++)
+        for (int n = first; n <= latch; n++)
         {
             var op = code[n];
             if (!op.IsDecoded || op.Offset + op.Length != code[n + 1].Offset || HasInternalLabel(op) ||
@@ -188,10 +218,29 @@ internal sealed partial class M68kPeepholeOptimizer
             if (n > guard && n <= lastSetup)
             {
                 if ((op.Opcode & 15) == counter) return false;
-                words.Add(op.Opcode);
+                if (!fixedFill) words.Add(op.Opcode);
             }
         }
-        if (!copy) EmitFillLiteral(words, move, pair);
+        if (pair >= 0) EmitFillLiteral(words, move, pair);
+        else if (!copy && !ReplicateFillRegister(words, ref move, counter, after.LiveDataBefore)) return false;
+
+        if (fixedFill)
+        {
+            var seed = code[guard];
+            int count = 1 + (seed.Length == 2 ? seed.Opcode & 127 : seed.ExtensionWord);
+            int group = (move >> 12) == 1 ? 4 : 2;
+            // Amortize the register replication over at least eight stores.
+            if (count < 8 * group || count % group != 0) return false;
+            if (seed.Length == 2) _buffer.WriteWord(start, (seed.Opcode & 0xFF00) | (count / group - 1));
+            else _buffer.WriteWord(start + 2, count / group - 1);
+            _buffer.InsertBytes(head, 2 * words.Count, shiftBoundaryLabels: true, shiftBoundaryAnchors: true);
+            for (int n = 0; n < words.Count; n++) _buffer.WriteWord(head + 2 * n, words[n]);
+            _buffer.WriteWord(head + 2 * words.Count, 0x2000 | (move & 0xFFF));
+            return true;
+        }
+        if ((code[guard].Opcode & 0xFF00) != 0x6500 || code[guard].TargetOffset != exit ||
+            code[first].Opcode != (0x5340 | counter) || !TryGetBranch(code[guard].Offset, out var leave) ||
+            !HasUnsignedWordBound(code, first, counter, flow, out int mask)) return false;
 
         // Consume an optional word first, keeping the longword loop even.
         // ROR.L #2 puts bit 1 in C and bit 0 in bit 30. DBRA changes
@@ -300,7 +349,8 @@ internal sealed partial class M68kPeepholeOptimizer
         count = WidenTransfer(plan, count, code[start + 2].Offset, code[bodyEnd].Offset);
         int at = init.Offset;
         int setup = bound >= 0 ? (reuseBound ? 6 : 8) : count <= 128 ? 2 : 4;
-        if (setup + 2 * (plan.Setup.Count + plan.Body.Count) + 4 > exit - at) return false;
+        if (setup + 2 * (plan.Setup.Count + plan.Body.Count) + 4 + (plan.Finish == 0 ? 0 : 2) > exit - at)
+            return false;
         MoveLabelsToOffset(at + 2, exit, at);
         _buffer.Branches.Remove(initial);
         _buffer.Branches.Remove(repeat);
@@ -323,6 +373,7 @@ internal sealed partial class M68kPeepholeOptimizer
         _buffer.Branches.Add(new BranchFixup(at, repeat.Target, CanRelaxToShort: false));
         Write(0x51C8 | counter);
         Write(0);
+        if (plan.Finish != 0) Write(plan.Finish);
         _buffer.RemoveBytes(at, exit - at);
         return true;
 

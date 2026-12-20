@@ -1,0 +1,394 @@
+/*
+- Copyright (C) 2026 Ilkka Lehtoranta
+- SPDX-License-Identifier: MIT
+ */
+
+using Amiga;
+using Copper68k;
+using CopperSharp.Compiler.Backend;
+using CopperSharp.Targets.Amiga;
+using Xunit.Abstractions;
+
+namespace CopperSharp.Compiler.Tests;
+
+public sealed class M68kRuntimeRowTests(ITestOutputHelper output)
+{
+    [Theory]
+    [InlineData(nameof(RuntimeRowFixture.Rows), 1, 60, 1832)]
+    [InlineData(nameof(RuntimeRowFixture.Words), 2, 66, 1852)]
+    [InlineData(nameof(RuntimeRowFixture.Packed), 1, 46, 1676)]
+    [InlineData(nameof(RuntimeRowFixture.Pitched), 2, 86, 1916)]
+    [InlineData(nameof(RuntimeRowFixture.Advance), 1, 74, 1876)]
+    [InlineData(nameof(RuntimeRowFixture.RowFill), 4, 52, 1752)]
+    [InlineData(nameof(RuntimeRowFixture.RowSum), 4, 56, 1892)]
+    [InlineData(nameof(RuntimeRowFixture.Sum), 2, 32, 1496)]
+    [InlineData(nameof(RuntimeRowFixture.Subtract), 2, 36, 1504)]
+    [InlineData(nameof(RuntimeRowFixture.FixedSum), 2, 22, 1464)]
+    [InlineData(nameof(RuntimeRowFixture.FillByte), 1, 50, 520)]
+    [InlineData(nameof(RuntimeRowFixture.FillWord), 2, 38, 820)]
+    [InlineData(nameof(RuntimeRowFixture.FixedFillByte), 1, 30, 450)]
+    [InlineData(nameof(RuntimeRowFixture.FixedFillWord), 2, 24, 772)]
+    [InlineData(nameof(RuntimeRowFixture.FillByte), 1, 28, 1240, false)]
+    [InlineData(nameof(RuntimeRowFixture.FillWord), 2, 28, 1240, false)]
+    public void CompiledLoop(string entry, int width, int maxBytes, int maxCycles, bool widen = true)
+    {
+        var image = AmigaM68kCompiler.Compile(new()
+        {
+            AssemblyPath = typeof(RuntimeRowFixture).Assembly.Location,
+            EntryPoint = typeof(RuntimeRowFixture).FullName + "::" + entry, IncludedExportNames = [],
+            CodeSizeOptimizations = new() { WidenAlignedRamTransfers = widen },
+            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
+            ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
+        });
+        var asm = new M68kAssembler();
+        for (int n = 0; n < image.Code.Length; n += 2)
+            asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        output.WriteLine(asm.RenderAssembly(M68kCpuTarget.M68000));
+        Assert.InRange(image.Code.Length, 1, maxBytes);
+        bool rectangle = entry is "Rows" or "Words" or "Advance" or "Pitched" or "Packed" or "RowSum" or "RowFill";
+        var bus = new TestBus(0x160000);
+        ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
+        const int a = 0x20000;
+        (int, int)[] sizes = rectangle
+            ? [(8, 8), (0, 0), (0, 5), (7, 0), (1, 1), (3, 5), (13, 4), (257, 2), (65535, 1)]
+            : entry.StartsWith("Fixed", StringComparison.Ordinal) ? [(64, 1)]
+            : [(64, 1), (0, 1), (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (7, 1), (32768, 1), (65535, 1)];
+        if (entry is "Packed" or "Pitched" or "Advance") sizes = [.. sizes, (1, 65535)];
+        if (entry == "Packed") sizes = [.. sizes, (256, 257)];
+        foreach (var (columns, rows) in sizes)
+        {
+            int b = columns == 3 ? a + width : 0xb0000;
+            int pitch = entry == "Packed" ? columns : 16, destPitch = entry == "Packed" ? columns : 12;
+            if (entry is "Advance" or "Pitched")
+            {
+                if (rows == 65535) pitch = destPitch = 1;
+                if (columns == 257) { pitch = 65535; destPitch = 32769; }
+                if (columns == 13) { pitch = 0; destPitch = 7; }
+            }
+            uint value = columns switch { 2 => 0xdead0000, 3 => 0xabcdffff, 4 => 0x80000080, _ => 0xdead80f1 };
+            bool empty = rows == 0 || columns == 0;
+            bus.WriteLong(0x2000, empty ? uint.MaxValue : (uint)a);
+            bus.WriteLong(0x2004, empty ? uint.MaxValue : (uint)b);
+            bus.WriteLong(0x2008, 0xdead0000u | (uint)columns);
+            bus.WriteLong(0x200c, 0xbeef0000u | (uint)rows);
+            bus.WriteLong(0x2010, 0xaff00000u | (uint)pitch);
+            bus.WriteLong(0x2014, 0xbad00000u | (uint)destPitch);
+            bus.WriteLong(0x2018, value);
+            bus.WriteLong(0x150000, 0x1000);
+            bus.Memory.AsSpan(0xb0000, 0x50000).Fill(0xcc);
+            for (int n = 0; n < 0x50000; n++) bus.Memory[a + n] = (byte)(13 * n + 71);
+            if (width == 2) { bus.WriteWord(a, 0x8000); bus.WriteWord(a + 2, 0x7fff); }
+            var expected = new TestBus(bus.Memory.Length);
+            bus.Memory.CopyTo(expected.Memory, 0);
+            int sum = entry == "Subtract" ? 1234 : 0;
+            for (int y = 0; y < rows; y++)
+            for (int x = 0; x < columns; x++)
+            {
+                int src = a + width * (pitch * y + x);
+                int dst = b + width * (destPitch * y + x);
+                if (entry == "RowSum") sum = unchecked(sum + (int)expected.ReadLong((uint)src));
+                else if (entry == "RowFill") expected.WriteLong((uint)src, 45);
+                else if (rectangle) Array.Copy(expected.Memory, src, expected.Memory, dst, width);
+                else if (entry.Contains("Fill"))
+                {
+                    if (width == 1) expected.Memory[src] = (byte)value;
+                    else expected.WriteWord((uint)src, (ushort)value);
+                }
+                else sum = unchecked(sum + (entry == "Subtract" ? -1 : 1) * (short)expected.ReadWord((uint)src));
+            }
+            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            cpu.Reset(0x10000 + image.EntryPoint, 0x150000);
+            for (int n = 0; n < 8000 + 80 * columns * rows && cpu.State.ProgramCounter != 0x1000; n++)
+                cpu.ExecuteInstruction();
+            Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+            Assert.Equal(0x150004u, cpu.State.A[7]);
+            if (entry.Contains("Sum") || entry == "Subtract") Assert.Equal(sum, (int)cpu.State.D[0]);
+            Assert.True(expected.Memory.AsSpan(a - 4, 0x120008).SequenceEqual(bus.Memory.AsSpan(a - 4, 0x120008)),
+                $"Unexpected memory at {columns} columns and {rows} rows");
+            if (columns * rows == 64)
+            {
+                output.WriteLine($"BENCH {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("wide-height", false)]
+    [InlineData("wide-width", false)]
+    [InlineData("live-width", false)]
+    [InlineData("live-height", false)]
+    [InlineData("modified-width", false)]
+    [InlineData("extra-entry", false)]
+    [InlineData("other-cpu", false)]
+    public void RowsRequireStableWordBounds(string guard, bool fold)
+    {
+        var a = new M68kAssembler();
+        if (guard != "wide-height") { a.EmitWord(0x0286); a.EmitLong(65535); }
+        if (guard != "wide-width") { a.EmitWord(0x0287); a.EmitLong(65535); }
+        a.EmitWord(0x7800);
+        a.EmitBranch(M68kCondition.True, "method:rows:BB1");
+        a.Mark("method:rows:BB2");
+        a.EmitWord(0x5284);
+        a.Mark("method:rows:BB1");
+        a.EmitWord(0xB886); // CMP.L D6,D4
+        a.EmitBranch(M68kCondition.GreaterOrEqual, "exit");
+        a.EmitWord(0x7400);
+        a.Mark("inner");
+        a.EmitWord(0xB487); // CMP.L D7,D2
+        a.EmitBranch(M68kCondition.GreaterOrEqual, "method:rows:BB2");
+        if (guard == "extra-entry") a.Mark("external");
+        a.EmitWord(0x2004); a.EmitWord(0xE988); // y * 16
+        a.EmitWord(0xD082); a.EmitWord(0xE588);
+        a.EmitWord(0x2045); a.EmitWord(0xD1C0);
+        a.EmitWord(0xD690);
+        if (guard == "modified-width") a.EmitWord(0x5287);
+        a.EmitWord(0x5282);
+        a.EmitBranch(M68kCondition.True, "inner");
+        Exit(a, guard switch { "live-height" => 72, "live-width" => 136, _ => 8 });
+        a.OptimizeForCpu(guard == "other-cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
+        Assert.Equal(fold, M68kInstructionDataflow.Analyze(a).Instructions.Count(i => i.Kind == M68kInstructionKind.Dbcc) == 2);
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("unsigned", false)]
+    [InlineData("live-sample", false)]
+    [InlineData("live-flags", false)]
+    [InlineData("live-cursor", false)]
+    [InlineData("no-accumulator", false)]
+    [InlineData("wrong-stride", false)]
+    [InlineData("extra-entry", false)]
+    [InlineData("other-cpu", false)]
+    public void RequireSignedWordAndFreeAccumulator(string guard, bool fold)
+    {
+        var a = new M68kAssembler();
+        a.EmitWord(0x0285); a.EmitLong(65535);
+        a.EmitWord(0x7400);
+        a.Mark("test");
+        a.EmitWord(0xB485);
+        a.EmitBranch(M68kCondition.GreaterOrEqual, "exit");
+        a.EmitWord(0x2002); a.EmitWord(guard == "wrong-stride" ? (ushort)0xE588 : (ushort)0xD080);
+        a.EmitWord(0x2044); a.EmitWord(0xD1C0);
+        if (guard == "extra-entry") a.Mark("external");
+        a.EmitWord(0x3010);
+        if (guard == "unsigned") { a.EmitWord(0x0280); a.EmitLong(65535); }
+        else a.EmitWord(0x48C0);
+        a.EmitWord(0xD680);
+        a.EmitWord(0x5282);
+        a.EmitBranch(M68kCondition.True, "test");
+        Exit(a, guard == "live-sample" ? 9 : 8,
+            guard switch { "live-cursor" => 129, "no-accumulator" => 254, _ => 128 }, guard == "live-flags");
+        a.OptimizeForCpu(guard == "other-cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
+        Assert.Equal(fold, M68kInstructionDataflow.Analyze(a).Instructions.Any(i => (i.Opcode & 0xF1F8) == 0xD0D8));
+    }
+
+    [Theory]
+    [InlineData(0, true, true)]
+    [InlineData(0, false, true)]
+    [InlineData(8, true, false)]
+    [InlineData(65, false, false)]
+    [InlineData(64, true, true)]
+    [InlineData(64, false, true)]
+    [InlineData(512, true, true)]
+    [InlineData(65536, false, true)]
+    public void PreserveRegisterFillSource(int count, bool bytes, bool widen)
+    {
+        var a = new M68kAssembler
+        {
+            GeneratedCodeSizeOptions = new() { WidenAlignedRamTransfers = true },
+            GeneratedCodeSizeRanges = [("start", "end")]
+        };
+        a.Mark("start");
+        if (count == 0)
+        {
+            a.EmitWord(0x0282); a.EmitLong(65535);
+            a.EmitWord(0x5342);
+            a.EmitBranch(M68kCondition.CarrySet, "exit");
+        }
+        else if (count <= 128) a.EmitWord((ushort)(0x7400 | (count - 1)));
+        else { a.EmitWord(0x343C); a.EmitWord((ushort)(count - 1)); }
+        a.Mark("body");
+        a.EmitWord(bytes ? (ushort)0x10C0 : (ushort)0x30C0);
+        a.EmitDbra(2, "body");
+        Exit(a, 1, 129);
+        a.Mark("end");
+        a.OptimizeForM68000();
+        Assert.Equal(widen, M68kInstructionDataflow.Analyze(a).Instructions.Any(i => (i.Opcode & 0xFFF8) == 0x20C0));
+        var bus = new TestBus(0x110000);
+        a.Link(0x10000, new Dictionary<string, uint>()).Bytes.CopyTo(bus.Memory, 0x10000);
+        bus.WriteLong(0x100000, 0x1000);
+        using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+        cpu.Reset(0x10000, 0x100000);
+        cpu.State.D[0] = 0x1234fedc;
+        cpu.State.D[2] = 0xbaad0017;
+        cpu.State.A[0] = 0x20000;
+        for (int n = 0; n < 150000 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
+        Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+        Assert.Equal(0x1234fedcu, cpu.State.D[0]);
+        int length = (count == 0 ? 23 : count) * (bytes ? 1 : 2);
+        Assert.Equal(0x20000u + (uint)length, cpu.State.A[0]);
+        for (int i = 0; i < length; i++)
+            Assert.Equal(bytes || i % 2 == 1 ? (byte)0xdc : (byte)0xfe, bus.Memory[0x20000 + i]);
+    }
+
+    private static void Exit(M68kAssembler a, int data, int addresses = 128, bool flags = false)
+    {
+        a.Mark("exit");
+        a.SetInstructionEffects(a.Offset, new((ushort)data, 0, (ushort)addresses, 128,
+            flags ? M68kConditionCodeSet.Zero : M68kConditionCodeSet.None, M68kConditionCodeSet.None,
+            M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+        a.EmitWord(0x4E75);
+    }
+}
+
+public static unsafe class RuntimeRowFixture
+{
+    public static void Rows()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (byte*)APTR.ReadUInt32((APTR)0x2004, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int rows = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < columns; x++) b[y * 12 + x] = a[y * 16 + x];
+        }
+    }
+
+    public static void Words()
+    {
+        var a = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (ushort*)APTR.ReadUInt32((APTR)0x2004, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int rows = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < columns; x++) b[y * 12 + x] = a[y * 16 + x];
+        }
+    }
+
+    public static void Packed()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (byte*)APTR.ReadUInt32((APTR)0x2004, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int rows = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < columns; x++) b[y * columns + x] = a[y * columns + x];
+        }
+    }
+
+    public static void Pitched()
+    {
+        var a = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (ushort*)APTR.ReadUInt32((APTR)0x2004, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int rows = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        int pitch = (ushort)APTR.ReadUInt32((APTR)0x2010, 0);
+        int destPitch = (ushort)APTR.ReadUInt32((APTR)0x2014, 0);
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < columns; x++) b[y * destPitch + x] = a[y * pitch + x];
+        }
+    }
+
+    public static void Advance()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (byte*)APTR.ReadUInt32((APTR)0x2004, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int rows = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        int pitch = (ushort)APTR.ReadUInt32((APTR)0x2010, 0);
+        int destPitch = (ushort)APTR.ReadUInt32((APTR)0x2014, 0);
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < columns; x++) b[x] = a[x];
+            a += pitch;
+            b += destPitch;
+        }
+    }
+
+    public static void RowFill()
+    {
+        var a = (uint*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int rows = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < columns; x++) a[y * 16 + x] = 45;
+        }
+    }
+
+    public static uint RowSum()
+    {
+        var a = (uint*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int rows = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        uint sum = 0;
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < columns; x++) sum += a[y * 16 + x];
+        }
+        return sum;
+    }
+
+    public static int Sum()
+    {
+        var a = (short*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int sum = 0;
+        for (int i = 0; i < columns; i++) sum += a[i];
+        return sum;
+    }
+
+    public static int Subtract()
+    {
+        var a = (short*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int sum = 1234;
+        for (int i = 0; i < columns; i++) sum -= a[i];
+        return sum;
+    }
+
+    public static int FixedSum()
+    {
+        var a = (short*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int sum = 0;
+        for (int i = 0; i < 64; i++) sum += a[i];
+        return sum;
+    }
+
+    public static void FillByte()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        var value = (byte)APTR.ReadUInt32((APTR)0x2018, 0);
+        for (int i = 0; i < columns; i++) a[i] = value;
+    }
+
+    public static void FillWord()
+    {
+        var a = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        var value = (ushort)APTR.ReadUInt32((APTR)0x2018, 0);
+        for (int i = 0; i < columns; i++) a[i] = value;
+    }
+
+    public static void FixedFillByte()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var value = (byte)APTR.ReadUInt32((APTR)0x2018, 0);
+        for (int i = 0; i < 64; i++) a[i] = value;
+    }
+
+    public static void FixedFillWord()
+    {
+        var a = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var value = (ushort)APTR.ReadUInt32((APTR)0x2018, 0);
+        for (int i = 0; i < 64; i++) a[i] = value;
+    }
+}

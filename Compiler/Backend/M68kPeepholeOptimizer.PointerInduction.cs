@@ -9,7 +9,7 @@ internal sealed partial class M68kPeepholeOptimizer
     private readonly record struct PointerInduction(int Initialize, int Load, int End, int AddressMask, int BaseMask,
         int Advance = 0, int Displacement = 0);
 
-    private sealed record ParallelPointers(List<int> Setup, List<int> Body, bool Transfer = false);
+    private sealed record ParallelPointers(List<int> Setup, List<int> Body, bool Transfer = false, int Finish = 0);
 
     private ParallelPointers? PlanStreamBody(IReadOnlyList<M68kEmittedInstruction> code,
         int first, int end, int index, int counter, int limit, bool variable, ushort liveAddresses,
@@ -21,6 +21,8 @@ internal sealed partial class M68kPeepholeOptimizer
         // scratch consumes only the loaded bits. Other bodies need it dead.
         if (limit >= 0 && (!flow.TryGetFacts(code[first].Offset, out var entry) ||
             ((entry.LiveDataBefore | liveData) & (1 << limit)) != 0)) return null;
+        if (PlanSignedWordSum(code, first, end, index, counter, liveAddresses, liveData) is { } sum)
+            return sum;
         if (index < 8 && PlanLookup(code, first, end, index, liveAddresses, liveData) is { } lookup)
             return lookup;
         if (PlanChannelPair(code, first, end, index, counter, liveAddresses, liveData) is { } channels)

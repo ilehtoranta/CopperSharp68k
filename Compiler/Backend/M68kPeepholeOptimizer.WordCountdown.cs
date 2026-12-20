@@ -133,12 +133,14 @@ internal sealed partial class M68kPeepholeOptimizer
             // counter restoration. The variable form retains its exit guard.
             int branchIndex = _buffer.Branches.IndexOf(branch);
             MoveLabelsToOffset(add.Offset, exit, add.Offset);
-            int delta = 4 + restoreBytes - (exit - add.Offset);
+            int finish = parallel?.Finish ?? 0;
+            int delta = 4 + restoreBytes + (finish == 0 ? 0 : 2) - (exit - add.Offset);
             if (delta > 0) _buffer.InsertBytes(back.Offset, delta);
             if (delta < 0) _buffer.RemoveBytes(add.Offset, -delta);
             _buffer.Branches[branchIndex] = new BranchFixup(add.Offset, branch.Target);
             _buffer.WriteWord(add.Offset, 0x51C8 | (reuseBound ? bound : counter));
             _buffer.WriteWord(add.Offset + 2, 0);
+            if (finish != 0) _buffer.WriteWord(add.Offset + 4 + restoreBytes, finish);
             // Write the whole latch before shortening any part of the body.
             if (restoreBytes == 2) _buffer.WriteWord(add.Offset + 4, 0x7000 | counter << 9 | final);
             if (restoreBytes == 6)
@@ -228,14 +230,14 @@ internal sealed partial class M68kPeepholeOptimizer
         => HasUnsignedWordBound(code, init, bound, dataflow, out _);
 
     private bool HasUnsignedWordBound(IReadOnlyList<M68kEmittedInstruction> code, int init,
-        int bound, M68kInstructionDataflow dataflow, out int mask)
+        int bound, M68kInstructionDataflow dataflow, out int mask, int lookback = 8)
     {
         // Walk only a straight-line prefix. A partial write proves a range
         // only if all the untouched high bits were cleared first.
         int end = code[init].Offset + code[init].Length;
         mask = ushort.MaxValue;
         bool partial = false;
-        for (int i = init - 1; i >= 0 && i >= init - 8; i--)
+        for (int i = init - 1; i >= 0 && i >= init - lookback; i--)
         {
             var op = code[i];
             if (!op.IsDecoded || op.Kind != M68kInstructionKind.Normal ||
