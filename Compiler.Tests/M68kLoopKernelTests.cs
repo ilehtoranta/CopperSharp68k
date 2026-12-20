@@ -25,12 +25,19 @@ public sealed class M68kLoopKernelTests(ITestOutputHelper output)
     [InlineData(nameof(KernelFixture.Runtime), 50, 1522)]
     [InlineData(nameof(KernelFixture.Uneven), 40, 1552)]
     [InlineData(nameof(KernelFixture.Escaped), 0, 0)]
-    public void Kernel(string entry, int maxBytes, int maxCycles)
+    [InlineData(nameof(KernelFixture.Copy), 22, 570, true)]
+    [InlineData(nameof(KernelFixture.CopyWord), 22, 1050, true)]
+    [InlineData(nameof(KernelFixture.Fill), 22, 450, true)]
+    [InlineData(nameof(KernelFixture.FillWord), 22, 800, true)]
+    [InlineData(nameof(KernelFixture.CopyTail), 22, 1510, true)]
+    [InlineData(nameof(KernelFixture.FillZero), 18, 408, true)]
+    public void Kernel(string entry, int maxBytes, int maxCycles, bool widen = false)
     {
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(KernelFixture).Assembly.Location,
             EntryPoint = typeof(KernelFixture).FullName + "::" + entry, IncludedExportNames = [],
+            CodeSizeOptimizations = widen ? new() { WidenAlignedRamTransfers = true } : null,
             Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
@@ -63,7 +70,8 @@ public sealed class M68kLoopKernelTests(ITestOutputHelper output)
             }
         }
         else if (entry is nameof(KernelFixture.Copy) or nameof(KernelFixture.CopyWord) or
-            nameof(KernelFixture.CopyLong) or nameof(KernelFixture.Fill) or nameof(KernelFixture.FillWord))
+            nameof(KernelFixture.CopyLong) or nameof(KernelFixture.Fill) or nameof(KernelFixture.FillWord) or
+            nameof(KernelFixture.CopyTail) or nameof(KernelFixture.FillZero))
         {
             int width = entry switch
             {
@@ -71,21 +79,23 @@ public sealed class M68kLoopKernelTests(ITestOutputHelper output)
                 nameof(KernelFixture.CopyWord) or nameof(KernelFixture.FillWord) => 2,
                 _ => 1
             };
-            foreach (int offset in new[] { 512, width, 0, -width })
+            int length = entry == nameof(KernelFixture.CopyTail) ? 65 : 64;
+            foreach (int offset in widen ? new[] { 512 } : new[] { 512, width, 0, -width })
             {
-                int start = source + (width == 1 ? 1 : 0);
+                int start = source + (widen ? 2 : width == 1 ? 1 : 0);
                 int first = start - 8;
                 var actual = bus.Memory.AsSpan(first, 800);
                 for (int n = 0; n < actual.Length; n++) actual[n] = (byte)(n * 37 + n / 256);
                 var expected = actual.ToArray();
-                for (int n = 8; n < 8 + width * 64; n++)
+                for (int n = 8; n < 8 + width * length; n++)
                     expected[n + offset] = entry switch
                     {
                         nameof(KernelFixture.Fill) => 0x55,
+                        nameof(KernelFixture.FillZero) => 0,
                         nameof(KernelFixture.FillWord) => (byte)(n % 2 == 0 ? 0x12 : 0x34),
                         _ => expected[n]
                     };
-                Run(start, start + offset, 64, offset == 512);
+                Run(start, start + offset, length, offset == 512);
                 Assert.Equal(expected, actual.ToArray());
             }
         }
@@ -210,6 +220,19 @@ public static unsafe class KernelFixture
     {
         var b = (byte*)APTR.ReadUInt32((APTR)0x2004, 0);
         for (int i = 0; i < 64; i++) b[i] = 0x55;
+    }
+
+    public static void CopyTail()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (byte*)APTR.ReadUInt32((APTR)0x2004, 0);
+        for (int i = 0; i < 65; i++) b[i] = a[i];
+    }
+
+    public static void FillZero()
+    {
+        var b = (byte*)APTR.ReadUInt32((APTR)0x2004, 0);
+        for (int i = 0; i < 64; i++) b[i] = 0;
     }
 
     public static void CopyLong()

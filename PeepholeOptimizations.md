@@ -337,9 +337,44 @@ address calculation must match the transfer width, and every replaced
 scratch register must be dead on exit. Stack cursors, other entries,
 instruction effects and address fixups prevent the rewrite.
 
-Pointer copies preserve the element width and interleave each read
+By default, pointer copies preserve the element width and interleave each read
 with its write in forward order. This matters for overlapping ranges
 and byte buffers with odd addresses.
+
+Enable `M68kCodeSizeOptions.WidenAlignedRamTransfers` only if all matching
+buffers are even-aligned ordinary RAM, copies never overlap, and changing
+access width is safe. The compiler cannot infer those properties from raw
+pointers. This option is separate from `FoldNativeRamUpdates`. The MC68000
+planner groups four bytes or two words per MOVE.L for constant counts
+divisible by the group size. It replicates literal fills before the loop.
+Runtime lengths, partial groups and externally supplied fill values retain
+their original width.
+
+### In-place updates and three-buffer transforms
+
+When the load and store calculate the same element twice, both can use
+one cursor. NEG and NOT can update memory directly with
+`FoldNativeRamUpdates`. Otherwise the load and store remain separate
+and only the store advances the pointer.
+
+When the index lives in an address register, the loop can count down
+in a dead unsigned word bound. A store advancing its original base can
+release its address scratch for a second input. The planner uses only
+registers already overwritten by the loop and preserves read/write order
+even when an output overlaps an input.
+
+Release fixtures in `M68kLoopKernelTests` and `M68kTransformTests` measure
+whole functions on the MC68000 emulator with 64 elements.
+
+| Operation | Bytes before → after | Cycles before → after |
+|---|---:|---:|
+| Aligned byte copy | 22 → 22 | 1,472 → 544 |
+| Aligned word copy | 22 → 22 | 1,472 → 1,024 |
+| Aligned byte fill with 0x55 | 18 → 22 | 1,200 → 408 |
+| Aligned word fill with 0x1234 | 22 → 22 | 1,208 → 760 |
+| Longword negation in RAM | 46 → 26 | 7,628 → 1,996 |
+| Three-buffer longword addition or subtraction | 66 → 40 | 10,232 → 3,184 |
+| Three-buffer longword XOR | 68 → 42 | 10,616 → 3,568 |
 
 ### Returning a search index
 

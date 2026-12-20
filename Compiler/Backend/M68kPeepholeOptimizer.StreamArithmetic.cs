@@ -7,6 +7,69 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // Load, update and store the same element. Only the low bits of the
+    // temporary reach memory. The counted-loop checks require dead exit CCR.
+    private ParallelPointers? PlanInPlaceUpdate(IReadOnlyList<M68kEmittedInstruction> code,
+        int first, int end, int index, int liveAddresses, int liveData)
+    {
+        if (end - first is < 5 or > 11) return null;
+        for (int n = first; n < end; n++)
+            if (code[n].Kind != M68kInstructionKind.Normal || code[n].Length != 2) return null;
+        int at = first;
+        if (!TryScaledIndex(code, ref at, end, index, false, out int offset, out int width, out _))
+            return null;
+        // An explicit assignment can compute the same address twice, once
+        // for the pending store and once for the load. Require identical
+        // scaling, scratch register and base before sharing the cursor.
+        int storeCursor = -1;
+        if (at != end - 5)
+        {
+            if (at + 2 >= end - 5) return null;
+            int destination = code[at++].Opcode;
+            storeCursor = destination >> 9 & 7;
+            if ((destination & 0xF1F8) != 0x2040 || storeCursor == 7 ||
+                (liveAddresses & (1 << storeCursor)) != 0 ||
+                code[at++].Opcode != (0xD1C0 | storeCursor << 9 | offset) ||
+                !TryScaledIndex(code, ref at, end, index, false, out int other, out int stride, out _) ||
+                at != end - 5 || other != offset || stride != width ||
+                (destination & 7) != (code[at].Opcode & 7)) return null;
+        }
+        int setup = code[at].Opcode, cursor = setup >> 9 & 7;
+        int load = code[at + 2].Opcode, value = load >> 9 & 7;
+        int store = code[at + 4].Opcode;
+        if (storeCursor < 0) storeCursor = cursor;
+        int family = width switch { 1 => 0x1000, 2 => 0x3000, 4 => 0x2000, _ => 0 };
+        int scratch = (1 << value) | (1 << offset) | (1 << index);
+        if (family == 0 || (setup & 0xF1F8) != 0x2040 || cursor == 7 || value == index ||
+            (liveAddresses & (1 << cursor)) != 0 || (scratch & (liveData | (1 << (setup & 7)))) != 0 ||
+            code[at + 1].Opcode != (0xD1C0 | cursor << 9 | offset) ||
+            load != (family | value << 9 | 0x10 | cursor) ||
+            store != (family | storeCursor << 9 | 0x80 | value)) return null;
+
+        int op = code[at + 3].Opcode, operation = op & 0xF000;
+        int size = width == 4 ? 0x80 : width == 2 ? 0x40 : 0;
+        int memory;
+        if ((op & 0xF0FF) == (0x5000 | size | value) || // ADDQ / SUBQ
+            op == (0x4400 | size | value) || op == (0x4600 | size | value)) // NEG / NOT
+            memory = op & ~7;
+        else
+        {
+            int source;
+            if (operation is 0x8000 or 0x9000 or 0xC000 or 0xD000 &&
+                (op & 0x0FF8) == (value << 9 | size)) source = op & 7;
+            else if (operation == 0xB000 && (op & 0x01FF) == (0x100 | size | value))
+                source = op >> 9 & 7;
+            else return null;
+            if ((scratch & (1 << source)) != 0) return null;
+            memory = operation | source << 9 | 0x100 | size;
+        }
+        // Keep separate bus accesses unless the image opts into RAM updates.
+        if (_assembler.GeneratedCodeSizeOptions?.FoldNativeRamUpdates == true &&
+            GeneratedSizeEligible(code[first].Offset, code[end].Offset))
+            return new([setup], [memory | 0x18 | cursor]);
+        return new([setup], [load, op, family | cursor << 9 | 0xC0 | value]);
+    }
+
     // Bases 0..7 denote Dn copied into the cursor. Bases 8..14 are
     // existing address registers in a brief indexed operand.
     private readonly record struct StreamRead(int Base, int Cursor, int Scratch, int Opcode, int Stride, int Offset)

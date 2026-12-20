@@ -9,9 +9,9 @@ internal sealed partial class M68kPeepholeOptimizer
     private readonly record struct PointerInduction(int Initialize, int Load, int End, int AddressMask, int BaseMask,
         int Advance = 0, int Displacement = 0);
 
-    private sealed record ParallelPointers(List<int> Setup, List<int> Body);
+    private sealed record ParallelPointers(List<int> Setup, List<int> Body, bool Transfer = false);
 
-    private static ParallelPointers? PlanStreamBody(IReadOnlyList<M68kEmittedInstruction> code,
+    private ParallelPointers? PlanStreamBody(IReadOnlyList<M68kEmittedInstruction> code,
         int first, int end, int index, int counter, int limit, bool variable, ushort liveAddresses,
         int liveData, M68kInstructionDataflow flow)
     {
@@ -21,6 +21,8 @@ internal sealed partial class M68kPeepholeOptimizer
         // scratch consumes only the loaded bits. Other bodies need it dead.
         if (limit >= 0 && (!flow.TryGetFacts(code[first].Offset, out var entry) ||
             ((entry.LiveDataBefore | liveData) & (1 << limit)) != 0)) return null;
+        if (index < 8 && PlanInPlaceUpdate(code, first, end, index, liveAddresses, liveData) is { } update)
+            return update;
         if (index < 8 && PlanWordProduct(code, first, end, index, liveAddresses, liveData) is { } product)
             return product;
         if (index < 8 && PlanRecordSums(code, first, end, index, liveAddresses, liveData) is { } pair)
@@ -116,7 +118,19 @@ internal sealed partial class M68kPeepholeOptimizer
                 int pointer = target;
                 if (source >= 8 && ((liveAddresses | pointers) & (1 << (source - 8))) == 0)
                     pointer = source - 8;
-                else plan.Setup.Add(copy.Opcode);
+                else
+                {
+                    // When a store uses its dead base directly, its original
+                    // address scratch is free for a second input sharing An.
+                    // Only borrow registers already clobbered by this loop.
+                    if ((pointers & (1 << pointer)) != 0)
+                    {
+                        int free = scratch & ~(pointers | reserved | liveAddresses);
+                        if (free == 0) return null;
+                        pointer = System.Numerics.BitOperations.TrailingZeroCount((uint)free);
+                    }
+                    plan.Setup.Add(0x2040 | pointer << 9 | source);
+                }
                 if ((pointers & (1 << pointer)) != 0 || !pending.TryAdd(target, (pointer, width))) return null;
                 pointers |= 1 << pointer;
                 streams++;

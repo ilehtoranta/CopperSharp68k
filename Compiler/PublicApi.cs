@@ -664,6 +664,11 @@ public sealed record M68kCodeSizeOptions
 
 	/// <summary>Fold ordinary native RAM updates into memory-destination instructions and adjacent stores/pointer increments into post-increment stores. Enable only for images whose matching accesses do not target MMIO or synchronized memory.</summary>
 	public bool FoldNativeRamUpdates { get; init; }
+
+	/// <summary>Allow longword transfers in fixed-length MC68000 copy and fill loops.
+	/// Enable only for even-aligned ordinary RAM with nonoverlapping copies and
+	/// unobservable access width (no MMIO or shared data).</summary>
+	public bool WidenAlignedRamTransfers { get; init; }
 	/// <summary>Replace private application unwind restore routines with a shared mask-driven helper when it reduces emitted code size.</summary>
 	public bool ShareApplicationUnwindHelper { get; init; } = true;
 	/// <summary>Use self-relative restore pointers in private application unwind descriptors while retaining the collector's field layout.</summary>

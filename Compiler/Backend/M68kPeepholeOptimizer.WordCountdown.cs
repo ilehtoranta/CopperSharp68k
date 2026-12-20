@@ -68,8 +68,8 @@ internal sealed partial class M68kPeepholeOptimizer
             bool variable = quick < 0 && (compare.Opcode & 0xFFF8) == (0xB080 | operand << 9) && compare.Length == 2;
             if (variable)
             {
-                if (start != 0 || init.Length != 2 || addressIndex || bound == counter || bound == operand ||
-                    header != i + 1 && operand == counter ||
+                if (start != 0 || init.Length != 2 || bound == counter || bound == operand ||
+                    !addressIndex && header != i + 1 && operand == counter ||
                     !HasUnsignedWordBound(code, i, bound, dataflow)) continue;
             }
             else if (quick < 0 && (compare.Opcode != (0x0C80 | counter) || compare.Length != 6) ||
@@ -98,10 +98,16 @@ internal sealed partial class M68kPeepholeOptimizer
 
             bool restore = (after.LiveDataBefore & (1 << counter)) != 0;
             if (variable && restore || addressIndex && (restore || (after.LiveAddressBefore & (1 << (index - 8))) != 0)) continue;
+            // An address index is copied to a data scratch for comparison.
+            // If that scratch is reused for scaling, count in the dead bound
+            // instead. No part of the body may depend on the comparison copy.
+            bool countInBound = variable && addressIndex;
+            if (countInBound && (!dataflow.TryGetFacts(body, out var incoming) ||
+                (incoming.LiveDataBefore & (1 << counter)) != 0)) continue;
             var parallel = partialCopy >= 0
                 ? PlanWordProduct(code, bodyIndex, end - 2, counter, after.LiveAddressBefore,
                     after.LiveDataBefore, partialCopy)
-                : start == 0 ? PlanStreamBody(code, bodyIndex, end - 2, index, counter,
+                : start == 0 ? PlanStreamBody(code, bodyIndex, end - 2, index, countInBound ? bound : counter,
                     quick, variable, after.LiveAddressBefore, after.LiveDataBefore, dataflow) : null;
             if ((addressIndex || partialCopy >= 0) && parallel is null) continue;
             var pointer = parallel is null && !variable && start == 0
@@ -112,8 +118,9 @@ internal sealed partial class M68kPeepholeOptimizer
                 !HasSingleLoopEntry(init.Offset, exit, branch, body, add.Offset)) continue;
 
             var invariant = pointer is null && parallel is null ? PlanInvariantAddress(code, bodyIndex, end - 2, dataflow) : null;
-            int count = final - start;
+            int count = variable ? final - start : WidenTransfer(parallel, final - start, body, add.Offset);
             bool reuseBound = variable && !readsBound && (after.LiveDataBefore & boundMask) == 0;
+            if (countInBound && !reuseBound) continue;
             int seed = init.Offset + (pointer is { Initialize: not 0 } ? 2 : 0);
             int setupBytes = count <= 128 ? 2 : 4;
             int restoreBytes = !restore ? 0 : final <= 127 ? 2 : 6;
@@ -151,6 +158,10 @@ internal sealed partial class M68kPeepholeOptimizer
             if (parallel is not null)
             {
                 MoveLabelsToOffset(body + 2, add.Offset, body);
+                // A replicated byte literal can need one extra word. Reuse
+                // space from the eliminated constant comparison before it.
+                if (parallel.Transfer && !variable)
+                    body = Math.Min(body, add.Offset - 2 * (parallel.Setup.Count + parallel.Body.Count));
                 int at = body;
                 foreach (int word in parallel.Setup) { _buffer.WriteWord(at, word); at += 2; }
                 _buffer.Labels[branch.Target] = at;

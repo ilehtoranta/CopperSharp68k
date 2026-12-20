@@ -51,7 +51,7 @@ internal sealed partial class M68kPeepholeOptimizer
             }
         }
         if ((written & (liveData | bases)) != 0) return null;
-        return new(setup, [transfer]);
+        return new(setup, [transfer], Transfer: true);
 
         bool Cursor(int address)
         {
@@ -75,6 +75,34 @@ internal sealed partial class M68kPeepholeOptimizer
             setup.Add(move);
             return true;
         }
+    }
+
+    // Only the transfer planner identifies a single MOVE and its optional
+    // literal. Leave runtime counts and partial groups at their original width.
+    private int WidenTransfer(ParallelPointers? plan, int count, int first, int end)
+    {
+        if (plan is not { Transfer: true } || count <= 0 ||
+            _assembler.GeneratedCodeSizeOptions?.WidenAlignedRamTransfers != true ||
+            !GeneratedSizeEligible(first, end)) return count;
+        int move = plan.Body[0];
+        int group = (move >> 12) switch { 1 => 4, 3 => 2, _ => 0 };
+        if (group == 0 || count % group != 0) return count;
+        if ((move & 0x38) == 0)
+        {
+            // A register supplied from outside the loop has unknown upper bits.
+            var setup = plan.Setup;
+            if (setup.Count == 1) return count;
+            int value = setup.Count == 2 ? unchecked((sbyte)setup[1]) : setup[3];
+            int pair = group == 4 ? (value & 255) * 257 : value & 65535;
+            // Amortize the four extra bytes of an expanded MOVEQ.
+            if (pair is not (0 or 65535) && setup.Count == 2 && count < 8)
+                return count;
+            setup.RemoveRange(1, setup.Count - 1);
+            if (pair is 0 or 65535) setup.Add(0x7000 | (move & 7) << 9 | (pair & 255));
+            else setup.AddRange([0x203C | (move & 7) << 9, pair, pair]);
+        }
+        plan.Body[0] = 0x2000 | (move & 0xFFF);
+        return count / group;
     }
 
     // Some layouts branch to the comparison first. Keep a zero-trip guard
@@ -129,6 +157,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 if ((facts.Effects.UsesData & (1 << bound)) != 0) reuseBound = false;
             }
         }
+        count = WidenTransfer(plan, count, code[start + 2].Offset, code[test - 1].Offset);
         int at = init.Offset;
         int setup = bound >= 0 ? (reuseBound ? 6 : 8) : count <= 128 ? 2 : 4;
         if (setup + 2 * (plan.Setup.Count + plan.Body.Count) + 4 > exit - at) return false;
