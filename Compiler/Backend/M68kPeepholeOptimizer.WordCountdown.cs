@@ -53,6 +53,8 @@ internal sealed partial class M68kPeepholeOptimizer
             var first = code[header];
             if (start == 0 && first.Kind == M68kInstructionKind.UnconditionalBranch &&
                 TryFoldRowLoop(code, i, index, dataflow)) return true;
+            if (start == 0 && first.Kind == M68kInstructionKind.UnconditionalBranch &&
+                TryFoldGuardedReduction(code, i, index, dataflow)) return true;
             if (!addressIndex && start == 0 && first.Kind == M68kInstructionKind.UnconditionalBranch &&
                 TryFoldBottomTestedTransfer(code, i, counter, dataflow)) return true;
             if (!addressIndex && start <= ushort.MaxValue && first.Opcode == (0x4A80 | counter) &&

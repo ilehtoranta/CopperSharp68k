@@ -814,11 +814,11 @@ internal sealed class M68kInstructionDataflow
 			}
 
 			if ((opcode & 0xFFC0) is 0x4A80 or 0x4A40 or 0x4A00 &&
-				((opcode >> 3) & 7) is 0 or 2 or 5)
+				((opcode >> 3) & 7) is 0 or 2 or 3 or 5)
 			{
 				AddEffectiveAddress(opcode, EffectiveAddressAccess.Read);
 				WriteMoveConditions();
-				_canRemoveWhenOutputsDead = true;
+				_canRemoveWhenOutputsDead = ((opcode >> 3) & 7) != 3;
 				return;
 			}
 

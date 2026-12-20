@@ -7,12 +7,15 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
-    private static ParallelPointers? PlanNarrowSum(IReadOnlyList<M68kEmittedInstruction> code,
+    private static ParallelPointers? PlanNarrowReduction(IReadOnlyList<M68kEmittedInstruction> code,
         int first, int end, int index, int counter, int liveAddresses, int liveData)
     {
         if (end - first is < 5 or > 9) return null;
         int op = code[end - 1].Opcode, value = op & 7, sum = op >> 9 & 7;
-        if ((op & 0xF1F8) is not (0xD080 or 0x9080)) return null;
+        int operation = op & 0xF1F8;
+        if (operation is not (0xD080 or 0x9080 or 0x8080 or 0xC080 or 0xB180)) return null;
+        // EOR encodes the accumulator in the low register field.
+        if (operation == 0xB180) (value, sum) = (sum, value);
         for (int i = first; i < end; i++)
             if (code[i].Kind != M68kInstructionKind.Normal) return null;
         int at = first;
@@ -30,9 +33,22 @@ internal sealed partial class M68kPeepholeOptimizer
             (input.Scratch & (liveAddresses | (reserved >> 8))) != 0) return null;
 
         var setup = new List<int>();
-        int used = liveAddresses;
+        int used = liveAddresses | (reserved >> 8);
         int cursor = AllocateStreamCursor(input, basis, input.Scratch, ref used, setup);
         if (cursor < 0) return null;
+        if (operation is 0x8080 or 0xC080 or 0xB180)
+        {
+            int read = load | 0x18 | cursor;
+            if (!unsigned) return new(setup, [read, 0x48C0 | value, op]);
+            int size = input.Stride == 1 ? 0 : 0x40;
+            // OR and EOR preserve the accumulator's high bits. A nonempty
+            // AND clears them exactly once, after the zero-trip guard.
+            if (operation == 0xB180)
+                return new(setup, [read, 0xB100 | value << 9 | size | sum]);
+            if (operation == 0xC080)
+                setup.AddRange([0x0280 | sum, 0, input.Stride == 1 ? 255 : 65535]);
+            return new(setup, [(op & 0xFE00) | size | 0x18 | cursor]);
+        }
         if (unsigned)
         {
             // MOVE.B/W replaces only the sample. Its high bits stay zero

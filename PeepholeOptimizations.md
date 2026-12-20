@@ -475,6 +475,47 @@ loops process 64 elements with widening disabled.
 | One-dimensional byte copy | 28 → 24 | 1,496 → 1,488 |
 | Signed word sum | 32 → 28 | 1,496 → 1,488 |
 
+### Min/max, bitwise reductions and conditional counts
+
+On the MC68000, a forward scan with a conditional update can share
+one DBRA between the update and skip paths. The pass replaces the
+index with a postincrementing pointer when the inputs are stable,
+scratch registers and exit flags are dead, and the replacement fits
+in the original space. A runtime unsigned word count of zero skips
+all sample reads and preserves the initial result.
+
+* Minimum and maximum scans compare at the sample width when the initial
+  result fits that range. Signed results then need just one extension
+  sequence on exit. A wider seed keeps the long comparison. If the
+  source reads the winning element again, the update reads it at a
+  negative displacement from the advanced pointer.
+* Unsigned byte and word OR and AND use the memory operand directly.
+  AND clears the upper accumulator bits once on the nonempty path.
+  XOR uses a narrow load and register EOR. Both OR and XOR preserve
+  the initial upper bits.
+* Threshold counts reverse the comparison to use `CMP.x (An)+,Dn`.
+  Zero tests use `TST.x (An)+`, and unsigned byte values above 127
+  can be detected by the sign bit. A zero-based count uses ADDQ.W
+  through 65,535 iterations. A fixed 65,536-element scan keeps ADDQ.L
+  so that every element can match.
+
+`M68kReductionTests` measures complete Release functions on Copper68k's
+MC68000 model with 64 mixed samples. Counts are runtime values unless
+marked fixed. Branch costs vary with the sample sequence.
+
+| Operation | Code bytes before → after | Emulated cycles before → after |
+| --- | ---: | ---: |
+| Unsigned byte maximum | 48 → 30 | 4,366 → 2,126 |
+| Signed word minimum | 58 → 36 | 5,274 → 2,138 |
+| Fixed unsigned word minimum | 52 → 28 | 5,622 → 2,108 |
+| Unsigned word OR | 42 → 24 | 4,444 → 1,224 |
+| Unsigned byte AND | 38 → 30 | 3,676 → 1,240 |
+| Unsigned word XOR | 42 → 28 | 4,444 → 1,484 |
+| Count bytes above a threshold | 48 → 32 | 4,210 → 1,944 |
+| Count signed words above a threshold | 54 → 32 | 5,494 → 2,076 |
+| Count nonzero bytes | 42 → 28 | 4,686 → 1,990 |
+| Count bytes above 127 | 44 → 28 | 4,446 → 1,928 |
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the

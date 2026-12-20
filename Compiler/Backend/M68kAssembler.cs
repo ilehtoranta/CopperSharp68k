@@ -2738,7 +2738,7 @@ internal sealed partial class M68kAssembler
 		var opcode = context.Opcode;
 		var size = (opcode >> 6) & 3;
 		var mode = (opcode >> 3) & 7;
-		if ((opcode & 0xFF00) == 0x4A00 && size < 3 && mode is 2 or 5 &&
+		if ((opcode & 0xFF00) == 0x4A00 && size < 3 && mode is 2 or 3 or 5 &&
 			TryDecodeEffectiveAddress(context.Offset + 2, mode, opcode & 7, 1 << size,
 				out var memory, context.RenderText))
 		{
@@ -2804,6 +2804,9 @@ internal sealed partial class M68kAssembler
 		{
 			0x9000 => "sub.b", 0x9040 => "sub.w",
 			0xD000 => "add.b", 0xD040 => "add.w",
+			0x8000 => "or.b", 0x8040 => "or.w",
+			0xC000 => "and.b", 0xC040 => "and.w",
+			0xB000 => "cmp.b", 0xB040 => "cmp.w",
 			_ => null
 		} : null;
 		var mnemonic = wordAddress ? ((context.Opcode & 0x4000) != 0 ? "adda.w" : "suba.w") :
