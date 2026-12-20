@@ -669,6 +669,10 @@ public sealed record M68kCodeSizeOptions
 	/// Enable only for even-aligned ordinary RAM with nonoverlapping copies and
 	/// unobservable access width (no MMIO or shared data).</summary>
 	public bool WidenAlignedRamTransfers { get; init; }
+	/// <summary>Reuse adjacent samples across MC68000 loop iterations. Enable only for
+	/// stable ordinary RAM where destination writes cannot change source samples
+	/// and the number and order of reads are unobservable.</summary>
+	public bool ReuseSlidingWindowLoads { get; init; }
 	/// <summary>Replace private application unwind restore routines with a shared mask-driven helper when it reduces emitted code size.</summary>
 	public bool ShareApplicationUnwindHelper { get; init; } = true;
 	/// <summary>Use self-relative restore pointers in private application unwind descriptors while retaining the collector's field layout.</summary>

@@ -489,6 +489,61 @@ side, and unit strides on both channels. The loop becomes two ordered
 the second read, including when buffers overlap. Both optimizations require
 available address registers and leave unmatched loops alone.
 
+### Adjacent samples, lookup transforms and byte reversal
+
+The MC68000 planner recognizes sums and differences of two neighboring
+elements in the same byte, word or longword stream. A loop starting at
+index one skips counts zero and one before reading either sample. The
+default form keeps both reads in their original order, so overlapping
+stores can affect subsequent iterations.
+
+Enable `M68kCodeSizeOptions.ReuseSlidingWindowLoads` only for stable ordinary
+RAM where stores cannot change samples that the loop will read again.
+This option changes the number and order of reads and is unsuitable for
+MMIO or shared data. It seeds the previous sample once on the nonempty
+path. For a difference, adding the stored delta back to the previous
+sample recovers the current sample modulo the element width.
+
+```asm
+    move.w  (a2)+,d0
+.loop:
+    move.w  (a2)+,d2
+    sub.w   d0,d2
+    move.w  d2,(a1)+
+    add.w   d2,d0
+    dbra    d4,.loop
+```
+
+Lookup loops can keep a constant key mask in a register, apply an XOR
+before the store, or accumulate a signed word or longword directly from
+the table with indexed ADDA. The planner checks that the scale matches
+the table element width and that the mask or accumulator remains available.
+
+For byte-order conversion, the planner tracks the source of each byte
+through register moves, shifts, whole-byte masks, SWAP and OR. Only a
+complete reversal qualifies. A word needs one `ROL.W #8`. A longword
+uses two such rotations with SWAP between them. An in-place conversion
+advances the shared cursor only after the write.
+
+`M68kStreamFusionTests` measures whole Release functions with a count of
+64 on Copper68k's MC68000 model. The first three rows enable sample
+reuse. The forward difference and adjacent sum each read 65 input
+elements instead of 128. Without reuse the new forward word difference
+takes 34 bytes and 2,520 cycles. The adjacent word sum takes 32 bytes
+and 2,264 cycles, making the default preferable for that case on this model.
+
+| Runtime loop | Code bytes before → after | Emulated cycles before → after |
+| --- | ---: | ---: |
+| Word difference starting at index one | 64 → 38 | 8,920 → 2,246 |
+| Forward word difference | 64 → 36 | 9,064 → 2,272 |
+| Adjacent word sum | 64 → 36 | 9,064 → 2,272 |
+| Masked byte lookup | 56 → 40 | 6,516 → 2,668 |
+| Word lookup with XOR | 70 → 48 | 8,072 → 3,448 |
+| Signed word table sum | 50 → 40 | 5,740 → 2,916 |
+| Word reversal | 64 → 32 | 10,344 → 3,160 |
+| In-place word reversal | 56 → 28 | 10,060 → 3,144 |
+| Longword reversal | 94 → 36 | 19,424 → 5,336 |
+
 ### Forward copies and fills
 
 On the MC68000, zero-based loops with a positive constant bound up to

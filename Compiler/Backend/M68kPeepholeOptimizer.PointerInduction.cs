@@ -21,10 +21,14 @@ internal sealed partial class M68kPeepholeOptimizer
         // scratch consumes only the loaded bits. Other bodies need it dead.
         if (limit >= 0 && (!flow.TryGetFacts(code[first].Offset, out var entry) ||
             ((entry.LiveDataBefore | liveData) & (1 << limit)) != 0)) return null;
+        if (PlanWindow(code, first, end, index, counter, liveAddresses, liveData, 0) is { } window)
+            return window;
         if (PlanSignedWordSum(code, first, end, index, counter, liveAddresses, liveData) is { } sum)
             return sum;
-        if (index < 8 && PlanLookup(code, first, end, index, liveAddresses, liveData) is { } lookup)
+        if (PlanLookup(code, first, end, index, counter, liveAddresses, liveData) is { } lookup)
             return lookup;
+        if (PlanByteReversal(code, first, end, index, counter, liveAddresses, liveData) is { } reverse)
+            return reverse;
         if (PlanChannelPair(code, first, end, index, counter, liveAddresses, liveData) is { } channels)
             return channels;
         if (index < 8 && PlanInPlaceUpdate(code, first, end, index, liveAddresses, liveData) is { } update)
@@ -175,7 +179,8 @@ internal sealed partial class M68kPeepholeOptimizer
     // Track the byte stride and displacement of a zero-based index as
     // the emitter scales it for the record and then for the element.
     private static bool TryScaledIndex(IReadOnlyList<M68kEmittedInstruction> code, ref int pos,
-        int limit, int counter, bool allowStride, out int index, out int scale, out int displacement)
+        int limit, int counter, bool allowStride, out int index, out int scale, out int displacement,
+        bool allowDecrement = false)
     {
         index = counter;
         scale = 1;
@@ -209,8 +214,9 @@ internal sealed partial class M68kPeepholeOptimizer
                     displacement <<= shift;
                 }
                 else if (allowStride && (op & 0xF1FF) == (0x5080 | index)) displacement += immediate;
+                else if (allowDecrement && (op & 0xF1FF) == (0x5180 | index)) displacement -= immediate;
                 else break;
-                if (scale > short.MaxValue || displacement > short.MaxValue) return false;
+                if (scale > short.MaxValue || displacement is < short.MinValue or > short.MaxValue) return false;
                 pos++;
             }
         }

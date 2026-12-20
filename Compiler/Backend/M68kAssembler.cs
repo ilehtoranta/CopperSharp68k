@@ -2797,16 +2797,23 @@ internal sealed partial class M68kAssembler
 		out RenderedInstruction instruction)
 	{
 		var mode = (context.Opcode >> 3) & 7;
-		var wordAddress = (context.Opcode & 0xF1C0) is 0xD0C0 or 0x90C0 && mode is 0 or 2 or 3 or 5;
+		var wordAddress = (context.Opcode & 0xF1C0) is 0xD0C0 or 0x90C0 && mode is 0 or 2 or 3 or 5 or 6;
+		var indexedAdd = (context.Opcode & 0xF1F8) == 0xD1F0;
 		var wordCompare = (context.Opcode & 0xF1C0) == 0xB040 && mode is 2 or 5 or 6;
+		var narrow = mode is 2 or 3 ? (context.Opcode & 0xF1C0) switch
+		{
+			0x9000 => "sub.b", 0x9040 => "sub.w",
+			0xD000 => "add.b", 0xD040 => "add.w",
+			_ => null
+		} : null;
 		var mnemonic = wordAddress ? ((context.Opcode & 0x4000) != 0 ? "adda.w" : "suba.w") :
-			wordCompare ? "cmp.w" : LongMemoryArithmeticMnemonic(context.Opcode);
+			indexedAdd ? "adda.l" : wordCompare ? "cmp.w" : narrow ?? LongMemoryArithmeticMnemonic(context.Opcode);
 		if (mnemonic is null ||
 			!TryDecodeEffectiveAddress(
 				context.Offset + 2,
 				mode,
 				context.Opcode & 7,
-				wordCompare || wordAddress ? 2 : 4,
+				narrow != null ? ((context.Opcode & 0x40) == 0 ? 1 : 2) : wordCompare || wordAddress ? 2 : 4,
 				out var source, context.RenderText) ||
 			source.Kind == M68kOperandKind.Immediate)
 		{
@@ -2815,7 +2822,7 @@ internal sealed partial class M68kAssembler
 		}
 
 		instruction = new(
-			(context.RenderText ? $"{mnemonic}\t{source.Text},{(wordAddress ? 'a' : 'd')}{(context.Opcode >> 9) & 7}" : string.Empty),
+			(context.RenderText ? $"{mnemonic}\t{source.Text},{(wordAddress || indexedAdd ? 'a' : 'd')}{(context.Opcode >> 9) & 7}" : string.Empty),
 			2 + source.ExtensionBytes);
 		return true;
 	}

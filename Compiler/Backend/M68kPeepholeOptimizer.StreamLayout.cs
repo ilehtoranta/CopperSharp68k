@@ -16,11 +16,11 @@ internal sealed partial class M68kPeepholeOptimizer
     }
 
     private static bool TryStreamPointer(IReadOnlyList<M68kEmittedInstruction> code, ref int at, int end,
-        int index, out StreamPointer pointer)
+        int index, out StreamPointer pointer, bool allowDecrement = false)
     {
         pointer = default;
         if (!TryScaledIndex(code, ref at, end, index, true, out int offset, out int stride,
-            out int displacement)) return false;
+            out int displacement, allowDecrement)) return false;
         int temp = offset == index ? 0 : 1 << offset;
         var op = code[at];
         if ((op.Opcode & 0xF1F0) == 0x2040)
@@ -121,59 +121,136 @@ internal sealed partial class M68kPeepholeOptimizer
         }
     }
 
+    // The byte key may be masked before scaling. The final table access
+    // either feeds the store (optionally through EOR), or an accumulator.
     private static ParallelPointers? PlanLookup(IReadOnlyList<M68kEmittedInstruction> code,
-        int first, int end, int index, int liveAddresses, int liveData)
+        int first, int end, int index, int counter, int liveAddresses, int liveData)
     {
-        if (end - first is < 9 or > 13) return null;
-        int store = code[end - 1].Opcode, family = store & 0xF000;
-        int width = family switch { 0x1000 => 1, 0x3000 => 2, 0x2000 => 4, _ => 0 };
-        if (width == 0) return null;
+        if (end - first is < 8 or > 18) return null;
+        int last = code[end - 1].Opcode, family = last & 0xF000;
+        bool sum = family == 0xD000;
+        if (!sum && family is not (0x1000 or 0x2000 or 0x3000)) return null;
         for (int i = first; i < end; i++)
             if (code[i].Kind != M68kInstructionKind.Normal || code[i].Length != 2) return null;
 
         int at = first;
-        bool merged = (store & 0x38) == 0x10;
-        if (!TryStreamPointer(code, ref at, end, index, out var output) || output.Stride != width ||
-            output.Offset != 0 || (store & 0xFFC0) != (family | output.Cursor << 9 | 0x80) ||
-            !TryStreamPointer(code, ref at, end, index, out var input) || input.Stride != 1 ||
-            input.Offset != 0 || input.Cursor == output.Cursor ||
-            end - at != (width == 1 ? 6 : 7) - (merged ? 1 : 0)) return null;
-        int value = code[at].Opcode >> 9 & 7;
-        if (value == index ||
-            code[at++].Opcode != (0x7000 | value << 9) ||
-            code[at++].Opcode != (0x1000 | value << 9 | input.LoadMode)) return null;
-        int scale = width == 1 ? 0 : code[at++].Opcode;
-        if (width == 2 && scale != (0xD040 | value << 9 | value) &&
-            scale != (0xD080 | value << 9 | value) && scale != (0xE388 | value) ||
-            width == 4 && scale != (0xE588 | value)) return null;
-
+        StreamPointer output = default;
+        if (!sum && (!TryStreamPointer(code, ref at, end, index, out output) ||
+            output.Offset != 0 || (last & 0xFFC0) != (family | output.Cursor << 9 | 0x80))) return null;
+        if (!TryStreamPointer(code, ref at, end, index, out var input) || input.Stride != 1 ||
+            input.Offset != 0 || !sum && input.Cursor == output.Cursor || end - at < 5) return null;
+        int key = code[at].Opcode >> 9 & 7;
+        if (code[at++].Opcode != (0x7000 | key << 9) ||
+            code[at++].Opcode != (0x1000 | key << 9 | input.LoadMode)) return null;
+        int mask = -1, value = key;
+        if ((code[at].Opcode & 0xF180) == 0x7000)
+        {
+            value = code[at].Opcode >> 9 & 7;
+            mask = code[at++].Opcode & 127;
+            if (key == value || code[at++].Opcode != (0xC080 | value << 9 | key)) return null;
+        }
+        int width = 1;
+        int scale = code[at].Opcode;
+        if (scale == (0xD040 | value << 9 | value) || scale == (0xD080 | value << 9 | value) ||
+            scale == (0xE388 | value)) width = 2;
+        else if (scale == (0xE588 | value)) width = 4;
+        if (width > 1) at++;
+        if (end - at < 3) return null;
         int move = code[at++].Opcode, address = move >> 9 & 7;
-        if ((move & 0xF1F0) != 0x2040 || address == 7 || address == output.Cursor ||
+        if ((move & 0xF1F0) != 0x2040 || address == 7 || !sum && address == output.Cursor ||
             (move & 15) == 15 || code[at++].Opcode != (0xD1C0 | address << 9 | value)) return null;
-        if (merged ? (store & 63) != (0x10 | address) :
-            (store & 63) != value || code[at].Opcode != (family | value << 9 | 0x10 | address)) return null;
         var table = new StreamPointer(move & 15, address, 0, 0, 0);
-        int scratch = output.Scratch | input.Scratch | (1 << address);
-        int bases = (1 << input.Base) | (1 << output.Base) | (1 << table.Base);
-        int temps = output.Temp | input.Temp | (1 << value);
-        if ((scratch & (liveAddresses | (bases >> 8))) != 0 ||
-            (bases & (temps | (1 << index))) != 0 || (temps & liveData) != 0) return null;
+        int scratch = input.Scratch | (1 << address);
+        int bases = (1 << input.Base) | (1 << table.Base);
+        int temps = input.Temp | (1 << key) | (1 << value);
+        int reserved = (1 << index) | (1 << counter);
+        int xor = -1, acc = -1;
+        int size = width == 1 ? 0 : width == 2 ? 0x40 : 0x80;
+        int load = (width switch { 1 => 0x1000, 2 => 0x3000, _ => 0x2000 }) | value << 9 | 0x10 | address;
+        if (sum)
+        {
+            int target = last >> 9 & 7;
+            if (width == 1) return null;
+            if (end - at == 1 && last == (0xD0D0 | target << 9 | address) && width == 2)
+                acc = target + 8;
+            else
+            {
+                if (end - at != (width == 2 ? 3 : 2) || code[at++].Opcode != load ||
+                    width == 2 && code[at].Opcode != (0x48C0 | value)) return null;
+                if (last == (0xD1C0 | target << 9 | value)) acc = target + 8;
+                else if (last == (0xD080 | target << 9 | value)) acc = target;
+                else return null;
+            }
+            if (acc == 15 || ((bases | temps | reserved | (scratch << 8)) & (1 << acc)) != 0) return null;
+            reserved |= 1 << acc;
+        }
+        else
+        {
+            if (output.Stride != width || (load & 0xF000) != family) return null;
+            bases |= 1 << output.Base;
+            temps |= output.Temp;
+            scratch |= output.Scratch;
+            if (end - at == 1)
+            {
+                if ((last & 63) != (0x10 | address)) return null;
+            }
+            else
+            {
+                if (end - at > 3 || (last & 63) != value || code[at++].Opcode != load) return null;
+                if (at != end - 1)
+                {
+                    xor = code[at].Opcode >> 9 & 7;
+                    if (code[at].Opcode != (0xB100 | xor << 9 | size | value) ||
+                        ((temps | reserved) & (1 << xor)) != 0) return null;
+                }
+            }
+        }
+        if ((scratch & (liveAddresses | ((bases | reserved) >> 8))) != 0 ||
+            (bases & (temps | reserved)) != 0 || (temps & (liveData | reserved)) != 0) return null;
 
         var setup = new List<int>();
-        int used = liveAddresses;
+        int used = liveAddresses | (acc >= 8 ? 1 << (acc - 8) : 0);
         int src = AllocateStreamCursor(input, bases, scratch, ref used, setup);
-        int dst = AllocateStreamCursor(output, bases, scratch, ref used, setup);
+        int dst = sum ? 0 : AllocateStreamCursor(output, bases, scratch, ref used, setup);
         int lookup = AllocateStreamCursor(table, bases, scratch, ref used, setup);
         if (src < 0 || dst < 0 || lookup < 0) return null;
+
         var body = new List<int>();
-        // Only byte tables keep bits 8..15 clear from one iteration to
-        // the next. A scaled byte index still fits a signed word (0..1020).
-        (width == 1 ? setup : body).Add(0x7000 | value << 9);
-        body.Add(0x1018 | value << 9 | src);
-        if (width == 2) body.Add(0xD040 | value << 9 | value);
-        if (width == 4) body.Add(0xE548 | value);
-        body.Add(family | dst << 9 | 0xF0 | lookup);
-        body.Add(value << 12);
-        return new(setup, body);
+        // AND.W clears the high byte of the index. Unmasked byte tables
+        // keep it clear across iterations, including a byte-sized EOR.
+        if (mask >= 0) setup.Add(0x7000 | value << 9 | mask);
+        else (width == 1 ? setup : body).Add(0x7000 | key << 9);
+        body.Add(0x1018 | key << 9 | src);
+        if (mask >= 0) body.Add(0xC040 | key << 9 | value);
+        if (width == 2) body.Add(0xD040 | key << 9 | key);
+        if (width == 4) body.Add(0xE548 | key);
+        int finish = 0;
+        if (sum)
+        {
+            int dest = acc - 8;
+            if (acc < 8)
+            {
+                int free = 0x3F & ~used;
+                if (free == 0) return null;
+                dest = System.Numerics.BitOperations.TrailingZeroCount((uint)free);
+                setup.Add(0x2040 | dest << 9 | acc);
+                finish = 0x2008 | acc << 9 | dest;
+            }
+            body.Add((width == 2 ? 0xD0F0 : 0xD1F0) | dest << 9 | lookup);
+            body.Add(key << 12);
+        }
+        else if (xor >= 0)
+        {
+            body.Add(family | key << 9 | 0x30 | lookup);
+            body.Add(key << 12);
+            body.Add(0xB100 | xor << 9 | size | key);
+            body.Add(family | dst << 9 | 0xC0 | key);
+        }
+        else
+        {
+            body.Add(family | dst << 9 | 0xF0 | lookup);
+            body.Add(key << 12);
+        }
+        return new(setup, body, Finish: finish);
     }
 }

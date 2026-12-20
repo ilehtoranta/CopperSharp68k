@@ -19,6 +19,12 @@ internal sealed partial class M68kPeepholeOptimizer
             bool addressIndex = index < 7 && init.Opcode == (0x91C8 | index << 9 | index);
             if ((init.Opcode & 0xF180) == 0x7000 && init.Length == 2) start = init.Opcode & 127;
             else if (addressIndex) { start = 0; index += 8; }
+            else if (index < 7 && init.Opcode == (0x307C | index << 9) && init.ExtensionWord == 1)
+            {
+                addressIndex = true;
+                start = 1;
+                index += 8;
+            }
             else if ((init.Opcode & 0xF1FF) == 0x203C && init.Length == 6 && init.ExtensionLong <= int.MaxValue)
                 start = (int)init.ExtensionLong;
             else continue;
@@ -73,7 +79,7 @@ internal sealed partial class M68kPeepholeOptimizer
             bool variable = quick < 0 && (compare.Opcode & 0xFFF8) == (0xB080 | operand << 9) && compare.Length == 2;
             if (variable)
             {
-                if (start != 0 || init.Length != 2 || bound == counter || bound == operand ||
+                if (start > 1 || start == 0 && init.Length != 2 || bound == counter || bound == operand ||
                     !addressIndex && header != i + 1 && operand == counter ||
                     !HasUnsignedWordBound(code, i, bound, dataflow)) continue;
             }
@@ -112,8 +118,11 @@ internal sealed partial class M68kPeepholeOptimizer
             var parallel = partialCopy >= 0
                 ? PlanWordProduct(code, bodyIndex, end - 2, counter, after.LiveAddressBefore,
                     after.LiveDataBefore, partialCopy)
+                : start == 1 ? PlanWindow(code, bodyIndex, end - 2, index, countInBound ? bound : counter,
+                    after.LiveAddressBefore, after.LiveDataBefore, start)
                 : start == 0 ? PlanStreamBody(code, bodyIndex, end - 2, index, countInBound ? bound : counter,
                     quick, variable, after.LiveAddressBefore, after.LiveDataBefore, dataflow) : null;
+            if (variable && start == 1 && parallel is null) continue;
             if ((addressIndex || partialCopy >= 0) && parallel is null) continue;
             var pointer = parallel is null && !variable && start == 0
                 ? PlanPointerInduction(code, bodyIndex, end - 2, counter, after.LiveAddressBefore, dataflow, allowStride: true)
@@ -208,7 +217,9 @@ internal sealed partial class M68kPeepholeOptimizer
                     _buffer.WriteWord(at, 0x2000 | counter << 9 | bound);
                     at += 2;
                 }
-                _buffer.WriteWord(at, 0x5340 | (reuseBound ? bound : counter));
+                // A window starting at 1 needs count - 2. Borrow skips
+                // both empty and singleton inputs before the first read.
+                _buffer.WriteWord(at, (start == 1 ? 0x5540 : 0x5340) | (reuseBound ? bound : counter));
                 _buffer.RemoveBytes(at + 2, test.Offset - at - 2);
                 return true;
             }
