@@ -66,7 +66,7 @@ internal sealed partial class M68kPeepholeOptimizer
     // Accept either a test above the body or a jump down to the test.
     // Both forms have one increment, one exit and a private back edge.
     private bool TryFoldArithmeticStream(IReadOnlyList<M68kEmittedInstruction> code, int start,
-        int index, M68kInstructionDataflow flow)
+        int index, int origin, M68kInstructionDataflow flow)
     {
         int begin = code[start].Offset, at = start + 1;
         var entry = code[at];
@@ -79,6 +79,9 @@ internal sealed partial class M68kPeepholeOptimizer
             if (at < start + 6 || at >= code.Count || code[at].Offset != target) return false;
         }
         int test = at;
+        // A dead copy can precede a comparison of the original index.
+        if (!bottom && index < 8 && (entry.Opcode & 0xF1FF) == (0x2000 | index) &&
+            code[at + 1].Opcode == (0x0C80 | index)) at++;
         if (!ReadScanLimit(code, start, index, ref at, flow, out int bound, out int count)) return false;
         var check = code[at++];
         if (at >= code.Count || check.TargetOffset is not { } to) return false;
@@ -94,25 +97,31 @@ internal sealed partial class M68kPeepholeOptimizer
         int exit = code[end].Offset;
         if (!TryGetBranch(bottom ? entry.Offset : check.Offset, out var stop) ||
             !TryGetBranch(code[end - 1].Offset, out var repeat)) return false;
-        if (bottom && code[step - 1].TargetOffset == exit &&
+        if (origin == 0 && bottom && code[step - 1].TargetOffset == exit &&
             TryFoldLimitedDistance(code, start, end, first, step, index, bound, count, stop, repeat, flow))
             return true;
-        if (bottom && code[step - 3].Kind == M68kInstructionKind.ConditionalBranch ||
-            step >= first + 6 && (code[step - 5].Opcode & 0xF0F8) == 0x50C0)
+        if (origin == 0 && (bottom && code[step - 3].Kind == M68kInstructionKind.ConditionalBranch ||
+            step >= first + 6 && (code[step - 5].Opcode & 0xF0F8) == 0x50C0))
             return TryFoldThresholdMask(code, start, end, first, step, index, bound, count, stop, repeat, flow);
         if (!HasSingleLoopEntry(begin, exit, repeat, begin, code[end - 1].Offset)) return false;
         List<BranchFixup> branches = [stop, repeat];
         if (!ScanRegisters(code, start, end, index, step, bound, flow, branches,
                 out int live, out int written)) return false;
-        var plan = PlanPrefix(code, start, end, first, step, index, bound, live, written, flow, out int inputs)
-            ?? PlanHistogram(code, first, step, index, live, written, out inputs)
-            ?? PlanAverage(code, first, step, index, live, written, flow, out inputs)
-            ?? PlanSquaredStream(code, start, end, first, step, index, live, written, flow, repeat.Target, out inputs);
+        var plan = PlanRollingSum(code, start, end, first, step, index, origin, live, written, flow, out int inputs);
+        plan ??= PlanMultiTap(code, first, step, index, origin, bound, live, written, flow, out inputs);
+        if (origin == 0)
+            plan ??= PlanPackedBits(code, start, end, first, step, index, bound < 0 ? count : 0,
+                    live, written, flow, out inputs)
+                ?? PlanPrefix(code, start, end, first, step, index, bound, live, written, flow, out inputs)
+                ?? PlanHistogram(code, first, step, index, live, written, out inputs)
+                ?? PlanAverage(code, first, step, index, live, written, flow, out inputs)
+                ?? PlanSquaredStream(code, start, end, first, step, index, live, written, flow, repeat.Target, out inputs);
         if (plan == null) return false;
         int counter = bound >= 0 && ((live | inputs) & (1 << bound)) == 0 ? bound : index;
         if (counter >= 8 && plan.SpareData != 0)
             counter = System.Numerics.BitOperations.TrailingZeroCount((uint)plan.SpareData);
-        return EmitArithmeticStream(begin, exit, counter, bound, count, plan, repeat.Target, stop.Target, branches);
+        return EmitArithmeticStream(begin, exit, counter, bound, count, plan, repeat.Target, stop.Target, branches,
+            origin: origin);
     }
 
     private bool ScanRegisters(IReadOnlyList<M68kEmittedInstruction> code, int start, int end,
@@ -146,9 +155,11 @@ internal sealed partial class M68kPeepholeOptimizer
 
     private bool EmitArithmeticStream(int begin, int exit, int counter, int bound, int count,
         ArithmeticStream plan, string loop, string done, List<BranchFixup> branches,
-        int cold = 0, int coldEnd = 0)
+        int cold = 0, int coldEnd = 0, int origin = 0)
     {
+        if (bound < 0 && (count -= origin) <= 0) return false;
         int seed = bound >= 0 ? (counter == bound ? 6 : 8) : count <= 128 ? 2 : 4;
+        if (bound >= 0 && origin == 8) seed += 2;
         if (plan.Finish != 0) seed += 2;
         if (counter >= 8 || seed + 2 * (plan.Setup.Count + plan.Body.Count) + 4 > exit - begin ||
             plan.Body.Count > 60 || plan.Branches.Any(b => b.Target <= b.Site + 1)) return false;
@@ -163,10 +174,13 @@ internal sealed partial class M68kPeepholeOptimizer
         if (bound >= 0)
         {
             if (bound != counter) Write(0x2000 | counter << 9 | bound);
-            Write(0x5340 | counter);
+            // SUBQ encodes 1..8. For origin eight, reject count <= 8
+            // before the final decrement to DBRA's trips-minus-one.
+            Write(0x5140 | (Math.Min(origin + 1, 8) & 7) << 9 | counter);
             _buffer.Labels[done] = exit;
             _buffer.Branches.Add(new(at, done));
-            Write(0x6500); Write(0);
+            Write(origin == 8 ? 0x6300 : 0x6500); Write(0);
+            if (origin == 8) Write(0x5340 | counter);
         }
         else if (count <= 128) Write(0x7000 | counter << 9 | (count - 1));
         else { Write(0x303C | counter << 9); Write(count - 1); }
@@ -196,10 +210,10 @@ internal sealed partial class M68kPeepholeOptimizer
     private readonly record struct StreamSample(StreamPointer Pointer, int Value, bool Signed);
 
     private static bool ReadStreamSample(IReadOnlyList<M68kEmittedInstruction> code,
-        ref int at, int end, StreamPointer pointer, out StreamSample sample)
+        ref int at, int end, StreamPointer pointer, out StreamSample sample, bool allowOffset = false)
     {
         sample = default;
-        if (at >= end || pointer.Offset != 0 || pointer.Stride is not (1 or 2 or 4)) return false;
+        if (at >= end || !allowOffset && pointer.Offset != 0 || pointer.Stride is not (1 or 2 or 4)) return false;
         int value = code[at].Opcode >> 9 & 7;
         bool clear = code[at].Opcode == (0x7000 | value << 9);
         if (clear) at++;

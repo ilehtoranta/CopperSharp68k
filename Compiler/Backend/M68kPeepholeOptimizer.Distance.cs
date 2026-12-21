@@ -9,17 +9,17 @@ internal sealed partial class M68kPeepholeOptimizer
 {
     private static bool ReadDistanceInputs(IReadOnlyList<M68kEmittedInstruction> code,
         ref int at, int end, int index, M68kInstructionDataflow flow,
-        out StreamSample left, out StreamSample? right, out int result)
+        out StreamSample left, out StreamSample? right, out int result, bool window = false)
     {
         left = default;
         right = null;
         result = -1;
-        if (!TryStreamPointer(code, ref at, end, index, out var src) ||
-            !ReadStreamSample(code, ref at, end, src, out left)) return false;
+        if (!TryStreamPointer(code, ref at, end, index, out var src, window) ||
+            !ReadStreamSample(code, ref at, end, src, out left, window)) return false;
         result = left.Value;
         int next = at;
-        if (!TryStreamPointer(code, ref next, end, index, out var other)) return true;
-        if (other.Stride != src.Stride || other.Offset != 0 || next >= end ||
+        if (!TryStreamPointer(code, ref next, end, index, out var other, window)) return true;
+        if (other.Stride != src.Stride || !window && other.Offset != 0 || next >= end ||
             (other.Temp & (1 << result)) != 0) return false;
         if (src.Stride == 4 && code[next].Opcode == (0x9080 | result << 9 | other.LoadMode))
         {
@@ -27,7 +27,7 @@ internal sealed partial class M68kPeepholeOptimizer
             at = next + 1;
             return true;
         }
-        if (!ReadStreamSample(code, ref next, end, other, out var second) || second.Signed != left.Signed)
+        if (!ReadStreamSample(code, ref next, end, other, out var second, window) || second.Signed != left.Signed)
             return false;
         if (!PreservesSamples(code, at, next, 1 << result, flow)) return false;
         if (next < end && (code[next].Opcode & 0xF1FF) == (0x2000 | result))

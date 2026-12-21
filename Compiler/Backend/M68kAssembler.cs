@@ -212,6 +212,8 @@ internal sealed partial class M68kAssembler
 		new(0xFFF8, 0x4ED0, static opcode => "jmp\t(a" + (opcode & 7) + ")"),
 		new(0xF100, 0x7000, static opcode =>
 			"moveq\t#" + unchecked((sbyte)(opcode & 0xFF)) + ",d" + ((opcode >> 9) & 7)),
+		new(0xF1F8, 0x9100, static opcode =>
+			"subx.b\td" + (opcode & 7) + ",d" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0xD100, static opcode =>
 			"addx.b\td" + (opcode & 7) + ",d" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0xD140, static opcode =>
@@ -2810,7 +2812,8 @@ internal sealed partial class M68kAssembler
 		var wordAddress = (context.Opcode & 0xF1C0) is 0xD0C0 or 0x90C0 && mode is 0 or 2 or 3 or 5 or 6;
 		var indexedAdd = (context.Opcode & 0xF1F8) == 0xD1F0;
 		var wordCompare = (context.Opcode & 0xF1C0) == 0xB040 && mode is 2 or 5 or 6;
-		var narrow = mode is 2 or 3 ? (context.Opcode & 0xF1C0) switch
+		var narrow = mode is 2 or 3 || mode is 5 or 6 && (context.Opcode & 0xF1C0) is 0xD000 or 0xD040
+			? (context.Opcode & 0xF1C0) switch
 		{
 			0x9000 => "sub.b", 0x9040 => "sub.w",
 			0xD000 => "add.b", 0xD040 => "add.w",

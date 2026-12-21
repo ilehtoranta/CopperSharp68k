@@ -41,10 +41,10 @@ internal sealed partial class M68kPeepholeOptimizer
             bool addressIndex = index < 7 && init.Opcode == (0x91C8 | index << 9 | index);
             if ((init.Opcode & 0xF180) == 0x7000 && init.Length == 2) start = init.Opcode & 127;
             else if (addressIndex) { start = 0; index += 8; }
-            else if (index < 7 && init.Opcode == (0x307C | index << 9) && init.ExtensionWord == 1)
+            else if (index < 7 && init.Opcode == (0x307C | index << 9) && init.ExtensionWord is >= 1 and <= 8)
             {
                 addressIndex = true;
-                start = 1;
+                start = init.ExtensionWord;
                 index += 8;
             }
             else if ((init.Opcode & 0xF1FF) == 0x203C && init.Length == 6 && init.ExtensionLong <= int.MaxValue)
@@ -61,7 +61,8 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryFoldClampedStream(code, i, index, dataflow)) return true;
             if (start == 0 && first.Kind == M68kInstructionKind.UnconditionalBranch &&
                 TryFoldAbsoluteStream(code, i, index, dataflow)) return true;
-            if (start == 0 && TryFoldArithmeticStream(code, i, index, dataflow)) return true;
+            if (start <= 8 && TryFoldArithmeticStream(code, i, index, start, dataflow)) return true;
+            if (addressIndex && start > 1) continue;
             if (!addressIndex && start == 0 && first.Kind == M68kInstructionKind.UnconditionalBranch &&
                 TryFoldBottomTestedTransfer(code, i, counter, dataflow)) return true;
             if (!addressIndex && start <= ushort.MaxValue && first.Opcode == (0x4A80 | counter) &&

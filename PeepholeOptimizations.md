@@ -776,6 +776,66 @@ overlapping histogram buffers and wrapping counters.
 | Byte squared differences | 74 → 54 | 10,850 → 5,854 |
 | Signed word squared differences | 100 → 60 | 22,524 → 7,588 |
 
+### Rolling sums, multi-tap filters and packed bits
+
+The MC68000 backend recognizes a running sum updated by the difference
+between an incoming and an outgoing sample. Two cursors advance together.
+The output cursor starts at the original index, and a runtime bound at
+or below that index skips all sample loads. A moving average shifts a
+copy of the wrapping 32-bit sum. For signed words, address arithmetic
+sign-extends both operands directly from memory. An eight-sample average
+can use this loop after setup.
+
+```asm
+.loop:
+    adda.w  (a3)+,a1
+    suba.w  (a2)+,a1
+    move.l  a1,d0
+    asr.l   #3,d0
+    move.l  d0,(a0)+
+    dbra    d5,.loop
+```
+
+For adjacent byte or word samples the compiler also recognizes wrapping
+three-tap sums, weighted averages with coefficients 1, 2, 1 and a shift
+of two, and four-tap means. The default loop keeps the original read order
+even when the destination overlaps the source. With
+`M68kCodeSizeOptions.ReuseSlidingWindowLoads` enabled and enough registers,
+the loop preloads the first two or three samples after the length check
+and reads one new sample per output. Enable this only for stable ordinary
+RAM where stores cannot affect future samples and reads are unobservable.
+
+Packing a selected bit from each byte uses an add or a shift to put
+the bit in X, followed immediately by `ADDX` to append it. A known zero
+seed allows byte or word arithmetic for short fixed counts. A supplied
+prefix keeps the full 32-bit update. Expansion produces bytes containing
+0 or 1 with `ADDX.B`, or 0 or 255 with `SUBX.B`. The latter subtracts a
+register from itself with the input bit as the borrow.
+
+`M68kWindowTests` compares complete Release functions on Copper68k's
+MC68000 model. Runtime bounds are 64, so an eight-sample rolling loop
+starting at index 8 writes 56 outputs. Fixed bit counts appear in the
+table. The tests also exercise empty and short inputs, bounds up to
+65,535, wraparound, overlapping buffers, the last readable sample in RAM
+and all 256 byte patterns for eight-bit packing and expansion.
+
+| Operation | Code bytes before → after | Emulated cycles before → after |
+| --- | ---: | ---: |
+| Rolling byte sum, 8 samples | 72 → 54 | 8,852 → 3,156 |
+| Rolling signed word sum, 8 samples | 78 → 48 | 9,752 → 2,704 |
+| Signed word moving average, 8 samples | 82 → 52 | 10,760 → 3,712 |
+| Same average with a word store | 82 → 52 | 10,312 → 3,488 |
+| Three-word wrapping sum | 72 → 40 | 10,476 → 3,040 |
+| Weighted byte filter | 82 → 52 | 11,876 → 4,456 |
+| Weighted byte filter with reuse | 82 → 56 | 11,876 → 3,708 |
+| Four signed words averaged | 100 → 62 | 16,236 → 7,140 |
+| Four signed words averaged with reuse | 100 → 64 | 16,236 → 5,128 |
+| Pack 8 high bits | 34 → 24 | 746 → 260 |
+| Append 8 bits to an existing value | 36 → 26 | 758 → 304 |
+| Pack 64 high bits into a rolling longword | 42 → 30 | 5,596 → 1,996 |
+| Expand 32 bits, high bit first | 50 → 28 | 4,528 → 1,152 |
+| Expand 8 bits to byte masks, low bit first | 46 → 26 | 832 → 304 |
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the
