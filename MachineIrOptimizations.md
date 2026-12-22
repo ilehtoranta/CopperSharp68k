@@ -346,6 +346,39 @@ the recursive result plus one and still uses the call stack.
 | Sum | 50/2292 → 50/1656 | 50/490 → 50/363 | 50/272 → 50/241 | 50/272 → 50/241 |
 | Swap | 64/2492 → 64/1620 | 64/570 → 64/383 | 64/344 → 64/250 | 64/344 → 64/250 |
 
+## Loop guards, argument registers and arithmetic factoring
+
+A conditional outside a loop can prove an integer test inside it. The
+selected edge must dominate the test, and every copy and phi feeding the
+tested value must trace back to the original input, including backedges.
+The comparison accounts for signed and unsigned boundaries. No loop body
+is duplicated and no input evaluation moves ahead of a zero-trip loop.
+
+Freestanding builds without managed memory or exception handling can swap
+D0 and D1 for a private static integer leaf when every direct caller
+forwards its two inputs in reverse register order. Caller staging copies,
+callee inputs and the internal calling convention change together.
+Explicit register assignments, address-taken methods, exported roots,
+method aliases and conflicting call sites keep the original convention.
+
+Within one block the optimizer factors a shared multiplier or identical
+left shift out of a sum or difference. It also factors a shared AND mask
+out of OR and XOR. These rewrites require unchecked 32-bit operations
+with single-use intermediate results. They retain the second operation's
+register constraints and preserve the order of calls and memory reads.
+
+`M68kFactorTests` records code bytes and peak Copper68k cycles as
+`bytes/cycles`. Loop lengths range from zero to 32. Controls cover a
+changing loop input, mixed argument orders and different shift counts.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| Guard | 66/2444 → 50/1586 | 78/590 → 62/363 | 66/340 → 50/209 | 66/340 → 50/209 |
+| Reverse | 42/186 → 30/146 | 42/42 → 30/33 | 42/18 → 30/12 | 42/18 → 30/12 |
+| Products | 84/556 → 50/342 | 48/81 → 34/54 | 48/20 → 34/14 | 48/20 → 34/14 |
+| Scale | 28/168 → 26/150 | 28/37 → 26/33 | 28/12 → 26/11 | 28/12 → 26/11 |
+| Masks | 42/176 → 32/152 | 42/38 → 32/33 | 42/15 → 32/12 | 42/15 → 32/12 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

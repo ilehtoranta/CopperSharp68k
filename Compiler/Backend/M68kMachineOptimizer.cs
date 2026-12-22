@@ -91,6 +91,7 @@ internal static partial class M68kMachineOptimizer
 			changed |= FoldOneHotCountMasks(function);
 			changed |= FoldConstantsAndIdentities(function, statistics);
 			changed |= ReassociateIntegerExpressions(function, statistics);
+			changed |= FactorIntegerExpressions(function, statistics);
 			changed |= FoldConstantBranches(function, statistics, argumentConstants);
 			changed |= RemoveUnreachableBlocks(function, statistics);
 			changed |= CleanControlFlow(function, statistics);

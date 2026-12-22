@@ -63,7 +63,7 @@ internal static partial class M68kMachineOptimizer
 		var tests = new Dictionary<int, PathTest>();
 		foreach (var block in blocks.Values)
 		{
-			if (block.LoopDepth != 0 || block.Successors is not [var a, var b] || a == b ||
+			if (block.Successors is not [var a, var b] || a == b ||
 				block.Instructions.LastOrDefault() is not
 				{ Operation: M68kMachineOperation.ConditionalBranch, BranchCondition: null,
 				  SourceInstruction.OpCode: var op, MayThrow: false, IsSafepoint: false,
@@ -96,6 +96,7 @@ internal static partial class M68kMachineOptimizer
 		{
 			var source = blocks[id];
 			var join = blocks[source.Successors[0]];
+			if (source.LoopDepth != 0 || join.LoopDepth != 0) continue;
 			if (join.Id == id || join.Id == function.EntryBlockId || join.Predecessors.Count < 2 ||
 				join.Instructions.Count != 1 || join.Phis.Count != 0 ||
 				!tests.TryGetValue(join.Id, out var test) || prior.Value != test.Value ||
@@ -119,6 +120,7 @@ internal static partial class M68kMachineOptimizer
 		foreach (var (id, test) in tests)
 		{
 			var child = blocks[id];
+			if (child.LoopDepth != 0) continue;
 			for (int depth = 0; depth < 8 && child.Id != function.EntryBlockId &&
 				child.Predecessors is [var parent]; depth++)
 			{
@@ -132,6 +134,48 @@ internal static partial class M68kMachineOptimizer
 				child = blocks[parent];
 			}
 		}
+		if (!tests.Keys.Any(id => blocks[id].LoopDepth != 0) ||
+			!tests.Keys.Any(id => blocks[id].LoopDepth == 0)) return result;
+
+		var dominators = M68kControlFlowAnalysis.ComputeDominators(function);
+		var phis = blocks.Values.SelectMany(b => b.Phis).ToDictionary(p => p.Definition);
+		foreach (var (id, test) in tests)
+		{
+			if (blocks[id].LoopDepth == 0) continue;
+			foreach (int parent in dominators[id])
+			{
+				if (blocks[parent].LoopDepth != 0 || !tests.TryGetValue(parent, out var prior)) continue;
+				// A dominating block alone is insufficient. Every entry must
+				// traverse the same edge of its conditional.
+				var successors = blocks[parent].Successors;
+				bool EdgeDominates(int edge) => edge != function.EntryBlockId &&
+					blocks[edge].Predecessors is [var from] && from == parent && dominators[id].Contains(edge);
+				bool taken = EdgeDominates(successors[0]);
+				if (!taken && !EdgeDominates(successors[1])) continue;
+				if (prior.Implies(taken, test) is bool outcome && Unchanged(test.Value, prior.Value))
+				{
+					result[id] = outcome;
+					break;
+				}
+			}
+		}
 		return result;
+
+		// Follow all backedges through copy/phi cycles. Any other definition,
+		// including an updated induction variable, invalidates the proof.
+		bool Unchanged(int value, int original)
+		{
+			var pending = new Stack<int>();
+			var seen = new HashSet<int>();
+			pending.Push(value);
+			while (pending.TryPop(out int input))
+			{
+				int root = Resolve(copies, input);
+				if (!seen.Add(root) || root == original) continue;
+				if (!Scalar(root) || !phis.TryGetValue(root, out var phi) || phi.Inputs.Count == 0) return false;
+				foreach (int incoming in phi.Inputs.Values) pending.Push(incoming);
+			}
+			return seen.Contains(original);
+		}
 	}
 }

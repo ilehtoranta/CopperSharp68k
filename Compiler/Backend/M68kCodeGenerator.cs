@@ -363,6 +363,7 @@ internal sealed partial class M68kCodeGenerator
 		MaterializeSurvivingPlatformBases(methods, rawFunctions);
 		var specialized = PropagatePrivateArguments(methods, rawFunctions, optimizerRoots);
 		ElideUnusedRegisterArguments(methods, rawFunctions, specialized);
+		ReassignPrivateArguments(methods, rawFunctions, optimizerRoots);
 		AnalyzeRegisterPreservation(methods, rawFunctions, optimizerRoots);
 		if (_request.RuntimeProfile == M68kRuntimeProfile.Freestanding &&
 			_request.ExceptionMode == M68kExceptionMode.Yolo && !_usesExceptionRuntime &&
@@ -9300,6 +9301,10 @@ internal sealed partial class M68kCodeGenerator
 
 	private InternalCallAbi GetInternalCallAbi(CilMethod method)
 	{
+		if (_reversedDataArguments.Contains(method.Identity))
+			return new InternalCallAbi([
+				new InternalArgumentLocation(0, 1, M68kRegister.D1, null, -1, false),
+				new InternalArgumentLocation(1, 1, M68kRegister.D0, null, -1, false)], 0);
 		if (method.InternalRegisterAbi is { } declared)
 			return new InternalCallAbi(declared.ParameterRegisters.Select((register, index) =>
 				new InternalArgumentLocation(index, 1, register, null, -1,
