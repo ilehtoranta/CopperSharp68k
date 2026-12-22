@@ -196,7 +196,7 @@ public sealed class M68kFilterTests(ITestOutputHelper output)
     [InlineData("live-flags", false)]
     [InlineData("live-cursors", false)]
     [InlineData("extra-entry", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void GuardedUpdatesRequireStableInputsAndPrivateRegisters(string variant, bool fold)
     {
         bool index = variant is "index" or "non-sentinel" or "wrong-index";
@@ -250,7 +250,7 @@ public sealed class M68kFilterTests(ITestOutputHelper output)
     [InlineData("different-source", false)]
     [InlineData("live-sample", false)]
     [InlineData("aliased-base", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void SharedAccumulatorRequiresOnePrivateSample(string variant, bool fold)
     {
         var a = new M68kAssembler();

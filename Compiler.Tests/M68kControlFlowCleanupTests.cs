@@ -74,6 +74,8 @@ public sealed class M68kControlFlowCleanupTests
 	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, false)]
 	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, true)]
 	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, false)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, true)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, false)]
 	public void AuditedBooleanShapesFoldAcrossUnreferencedSourceMarkers(
 		M68kCpuTarget target, M68kCpuModel model, bool isMapped)
 	{
@@ -543,6 +545,11 @@ public sealed class M68kControlFlowCleanupTests
 		var afterOffset = assembler.Offset - assembler.Labels["normalization:start"];
 		assembler.Mark(Entry + ":IL_0009");
 		if (isMapped) assembler.EmitWord(0x241F);
+		// These fixtures compare the entire CCR on return. A plain RTS
+		// leaves it dead, permitting Scc / MOVEQ / AND in place of NEG.
+		assembler.SetInstructionEffects(assembler.Offset, new(0xFF, 0, 0xFD, 0x80,
+			M68kConditionCodeSet.All, M68kConditionCodeSet.None,
+			M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
 		assembler.EmitWord(0x4E75);
 		assembler.Mark(Entry + ":end");
 		if (referenceKind >= 0)

@@ -131,7 +131,7 @@ public sealed class M68kStreamLayoutTests(ITestOutputHelper output)
     [InlineData("lookup", "live-cursor", false)]
     [InlineData("lookup", "no-cursor", false)]
     [InlineData("lookup", "live-scratch", false)]
-    [InlineData("lookup", "other-cpu", false)]
+    [InlineData("lookup", "other-cpu", true)]
     [InlineData("split", "", true)]
     [InlineData("split", "wrong-offset", false)]
     [InlineData("split", "wrong-stride", false)]

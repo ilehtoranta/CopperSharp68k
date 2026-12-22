@@ -433,6 +433,15 @@ internal sealed partial class M68kAssembler
 	public void RequestLongAlignment(string label) =>
 		_longAlignmentLabels.Add(label);
 
+	// A rewrite can move an aligned block label without its preceding NOP.
+	// Keep the alignment request, but the new predecessor is not padding.
+	internal void ForgetMovedPadding(int start, int end)
+	{
+		if (_longAlignmentPaddingLabels.Count == 0) return;
+		_longAlignmentPaddingLabels.RemoveWhere(label =>
+			_labels.TryGetValue(label, out int offset) && offset >= start && offset < end);
+	}
+
 	public void MarkReturnAddress(string label)
 	{
 		// Alignment padding belongs to the following block. Stack walkers match
@@ -493,9 +502,12 @@ internal sealed partial class M68kAssembler
 				label => _labels[label] == offset);
 			if (paddingOwner is not null)
 			{
-				_buffer.RemoveBytes(offset - 2, 2);
 				_longAlignmentPaddingLabels.Remove(paddingOwner);
-				continue;
+				if (_buffer.ReadWord(offset - 2) == 0x4E71)
+				{
+					_buffer.RemoveBytes(offset - 2, 2);
+					continue;
+				}
 			}
 			_buffer.InsertBytes(offset, 2);
 			_buffer.WriteWord(offset, 0x4E71); // NOP before aligned label

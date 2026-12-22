@@ -21,36 +21,41 @@ internal sealed partial class M68kPeepholeOptimizer
             if (code[test].TargetOffset is not int target || target <= code[test].Offset ||
                 target - code[test].Offset > 192) return false;
             test = InstructionIndexAtOrAfter(code, target);
-            if (test + 2 >= code.Count || code[test].Offset != target) return false;
+            if (test + 3 >= code.Count || code[test].Offset != target) return false;
         }
         else
         {
             while (test <= start + 4 && (code[test].Opcode & 0xF1F0) is 0x2000 or 0x2040)
             {
+                if ((code[test].Opcode & 0xF1FF) == (0x2000 | index) &&
+                    (code[test + 1].Opcode & 0xFFF8) == (0xB080 | (code[test].Opcode & 0xE00))) break;
                 int dest = RegisterDestination(code[test].Opcode);
                 if (dest == index || dest == 15 || (code[test].Opcode & 15) == 15) return false;
                 test++;
             }
         }
-        if ((code[test].Opcode & 0xFFF8) != (0xB080 | index << 9) ||
+        int header = test, counter = index;
+        if ((code[test].Opcode & 0xF1FF) == (0x2000 | index))
+            counter = code[test++].Opcode >> 9 & 7;
+        if (counter >= 8 || (code[test].Opcode & 0xFFF8) != (0xB080 | counter << 9) ||
             (code[test + 1].Opcode & 0xFF00) != 0x6C00 || code[test + 1].TargetOffset is not int exit ||
             exit - code[start].Offset is < 40 or > 224) return false;
         int end = InstructionIndexAtOrAfter(code, exit);
         if (end >= code.Count || end <= test + 2 || code[end].Offset != exit ||
             (code[end - 1].Opcode & 0xFF00) != 0x6000 ||
-            code[end - 1].TargetOffset != code[bottom ? start + 2 : test].Offset) return false;
+            code[end - 1].TargetOffset != code[bottom ? start + 2 : header].Offset) return false;
         int bound = code[test].Opcode & 7, original = bound;
         if (!bottom)
-            for (int i = test - 1; i > start; i--)
+            for (int i = header - 1; i > start; i--)
                 if (RegisterDestination(code[i].Opcode) == original) original = code[i].Opcode & 15;
-        if (bound == index || original >= 8 || original == index ||
+        if (bound == index || bound == counter || original >= 8 || original == index ||
             !HasUnsignedWordBound(code, start, original, flow, out _, 16) ||
             !TryGetBranch(code[test + 1].Offset, out var stop) ||
             !TryGetBranch(code[end - 1].Offset, out var back) ||
             !flow.TryGetFacts(exit, out var after) || after.LiveConditionsBefore != M68kConditionCodeSet.None)
             return false;
         int live = after.LiveDataBefore | after.LiveAddressBefore << 8;
-        if ((live & (1 << index)) != 0) return false;
+        if ((live & (1 << index | 1 << counter)) != 0) return false;
         List<BranchFixup> branches = [stop, back];
         if (bottom)
         {
@@ -66,6 +71,9 @@ internal sealed partial class M68kPeepholeOptimizer
             if (!op.IsDecoded || op.Offset + op.Length != code[i + 1].Offset || HasInternalLabel(op) ||
                 HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
             if (i == test + 1 || i == end - 1 || bottom && i == start + 1) continue;
+            // Dataflow treats long multiplication as a barrier. Only the
+            // single-result register form modeled below has known effects.
+            if (IsChannelMultiply(op)) continue;
             if (op.Kind != M68kInstructionKind.Normal || !flow.TryGetFacts(op.Offset, out var facts) ||
                 facts.Effects.IsBarrier || facts.Effects.ReadsConditions != M68kConditionCodeSet.None) return false;
         }
@@ -74,16 +82,17 @@ internal sealed partial class M68kPeepholeOptimizer
         Span<ChannelAddress> reads = stackalloc ChannelAddress[4], writes = stackalloc ChannelAddress[4];
         for (int r = 0; r < 16; r++) regs[r] = new(r, 0, 0);
         regs[index] = new(-1, 1, 0);
+        regs[counter] = regs[index];
         int fields = 0, width = 0;
         // Walk one iteration from the successful test to its next visit.
         if (bottom)
             for (int i = test + 2; i < end - 1; i++)
-                if (!ChannelArithmetic(code[i].Opcode, regs)) return false;
-        int limit = bottom ? test : end - 1;
+                if (!ChannelArithmetic(code[i], regs)) return false;
+        int limit = bottom ? header : end - 1;
         for (int i = bottom ? start + 2 : test + 2; i < limit; i++)
         {
             var op = code[i];
-            if (ChannelArithmetic(op.Opcode, regs)) continue;
+            if (ChannelArithmetic(op, regs)) continue;
             if (fields == 4 || !ReadChannelAssignment(code, ref i, limit, regs, ref width,
                     out reads[fields], out writes[fields])) return false;
             fields++;
@@ -105,7 +114,7 @@ internal sealed partial class M68kPeepholeOptimizer
         for (int r = 0; r < 16; r++)
             if (((bases | live | (1 << bound)) & (1 << r)) != 0 && regs[r] != new ChannelAddress(r, 0, 0))
                 return false;
-        if ((bases & (1 << bound)) != 0) return false;
+        if ((bases & (1 << bound | 1 << counter)) != 0) return false;
         var plan = new ArithmeticStream();
         int used = live >> 8;
         int record = Cursor(shared[0].Base);
@@ -117,8 +126,11 @@ internal sealed partial class M68kPeepholeOptimizer
             plan.Body.Add(StreamMove(width) | (split ? channel : record) << 9 | 0xD8 | (split ? record : channel));
         }
         // Preserve any one-time register assignments preceding a top test.
-        if (!bottom && test > start + 1) begin = code[test].Offset;
-        return EmitArithmeticStream(begin, exit, index, bound, 0, plan, back.Target, stop.Target, branches);
+        if (!bottom && header > start + 1) begin = code[header].Offset;
+        // The channel body is flag-independent and the counter is dead.
+        // On the 020 use the copied bound's Z flag for the empty case.
+        return EmitArithmeticStream(begin, exit, counter, bound, 0, plan, back.Target, stop.Target, branches,
+            longCountdown: _cpu == M68kCpuTarget.M68020);
 
         int Cursor(int basis) => AllocateStreamCursor(new(basis, 0, width, 0, 0), bases, 0, ref used, plan.Setup);
         static int RegisterDestination(int op) => (op >> 9 & 7) + ((op & 0x40) == 0 ? 0 : 8);
@@ -135,8 +147,12 @@ internal sealed partial class M68kPeepholeOptimizer
         }
     }
 
-    private static bool ChannelArithmetic(int op, Span<ChannelAddress> regs)
+    private bool IsChannelMultiply(M68kEmittedInstruction op) =>
+        _cpu != M68kCpuTarget.M68000 && op.Opcode == 0x4C01 && op.Length == 4 && op.ExtensionWord == 0x0800;
+
+    private bool ChannelArithmetic(M68kEmittedInstruction instruction, Span<ChannelAddress> regs)
     {
+        int op = instruction.Opcode;
         int x = op >> 9 & 7, y = op & 7;
         if ((op & 0xF1F0) is 0x2000 or 0x2040)
         {
@@ -155,8 +171,20 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             for (int n = 0; n < x; n++) regs[y] = regs[y].Plus(regs[y]);
         }
-        else if ((op & 0xF1F8) == 0x5080 && x is >= 1 and <= 3)
-            regs[y] = regs[y].Plus(new(-1, 0, x));
+        else if ((op & 0xF1F8) == 0x5080 && x is >= 1 and <= 3 || (op & 0xFFF8) == 0x5288 && y < 7)
+        {
+            int dest = op & 15;
+            regs[dest] = regs[dest].Plus(new(-1, 0, x));
+        }
+        else if ((op & 0xF1FF) is 0x7002 or 0x7003 or 0x7004) regs[x] = new(-1, 0, op & 7);
+        else if (IsChannelMultiply(instruction))
+        {
+            var (factor, value) = regs[0].Scale == 0 ? (regs[0], regs[1]) : (regs[1], regs[0]);
+            if (factor is not { Base: -1, Scale: 0, Offset: >= 2 and <= 4 } || value.Base != -1) return false;
+            regs[0] = value;
+            for (int n = 1; n < factor.Offset; n++) regs[0] = regs[0].Plus(value);
+        }
+        else if ((op & 0xFFF8) == 0x4A80) return true; // EXG can be followed by TST.
         else return false;
         return true;
     }

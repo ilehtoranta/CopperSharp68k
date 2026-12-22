@@ -4228,13 +4228,7 @@ internal sealed partial class M68kCodeGenerator
 				M68kRegister.D2,
 				M68kRegister.D1,
 				M68kMachineValueWidth.Long);
-			if (_request.Cpu == M68kCpuTarget.M68000)
-				_assembler.EmitBranch(M68kCondition.LowerOrSame, destinationLongEnough);
-			else
-			{
-				_assembler.EmitBranch(M68kCondition.CarrySet, destinationLongEnough);
-				_assembler.EmitBranch(M68kCondition.Equal, destinationLongEnough);
-			}
+			_assembler.EmitBranch(M68kCondition.LowerOrSame, destinationLongEnough);
 			if (successResult is { } failedResult)
 			{
 				EmitAllocatedImmediate(0, failedResult);
@@ -4251,13 +4245,6 @@ internal sealed partial class M68kCodeGenerator
 		EmitAllocatedTest(M68kRegister.D2, M68kMachineValueWidth.Long);
 		_assembler.EmitBranch(M68kCondition.Equal, success);
 
-		var copyWidth = elementSize switch
-		{
-			1 => M68kMachineValueWidth.Byte,
-			2 => M68kMachineValueWidth.Word,
-			4 => M68kMachineValueWidth.Long,
-			_ => M68kMachineValueWidth.Byte
-		};
 		var stride = elementSize is 1 or 2 or 4 ? elementSize : 1;
 		EmitAllocatedMultiplyByConstant(
 			M68kRegister.D2,
@@ -4270,10 +4257,7 @@ internal sealed partial class M68kCodeGenerator
 				M68kRegister.D2,
 				M68kMachineValueWidth.Long);
 		}
-		if (_request.Cpu == M68kCpuTarget.M68000)
-			EmitAllocated68000Copy(stride, elementSize == 1, success);
-		else
-			EmitAllocatedScalarCopy(elementSize, stride, copyWidth, success);
+		EmitAllocatedOverlapCopy(stride, elementSize == 1, success);
 
 		_assembler.Mark(success);
 		if (successResult is { } succeededResult)
@@ -4281,91 +4265,6 @@ internal sealed partial class M68kCodeGenerator
 			EmitAllocatedImmediate(1, succeededResult);
 		}
 		_assembler.Mark(complete);
-	}
-
-	private void EmitAllocatedScalarCopy(int elementSize, int stride, M68kMachineValueWidth copyWidth, string success)
-	{
-		EmitAllocatedIndexedAddress(
-			M68kRegister.A2,
-			M68kRegister.D0,
-			M68kRegister.A3,
-			elementSize: 1,
-			displacement: 0);
-
-		var forward = UniqueLabel("allocated_copy_forward");
-		var forwardLoop = UniqueLabel("allocated_copy_forward_loop");
-		var backwardLoop = UniqueLabel("allocated_copy_backward_loop");
-		EmitAllocatedMove(
-			M68kRegister.A2,
-			M68kRegister.D1,
-			M68kMachineValueWidth.Long);
-		EmitAllocatedMove(
-			M68kRegister.A1,
-			M68kRegister.D3,
-			M68kMachineValueWidth.Long);
-		EmitAllocatedCompare(
-			M68kRegister.D1,
-			M68kRegister.D3,
-			M68kMachineValueWidth.Long);
-		_assembler.EmitBranch(M68kCondition.CarryClear, forward);
-		EmitAllocatedMove(
-			M68kRegister.A1,
-			M68kRegister.D1,
-			M68kMachineValueWidth.Long);
-		EmitAllocatedMove(
-			M68kRegister.A3,
-			M68kRegister.D3,
-			M68kMachineValueWidth.Long);
-		EmitAllocatedCompare(
-			M68kRegister.D1,
-			M68kRegister.D3,
-			M68kMachineValueWidth.Long);
-		_assembler.EmitBranch(M68kCondition.CarryClear, forward);
-
-		EmitAllocatedIndexedAddress(
-			M68kRegister.A1,
-			M68kRegister.D0,
-			M68kRegister.A1,
-			elementSize: 1,
-			displacement: 0);
-		EmitAllocatedMove(
-			M68kRegister.A3,
-			M68kRegister.A2,
-			M68kMachineValueWidth.Long);
-		_assembler.Mark(backwardLoop);
-		EmitAllocatedAddImmediate(M68kRegister.A2, -stride);
-		EmitAllocatedAddImmediate(M68kRegister.A1, -stride);
-		EmitAllocatedBaseLoad(
-			M68kRegister.A2,
-			M68kRegister.D0,
-			copyWidth,
-			0);
-		EmitAllocatedBaseStore(
-			M68kRegister.D0,
-			M68kRegister.A1,
-			copyWidth,
-			0);
-		_assembler.EmitWord(0x5382); // SUBQ.L #1,D2
-		_assembler.EmitBranch(M68kCondition.NotEqual, backwardLoop);
-		_assembler.EmitBranch(M68kCondition.True, success);
-
-		_assembler.Mark(forward);
-		if (elementSize == 1) EmitAllocatedForwardByteBlocks(forwardLoop, success);
-		_assembler.Mark(forwardLoop);
-		EmitAllocatedBaseLoad(
-			M68kRegister.A2,
-			M68kRegister.D0,
-			copyWidth,
-			0);
-		EmitAllocatedBaseStore(
-			M68kRegister.D0,
-			M68kRegister.A1,
-			copyWidth,
-			0);
-		EmitAllocatedAddImmediate(M68kRegister.A2, stride);
-		EmitAllocatedAddImmediate(M68kRegister.A1, stride);
-		_assembler.EmitWord(0x5382); // SUBQ.L #1,D2
-		_assembler.EmitBranch(M68kCondition.NotEqual, forwardLoop);
 	}
 
 	private void EmitAllocatedSpanElementAddress(
@@ -6879,7 +6778,7 @@ internal sealed partial class M68kCodeGenerator
 		// GC/exception arguments. DBRA needs both the inputs and clobbers.
 		if (_usesExceptionRuntime || _memoryManagement != M68kMemoryManagement.None) return;
 		if (method.InternalRegisterAbi is null &&
-			(_request.Cpu != M68kCpuTarget.M68000 || _request.RuntimeProfile != M68kRuntimeProfile.Freestanding ||
+			(_request.RuntimeProfile != M68kRuntimeProfile.Freestanding ||
 			!allocated.Function.Blocks.Any(b => b.LoopDepth > 0 && b.Instructions.Contains(instruction)) ||
 			!GetInternalCallAbi(method).IsRegisterOnly)) return;
 		ushort data = 0, address = 0xFC; // Keep implicit preserved platform bases live.
@@ -13351,7 +13250,7 @@ internal sealed partial class M68kCodeGenerator
 			: (ushort)(function.ReservedRegisters.Bits & M68kRegisterSet.Data.Bits);
 		// In a freestanding root the allocator already owns A2-A5. Preserve
 		// reserved bases, A6 and SP, and add the actual return register below.
-		var usesAddress = !function.RequiresCalleeSaves && _request.Cpu == M68kCpuTarget.M68000 &&
+		var usesAddress = !function.RequiresCalleeSaves &&
 			_request.RuntimeProfile == M68kRuntimeProfile.Freestanding
 			? (ushort)(0xC0 | function.ReservedRegisters.Bits >> 8)
 			: calleeSavedAddress;

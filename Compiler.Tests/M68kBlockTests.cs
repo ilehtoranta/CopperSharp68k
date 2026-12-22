@@ -15,24 +15,47 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kBlockTests(ITestOutputHelper output)
 {
     [Theory]
+    [InlineData(M68kCpuTarget.M68020, false, false)]
+    [InlineData(M68kCpuTarget.M68040, false, false)]
+    [InlineData(M68kCpuTarget.M68060, false, false)]
+    [InlineData(M68kCpuTarget.M68020, true, false)]
+    [InlineData(M68kCpuTarget.M68040, false, true)]
+    [InlineData(M68kCpuTarget.M68060, true, true)]
+    public void ShiftThroughTemporaryPreservesLiveOutputs(M68kCpuTarget target, bool carry, bool temporary)
+    {
+        var a = new M68kAssembler();
+        a.EmitWord(0x2002); // MOVE.L D2,D0
+        a.EmitWord(0xE288); // LSR.L #1,D0
+        a.EmitWord(0x2400); // MOVE.L D0,D2
+        a.SetInstructionEffects(a.Offset, new((ushort)(temporary ? 5 : 4), 0, 128, 128,
+            carry ? M68kConditionCodeSet.Carry : M68kConditionCodeSet.None, M68kConditionCodeSet.None,
+            M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+        a.EmitWord(0x4E75);
+        a.OptimizeForCpu(target);
+        var code = M68kInstructionDataflow.Analyze(a).Instructions;
+        Assert.Equal(!carry && !temporary, code.Any(i => i.Opcode == 0xE28A));
+        if (carry) Assert.Contains(code, i => i.Opcode == 0x2400);
+    }
+
+    [Theory]
     [InlineData("join", "exact", true)]
     [InlineData("join", "gap", false)]
     [InlineData("join", "duplicate", false)]
     [InlineData("join", "external", false)]
     [InlineData("join", "live", false)]
     [InlineData("join", "flags", false)]
-    [InlineData("join", "other-cpu", false)]
+    [InlineData("join", "other-cpu", true)]
     [InlineData("count", "exact", true)]
     [InlineData("count", "live", false)]
     [InlineData("count", "flags", false)]
-    [InlineData("count", "other-cpu", false)]
+    [InlineData("count", "other-cpu", true)]
     [InlineData("count", "mask", false)]
     [InlineData("scan", "exact", true)]
     [InlineData("scan", "live", false)]
     [InlineData("scan", "mask", false)]
     [InlineData("scan", "external", false)]
     [InlineData("scan", "flags", false)]
-    [InlineData("scan", "other-cpu", false)]
+    [InlineData("scan", "other-cpu", true)]
     public void RequiresExactPatternAndDeadScratch(string pattern, string variant, bool optimized)
     {
         var a = new M68kAssembler();
@@ -97,45 +120,77 @@ public sealed class M68kBlockTests(ITestOutputHelper output)
         Assert.Equal(optimized, M68kInstructionDataflow.Analyze(a).Instructions.Any(i => (i.Opcode & mask) == wanted));
     }
 
-    [Theory]
-    [InlineData(nameof(BlockFixture.CopyByte), 1, 0, 356, 2268)]
-    [InlineData(nameof(BlockFixture.Join3Byte), 1, 3, 44, 3072)]
-    [InlineData(nameof(BlockFixture.Join4Byte), 1, 4, 54, 3868)]
-    [InlineData(nameof(BlockFixture.Split3Byte), 1, -3, 50, 3084)]
-    [InlineData(nameof(BlockFixture.Split4Byte), 1, -4, 54, 3864)]
-    [InlineData(nameof(BlockFixture.CopyWord), 2, 0, 276, 2272)]
-    [InlineData(nameof(BlockFixture.Join3Word), 2, 3, 52, 3088)]
-    [InlineData(nameof(BlockFixture.Join4Word), 2, 4, 60, 3876)]
-    [InlineData(nameof(BlockFixture.Split3Word), 2, -3, 52, 3088)]
-    [InlineData(nameof(BlockFixture.Split4Word), 2, -4, 60, 3876)]
-    [InlineData(nameof(BlockFixture.CopyLong), 4, 0, 276, 2788)]
-    [InlineData(nameof(BlockFixture.Join3Long), 4, 3, 52, 4624)]
-    [InlineData(nameof(BlockFixture.Join4Long), 4, 4, 60, 5924)]
-    [InlineData(nameof(BlockFixture.Split3Long), 4, -3, 52, 4624)]
-    [InlineData(nameof(BlockFixture.Split4Long), 4, -4, 60, 5924)]
-    [InlineData(nameof(BlockFixture.Sparse), 0, 0, 24, 1138)]
-    [InlineData(nameof(BlockFixture.Dense), 0, 0, 20, 938)]
-    [InlineData(nameof(BlockFixture.Fixed), 0, 0, 22, 820)]
-    [InlineData(nameof(BlockFixture.TestBits), 0, 0, 20, 938)]
-    [InlineData(nameof(BlockFixture.Leading), 0, 0, 24, 752)]
-    [InlineData(nameof(BlockFixture.Trailing), 0, 0, 24, 816)]
-    [InlineData(nameof(BlockFixture.First), 0, 0, 24, 816)]
-    [InlineData(nameof(BlockFixture.Last), 0, 0, 18, 942)]
-    [InlineData(nameof(BlockFixture.Length), 0, 0, 18, 814)]
-    public void Compiled(string name, int width, int channels, int bytes, int cycles)
+    public static IEnumerable<object[]> Cases()
     {
+        foreach (var b in Budgets)
+        {
+            yield return [b.Name, b.Width, b.Channels, M68kCpuTarget.M68000, b.Size00, b.Cycles00];
+            yield return [b.Name, b.Width, b.Channels, M68kCpuTarget.M68020, b.Size20, b.Cycles20];
+            yield return [b.Name, b.Width, b.Channels, M68kCpuTarget.M68040, b.Size40, b.Cycles40];
+            yield return [b.Name, b.Width, b.Channels, M68kCpuTarget.M68060, b.Size60, b.Cycles60];
+        }
+    }
+
+    private static readonly (string Name, int Width, int Channels, int Size00, int Cycles00,
+        int Size20, int Cycles20, int Size40, int Cycles40, int Size60, int Cycles60)[] Budgets =
+    [
+        (nameof(BlockFixture.CopyByte), 1, 0, 356, 2268, 350, 728, 372, 196, 372, 196),
+        (nameof(BlockFixture.Join3Byte), 1, 3, 44, 3072, 50, 1053, 44, 268, 44, 268),
+        (nameof(BlockFixture.Join4Byte), 1, 4, 54, 3868, 60, 1313, 54, 333, 54, 333),
+        (nameof(BlockFixture.Split3Byte), 1, -3, 50, 3084, 50, 1053, 44, 268, 44, 268),
+        (nameof(BlockFixture.Split4Byte), 1, -4, 54, 3864, 64, 1316, 56, 336, 56, 336),
+        (nameof(BlockFixture.CopyWord), 2, 0, 276, 2272, 274, 732, 290, 191, 290, 191),
+        (nameof(BlockFixture.Join3Word), 2, 3, 52, 3088, 54, 1056, 48, 270, 48, 270),
+        (nameof(BlockFixture.Join4Word), 2, 4, 60, 3876, 62, 1316, 62, 339, 62, 339),
+        (nameof(BlockFixture.Split3Word), 2, -3, 52, 3088, 54, 1056, 48, 270, 48, 270),
+        (nameof(BlockFixture.Split4Word), 2, -4, 60, 3876, 62, 1316, 62, 339, 62, 339),
+        (nameof(BlockFixture.CopyLong), 4, 0, 276, 2788, 274, 732, 290, 191, 290, 191),
+        (nameof(BlockFixture.Join3Long), 4, 3, 52, 4624, 54, 1056, 48, 270, 48, 270),
+        (nameof(BlockFixture.Join4Long), 4, 4, 60, 5924, 62, 1316, 62, 339, 62, 339),
+        (nameof(BlockFixture.Split3Long), 4, -3, 52, 4624, 54, 1056, 48, 270, 48, 270),
+        (nameof(BlockFixture.Split4Long), 4, -4, 60, 5924, 62, 1316, 62, 339, 62, 339),
+        (nameof(BlockFixture.Sparse), 0, 0, 24, 1138, 26, 237, 24, 166, 24, 166),
+        (nameof(BlockFixture.Dense), 0, 0, 20, 938, 20, 265, 20, 133, 20, 133),
+        (nameof(BlockFixture.Fixed), 0, 0, 22, 820, 24, 302, 22, 102, 22, 102),
+        (nameof(BlockFixture.TestBits), 0, 0, 20, 938, 24, 269, 20, 133, 20, 133),
+        (nameof(BlockFixture.Leading), 0, 0, 24, 752, 28, 171, 24, 101, 24, 101),
+        (nameof(BlockFixture.Trailing), 0, 0, 24, 816, 28, 235, 24, 101, 24, 101),
+        (nameof(BlockFixture.First), 0, 0, 24, 816, 28, 235, 24, 101, 24, 101),
+        (nameof(BlockFixture.Last), 0, 0, 18, 942, 22, 237, 20, 102, 20, 102),
+        (nameof(BlockFixture.Length), 0, 0, 18, 814, 22, 237, 20, 102, 20, 102),
+    ];
+
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public void Compiled(string name, int width, int channels, M68kCpuTarget target, int bytes, int cycles)
+    {
+        var model = target switch
+        {
+            M68kCpuTarget.M68000 => M68kCpuModel.M68000,
+            M68kCpuTarget.M68020 => M68kCpuModel.M68020,
+            M68kCpuTarget.M68040 => M68kCpuModel.M68040,
+            M68kCpuTarget.M68060 => M68kCpuModel.M68060,
+            _ => throw new ArgumentOutOfRangeException(nameof(target))
+        };
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(BlockFixture).Assembly.Location,
             EntryPoint = typeof(BlockFixture).FullName + "::" + name, IncludedExportNames = [],
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = target, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine($"ASM {name} " + string.Join(" ", asm.RenderAssembly(M68kCpuTarget.M68000)
+        if (channels != 0)
+        {
+            var instructions = M68kInstructionDataflow.Analyze(asm).Instructions;
+            Assert.Equal(target != M68kCpuTarget.M68020, instructions.Any(i => (i.Opcode & 0xFFF8) == 0x51C8));
+            if (target == M68kCpuTarget.M68020)
+                Assert.Contains(instructions, i => (i.Opcode & 0xFFF8) == 0x5380);
+        }
+        output.WriteLine($"ASM {target} {name} " + string.Join(" ", asm.RenderAssembly(target)
             .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
         Assert.InRange(image.Code.Length, 1, bytes);
         var bus = new TestBus(0x400000);
@@ -167,13 +222,13 @@ public sealed class M68kBlockTests(ITestOutputHelper output)
             foreach (int count in new[] { 0, 1, 2, 7, 64, 65535 }) CheckLayout(count, false);
             CheckLayout(64, true);
         }
-        output.WriteLine($"BENCH {name} {image.Code.Length} {measured}");
+        output.WriteLine($"BENCH {target} {name} {image.Code.Length} {measured}");
         Assert.InRange(measured, 1, cycles);
 
         uint Execute(int limit, bool measure)
         {
             bus.WriteLong(0x18000, 0x1000);
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x18000);
             for (int r = 0; r < 8; r++) cpu.State.D[r] = 0xCAFE0000u + (uint)r;
             for (int n = 0; n < limit && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();

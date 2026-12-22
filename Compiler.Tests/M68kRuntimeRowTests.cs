@@ -123,7 +123,7 @@ public sealed class M68kRuntimeRowTests(ITestOutputHelper output)
     [InlineData("live-height", false)]
     [InlineData("modified-width", false)]
     [InlineData("extra-entry", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void RowsRequireStableWordBounds(string guard, bool fold)
     {
         var a = new M68kAssembler();
@@ -162,7 +162,7 @@ public sealed class M68kRuntimeRowTests(ITestOutputHelper output)
     [InlineData("no-accumulator", false)]
     [InlineData("wrong-stride", false)]
     [InlineData("extra-entry", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void RequireSignedWordAndFreeAccumulator(string guard, bool fold)
     {
         var a = new M68kAssembler();

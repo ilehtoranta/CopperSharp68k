@@ -1024,6 +1024,44 @@ through 131,073 elements.
 | Highest set bit index | 18 → 18 | 1,330 → 942 |
 | Bit length | 18 → 18 | 1,330 → 814 |
 
+### Shared loop recognition and target selection
+
+The counted-loop and conditional-countdown matchers run for all four
+targets. They keep the same checks for independent entries, memory order,
+exit values, condition codes and bounded trip counts. The channel matcher
+also follows address-register indices and the single-result
+`MULS.L D1,D0` emitted for scaled indices on later targets. The bit
+matchers accept shifts through dead temporaries and unannotated alignment
+padding. Moving a block label invalidates ownership of its old padding so
+that a later alignment pass cannot delete the preceding instruction.
+
+The 68020 uses `SUBQ.L` and a short `BNE` for scalar overlap copies and
+channel loops. A channel loop branches on the bound copy's zero flag
+before accessing memory. The 68000, 68040 and 68060 paths use `DBRA`
+for these loops. On a 64-longword copy the 68020 model took 732 cycles
+with the long decrement and 803 with grouped DBRA. The 68040 model took
+251 and 191 respectively. Conditional and unconditional DBcc loops can
+load their bases directly into address registers when the original data
+registers and condition codes are dead.
+
+`M68kBlockTests` compiles the same 24 functions separately for each
+target and checks individual byte and cycle limits. The table sums the
+measurements described above against commit `27ab7915e`. Each target
+uses the same inputs before and after. The totals weight each fixture
+once and do not predict whole-application performance.
+
+| Target | Copper68k model | Code bytes before → after | Emulated cycles before → after |
+| --- | --- | ---: | ---: |
+| 68000 | 68000 | 1,752 → 1,752 | 64,214 → 64,214 |
+| 68020 | 68020 | 3,194 → 1,808 | 191,606 → 18,603 |
+| 68040 | 68040 | 3,154 → 1,788 | 44,340 → 5,260 |
+| 68060 | 68060 | 3,154 → 1,788 | 44,340 → 5,260 |
+
+Each binary runs on the corresponding Copper68k 1.5.4 interpreter. The
+68040 and 68060 results coincide for these cases. The emulated cycle
+budgets catch regressions in these models. Hardware timing remains
+unverified.
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the

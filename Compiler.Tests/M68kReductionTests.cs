@@ -157,7 +157,7 @@ public sealed class M68kReductionTests(ITestOutputHelper output)
     [InlineData("changing-threshold", false)]
     [InlineData("different-source", false)]
     [InlineData("extra-entry", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void GuardedLoopRequiresStableInputsAndPrivateScratch(string guard, bool fold)
     {
         var a = new M68kAssembler();

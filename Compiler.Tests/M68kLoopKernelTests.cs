@@ -147,7 +147,7 @@ public sealed class M68kLoopKernelTests(ITestOutputHelper output)
     [InlineData("base-written", false)]
     [InlineData("indexed-value", false)]
     [InlineData("extra-entry", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void TransferNeedsPrivateCursorsAndStableBases(string guard, bool folded)
     {
         var a = new M68kAssembler();

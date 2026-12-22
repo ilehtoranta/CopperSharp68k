@@ -281,7 +281,7 @@ public sealed class M68kScanTests(ITestOutputHelper output)
     [InlineData("live-cursor", false)]
     [InlineData("extra-entry", false)]
     [InlineData("outside-byte", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void MaskedSearchRequiresPrivateScratchAndBoundedLength(string guard, bool fold)
     {
         var a = new M68kAssembler();

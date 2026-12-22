@@ -113,7 +113,7 @@ public sealed class M68kStreamLoopTests(ITestOutputHelper output)
     [InlineData("live-bound", true)]
     [InlineData("full-width", false)]
     [InlineData("changed-bound", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void RuntimeComparisonRequiresAnInvariantWord(string guard, bool fold)
     {
         var a = new M68kAssembler();
@@ -162,11 +162,11 @@ public sealed class M68kStreamLoopTests(ITestOutputHelper output)
     [InlineData(false, "plain", true)]
     [InlineData(false, "live-scratch", false)]
     [InlineData(false, "live-pointer", false)]
-    [InlineData(false, "other-cpu", false)]
+    [InlineData(false, "other-cpu", true)]
     [InlineData(true, "plain", true)]
     [InlineData(true, "live-index", false)]
     [InlineData(true, "extra-entry", false)]
-    [InlineData(true, "other-cpu", false)]
+    [InlineData(true, "other-cpu", true)]
     public void IndexedLoopsRespectLiveRegistersAndEntries(bool reverse, string guard, bool fold)
     {
         var a = new M68kAssembler();

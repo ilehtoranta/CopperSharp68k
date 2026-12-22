@@ -185,7 +185,7 @@ public sealed class M68kCompactLoopTests(ITestOutputHelper output)
     [InlineData("live-value", false)]
     [InlineData("live-cursor", false)]
     [InlineData("extra-entry", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void ConversionRequiresMatchingWidthsAndDeadScratch(string guard, bool convert)
     {
         var a = new M68kAssembler();

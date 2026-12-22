@@ -199,7 +199,7 @@ public sealed class M68kClampTests(ITestOutputHelper output)
     [InlineData("live-sample", false)]
     [InlineData("live-flags", false)]
     [InlineData("extra-entry", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void ConditionalUpdateRequiresPrivateSampleAndMatchingStore(string variant, bool fold)
     {
         var a = new M68kAssembler();
@@ -233,7 +233,7 @@ public sealed class M68kClampTests(ITestOutputHelper output)
     [InlineData("different-limit", false)]
     [InlineData("negative-addend", false)]
     [InlineData("wrong-replacement", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void SaturationRequiresCarryToMatchTheOriginalComparison(string variant, bool fold)
     {
         var a = new M68kAssembler();
@@ -266,7 +266,7 @@ public sealed class M68kClampTests(ITestOutputHelper output)
     [InlineData("", true)]
     [InlineData("named-negation", false)]
     [InlineData("wrong-negation", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void AbsoluteDifferenceRequiresPrivateNegation(string variant, bool fold)
     {
         var a = new M68kAssembler();

@@ -30,7 +30,7 @@ public sealed class M68kStreamUpdateTests(ITestOutputHelper output)
     [InlineData("reverse", "live-cursor", false)]
     [InlineData("reverse", "live-temp", false)]
     [InlineData("reverse", "wide-count", false)]
-    [InlineData("reverse", "other-cpu", false)]
+    [InlineData("reverse", "other-cpu", true)]
     [InlineData("reverse", "extra-entry", false)]
     public void RequiresSafeOperands(string kind, string guard, bool fold)
     {

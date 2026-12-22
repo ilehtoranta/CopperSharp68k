@@ -109,7 +109,7 @@ public sealed class M68kStreamArithmeticTests(ITestOutputHelper output)
     [InlineData("sum", "live-bound", true)]
     [InlineData("sum", "modified-bound", false)]
     [InlineData("sum", "live-index", false)]
-    [InlineData("sum", "other-cpu", false)]
+    [InlineData("sum", "other-cpu", true)]
     [InlineData("multiply", "", true)]
     [InlineData("multiply", "live-input", false)]
     [InlineData("multiply", "modified-bound", false)]

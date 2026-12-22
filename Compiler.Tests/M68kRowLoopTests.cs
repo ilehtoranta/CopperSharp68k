@@ -72,7 +72,7 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
     [InlineData("read-data", false)]
     [InlineData("live-flags", false)]
     [InlineData("second-entry", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void CursorRequiresAnExclusiveLifetime(string guard, bool direct)
     {
         var a = new M68kAssembler();
@@ -106,7 +106,7 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
     [InlineData("", 5, 0, 0)]
     [InlineData("extra-entry", 5, 7, 0)]
     [InlineData("wrong-column", 5, 7, 0)]
-    [InlineData("other-cpu", 5, 7, 0)]
+    [InlineData("other-cpu", 5, 7, 2)]
     public void NestedReductionRequiresExactBoundsAndStrides(string guard, int rows, int columns, int loops)
     {
         var a = new M68kAssembler();

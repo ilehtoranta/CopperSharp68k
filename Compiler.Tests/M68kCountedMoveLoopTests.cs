@@ -180,7 +180,6 @@ public sealed class M68kCountedMoveLoopTests
     [InlineData(64, "header")]
     [InlineData(64, "address")]
     [InlineData(64, "effects")]
-    [InlineData(64, "cpu")]
     [InlineData(64, "stride")]
     [InlineData(64, "stack")]
     [InlineData(64, "condition")]
@@ -191,8 +190,15 @@ public sealed class M68kCountedMoveLoopTests
     public void IneligibleLoopsRetainTheirControlFlow(int count, string guard)
         => Assert.DoesNotContain("dbra", Build(count, true, guard).Text);
 
+    [Theory]
+    [InlineData(M68kCpuTarget.M68020)]
+    [InlineData(M68kCpuTarget.M68040)]
+    [InlineData(M68kCpuTarget.M68060)]
+    public void LaterTargetsUseCountedMoves(M68kCpuTarget cpu)
+        => Assert.Contains("dbra", Build(64, true, cpu: cpu).Text);
+
     private static (byte[] Code, string Text) Build(int count, bool optimize, string guard = "", bool relaxed = false,
-        int start = 0)
+        int start = 0, M68kCpuTarget cpu = M68kCpuTarget.M68000)
     {
         var a = new M68kAssembler();
         bool variable = guard is "variable" or "unbounded" or "changed-bound" or "live-index" or "bound-entry";
@@ -245,7 +251,6 @@ public sealed class M68kCountedMoveLoopTests
         a.EmitWord(0x4E75);
         if (guard == "address") { a.MarkDataStart(); a.EmitAddress("start", addend: 2); }
         if (relaxed) a.RelaxBranches();
-        var cpu = guard == "cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000;
         if (optimize) a.OptimizeForCpu(cpu);
         var result = a.Link(0x10000, new Dictionary<string, uint>());
         return (result.Bytes, a.RenderAssembly(cpu));

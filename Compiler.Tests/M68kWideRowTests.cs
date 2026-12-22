@@ -134,7 +134,7 @@ public sealed class M68kWideRowTests(ITestOutputHelper output)
     [InlineData("uncleared", false)]
     [InlineData("wrong-stride", false)]
     [InlineData("extra-entry", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void UnsignedSumRequiresZeroHighBitsAndDeadScratch(string guard, bool fold)
     {
         var a = new M68kAssembler();

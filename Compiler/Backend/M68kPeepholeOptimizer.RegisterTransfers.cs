@@ -6,19 +6,22 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
-    private bool TryFoldM68000RegisterTransfers(M68kInstructionDataflow dataflow)
+    private bool TryFoldRegisterTransfers(M68kInstructionDataflow dataflow)
     {
-        if (_cpu != M68kCpuTarget.M68000) return false;
         var code = ExecutableCandidates(dataflow);
         for (int i = 0; i + 1 < code.Count; i++)
         {
             var first = code[i];
-            if ((first.Opcode & 0xFFF8) == 0x51C8 && first.TargetOffset is { } head && head < first.Offset &&
-                (TryAllocateLoopBase(code, i, head, dataflow) ||
-                 _assembler.GeneratedCodeSizeOptions?.WidenAlignedRamTransfers == true &&
-                 TryWidenCountedTransfer(code, i, head, dataflow) ||
-                 TryFoldDbraSetup(code, i, head, dataflow) ||
-                 TryUnrollFixedDbra(code, i, head, dataflow))) return true;
+            // Base allocation depends on liveness at the loop entry, not on
+            // the DBcc condition. This includes CMPM searches ending in DBNE.
+            if (first.Kind == M68kInstructionKind.Dbcc && first.TargetOffset is { } head && head < first.Offset &&
+                TryAllocateLoopBase(code, i, head, dataflow)) return true;
+            if (_cpu != M68kCpuTarget.M68000) continue;
+            if ((first.Opcode & 0xFFF8) == 0x51C8 && first.TargetOffset is { } loop && loop < first.Offset &&
+                (_assembler.GeneratedCodeSizeOptions?.WidenAlignedRamTransfers == true &&
+                 TryWidenCountedTransfer(code, i, loop, dataflow) ||
+                 TryFoldDbraSetup(code, i, loop, dataflow) ||
+                 TryUnrollFixedDbra(code, i, loop, dataflow))) return true;
             if (first.Length != 2) continue;
             if ((first.Opcode & 0xFFF8) == 0x48C0)
             {

@@ -108,7 +108,7 @@ public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
     [InlineData("entry", false)]
     [InlineData("zero", false)]
     [InlineData("too-many", false)]
-    [InlineData("cpu", false)]
+    [InlineData("cpu", true)]
     public void IndexedSearchChecksBothExits(string scenario, bool optimized)
     {
         var a = new M68kAssembler();

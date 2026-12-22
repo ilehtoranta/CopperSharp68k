@@ -216,7 +216,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				TryFoldScaledFieldOffset(dataflow) ||
 				TryFoldConditionalCountdown(dataflow) ||
 				TryFoldCountedLoop(dataflow) ||
-				TryFoldM68000RegisterTransfers(dataflow) ||
+				TryFoldRegisterTransfers(dataflow) ||
 				TryFoldWordCountdown(dataflow) ||
 				TryFoldNativeRamUpdates(dataflow) ||
 				TryFoldNativeRamStoreRun(dataflow) ||
@@ -8182,7 +8182,10 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 	}
 
 	private void MoveLabelsToOffset(int startOffset, int endOffset, int targetOffset)
-		=> _buffer.Labels.MoveOffsets(startOffset, endOffset, targetOffset);
+	{
+		_assembler.ForgetMovedPadding(startOffset, endOffset);
+		_buffer.Labels.MoveOffsets(startOffset, endOffset, targetOffset);
+	}
 
 	private static bool TryGetRegisterStackPush(ushort opcode, out bool addressRegister, out int register)
 	{

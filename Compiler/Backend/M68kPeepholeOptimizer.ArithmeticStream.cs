@@ -158,10 +158,13 @@ internal sealed partial class M68kPeepholeOptimizer
 
     private bool EmitArithmeticStream(int begin, int exit, int counter, int bound, int count,
         ArithmeticStream plan, string loop, string done, List<BranchFixup> branches,
-        int cold = 0, int coldEnd = 0, int origin = 0)
+        int cold = 0, int coldEnd = 0, int origin = 0, bool longCountdown = false)
     {
         if (bound < 0 && (count -= origin) <= 0) return false;
+        if (longCountdown && (bound < 0 || counter == bound || origin != 0 || plan.ExitCondition != 1))
+            return false;
         int seed = bound >= 0 ? (counter == bound ? 6 : 8) : count <= 128 ? 2 : 4;
+        if (longCountdown) seed = 6;
         if (bound >= 0 && origin == 8) seed += 2;
         if (plan.Finish != 0) seed += 2;
         if (counter >= 8 || seed + 2 * (plan.Setup.Count + plan.Body.Count) + 4 > exit - begin ||
@@ -174,7 +177,14 @@ internal sealed partial class M68kPeepholeOptimizer
             _buffer.RemoveBytes(cold, coldEnd - cold);
         }
         int at = begin;
-        if (bound >= 0)
+        if (longCountdown)
+        {
+            Write(0x2000 | counter << 9 | bound);
+            _buffer.Labels[done] = exit;
+            _buffer.Branches.Add(new(at, done));
+            Write(0x6700); Write(0);
+        }
+        else if (bound >= 0)
         {
             if (bound != counter) Write(0x2000 | counter << 9 | bound);
             // SUBQ encodes 1..8. For origin eight, reject count <= 8
@@ -201,8 +211,17 @@ internal sealed partial class M68kPeepholeOptimizer
             _buffer.Branches.Add(new(at + 2 * site, label));
         }
         foreach (int word in plan.Body) Write(word);
-        _buffer.Branches.Add(new(at, loop, CanRelaxToShort: false));
-        Write(0x50C8 | plan.ExitCondition << 8 | counter); Write(0);
+        if (longCountdown)
+        {
+            Write(0x5380 | counter);
+            _buffer.Branches.Add(new(at, loop));
+            Write(0x6602);
+        }
+        else
+        {
+            _buffer.Branches.Add(new(at, loop, CanRelaxToShort: false));
+            Write(0x50C8 | plan.ExitCondition << 8 | counter); Write(0);
+        }
         if (plan.Finish != 0) Write(plan.Finish);
         if (at < exit) _buffer.RemoveBytes(at, exit - at);
         return true;

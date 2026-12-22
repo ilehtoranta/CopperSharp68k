@@ -176,19 +176,19 @@ public sealed class M68kStreamFusionTests(ITestOutputHelper output)
     [InlineData("window", "wrong-offset", false)]
     [InlineData("window", "live-value", false)]
     [InlineData("window", "wide-count", false)]
-    [InlineData("window", "other-cpu", false)]
+    [InlineData("window", "other-cpu", true)]
     [InlineData("lookup", "", true)]
     [InlineData("lookup", "signed-key", false)]
     [InlineData("lookup", "wrong-scale", false)]
     [InlineData("lookup", "live-value", false)]
     [InlineData("lookup", "extra-entry", false)]
-    [InlineData("lookup", "other-cpu", false)]
+    [InlineData("lookup", "other-cpu", true)]
     [InlineData("swap", "", true)]
     [InlineData("swap", "wrong-shift", false)]
     [InlineData("swap", "wrong-operand", false)]
     [InlineData("swap", "live-flags", false)]
     [InlineData("swap", "live-value", false)]
-    [InlineData("swap", "other-cpu", false)]
+    [InlineData("swap", "other-cpu", true)]
     public void GuardStreamRewrites(string kind, string guard, bool fold)
     {
         var a = new M68kAssembler();

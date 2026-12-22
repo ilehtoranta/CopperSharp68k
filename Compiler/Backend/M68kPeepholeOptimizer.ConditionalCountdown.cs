@@ -9,7 +9,6 @@ internal sealed partial class M68kPeepholeOptimizer
 {
     private bool TryFoldConditionalCountdown(M68kInstructionDataflow dataflow)
     {
-        if (_cpu != M68kCpuTarget.M68000) return false;
         var code = ExecutableCandidates(dataflow);
         for (int i = 1; i + 1 < code.Count; i++)
         {
@@ -270,6 +269,15 @@ internal sealed partial class M68kPeepholeOptimizer
             }
         }
         else if (match != exit) at += stop.Length;
+        // A fixed trip count removes the jump to the original test. Once
+        // its last use is gone the old marker must not block base allocation.
+        if (pair != null && bound < 0 && !_buffer.Branches.Any(b => b.Target == initial.Target) &&
+            !_buffer.Addresses.Any(a => a.Target == initial.Target) &&
+            !_buffer.PcRelative.Any(p => p.Target == initial.Target))
+        {
+            _referencedLabelNames.Remove(initial.Target);
+            _unrelocatableLabelNames.Remove(initial.Target);
+        }
         int end = inlineMiss ? match : exit;
         if (at < end) _buffer.RemoveBytes(at, end - at);
         return true;

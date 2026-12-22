@@ -172,7 +172,7 @@ public sealed class M68kSentinelTests(ITestOutputHelper output)
     [InlineData("live-flags", false)]
     [InlineData("extra-entry", false)]
     [InlineData("wrong-step", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void ScanNeedsPrivateScratchAndUnitStep(string variant, bool fold)
     {
         var a = new M68kAssembler();
@@ -195,7 +195,7 @@ public sealed class M68kSentinelTests(ITestOutputHelper output)
     [InlineData("wrong-store", false)]
     [InlineData("changing-table", false)]
     [InlineData("live-sample", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void HistogramRequiresMatchingBinAccesses(string variant, bool fold)
     {
         var a = new M68kAssembler();
@@ -223,7 +223,7 @@ public sealed class M68kSentinelTests(ITestOutputHelper output)
     [InlineData("wrong-negation", false)]
     [InlineData("external-arm", false)]
     [InlineData("live-flags", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void EarlyExitRequiresStableLimitAndPrivateNegation(string variant, bool fold)
     {
         var a = new M68kAssembler();

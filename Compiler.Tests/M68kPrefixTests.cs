@@ -152,17 +152,17 @@ public sealed class M68kPrefixTests(ITestOutputHelper output)
     [InlineData("prefix", "", true)]
     [InlineData("prefix", "live-sample", false)]
     [InlineData("prefix", "wrong-store", false)]
-    [InlineData("prefix", "other-cpu", false)]
+    [InlineData("prefix", "other-cpu", true)]
     [InlineData("average", "", true)]
     [InlineData("average", "live-sample", false)]
     [InlineData("average", "wrong-shift", false)]
     [InlineData("average", "wrong-width", false)]
-    [InlineData("average", "other-cpu", false)]
+    [InlineData("average", "other-cpu", true)]
     [InlineData("mask", "", true)]
     [InlineData("mask", "extra-entry", false)]
     [InlineData("mask", "wrong-mask", false)]
     [InlineData("mask", "live-flags", false)]
-    [InlineData("mask", "other-cpu", false)]
+    [InlineData("mask", "other-cpu", true)]
     public void StreamRequiresExactOperationsAndPrivateTemporaries(string kind, string variant, bool fold)
     {
         var a = new M68kAssembler();

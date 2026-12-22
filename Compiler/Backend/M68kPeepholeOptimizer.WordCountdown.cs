@@ -26,11 +26,14 @@ internal sealed partial class M68kPeepholeOptimizer
     // The low word holds trips - 1. Guard zero before entering a variable loop.
     private bool TryFoldCountedLoop(M68kInstructionDataflow dataflow)
     {
-        if (_cpu != M68kCpuTarget.M68000) return false;
+        // Recognize loops from their register and memory effects on every
+        // target. Select the countdown instruction when emitting the loop.
         var code = ExecutableCandidates(dataflow);
-        for (int i = 0; i + 6 < code.Count; i++)
+        for (int i = 0; i + 2 < code.Count; i++)
         {
             var init = code[i];
+            if ((init.Opcode & 0xF1F8) == 0x2000 && TryFoldShiftCopies(code, i, dataflow)) return true;
+            if (i + 6 >= code.Count) continue;
             if ((init.Opcode & 0xF1FF) is 0x7000 or 0x70FF && TryFoldBitCount(code, i, dataflow)) return true;
             if ((init.Opcode & 0xFF00) == 0x6000 && TryFoldRunLength(code, i, dataflow)) return true;
             if (((init.Opcode & 0xF1FF) == 0x7000 || (init.Opcode & 0xF1F0) == 0x2040) &&
@@ -55,7 +58,7 @@ internal sealed partial class M68kPeepholeOptimizer
             int counter = index;
             int header = i + 1;
             var first = code[header];
-            if (start == 0 && !addressIndex && TryFoldChannelLoop(code, i, index, dataflow)) return true;
+            if (start == 0 && TryFoldChannelLoop(code, i, index, dataflow)) return true;
             if (start == 0 && first.Kind == M68kInstructionKind.UnconditionalBranch &&
                 TryFoldRowLoop(code, i, index, dataflow)) return true;
             if (start == 0 && first.Kind == M68kInstructionKind.UnconditionalBranch &&

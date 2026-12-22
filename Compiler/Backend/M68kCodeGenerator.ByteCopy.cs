@@ -9,7 +9,7 @@ internal sealed partial class M68kCodeGenerator
     // D0 is the byte extent, D2 the positive transfer count. For valid
     // ranges the unsigned distance dst-src is below the extent exactly
     // when the destination begins inside the source.
-    private void EmitAllocated68000Copy(int stride, bool useByteBlocks, string success)
+    private void EmitAllocatedOverlapCopy(int stride, bool useByteBlocks, string success)
     {
         var forward = UniqueLabel("allocated_copy_forward");
         var scalar = UniqueLabel("allocated_copy_forward_loop");
@@ -30,6 +30,16 @@ internal sealed partial class M68kCodeGenerator
 
         void Copy(string loop, int move)
         {
+            if (_request.Cpu == M68kCpuTarget.M68020)
+            {
+                // A full-width decrement avoids splitting long transfers into
+                // 64K groups and keeps the short branch next to the MOVE.
+                _assembler.Mark(loop);
+                _assembler.EmitWord((ushort)move);
+                _assembler.EmitWord(0x5382); // SUBQ.L #1,D2
+                _assembler.EmitBranch(M68kCondition.NotEqual, loop);
+                return;
+            }
             _assembler.EmitWord(0x5382); // SUBQ.L #1,D2
             _assembler.Mark(loop);
             _assembler.EmitWord((ushort)move);
