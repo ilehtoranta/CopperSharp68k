@@ -100,6 +100,7 @@ internal static partial class M68kMachineOptimizer
 			changed |= RemoveDeadInstructions(function, statistics);
 			// Only extend live ranges of results the incoming paths already need.
 			changed |= ReuseAvailableArithmetic(function, statistics, dominators);
+			changed |= SinkCommonInstructions(function, statistics);
 			RemoveUnreferencedValues(function);
 		}
 		while (changed && rounds < MaximumRounds);

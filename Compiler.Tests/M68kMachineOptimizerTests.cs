@@ -1364,6 +1364,52 @@ public sealed class M68kMachineOptimizerTests
 	}
 
 	[Theory]
+	[InlineData("common", true)]
+	[InlineData("throw", false)]
+	[InlineData("different", false)]
+	[InlineData("extra-use", false)]
+	public void SinkOnlyMatchingSingleUseTails(string variant, bool sink)
+	{
+		var f = new M68kMachineFunction("sink", 0);
+		var entry = AddBlock(f, 0, 0);
+		var left = AddBlock(f, 1, 10);
+		var right = AddBlock(f, 2, 20);
+		var join = AddBlock(f, 3, 30);
+		Connect(entry, left);
+		Connect(entry, right);
+		Connect(left, join);
+		Connect(right, join);
+		int x = CreateLong(f).Id, y = CreateLong(f).Id, k = CreateLong(f).Id;
+		int a = CreateLong(f).Id, b = CreateLong(f).Id, result = CreateLong(f).Id;
+		foreach (int id in new[] { x, y, k })
+			entry.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Argument, 0,
+				definitions: [id], argumentIndex: id));
+		entry.Instructions.Add(f.CreateInstruction(M68kMachineOperation.ConditionalBranch, 1, uses: [k]));
+		left.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Subtract, 10,
+			uses: [x, k], definitions: [a], mayThrow: variant == "throw"));
+		if (variant == "extra-use")
+			left.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Store, 11,
+				uses: [a], memoryEffect: M68kMachineMemoryEffect.Write));
+		left.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Branch, 12));
+		right.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Subtract, 20,
+			uses: [y, variant == "different" ? x : k], definitions: [b]));
+		right.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Branch, 21));
+		join.Phis.Add(new M68kMachinePhi(result, new Dictionary<int, int> { [1] = a, [2] = b }));
+		join.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Return, 30, uses: [result]));
+		M68kMachineOptimizer.Run(f, M68kCpuTarget.M68000);
+		var subs = f.Blocks.SelectMany(block => block.Instructions)
+			.Where(op => op.Operation == M68kMachineOperation.Subtract).ToArray();
+		Assert.Equal(sink ? 1 : 2, subs.Length);
+		if (sink)
+		{
+			var phi = Assert.Single(join.Phis);
+			Assert.Equal(x, phi.Inputs[1]);
+			Assert.Equal(y, phi.Inputs[2]);
+			Assert.Equal([phi.Definition, k], subs[0].Uses);
+		}
+	}
+
+	[Theory]
 	[InlineData("commuted", true)]
 	[InlineData("dead", true)]
 	[InlineData("missing", true)]

@@ -239,7 +239,9 @@ internal sealed partial class M68kCodeGenerator
 			allocated);
 		var naturalLoops = M68kLoopFootprintAnalysis.Discover(allocated.Function);
 		RecordAllocatedLoopLayouts(method, allocated, naturalLoops);
-		var alignedLoopHeaders = _request.Cpu == M68kCpuTarget.M68020
+		// The former self-jump had no padding. Keep that size budget for
+		// the new backedge instead of inserting a NOP before the header.
+		var alignedLoopHeaders = _request.Cpu == M68kCpuTarget.M68020 && !_tailLoopMethods.Contains(method.Identity)
 			? naturalLoops
 				.Select(loop => allocated.FinalDestinations.Resolve(loop.HeaderBlockId))
 				.ToHashSet()
@@ -6777,7 +6779,8 @@ internal sealed partial class M68kCodeGenerator
 		// Also publish ordinary register-only loop calls with no hidden
 		// GC/exception arguments. DBRA needs both the inputs and clobbers.
 		if (_usesExceptionRuntime || _memoryManagement != M68kMemoryManagement.None) return;
-		if (method.InternalRegisterAbi is null &&
+		bool keepsD1 = _d1PreservingLeaves.Contains(method.Identity);
+		if (!keepsD1 && method.InternalRegisterAbi is null &&
 			(_request.RuntimeProfile != M68kRuntimeProfile.Freestanding ||
 			!allocated.Function.Blocks.Any(b => b.LoopDepth > 0 && b.Instructions.Contains(instruction)) ||
 			!GetInternalCallAbi(method).IsRegisterOnly)) return;
@@ -6788,7 +6791,7 @@ internal sealed partial class M68kCodeGenerator
 			if (argument.LowRegister is { } low) Add(low);
 		}
 		_assembler.SetInstructionEffects(offset, new M68kInstructionEffects(
-			data, 0x0003, address, 0x0003,
+			data, (ushort)(keepsD1 ? 1 : 3), address, 0x0003,
 			M68kConditionCodeSet.None, M68kConditionCodeSet.All,
 			M68kMemorySet.All, M68kMemorySet.All, 0, true, false));
 		void Add(M68kRegister register)
@@ -13248,6 +13251,7 @@ internal sealed partial class M68kCodeGenerator
 		var usesData = function.RequiresCalleeSaves
 			? calleeSavedData
 			: (ushort)(function.ReservedRegisters.Bits & M68kRegisterSet.Data.Bits);
+		if (_d1PreservingLeaves.Contains(method.Identity)) usesData |= 2;
 		// In a freestanding root the allocator already owns A2-A5. Preserve
 		// reserved bases, A6 and SP, and add the actual return register below.
 		var usesAddress = !function.RequiresCalleeSaves &&

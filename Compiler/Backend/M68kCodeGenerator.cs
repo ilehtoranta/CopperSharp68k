@@ -363,6 +363,13 @@ internal sealed partial class M68kCodeGenerator
 		MaterializeSurvivingPlatformBases(methods, rawFunctions);
 		var specialized = PropagatePrivateArguments(methods, rawFunctions, optimizerRoots);
 		ElideUnusedRegisterArguments(methods, rawFunctions, specialized);
+		AnalyzeRegisterPreservation(methods, rawFunctions, optimizerRoots);
+		if (_request.RuntimeProfile == M68kRuntimeProfile.Freestanding &&
+			_request.ExceptionMode == M68kExceptionMode.Yolo && !_usesExceptionRuntime &&
+			_memoryManagement == M68kMemoryManagement.None)
+			foreach (var candidate in methods)
+				if (!optimizerRoots.Contains(candidate.Identity) && rawFunctions.TryGetValue(candidate.Identity, out var body))
+					EliminateSelfTailCall(candidate, body);
 		AnalyzeApplicationLeafSites(rawFunctions);
 		methods = OrderMethodsForRomSize(methods, rawFunctions);
 		PlanResidentInvocationContext();
