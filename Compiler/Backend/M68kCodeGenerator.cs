@@ -360,8 +360,10 @@ internal sealed partial class M68kCodeGenerator
 			_machineOptimizationStatistics.RetainedMethodIdentities.Contains(
 				method.Identity)).ToArray();
 		RunTerminalDeadStoreElimination(methods, rawFunctions);
+		MergeAdjacentFrameFields(methods, rawFunctions);
 		MaterializeSurvivingPlatformBases(methods, rawFunctions);
 		var specialized = PropagatePrivateArguments(methods, rawFunctions, optimizerRoots);
+		EliminateUnusedPrivateResults(methods, rawFunctions, optimizerRoots);
 		ElideUnusedRegisterArguments(methods, rawFunctions, specialized);
 		ReassignPrivateArguments(methods, rawFunctions, optimizerRoots);
 		AnalyzeRegisterPreservation(methods, rawFunctions, optimizerRoots);

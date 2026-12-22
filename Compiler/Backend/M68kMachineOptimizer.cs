@@ -92,6 +92,7 @@ internal static partial class M68kMachineOptimizer
 			changed |= FoldConstantsAndIdentities(function, statistics);
 			changed |= ReassociateIntegerExpressions(function, statistics);
 			changed |= FactorIntegerExpressions(function, statistics);
+			changed |= SimplifyDemandedBits(function, statistics);
 			changed |= FoldConstantBranches(function, statistics, argumentConstants);
 			changed |= RemoveUnreachableBlocks(function, statistics);
 			changed |= CleanControlFlow(function, statistics);
@@ -882,6 +883,13 @@ internal static partial class M68kMachineOptimizer
 			region.TryBlockIds.Contains(blockId) ||
 			region.HandlerBlockIds.Contains(blockId));
 
+	internal static void CleanAfterModuleRewrite(M68kMachineFunction function)
+	{
+		RemoveDeadInstructions(function, new MutableStatistics());
+		RemoveUnreferencedValues(function);
+		M68kMachineIrVerifier.Verify(function);
+	}
+
 	private static bool RemoveDeadInstructions(
 		M68kMachineFunction function,
 		MutableStatistics statistics)
@@ -1364,7 +1372,7 @@ internal static partial class M68kMachineOptimizer
 			M68kMachineOperation.ByrefOwnerKeepAlive or
 			M68kMachineOperation.GcKeepAlive);
 
-	private static M68kMachineInstruction AsConstant(
+	internal static M68kMachineInstruction AsConstant(
 		M68kMachineInstruction instruction,
 		M68kMachineConstant constant) =>
 		instruction with

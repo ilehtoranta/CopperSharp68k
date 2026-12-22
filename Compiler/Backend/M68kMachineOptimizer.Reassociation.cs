@@ -13,7 +13,7 @@ internal static partial class M68kMachineOptimizer
 {
 	// Restrict both algebra and reordering to ordinary longword SSA operations.
 	// A checked CIL opcode is a boundary even before lowering adds MayThrow.
-	internal static bool IsPlainInteger(M68kMachineFunction function, M68kMachineInstruction op)
+	internal static bool IsPlainInteger(M68kMachineFunction function, M68kMachineInstruction op, bool allowNarrow = false)
 	{
 		if (op.Operation is not (Op.Copy or Op.Constant or Op.Add or Op.Subtract or Op.And or Op.Or or Op.Xor) ||
 			op.Definitions is not [var result] || op.MayThrow || op.IsSafepoint ||
@@ -36,8 +36,11 @@ internal static partial class M68kMachineOptimizer
 		};
 
 		bool Scalar(int id) => function.Values[id] is
-			{ Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long, IsGcReference: false,
-			  PrecoloredRegister: null, IsSpillTemporary: false } && !function.ManagedByrefTypes.ContainsKey(id);
+			{ Kind: var kind, Width: var width, IsGcReference: false,
+			  PrecoloredRegister: null, IsSpillTemporary: false } && !function.ManagedByrefTypes.ContainsKey(id) &&
+			(kind == CilStackValueKind.Int32 && width == M68kMachineValueWidth.Long ||
+			 allowNarrow && IsBitInteger(kind) && width is M68kMachineValueWidth.Long or
+				 M68kMachineValueWidth.Word or M68kMachineValueWidth.Byte);
 	}
 
 	private static bool ReassociateIntegerExpressions(M68kMachineFunction function, MutableStatistics statistics)

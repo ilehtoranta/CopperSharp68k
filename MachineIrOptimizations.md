@@ -379,6 +379,41 @@ changing loop input, mixed argument orders and different shift counts.
 | Scale | 28/168 → 26/150 | 28/37 → 26/33 | 28/12 → 26/11 | 28/12 → 26/11 |
 | Masks | 42/176 → 32/152 | 42/38 → 32/33 | 42/15 → 32/12 | 42/15 → 32/12 |
 
+## Demanded bits, adjacent fields and discarded results
+
+A backward worklist combines the bits observed by all users of an integer,
+including phi inputs on loop backedges. Byte and word conversions demand
+the low 8 or 16 bits. AND and OR with a constant mask can reduce demand
+further. Addition and subtraction require every bit through the highest
+observed bit to account for carries and borrows. The optimizer replaces
+AND, OR and XOR with copies when all affected bits are unobserved.
+Checked arithmetic and unknown consumers conservatively require all bits.
+
+After method selection, two unsigned 16-bit fields in an aligned local
+frame slot can use one longword transfer. Constant stores pack the first
+word into the high half. Loads must feed a single-use reconstruction
+`(high << 16) | low`. The compiler checks the actual layout, frame bounds
+and intervening operations. Padding, volatile accesses and unknown
+pointer bases prevent merging. This pass runs without managed memory
+or exception handling.
+
+For private static helpers returning a 32-bit integer in freestanding
+builds, every surviving call must discard the result before the compiler
+can remove the return operand. SSA dead-code elimination then removes
+unneeded producers while preserving calls, writes and throwing operations.
+Exports, address-taken methods, aliases and explicit ABIs are excluded.
+
+`M68kBitsTests` compares generated code bytes and peak Copper68k cycles
+as `bytes/cycles`. Controls cover a shared full-width value, padded fields,
+a consumed return and callers that both discard and use a helper's result.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| Narrow | 42/164 → 26/132 | 42/38 → 26/30 | 42/15 → 26/11 | 42/15 → 26/11 |
+| Pack | 46/172 → 38/142 | 46/45 → 38/38 | 46/18 → 38/16 | 46/18 → 38/16 |
+| Unpack | 66/240 → 46/196 | 64/62 → 44/45 | 64/29 → 44/20 | 64/29 → 44/20 |
+| Discard | 50/232 → 30/150 | 42/60 → 30/34 | 42/15 → 30/10 | 42/15 → 30/10 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in
