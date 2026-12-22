@@ -22,9 +22,20 @@ internal static class M68kMachineMemoryAnalysis
 		bool loops = function.Blocks.Any(b => b.LoopDepth != 0);
 		if (loops && function.HasExceptionHandlers) return false;
 		var exposed = new HashSet<M68kMemoryObject>();
-		if (loops)
+		bool acrossBlocks = function.Blocks.Count > 1 && !function.HasExceptionHandlers &&
+			(function.LocalHomes.Count != 0 || function.ArgumentHomes.Count != 0);
+		int stores = 0;
+		if (loops || acrossBlocks)
+		{
 			foreach (var op in function.Blocks.SelectMany(b => b.Instructions))
+			{
 				if (TryGetEscapedFrameObject(op, out var home)) exposed.Add(home);
+				if (op.Operation is M68kMachineOperation.LocalStore or M68kMachineOperation.ArgumentStore) stores++;
+				if (!op.ExactMemoryAccesses.IsDefaultOrEmpty)
+					foreach (var access in op.ExactMemoryAccesses)
+						if (access.Escapes) exposed.Add(access.Object);
+			}
+		}
 
 		// In loops carry stores only along straight-line, dominating edges.
 		// Headers start empty, even when the latch appears first in layout.
@@ -36,7 +47,7 @@ internal static class M68kMachineMemoryAnalysis
 			if (loops && block.Predecessors is [var parent] && parent != block.Id &&
 				dominators[block.Id].Contains(parent) && exits.Remove(parent, out var incoming))
 				available = incoming;
-			var escaped = new HashSet<M68kMemoryObject>(exposed);
+			var escaped = loops ? new HashSet<M68kMemoryObject>(exposed) : new HashSet<M68kMemoryObject>();
 			for (var index = 0; index < block.Instructions.Count; index++)
 			{
 				var instruction = block.Instructions[index];
@@ -145,7 +156,74 @@ internal static class M68kMachineMemoryAnalysis
 				}
 			}
 		}
+		if (acrossBlocks && stores >= 2) changed |= RemoveOverwrittenStores();
 		return changed;
+
+		bool RemoveOverwrittenStores()
+		{
+			// A fact means every continuation overwrites these exact bytes
+			// before observing them. Start empty, including at exits. Facts
+			// only grow, so a cycle cannot serve as its own proof.
+			var blocks = function.Blocks.ToDictionary(b => b.Id);
+			var entries = new Dictionary<int, HashSet<M68kMemoryObject>>();
+			var dead = new HashSet<int>();
+			var pending = new Queue<int>(function.Blocks.AsEnumerable().Reverse().Select(b => b.Id));
+			var queued = pending.ToHashSet();
+			while (pending.TryDequeue(out int id))
+			{
+				queued.Remove(id);
+				var block = blocks[id];
+				if (block.IsExceptionEntry || block.ActiveExceptionRegionIds.Count != 0 ||
+					block.SuccessorEdges.Any(e => e.Kind != M68kMachineEdgeKind.Normal)) continue;
+				var overwritten = new HashSet<M68kMemoryObject>();
+				if (block.Successors.Count > 0 && entries.TryGetValue(block.Successors[0], out var first))
+				{
+					overwritten.UnionWith(first);
+					for (int n = 1; n < block.Successors.Count && overwritten.Count != 0; n++)
+					{
+						if (entries.TryGetValue(block.Successors[n], out var other)) overwritten.IntersectWith(other);
+						else overwritten.Clear();
+					}
+				}
+
+				for (int n = block.Instructions.Count - 1; n >= 0; n--)
+				{
+					var op = block.Instructions[n];
+					if (IsLoopBarrier(op) || !op.ExactMemoryAccesses.IsDefaultOrEmpty && op.ExactMemoryAccesses.Length > 1)
+					{
+						overwritten.Clear();
+						continue;
+					}
+					if (TryGetExactFrameRead(op, out var read))
+					{
+						overwritten.RemoveWhere(read.Overlaps);
+						continue;
+					}
+					if (TryGetExactFrameWrite(op, out var write) && op.Uses is [var input] &&
+						op.MemoryEffect == M68kMachineMemoryEffect.Write && op.Definitions.IsEmpty &&
+						Integer(input) && FullWidthHome(op, write) && !exposed.Any(write.Overlaps) &&
+						(op.ExactMemoryAccesses.IsDefaultOrEmpty ||
+						 op.ExactMemoryAccesses is [{ Kind: M68kExactMemoryAccessKind.Write, Object: var exact }] &&
+						 exact == (write with { Size = 4 })))
+					{
+						if (!overwritten.Add(write)) dead.Add(op.Id);
+						continue;
+					}
+					if (op.MemoryEffect != M68kMachineMemoryEffect.None ||
+						op.Operation is M68kMachineOperation.Throw or M68kMachineOperation.Return)
+						overwritten.Clear();
+				}
+				if (overwritten.Count == 0 || entries.TryGetValue(id, out var old) && old.SetEquals(overwritten))
+					continue;
+				entries[id] = overwritten;
+				foreach (int parent in block.Predecessors)
+					if (queued.Add(parent)) pending.Enqueue(parent);
+			}
+			if (dead.Count == 0) return false;
+			foreach (var block in function.Blocks)
+				statistics.StoresRemoved += block.Instructions.RemoveAll(op => dead.Contains(op.Id));
+			return true;
+		}
 
 		bool FullWidthHome(M68kMachineInstruction op, M68kMemoryObject location)
 		{

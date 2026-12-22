@@ -75,6 +75,23 @@ optimization, closed-world call analysis, inlining, and reachability. The code
 generator retains frame-layout optimization, reusable vararg scratch-frame
 allocation, ABI-aware argument placement, and physical register allocation.
 
+## Stack operands
+
+A longword MOVE from (SP) or d16(SP) into a dead temporary can feed
+an adjacent ADD, SUB, AND, OR or CMP directly from memory. The two
+registers must be distinct. The rewrite preserves the displacement,
+the one stack read and the final condition codes. EOR lacks this source
+form. Labels, fixups and instruction effect overrides protect the pair.
+
+`M68kSlotTests` compares original and optimized sequences including RTS.
+Each d16(SP) case shrinks from eight bytes to six. These are Copper68k
+cycle counts for the complete sequences.
+
+| Operation | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| ADD, SUB, AND, OR | 40 → 34 | 8 → 8 | 3 → 2 | 3 → 2 |
+| CMP | 38 → 34 | 8 → 7 | 3 → 2 | 3 → 2 |
+
 ## Safety Requirements
 
 Every new machine rewrite must account for:

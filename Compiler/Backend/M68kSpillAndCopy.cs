@@ -27,17 +27,18 @@ internal static class M68kSpillSlotAllocator
 		M68kInterferenceGraph interference,
 		IReadOnlySet<int> spilledValues,
 		int baseOffset = 0,
-		int baseSlotIndex = 0)
+		int baseSlotIndex = 0,
+		M68kInstructionLiveness? liveness = null)
 	{
 		var assigned = new Dictionary<int, M68kSpillSlot>();
-		var rematerialized = new HashSet<int>();
+		var rematerialized = FindDerivedValues(function, spilledValues, liveness);
 		var slots = new List<(M68kSpillSlot Slot, List<int> Values)>();
 		var nextOffset = baseOffset;
 		var phiPartners = FindSpilledPhiPartners(function, spilledValues);
 		var webs = FindPhiWebs(spilledValues, phiPartners);
 		foreach (var value in OrderByPhiWebs(function, spilledValues, webs))
 		{
-			if (value.IsRematerializable)
+			if (value.IsRematerializable || rematerialized.Contains(value.Id))
 			{
 				rematerialized.Add(value.Id);
 				continue;
@@ -71,7 +72,7 @@ internal static class M68kSpillSlotAllocator
 			}
 			if (reusable.Slot is null)
 				reusable = slots.FirstOrDefault(Fits);
-			if (reusable.Slot is not null)
+			if (reusable.Slot is not null && reusable.Values is not null)
 			{
 				reusable.Values.Add(value.Id);
 				assigned.Add(value.Id, reusable.Slot);
@@ -93,6 +94,65 @@ internal static class M68kSpillSlotAllocator
 			rematerialized,
 			Align(nextOffset, 4));
 	}
+
+	// Only rebuild short expressions whose inputs already occupy registers
+	// at every use. Moving work into a loop or lengthening an input's live
+	// range could cost more than the spill we are trying to avoid.
+	private static HashSet<int> FindDerivedValues(M68kMachineFunction function,
+		IReadOnlySet<int> spilled, M68kInstructionLiveness? liveness)
+	{
+		var selected = new HashSet<int>();
+		if (liveness == null || function.HasExceptionHandlers) return selected;
+		var uses = new Dictionary<int, List<(int Block, int Instruction)>>();
+		var phiInputs = new HashSet<int>();
+		foreach (var block in function.Blocks)
+		{
+			foreach (var phi in block.Phis) phiInputs.UnionWith(phi.Inputs.Values);
+			foreach (var op in block.Instructions)
+			foreach (int input in op.Uses)
+			{
+				if (!spilled.Contains(input)) continue;
+				if (!uses.TryGetValue(input, out var sites)) uses[input] = sites = [];
+				sites.Add((block.Id, op.Id));
+			}
+		}
+
+		bool Scalar(int id) => function.Values[id] is
+			{ Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long,
+			  IsGcReference: false, IsSpillTemporary: false, PrecoloredRegister: null };
+		foreach (var block in function.Blocks)
+		foreach (var op in block.Instructions)
+		{
+			if (op.Definitions is not [var id] || !uses.TryGetValue(id, out var sites) ||
+				sites.Count > 2 || sites.Count == 2 && (sites[0] == sites[1] ||
+					op.Operation == M68kMachineOperation.Shift) || phiInputs.Contains(id) || !Scalar(id) ||
+				!IsCheapExpression(op) || op.Uses.Any(input => spilled.Contains(input) || !Scalar(input))) continue;
+			if (sites.All(site => site.Block == block.Id &&
+				liveness.LiveBefore.TryGetValue(site.Instruction, out var live) && op.Uses.All(live.Contains)))
+				selected.Add(id);
+		}
+		return selected;
+	}
+
+	internal static bool IsCheapExpression(M68kMachineInstruction op) =>
+		!op.MayThrow && !op.IsSafepoint && op.LogicalCall == null && op.Clobbers.IsEmpty &&
+		op.MemoryEffect == M68kMachineMemoryEffect.None && op.ExactMemoryAccesses.IsDefaultOrEmpty &&
+		!op.ProducesConditionCodes && !op.ConsumesConditionCodes && !op.RequiresLiveCallerFrame &&
+		!op.TransportsManagedByrefOwner && op.Operation switch
+		{
+			M68kMachineOperation.Shift => op.Uses.Length == 1 && op.Immediate is >= 1 and <= 8 &&
+				op.SourceInstruction is { OpCode: var shift } &&
+				(shift == OpCodes.Shl || shift == OpCodes.Shr || shift == OpCodes.Shr_Un),
+			M68kMachineOperation.Negate or M68kMachineOperation.Not =>
+				op.Uses.Length == 1 && op.Immediate == null,
+			M68kMachineOperation.Add or M68kMachineOperation.Subtract or M68kMachineOperation.And or
+				M68kMachineOperation.Or or M68kMachineOperation.Xor =>
+				op.Uses.Length == 2 && op.Immediate == null &&
+				(op.SourceInstruction is not { OpCode: var code } ||
+					code != OpCodes.Add_Ovf && code != OpCodes.Add_Ovf_Un &&
+					code != OpCodes.Sub_Ovf && code != OpCodes.Sub_Ovf_Un),
+			_ => false
+		};
 
 	/// <summary>Maps each spilled value joined to others through phis to its web's root.</summary>
 	private static Dictionary<int, int> FindPhiWebs(
@@ -559,10 +619,8 @@ internal static class M68kSpillRewriter
 					removable = false;
 				}
 
-				if (removable &&
-					instruction.Operation is
-						M68kMachineOperation.Constant or
-						M68kMachineOperation.Address)
+				if (removable && (instruction.Operation is M68kMachineOperation.Constant or
+					M68kMachineOperation.Address || M68kSpillSlotAllocator.IsCheapExpression(instruction)))
 				{
 					continue;
 				}
@@ -717,23 +775,15 @@ internal static class M68kSpillRewriter
 		}
 
 		if (!definitions.TryGetValue(value, out var definition) ||
-			definition.Operation is not
-				M68kMachineOperation.Constant and not
-				M68kMachineOperation.Address ||
-			definition.Uses.Length != 0)
+			!M68kSpillSlotAllocator.IsCheapExpression(definition) &&
+			(definition.Operation is not (M68kMachineOperation.Constant or M68kMachineOperation.Address) ||
+			 definition.Uses.Length != 0))
 		{
 			throw new InvalidOperationException(
 				$"Cannot rematerialize v{value} in '{function.DisplayName}'.");
 		}
-		instructions.Add(function.CreateInstruction(
-			definition.Operation,
-			ilOffset,
-			definitions: [temporary],
-			clobbers: definition.Clobbers,
-			memoryEffect: definition.MemoryEffect,
-			mayThrow: definition.MayThrow,
-			producesConditionCodes: definition.ProducesConditionCodes,
-			sourceInstruction: definition.SourceInstruction));
+		var fresh = function.CreateInstruction(definition.Operation, ilOffset, definitions: [temporary]);
+		instructions.Add(definition with { Id = fresh.Id, IlOffset = ilOffset, Definitions = fresh.Definitions });
 		return temporary;
 	}
 

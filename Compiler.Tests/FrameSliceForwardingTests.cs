@@ -120,6 +120,69 @@ public sealed class FrameSliceForwardingTests
         if (forward) Assert.Equal([f.First.Id], read.Uses);
     }
 
+    [Theory]
+    [InlineData("both", true)]
+    [InlineData("annotated", true)]
+    [InlineData("argument", true)]
+    [InlineData("disjoint", true)]
+    [InlineData("missing", false)]
+    [InlineData("partial", false)]
+    [InlineData("read", false)]
+    [InlineData("escape", false)]
+    [InlineData("gc", false)]
+    [InlineData("volatile", false)]
+    [InlineData("call", false)]
+    [InlineData("throw", false)]
+    [InlineData("cycle", false)]
+    public void OverwriteMustReachEveryPathBeforeAnObservation(string variant, bool removed)
+    {
+        var f = new Fixture();
+        var function = f.Function;
+        bool argument = variant == "argument";
+        var kind = argument ? M68kMachineOperation.ArgumentStore : M68kMachineOperation.LocalStore;
+        var home = new M68kFrameHome(0, 8, variant == "gc");
+        (argument ? function.ArgumentHomes : function.LocalHomes)[0] = home;
+        var left = new M68kMachineBlock(1, 10);
+        var right = new M68kMachineBlock(2, 20);
+        var tail = new M68kMachineBlock(3, 30);
+        function.Blocks.AddRange([tail, right, left]);
+        void Edge(M68kMachineBlock from, M68kMachineBlock to)
+        {
+            from.Successors.Add(to.Id);
+            to.Predecessors.Add(from.Id);
+        }
+        Edge(f.Block, left);
+        Edge(f.Block, right);
+        Edge(left, tail);
+        Edge(right, tail);
+        if (variant == "cycle") Edge(right, right);
+        M68kMachineInstruction Write(int value, int width = 4) => function.CreateInstruction(kind, 0,
+            uses: [value], argumentIndex: 0, memoryEffect: M68kMachineMemoryEffect.Write, memorySize: width,
+            exactMemoryAccesses: variant == "annotated" ? [new M68kExactMemoryAccess(
+                M68kMemoryModel.FrameObject(M68kMemoryObjectKind.FrameSlot, 0, home, 0, 4),
+                M68kExactMemoryAccessKind.Write, value)] : []);
+        var first = Write(f.First.Id);
+        f.Block.Instructions.Add(first);
+        left.Instructions.Add(Write(f.Second.Id));
+        if (variant is "read" or "disjoint")
+            right.Instructions.Add(function.CreateInstruction(M68kMachineOperation.LocalLoad, 20,
+                memoryEffect: M68kMachineMemoryEffect.Read, argumentIndex: 0,
+                memoryOffset: variant == "read" ? 2 : 4, memorySize: 2));
+        if (variant == "call") right.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Call, 20));
+        if (variant == "throw") right.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Other, 20, mayThrow: true));
+        if (variant == "escape") tail.Instructions.Add(function.CreateInstruction(
+            M68kMachineOperation.LocalAddress, 30, argumentIndex: 0));
+        if (variant != "missing")
+        {
+            var final = Write(f.Second.Id, variant == "partial" ? 2 : 4);
+            tail.Instructions.Add(variant == "volatile" ? final with
+                { MemoryEffect = final.MemoryEffect | M68kMachineMemoryEffect.Volatile } : final);
+        }
+        f.Optimize();
+        Assert.Equal(removed, !f.Block.Instructions.Contains(first));
+        Assert.Equal(variant == "missing" ? 0 : 1, tail.Instructions.Count(i => i.Operation == kind));
+    }
+
     private sealed class Fixture
     {
         public readonly M68kMachineFunction Function = new("frame-slices", 0);

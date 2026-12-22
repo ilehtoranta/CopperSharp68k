@@ -1074,7 +1074,8 @@ internal static class M68kRegisterAllocatorPipeline
 				interference,
 				allocation.SpilledValues,
 				frameBytes,
-				allSlots.Count);
+				allSlots.Count,
+				instructionLiveness);
 			M68kSpillSlotAllocator.Verify(
 				function,
 				interference,

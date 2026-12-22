@@ -183,7 +183,15 @@ the same block or along a chain of single-successor, single-predecessor
 edges dominated by the store. A join or backedge starts with no facts.
 Address exposure disqualifies the home throughout the function. Overlapping
 writes kill affected facts, and calls, volatile accesses and unknown writes
-clear them. The pass retains the stores.
+clear them. Forwarding itself retains the stores.
+
+A separate backward analysis removes an integer store only when every
+successor path overwrites the same four bytes before any observation.
+It intersects successor facts, beginning with no known overwrites, and
+revisits predecessors as facts grow. A cycle without an overwrite cannot
+establish one. Overlapping reads invalidate the affected ranges. Calls,
+unknown memory effects, volatile operations and safepoints clear the
+facts. Address-taken homes, GC slots and exception handlers are excluded.
 
 The spill rewriter splits data-register integers into short register
 segments around calls and register pressure peaks. A new definition can
@@ -191,6 +199,17 @@ feed the immediately following arithmetic operation after its spill store.
 For reloads, a block can keep one scalar in a register across nearby
 integer operations when at most five values are live and none needs a
 register pair. The next allocation round colors the resulting temporaries.
+
+Before assigning slots, the allocator checks whether a spilled 32-bit
+integer can be recomputed at one or two uses in its defining block.
+Eligible expressions include unchecked addition and subtraction, AND,
+OR, XOR, negation and complement. A constant shift of one to eight bits
+is eligible for a single use. All inputs must already be live at each use
+and must survive the current spill batch. Phi inputs, fixed registers,
+GC references and operations with side effects or explicit condition-code
+dependencies stay out of this transformation. The rewriter replaces the
+original definition with fresh temporaries at the uses. This avoids the
+slot, store and reloads. See `M68kSlotTests` for pressure and safety cases.
 
 ## Arithmetic reuse across blocks
 

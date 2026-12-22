@@ -189,6 +189,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				TryCleanupFrameMemoryTransfers(dataflow) ||
 				TryReuseFrameLoad(dataflow) ||
 				TryForwardStackStoreReload(dataflow) ||
+				TryFoldStackOperand(dataflow) ||
 				TryReplaceZeroAddressMove() ||
 				TryFoldZeroMoveQuickToAddress(dataflow) ||
 				TryFoldSmallAbsoluteAddressLoad(dataflow) ||
@@ -2214,6 +2215,35 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			return true;
 		}
 
+		return false;
+	}
+
+	// MOVE.L d16(SP),Dt followed by OP.L Dt,Dn. The memory-source
+	// form performs the same read and sets the same final flags (MOVE
+	// preserves X). EOR has no equivalent memory-source encoding.
+	private bool TryFoldStackOperand(M68kInstructionDataflow dataflow)
+	{
+		var code = dataflow.Instructions;
+		for (int i = 1; i < code.Count; i++)
+		{
+			var load = code[i - 1];
+			var op = code[i];
+			if ((load.Opcode & 0xF1FF) is not (0x2017 or 0x202F) ||
+				(op.Opcode & 0xF1F8) is not (0xD080 or 0x9080 or 0xC080 or 0x8080 or 0xB080) ||
+				load.Offset + load.Length != op.Offset || op.Length != 2 ||
+				HasLabelBetween(load.Offset, op.Offset + op.Length) ||
+				HasAddressFixupBetween(load.Offset, op.Offset + op.Length) ||
+				_buffer.InstructionEffectOverrides.ContainsKey(load.Offset) ||
+				_buffer.InstructionEffectOverrides.ContainsKey(op.Offset) ||
+				_buffer.AnalysisAnchors.Values.Contains(op.Offset)) continue;
+			int temp = (load.Opcode >> 9) & 7;
+			if ((op.Opcode & 7) != temp || ((op.Opcode >> 9) & 7) == temp ||
+				!dataflow.TryGetFacts(op.Offset, out var facts) ||
+				(facts.LiveDataAfter & (1 << temp)) != 0) continue;
+			_buffer.WriteWord(load.Offset, (ushort)((op.Opcode & 0xFFC0) | (load.Opcode & 0x3F)));
+			_buffer.RemoveBytes(op.Offset, 2);
+			return true;
+		}
 		return false;
 	}
 
