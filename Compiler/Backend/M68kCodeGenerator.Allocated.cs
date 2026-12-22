@@ -4228,8 +4228,13 @@ internal sealed partial class M68kCodeGenerator
 				M68kRegister.D2,
 				M68kRegister.D1,
 				M68kMachineValueWidth.Long);
-			_assembler.EmitBranch(M68kCondition.CarrySet, destinationLongEnough);
-			_assembler.EmitBranch(M68kCondition.Equal, destinationLongEnough);
+			if (_request.Cpu == M68kCpuTarget.M68000)
+				_assembler.EmitBranch(M68kCondition.LowerOrSame, destinationLongEnough);
+			else
+			{
+				_assembler.EmitBranch(M68kCondition.CarrySet, destinationLongEnough);
+				_assembler.EmitBranch(M68kCondition.Equal, destinationLongEnough);
+			}
 			if (successResult is { } failedResult)
 			{
 				EmitAllocatedImmediate(0, failedResult);
@@ -4265,6 +4270,21 @@ internal sealed partial class M68kCodeGenerator
 				M68kRegister.D2,
 				M68kMachineValueWidth.Long);
 		}
+		if (_request.Cpu == M68kCpuTarget.M68000)
+			EmitAllocated68000Copy(stride, elementSize == 1, success);
+		else
+			EmitAllocatedScalarCopy(elementSize, stride, copyWidth, success);
+
+		_assembler.Mark(success);
+		if (successResult is { } succeededResult)
+		{
+			EmitAllocatedImmediate(1, succeededResult);
+		}
+		_assembler.Mark(complete);
+	}
+
+	private void EmitAllocatedScalarCopy(int elementSize, int stride, M68kMachineValueWidth copyWidth, string success)
+	{
 		EmitAllocatedIndexedAddress(
 			M68kRegister.A2,
 			M68kRegister.D0,
@@ -4346,13 +4366,6 @@ internal sealed partial class M68kCodeGenerator
 		EmitAllocatedAddImmediate(M68kRegister.A1, stride);
 		_assembler.EmitWord(0x5382); // SUBQ.L #1,D2
 		_assembler.EmitBranch(M68kCondition.NotEqual, forwardLoop);
-
-		_assembler.Mark(success);
-		if (successResult is { } succeededResult)
-		{
-			EmitAllocatedImmediate(1, succeededResult);
-		}
-		_assembler.Mark(complete);
 	}
 
 	private void EmitAllocatedSpanElementAddress(

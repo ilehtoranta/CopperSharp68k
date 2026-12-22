@@ -15603,7 +15603,8 @@ public sealed partial class CompilerExecutionTests
 
 		Assert.Contains("allocated_copy_backward_loop", assembly.Text, StringComparison.Ordinal);
 		Assert.Contains("allocated_copy_forward_loop", assembly.Text, StringComparison.Ordinal);
-		Assert.Contains("\tmove.l\t(a2),(a1)", assembly.Text, StringComparison.Ordinal);
+		Assert.Contains("\tmove.l\t-(a2),-(a1)", assembly.Text, StringComparison.Ordinal);
+		Assert.Contains("\tmove.l\t(a2)+,(a1)+", assembly.Text, StringComparison.Ordinal);
 		Assert.DoesNotContain("\tmove.l\t(a2),d0", assembly.Text, StringComparison.Ordinal);
 	}
 

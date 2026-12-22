@@ -6,6 +6,42 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kCodeGenerator
 {
+    // D0 is the byte extent, D2 the positive transfer count. For valid
+    // ranges the unsigned distance dst-src is below the extent exactly
+    // when the destination begins inside the source.
+    private void EmitAllocated68000Copy(int stride, bool useByteBlocks, string success)
+    {
+        var forward = UniqueLabel("allocated_copy_forward");
+        var scalar = UniqueLabel("allocated_copy_forward_loop");
+        int size = stride switch { 1 => 0x1000, 2 => 0x3000, _ => 0x2000 };
+        _assembler.EmitWord(0x2209); // MOVE.L A1,D1
+        _assembler.EmitWord(0x928A); // SUB.L A2,D1
+        _assembler.EmitBranch(M68kCondition.Equal, success);
+        _assembler.EmitWord(0xB280); // CMP.L D0,D1
+        _assembler.EmitBranch(M68kCondition.CarryClear, forward);
+        EmitAllocatedIndexedAddress(M68kRegister.A1, M68kRegister.D0, M68kRegister.A1, 1, 0);
+        EmitAllocatedIndexedAddress(M68kRegister.A2, M68kRegister.D0, M68kRegister.A2, 1, 0);
+        Copy(UniqueLabel("allocated_copy_backward_loop"), size | 0x322); // -(A2),-(A1)
+        _assembler.EmitBranch(M68kCondition.True, success);
+        _assembler.Mark(forward);
+        if (useByteBlocks) EmitAllocatedForwardByteBlocks(scalar, success);
+        _assembler.Mark(scalar);
+        Copy(UniqueLabel("allocated_copy_forward_move"), size | 0x2DA); // (A2)+,(A1)+
+
+        void Copy(string loop, int move)
+        {
+            _assembler.EmitWord(0x5382); // SUBQ.L #1,D2
+            _assembler.Mark(loop);
+            _assembler.EmitWord((ushort)move);
+            _assembler.EmitDbra(2, loop);
+            // DBRA leaves the low word at $FFFF. A nonzero high word
+            // represents that many more full groups of 65,536 moves.
+            _assembler.EmitWord(0x4242); // CLR.W D2
+            _assembler.EmitWord(0x5382); // SUBQ.L #1,D2
+            _assembler.EmitBranch(M68kCondition.CarryClear, loop);
+        }
+    }
+
     private void EmitAllocatedForwardByteBlocks(string scalar, string success)
     {
         // Ordinary Span/Buffer memory, not volatile device accesses. A1/A2

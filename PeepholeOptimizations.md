@@ -968,6 +968,62 @@ last byte of RAM and lengths up to 65,535.
 | Word palette | 94 → 56 | 14,460 → 5,492 |
 | Longword palette | 94 → 58 | 16,764 → 6,768 |
 
+### Overlapping transfers, channel layouts and bit counts
+
+The MC68000 copy kernel checks the unsigned distance from source to
+destination. Identical addresses require no moves. When the destination
+starts inside the source, both pointers start at the end and each MOVE
+predecrements them. Forward moves use postincrement and retain the aligned
+byte block path. After DBRA exhausts the low word of the decremented count,
+the high word controls any remaining groups of 65,536 transfers.
+
+Three- and four-channel loops use one postincrement MOVE per field and a
+single DBRA per record. The matcher follows register copies and exchanges
+through one iteration, checking each plane stride, record offset and base
+at the next loop test. It requires a proven unsigned word bound and keeps
+the original order of reads and writes even when buffers overlap.
+
+For 32-bit population counts, LSR feeds each bit into ADDX with a zero
+operand. Sparse counts retain the clear-lowest-bit algorithm and branch
+on the AND result. Leading and trailing scans branch on carry after a
+left or right shift. They preserve the original zero return and require
+the shifted value to be dead at exit. Highest-bit and bit-length loops
+branch directly on the shift result.
+
+`M68kBlockTests` compares complete Release functions with the previous
+compiler on Copper68k's MC68000 model. Copy timings use the slowest tested
+placement for 64 elements. Channel timings use 64 disjoint records. Bit
+timings use the maximum over 330 inputs per function. Additional correctness
+cases cover overlapping channels, empty buffers, 65,535 records and copies
+through 131,073 elements.
+
+| Operation | Code bytes before → after | Emulated cycles before → after |
+| --- | ---: | ---: |
+| Byte copy | 362 → 356 | 4,424 → 2,268 |
+| Word copy | 282 → 276 | 4,428 → 2,272 |
+| Longword copy | 278 → 276 | 4,688 → 2,788 |
+| Join three byte channels | 106 → 44 | 15,872 → 3,072 |
+| Join four byte channels | 114 → 54 | 17,692 → 3,868 |
+| Split three byte channels | 108 → 50 | 15,116 → 3,084 |
+| Split four byte channels | 108 → 54 | 16,536 → 3,864 |
+| Join three word channels | 136 → 52 | 21,130 → 3,088 |
+| Join four word channels | 150 → 60 | 24,986 → 3,876 |
+| Split three word channels | 136 → 52 | 21,130 → 3,088 |
+| Split four word channels | 150 → 60 | 24,986 → 3,876 |
+| Join three longword channels | 136 → 52 | 24,202 → 4,624 |
+| Join four longword channels | 150 → 60 | 29,082 → 5,924 |
+| Split three longword channels | 136 → 52 | 24,202 → 4,624 |
+| Split four longword channels | 150 → 60 | 29,082 → 5,924 |
+| Clear lowest set bit and count | 24 → 24 | 1,654 → 1,138 |
+| Shift and add low bits | 24 → 20 | 1,718 → 938 |
+| Count over 32 shifts | 24 → 22 | 1,328 → 820 |
+| Test and count set bits | 28 → 20 | 1,920 → 938 |
+| Leading zeros | 34 → 24 | 1,758 → 752 |
+| Trailing zeros | 30 → 24 | 1,500 → 816 |
+| Lowest set bit index | 30 → 24 | 1,500 → 816 |
+| Highest set bit index | 18 → 18 | 1,330 → 942 |
+| Bit length | 18 → 18 | 1,330 → 814 |
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the
