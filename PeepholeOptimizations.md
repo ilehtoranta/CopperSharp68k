@@ -901,6 +901,73 @@ inputs, zero-count pairs, 255-byte boundaries, runs split across pairs,
 | Choose 57 or 0 | 18 → 16 | 64 → 64 |
 | Choose 9 or 8 | 18 → 16 | 64 → 64 |
 
+### Masked blending, multiword streams and nibble expansion
+
+The MC68000 blend matcher checks the bitwise result for every combination
+of input bits. Each load gets a separate bit in the input, even when two
+loads read the same address. This lets the compiler simplify a blend
+with a cached mask to `old ^ ((old ^ source) & mask)` while preserving
+both reads in a loop that loads the mask twice. An invariant mask can
+stay in a data register. Byte, word and longword loops retain the order
+and width of the original memory accesses.
+
+For multiword operations the compiler recognizes a zero initial carry
+and a runtime length bounded by an unsigned word. The entry subtraction
+sets X to zero for every nonempty input. The original zero result handles
+empty inputs. The following loop adds 32-bit limbs in increasing address
+order with the least significant limb first. Neither the transfers nor
+`DBRA` change X, so the final `ADDX.B` collects the carry in D2.
+
+```asm
+    moveq   #0,d2
+    subq.w  #1,d4
+    bcs.s   .done
+.loop:
+    move.l  (a1),d0
+    move.l  (a2)+,d1
+    addx.l  d1,d0
+    move.l  d0,(a1)+
+    dbra    d4,.loop
+    addx.b  d2,d2
+.done:
+```
+
+Subtraction uses `SUBX`. A one-bit left shift doubles each limb with
+`ADDX`. A right shift uses `ROXR` with the most significant limb first
+and returns the outgoing bit in the original high-bit position. Both
+16-bit and 32-bit limbs are supported.
+
+Nibble expansion reads each packed byte once and emits two consecutive
+outputs in either nibble order. An optional 16-entry palette uses a
+word index, with a maximum byte displacement of 60. For longword entries
+the high nibble's scaled offset is `(v >> 2) & 60`. Each lookup precedes
+its own store, so overlapping palette and output ranges retain the source
+program's behavior.
+
+`M68kBlendTests` measures complete Release functions on Copper68k's
+MC68000 model with 64 input elements. Expansion produces 128 outputs.
+Additional cases exercise empty and overlapping buffers, all 256 packed
+byte values, long carry and borrow chains, input buffers ending at the
+last byte of RAM and lengths up to 65,535.
+
+| Operation | Code bytes before → after | Emulated cycles before → after |
+| --- | ---: | ---: |
+| Byte blend with two mask reads | 76 → 52 | 9,972 → 4,084 |
+| Word blend with one mask read | 84 → 50 | 11,260 → 3,572 |
+| Longword blend with an invariant mask | 80 → 48 | 12,540 → 4,596 |
+| Byte XOR merge | 74 → 48 | 9,204 → 3,316 |
+| 16-bit limb addition | 84 → 40 | 11,130 → 2,532 |
+| 32-bit limb addition | 92 → 38 | 14,210 → 3,552 |
+| 16-bit limb subtraction | 88 → 40 | 11,898 → 2,532 |
+| 32-bit limb subtraction | 94 → 38 | 14,560 → 3,552 |
+| 16-bit limb left shift | 78 → 38 | 9,978 → 2,020 |
+| 32-bit limb right shift | 74 → 34 | 13,042 → 2,914 |
+| Unpack high nibble first | 64 → 42 | 9,312 → 3,680 |
+| Unpack low nibble first | 66 → 42 | 9,568 → 3,680 |
+| Byte palette | 82 → 52 | 12,404 → 4,980 |
+| Word palette | 94 → 56 | 14,460 → 5,492 |
+| Longword palette | 94 → 58 | 16,764 → 6,768 |
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the

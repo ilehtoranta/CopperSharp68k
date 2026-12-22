@@ -110,7 +110,9 @@ internal sealed partial class M68kPeepholeOptimizer
         var plan = PlanRollingSum(code, start, end, first, step, index, origin, live, written, flow, out int inputs);
         plan ??= PlanMultiTap(code, first, step, index, origin, bound, live, written, flow, out inputs);
         if (origin == 0)
-            plan ??= PlanPackedBits(code, start, end, first, step, index, bound < 0 ? count : 0,
+            plan ??= PlanBlend(code, first, step, index, bound, live, written, out inputs)
+                ?? PlanNibbleExpansion(code, first, step, index, bound, live, written, flow, out inputs)
+                ?? PlanPackedBits(code, start, end, first, step, index, bound < 0 ? count : 0,
                     live, written, flow, out inputs)
                 ?? PlanPrefix(code, start, end, first, step, index, bound, live, written, flow, out inputs)
                 ?? PlanHistogram(code, first, step, index, live, written, out inputs)
@@ -126,7 +128,7 @@ internal sealed partial class M68kPeepholeOptimizer
 
     private bool ScanRegisters(IReadOnlyList<M68kEmittedInstruction> code, int start, int end,
         int index, int step, int bound, M68kInstructionDataflow flow, List<BranchFixup> branches,
-        out int live, out int written, int flagConsumer = -1)
+        out int live, out int written, int flagConsumer = -1, int secondFlagConsumer = -1)
     {
         live = written = 0;
         if (!flow.TryGetFacts(code[end].Offset, out var after) ||
@@ -144,7 +146,8 @@ internal sealed partial class M68kPeepholeOptimizer
                 continue;
             }
             if (op.Kind != M68kInstructionKind.Normal || !flow.TryGetFacts(op.Offset, out var facts) ||
-                facts.Effects.IsBarrier || i != flagConsumer && facts.Effects.ReadsConditions != M68kConditionCodeSet.None)
+                facts.Effects.IsBarrier || i != flagConsumer && i != secondFlagConsumer &&
+                    facts.Effects.ReadsConditions != M68kConditionCodeSet.None)
                 return false;
             int defs = facts.Effects.DefinesData | facts.Effects.DefinesAddress << 8;
             if (i != start && i != step && (defs & (1 << index)) != 0) return false;
@@ -205,6 +208,17 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
 
         void Write(int word) { _buffer.WriteWord(at, word); at += 2; }
+    }
+
+    // Reuse a register written by the original loop before taking
+    // another dead register. The caller excludes live values and bases.
+    private static int TakeStreamData(ref int free, int preferred)
+    {
+        if (free == 0) return -1;
+        int options = (free & preferred) != 0 ? free & preferred : free;
+        int reg = System.Numerics.BitOperations.TrailingZeroCount((uint)options);
+        free &= ~(1 << reg);
+        return reg;
     }
 
     private readonly record struct StreamSample(StreamPointer Pointer, int Value, bool Signed);
