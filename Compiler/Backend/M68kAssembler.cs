@@ -214,6 +214,10 @@ internal sealed partial class M68kAssembler
 			"moveq\t#" + unchecked((sbyte)(opcode & 0xFF)) + ",d" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0x9100, static opcode =>
 			"subx.b\td" + (opcode & 7) + ",d" + ((opcode >> 9) & 7)),
+		new(0xF1F8, 0x9140, static opcode =>
+			"subx.w\td" + (opcode & 7) + ",d" + ((opcode >> 9) & 7)),
+		new(0xF1F8, 0x9180, static opcode =>
+			"subx.l\td" + (opcode & 7) + ",d" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0xD100, static opcode =>
 			"addx.b\td" + (opcode & 7) + ",d" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0xD140, static opcode =>

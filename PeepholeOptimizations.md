@@ -836,6 +836,71 @@ and all 256 byte patterns for eight-bit packing and expansion.
 | Expand 32 bits, high bit first | 50 → 28 | 4,528 → 1,152 |
 | Expand 8 bits to byte masks, low bit first | 46 → 26 | 832 → 304 |
 
+### Run-length coding, carry chains and conditional selection
+
+The MC68000 run-length pass recognizes indexed and pointer loops over
+byte pairs in count/value order. The encoder takes a byte count and
+starts a new pair after 255 equal samples. It checks the remaining length
+and run limit before reading ahead. The decoder takes a pair count and
+reads both bytes even when the count is zero. Two `DBRA` loops handle
+the pairs and repeated stores. Both transformations require a proven
+unsigned word bound and keep the original output length in bytes.
+
+```asm
+    subq.w  #1,d4
+    bcs.s   .done
+.pair:
+    moveq   #0,d2
+    move.b  (a2)+,d2
+    move.b  (a2)+,d1
+    subq.w  #1,d2
+    bcs.s   .next
+.repeat:
+    move.b  d1,(a0)+
+    dbra    d2,.repeat
+.next:
+    dbra    d4,.pair
+.done:
+```
+
+For arithmetic expressed as two unsigned 32-bit limbs, the backend
+matches an explicit carry test against an addend or a borrow test
+against the original minuend. The low operation sets X. The high
+operation consumes it with `ADDX.L` or `SUBX.L`. If only a conditional
+increment or decrement is needed, `SUBX.L Dn,Dn` converts X to zero or
+minus one. Rewrites require dead condition codes at the join.
+
+Short returns that select between constants can use `Scc` to produce
+a byte mask. A byte add selects adjacent constants with identical high
+bytes. A byte AND selects zero or a small positive constant. When an
+unsigned comparison can overwrite its left operand, `SUB.L` followed
+by `SUBX.L` produces a full 32-bit mask. Register-valued alternatives
+and constants that need longer sequences keep their branches.
+
+`M68kRunTests` measures complete Release functions using Copper68k's
+MC68000 model. RLE measurements use 64 uncompressed bytes in 16 runs
+of four. Scalar measurements report the largest cycle count across
+512 input combinations per function. Additional cases exercise empty
+inputs, zero-count pairs, 255-byte boundaries, runs split across pairs,
+65,535 input elements and buffers ending at the last byte of RAM.
+
+| Operation | Code bytes before → after | Emulated cycles before → after |
+| --- | ---: | ---: |
+| Indexed RLE encode | 100 → 64 | 7,954 → 4,650 |
+| Pointer RLE encode | 86 → 62 | 6,668 → 4,646 |
+| Indexed RLE decode | 90 → 46 | 7,318 → 1,988 |
+| Pointer RLE decode | 76 → 48 | 5,506 → 1,992 |
+| Two-limb addition | 42 → 34 | 154 → 128 |
+| Two-limb subtraction | 44 → 36 | 158 → 132 |
+| Increment high limb on carry | 32 → 30 | 122 → 116 |
+| Decrement high limb on borrow | 34 → 32 | 126 → 120 |
+| Unsigned less-than mask | 18 → 12 | 64 → 58 |
+| Signed less-than mask | 18 → 16 | 64 → 64 |
+| Choose 255 or 0 | 22 → 14 | 72 → 60 |
+| Nonzero comparison flag | 20 → 16 | 74 → 64 |
+| Choose 57 or 0 | 18 → 16 | 64 → 64 |
+| Choose 9 or 8 | 18 → 16 | 64 → 64 |
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the
