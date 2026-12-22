@@ -361,7 +361,8 @@ internal sealed partial class M68kCodeGenerator
 				method.Identity)).ToArray();
 		RunTerminalDeadStoreElimination(methods, rawFunctions);
 		MaterializeSurvivingPlatformBases(methods, rawFunctions);
-		ElideUnusedRegisterArguments(methods, rawFunctions);
+		var specialized = PropagatePrivateArguments(methods, rawFunctions, optimizerRoots);
+		ElideUnusedRegisterArguments(methods, rawFunctions, specialized);
 		AnalyzeApplicationLeafSites(rawFunctions);
 		methods = OrderMethodsForRomSize(methods, rawFunctions);
 		PlanResidentInvocationContext();
@@ -12361,7 +12362,7 @@ internal sealed partial class M68kCodeGenerator
 		op == OpCodes.Br || op == OpCodes.Br_S ||
 		op == OpCodes.Leave || op == OpCodes.Leave_S;
 
-	private static bool TryGetRelationalBranch(OpCode op, out M68kCondition condition)
+	internal static bool TryGetRelationalBranch(OpCode op, out M68kCondition condition)
 	{
 		if (op == OpCodes.Beq || op == OpCodes.Beq_S)
 		{

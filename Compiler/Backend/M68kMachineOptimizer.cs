@@ -60,7 +60,8 @@ internal static partial class M68kMachineOptimizer
 
 	public static M68kMachineOptimizationStatistics Run(
 		M68kMachineFunction function,
-		M68kCpuTarget cpu)
+		M68kCpuTarget cpu,
+		IReadOnlyDictionary<int, M68kMachineConstant>? argumentConstants = null)
 	{
 		ArgumentNullException.ThrowIfNull(function);
 		using var profile = M68kOptimizationProfiler.Measure("machine.optimizer");
@@ -90,7 +91,7 @@ internal static partial class M68kMachineOptimizer
 			changed |= FoldOneHotCountMasks(function);
 			changed |= FoldConstantsAndIdentities(function, statistics);
 			changed |= ReassociateIntegerExpressions(function, statistics);
-			changed |= FoldConstantBranches(function, statistics);
+			changed |= FoldConstantBranches(function, statistics, argumentConstants);
 			changed |= RemoveUnreachableBlocks(function, statistics);
 			changed |= CleanControlFlow(function, statistics);
 			var dominators = M68kControlFlowAnalysis.ComputeDominators(function);
@@ -526,11 +527,29 @@ internal static partial class M68kMachineOptimizer
 
 	private static bool FoldConstantBranches(
 		M68kMachineFunction function,
-		MutableStatistics statistics)
+		MutableStatistics statistics,
+		IReadOnlyDictionary<int, M68kMachineConstant>? argumentConstants)
 	{
 		var constants = BuildConstantMap(function);
+		if (argumentConstants != null)
+		{
+			foreach (var op in function.Blocks.SelectMany(b => b.Instructions))
+			{
+				if (op.Definitions is not [var id] || function.Values[id].Kind != CilStackValueKind.Int32) continue;
+				if (op.Operation == M68kMachineOperation.Argument && op.ArgumentIndex is int index &&
+					argumentConstants.TryGetValue(index, out var argument)) constants[id] = argument;
+				if (op.Operation == M68kMachineOperation.Copy && op.Uses is [var input] &&
+					constants.TryGetValue(input, out var copy)) constants[id] = copy;
+				// Derive branch facts without replacing physical ABI staging or
+				// materializing large literals on paths that still use the value.
+				if (op.Operation is (M68kMachineOperation.Add or M68kMachineOperation.Subtract or
+					M68kMachineOperation.And or M68kMachineOperation.Or or M68kMachineOperation.Xor) &&
+					!op.MayThrow && op.MemoryEffect == M68kMachineMemoryEffect.None &&
+					TryEvaluate(function, op, constants, out var derived)) constants[id] = derived;
+			}
+		}
 		var blocks = function.Blocks.ToDictionary(static block => block.Id);
-		var changed = false;
+		var paths = FindImpliedBranches(function, blocks, constants, statistics, out var changed);
 		foreach (var block in function.Blocks)
 		{
 			if (block.Instructions.LastOrDefault() is not { } branch)
@@ -560,7 +579,8 @@ internal static partial class M68kMachineOptimizer
 			}
 			if (branch.Operation != M68kMachineOperation.ConditionalBranch ||
 				block.Successors.Count != 2 ||
-				!TryEvaluateBranch(branch, constants, out var takeTarget))
+				!TryEvaluateBranch(branch, constants, out var takeTarget) &&
+				!paths.TryGetValue(block.Id, out takeTarget))
 			{
 				continue;
 			}

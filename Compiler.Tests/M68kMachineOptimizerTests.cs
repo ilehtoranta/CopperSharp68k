@@ -1293,6 +1293,77 @@ public sealed class M68kMachineOptimizerTests
 	}
 
 	[Theory]
+	[InlineData(-1, true, false)]
+	[InlineData(int.MinValue, true, true)]
+	[InlineData(0, true, true)]
+	[InlineData(1, true, true)]
+	[InlineData(int.MinValue, false, true)]
+	[InlineData(0, false, true)]
+	[InlineData(1, false, false)]
+	public void SignedGuardRespectsUnsignedBoundary(int limit, bool negativePath, bool fold)
+	{
+		// x < 0 (signed) means x >= 0x80000000 (unsigned). On the
+		// opposite path the unsigned range is [0, 0x7fffffff].
+		var f = new M68kMachineFunction("signed-bound", 0);
+		var entry = AddBlock(f, 0, 0);
+		var test = AddBlock(f, 1, 10);
+		var accept = AddBlock(f, 2, 20);
+		var reject = AddBlock(f, 3, 30);
+		int x = CreateLong(f).Id, zero = CreateLong(f).Id, bound = CreateLong(f).Id;
+		entry.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Argument, 0, definitions: [x], argumentIndex: 0));
+		entry.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Constant, 1, definitions: [zero],
+			constantValue: M68kMachineConstant.Int32(0)));
+		entry.Instructions.Add(f.CreateInstruction(M68kMachineOperation.ConditionalBranch, 2, uses: [x, zero],
+			sourceInstruction: new CilInstruction(2, negativePath ? OpCodes.Bge : OpCodes.Blt, 30, 10)));
+		Connect(entry, reject);
+		Connect(entry, test);
+		test.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Constant, 10, definitions: [bound],
+			constantValue: M68kMachineConstant.Int32(limit)));
+		test.Instructions.Add(f.CreateInstruction(M68kMachineOperation.ConditionalBranch, 11, uses: [x, bound],
+			sourceInstruction: new CilInstruction(11, OpCodes.Blt_Un, 30, 20)));
+		Connect(test, reject);
+		Connect(test, accept);
+		accept.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Return, 20, uses: [x]));
+		reject.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Return, 30, uses: [zero]));
+		var stats = M68kMachineOptimizer.Run(f, M68kCpuTarget.M68060);
+		Assert.Equal(fold, stats.BranchesFolded > 0);
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void ThreadOnlyProvenEdgeOfSharedTest(bool effect)
+	{
+		var f = new M68kMachineFunction("shared-test", 0);
+		var entry = AddBlock(f, 0, 0);
+		var second = AddBlock(f, 1, 10);
+		var shared = AddBlock(f, 2, 20);
+		var zero = AddBlock(f, 3, 30);
+		var nonzero = AddBlock(f, 4, 40);
+		int x = CreateLong(f).Id, y = CreateLong(f).Id;
+		entry.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Argument, 0, definitions: [x], argumentIndex: 0));
+		entry.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Argument, 0, definitions: [y], argumentIndex: 1));
+		void Test(M68kMachineBlock block, int value, M68kMachineBlock yes, M68kMachineBlock no)
+		{
+			Connect(block, yes);
+			Connect(block, no);
+			block.Instructions.Add(f.CreateInstruction(M68kMachineOperation.ConditionalBranch,
+				block.StartIlOffset, uses: [value], sourceInstruction: new CilInstruction(
+					block.StartIlOffset, OpCodes.Brtrue, yes.StartIlOffset, no.StartIlOffset)));
+		}
+		Test(entry, x, shared, second);
+		Test(second, y, zero, shared);
+		if (effect) shared.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Call, 20));
+		Test(shared, x, nonzero, zero);
+		zero.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Return, 30, uses: [y]));
+		nonzero.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Return, 40, uses: [x]));
+		M68kMachineOptimizer.Run(f, M68kCpuTarget.M68000);
+		Assert.Equal(effect ? shared.Id : nonzero.Id, entry.Successors[0]);
+		Assert.Equal(effect ? 20 : 40, entry.Instructions[^1].SourceInstruction!.Operand);
+		M68kMachineIrVerifier.Verify(f);
+	}
+
+	[Theory]
 	[InlineData("commuted", true)]
 	[InlineData("dead", true)]
 	[InlineData("missing", true)]

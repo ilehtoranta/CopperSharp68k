@@ -13947,7 +13947,7 @@ internal sealed partial class M68kCodeGenerator
 	{
 		EmitReleaseFrame(frameBytes);
         if (_conditionalSave is { } plan) {
-            if (plan.Active.Contains(_conditionalSaveBlock)) EmitPopRegister(plan.Register);
+            if (plan.Active.Contains(_conditionalSaveBlock)) EmitPopRegisters(plan.Registers);
             EmitPopRegisters(plan.Unconditional);
         } else EmitPopRegisters(registers.ToArray());
 	}

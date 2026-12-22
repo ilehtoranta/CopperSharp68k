@@ -1,0 +1,137 @@
+/*
+- Copyright (C) 2026 Ilkka Lehtoranta
+- SPDX-License-Identifier: MIT
+ */
+
+using System.Reflection.Emit;
+
+namespace CopperSharp.Compiler.Backend;
+
+internal static partial class M68kMachineOptimizer
+{
+	private readonly record struct PathTest(int Value, M68kCondition Condition, uint Bound)
+	{
+		public bool Matches(uint x) => Condition switch
+		{
+			M68kCondition.Equal => x == Bound,
+			M68kCondition.NotEqual => x != Bound,
+			M68kCondition.Higher => x > Bound,
+			M68kCondition.LowerOrSame => x <= Bound,
+			M68kCondition.CarryClear => x >= Bound,
+			M68kCondition.CarrySet => x < Bound,
+			M68kCondition.GreaterOrEqual => (int)x >= (int)Bound,
+			M68kCondition.LessThan => (int)x < (int)Bound,
+			M68kCondition.GreaterThan => (int)x > (int)Bound,
+			M68kCondition.LessOrEqual => (int)x <= (int)Bound,
+			_ => throw new InvalidOperationException()
+		};
+
+		public bool? Implies(bool taken, PathTest next)
+		{
+			// In unsigned order both predicates are constant between these
+			// cut points, including the signed discontinuity at INT_MIN.
+			ReadOnlySpan<uint> starts = [0, 0x80000000, Bound, unchecked(Bound + 1),
+				next.Bound, unchecked(next.Bound + 1)];
+			bool? result = null;
+			foreach (uint x in starts)
+			{
+				if (Matches(x) != taken) continue;
+				bool match = next.Matches(x);
+				if (result.HasValue && result.Value != match) return null;
+				result = match;
+			}
+			return result;
+		}
+	}
+
+	private static Dictionary<int, bool> FindImpliedBranches(M68kMachineFunction function,
+		Dictionary<int, M68kMachineBlock> blocks, Dictionary<int, M68kMachineConstant> constants,
+		MutableStatistics statistics, out bool threaded)
+	{
+		threaded = false;
+		var result = new Dictionary<int, bool>();
+		if (function.HasExceptionHandlers || blocks.Count < 2) return result;
+		var copies = new Dictionary<int, int>();
+		foreach (var block in blocks.Values)
+		foreach (var op in block.Instructions)
+			if (op.Operation == M68kMachineOperation.Copy && op.Uses is [var input] &&
+				op.Definitions is [var output] && Scalar(input) && Scalar(output))
+				copies[output] = input;
+
+		bool Scalar(int id) => function.Values[id] is
+			{ Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long, IsGcReference: false };
+		var tests = new Dictionary<int, PathTest>();
+		foreach (var block in blocks.Values)
+		{
+			if (block.LoopDepth != 0 || block.Successors is not [var a, var b] || a == b ||
+				block.Instructions.LastOrDefault() is not
+				{ Operation: M68kMachineOperation.ConditionalBranch, BranchCondition: null,
+				  SourceInstruction.OpCode: var op, MayThrow: false, IsSafepoint: false,
+				  MemoryEffect: M68kMachineMemoryEffect.None, LogicalCall: null } branch ||
+				!branch.Clobbers.IsEmpty || !branch.ExactMemoryAccesses.IsDefaultOrEmpty ||
+				branch.RequiresLiveCallerFrame || branch.TransportsManagedByrefOwner ||
+				branch.Uses.Length is < 1 or > 2 || !Scalar(branch.Uses[0])) continue;
+			uint bound = 0;
+			if (branch.Uses.Length == 2)
+			{
+				if (!Scalar(branch.Uses[1]) ||
+					!constants.TryGetValue(Resolve(copies, branch.Uses[1]), out var c) ||
+					!c.TryGetIntegral(out var n)) continue;
+				bound = unchecked((uint)n);
+			}
+			M68kCondition condition;
+			if (op == OpCodes.Brfalse || op == OpCodes.Brfalse_S) condition = M68kCondition.Equal;
+			else if (op == OpCodes.Brtrue || op == OpCodes.Brtrue_S) condition = M68kCondition.NotEqual;
+			else if (branch.Uses.Length != 2 || !M68kCodeGenerator.TryGetRelationalBranch(op, out condition)) continue;
+			int value = Resolve(copies, branch.Uses[0]);
+			var test = new PathTest(value, condition, bound);
+			if (constants.TryGetValue(value, out var known) && known.TryGetIntegral(out var bits))
+				result[block.Id] = test.Matches(unchecked((uint)bits));
+			else tests[block.Id] = test;
+		}
+		// At a shared test, redirect just the proven taken edge. Other
+		// incoming paths still execute the original test. No code cloning,
+		// fall-through changes or new phi inputs are needed.
+		foreach (var (id, prior) in tests)
+		{
+			var source = blocks[id];
+			var join = blocks[source.Successors[0]];
+			if (join.Id == id || join.Id == function.EntryBlockId || join.Predecessors.Count < 2 ||
+				join.Instructions.Count != 1 || join.Phis.Count != 0 ||
+				!tests.TryGetValue(join.Id, out var test) || prior.Value != test.Value ||
+				prior.Implies(true, test) is not bool take) continue;
+			var target = blocks[join.Successors[take ? 0 : 1]];
+			if (target.Id == id || target.Phis.Count != 0 || target.LoopDepth != 0 ||
+				source.Successors.Contains(target.Id)) continue;
+			var branch = source.Instructions[^1];
+			source.Instructions[^1] = branch with
+			{
+				SourceInstruction = branch.SourceInstruction! with { Operand = target.StartIlOffset }
+			};
+			source.Successors[0] = target.Id;
+			join.Predecessors.Remove(id);
+			target.Predecessors.Add(id);
+			statistics.BranchesFolded++;
+			threaded = true;
+		}
+		if (threaded) function.SynchronizeNormalEdges();
+
+		foreach (var (id, test) in tests)
+		{
+			var child = blocks[id];
+			for (int depth = 0; depth < 8 && child.Id != function.EntryBlockId &&
+				child.Predecessors is [var parent]; depth++)
+			{
+				if (blocks[parent].LoopDepth != 0) break;
+				if (tests.TryGetValue(parent, out var prior) && prior.Value == test.Value &&
+					prior.Implies(blocks[parent].Successors[0] == child.Id, test) is bool taken)
+				{
+					result[id] = taken;
+					break;
+				}
+				child = blocks[parent];
+			}
+		}
+		return result;
+	}
+}

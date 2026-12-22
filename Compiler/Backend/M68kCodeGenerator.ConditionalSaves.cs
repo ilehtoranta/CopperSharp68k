@@ -9,7 +9,7 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kCodeGenerator
 {
-    private sealed record ConditionalSavePlan(M68kRegister Register, HashSet<int> Active,
+    private sealed record ConditionalSavePlan(M68kRegister[] Registers, HashSet<int> Active,
         HashSet<int> SaveAtEntry, M68kRegister[] Unconditional);
 
     private ConditionalSavePlan? _conditionalSave;
@@ -68,10 +68,9 @@ internal sealed partial class M68kCodeGenerator
         _conditionalSave = null;
         _conditionalSaveEdges.Clear();
         var function = allocated.Function;
-        // This first policy moves one small save only. Stack homes, unwind/GC
-        // metadata and wide/switch lowering keep the established frame. Loops
-        // are allowed only outside the relocated register's saved region.
-        if (method.InternalRegisterAbi is null || _usesExceptionRuntime ||
+        // Stack homes, unwind/GC metadata and wide/switch lowering keep
+        // the established frame. No relocated save may be inside a loop.
+        if (_usesExceptionRuntime ||
             _request.ExceptionMode != M68kExceptionMode.Yolo ||
             _request.MemoryManagement != M68kMemoryManagement.None ||
             function.HasExceptionHandlers || function.HasDynamicStackAllocation ||
@@ -95,20 +94,28 @@ internal sealed partial class M68kCodeGenerator
             foreach (var target in block.Successors.Select(allocated.FinalDestinations.Resolve).Distinct())
                 predecessors[target].Add(block.Id);
 
-        foreach (var register in allocated.Frame.CalleeSavedRegisters)
+        // Move the entire save set together for a guarded work region.
+        // Keep the older per-register policy for explicit register ABIs.
+        var saved = allocated.Frame.CalleeSavedRegisters.ToArray();
+        if (TryPlan(saved, wholeRegion: true)) return;
+        if (method.InternalRegisterAbi is not null)
+            foreach (var register in saved)
+                if (TryPlan([register], wholeRegion: false)) return;
+
+        bool TryPlan(M68kRegister[] registers, bool wholeRegion)
         {
             // Parallel copies can have implicit scratch/stack effects. Do not
             // relocate their preservation until that edge contract is modeled.
-            if (allocated.ParallelCopies.ReferencedRegisters.Contains(register)) continue;
+            if (registers.Any(allocated.ParallelCopies.ReferencedRegisters.Contains)) return false;
             bool Uses(int value) => !deadValues.Contains(value) && allocated.Allocation.Registers.TryGetValue(value, out var location) &&
-                location.OccupiedRegisters.Contains(register);
+                registers.Any(location.OccupiedRegisters.Contains);
             var active = new HashSet<int>();
             foreach (var block in function.Blocks)
             {
                 if (allocated.BlockLiveness.LiveIn[block.Id].Any(Uses) ||
                     allocated.BlockLiveness.LiveOut[block.Id].Any(Uses) ||
                     block.Instructions.Any(i => !_allocatedSuppressedInstructions.Contains(i.Id) &&
-                        (i.Clobbers.Contains(register) || i.Uses.Any(Uses) || i.Definitions.Any(Uses) ||
+                        (registers.Any(i.Clobbers.Contains) || i.Uses.Any(Uses) || i.Definitions.Any(Uses) ||
                          _allocatedBitBranches.TryGetValue(i.Id, out var bit) && Uses(bit.Source) ||
                          _allocatedCounterBranches.TryGetValue(i.Id, out var counter) && Uses(counter.Base) ||
                          _allocatedMemoryImmediateBranches.TryGetValue(i.Id, out var memoryCompare) && Uses(memoryCompare.Base) ||
@@ -117,7 +124,7 @@ internal sealed partial class M68kCodeGenerator
             }
             // Entry argument transport is emitted in the prologue. Requiring
             // the entire entry block to be inactive also excludes such writes.
-            if (active.Count == 0 || active.Contains(entry) || active.Count == blocks.Count) continue;
+            if (active.Count == 0 || active.Contains(entry) || active.Count == blocks.Count) return false;
             // Carry an existing save through joins reached only from saved
             // predecessors. This avoids restoring through a separate return
             // stub when every incoming path already owns the same stack slot.
@@ -129,7 +136,7 @@ internal sealed partial class M68kCodeGenerator
                         predecessors[id].All(active.Contains))
                         changed |= active.Add(id);
             } while (changed);
-            if (function.Blocks.Any(b => b.LoopDepth != 0 && active.Contains(allocated.FinalDestinations.Resolve(b.Id)))) continue;
+            if (function.Blocks.Any(b => b.LoopDepth != 0 && active.Contains(allocated.FinalDestinations.Resolve(b.Id)))) return false;
             var saveAtEntry = active.Where(id => predecessors[id].Count != 0 &&
                 predecessors[id].All(pred => !active.Contains(pred))).ToHashSet();
             // Keep transitions bounded: this is a code-size optimization as
@@ -139,10 +146,13 @@ internal sealed partial class M68kCodeGenerator
                     active.Contains(block.Id) != active.Contains(target) &&
                     !(active.Contains(target) && saveAtEntry.Contains(target)) &&
                     !(active.Contains(block.Id) && block.Successors.Count == 1)));
-            if (edgeStubs > 4) continue;
-            _conditionalSave = new(register, active, saveAtEntry,
-                allocated.Frame.CalleeSavedRegisters.Where(r => r != register).ToArray());
-            return;
+            if (edgeStubs > 4) return false;
+            if (wholeRegion && (saveAtEntry.Count != 1 || edgeStubs != 0 ||
+                active.Any(id => blocks[id].Successors.Any(s => !active.Contains(allocated.FinalDestinations.Resolve(s)))) ||
+                !blocks.Values.Any(b => !active.Contains(b.Id) &&
+                    b.Instructions.LastOrDefault()?.Operation == M68kMachineOperation.Return))) return false;
+            _conditionalSave = new(registers, active, saveAtEntry, saved.Except(registers).ToArray());
+            return true;
         }
     }
 
@@ -162,14 +172,14 @@ internal sealed partial class M68kCodeGenerator
     {
         _conditionalSaveBlock = block;
         if (_conditionalSave is { } plan && plan.SaveAtEntry.Contains(block))
-            EmitPushRegister(plan.Register);
+            EmitPushRegisters(plan.Registers);
     }
 
     private void EmitConditionalSaveSingleEdge(int from, int to)
     {
         if (_conditionalSave is not { } plan || plan.Active.Contains(from) == plan.Active.Contains(to)) return;
-        if (plan.Active.Contains(from)) EmitPopRegister(plan.Register);
-        else if (!plan.SaveAtEntry.Contains(to)) EmitPushRegister(plan.Register);
+        if (plan.Active.Contains(from)) EmitPopRegisters(plan.Registers);
+        else if (!plan.SaveAtEntry.Contains(to)) EmitPushRegisters(plan.Registers);
     }
 
     private void EmitConditionalSaveEdgeStubs(CilMethod method)

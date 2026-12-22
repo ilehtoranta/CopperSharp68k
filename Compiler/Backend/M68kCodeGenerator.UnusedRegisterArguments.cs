@@ -10,23 +10,25 @@ internal sealed partial class M68kCodeGenerator
     // buffers, call effects/clobbers, and argument-expression effects stay intact.
     private void ElideUnusedRegisterArguments(
         IReadOnlyList<CilMethod> methods,
-        IReadOnlyDictionary<CilMethodIdentity, M68kMachineFunction> functions)
+        IReadOnlyDictionary<CilMethodIdentity, M68kMachineFunction> functions,
+        IReadOnlySet<CilMethodIdentity> specialized)
     {
         var application = UsesApplicationSizeOptimizations &&
             _request.CodeSizeOptimizations!.OptimizeApplicationCallArguments;
-        if (!application && (_request.EffectiveCodeSizeOptions?.ElideUnusedRegisterArguments != true ||
+        bool restricted = !application && (_request.EffectiveCodeSizeOptions?.ElideUnusedRegisterArguments != true ||
             _request.Cpu != M68kCpuTarget.M68000 ||
             !SupportsCodeSizeProfile ||
             _request.ExceptionMode != M68kExceptionMode.Yolo ||
             _memoryManagement != M68kMemoryManagement.None || _managedPoolRuntime is not null ||
-            _managedLifecycles.Count != 0 || _usesExceptionRuntime))
-            return;
+            _managedLifecycles.Count != 0 || _usesExceptionRuntime);
+        if (restricted && specialized.Count == 0) return;
         var rounds = 0;
         for (; rounds < 12; rounds++)
         {
             var summaries = new Dictionary<CilMethodIdentity, HashSet<M68kRegister>>();
             foreach (var method in methods)
             {
+                if (restricted && !specialized.Contains(method.Identity)) continue;
                 if (!functions.TryGetValue(method.Identity, out var function) ||
                     !EligibleUnusedArgumentFunction(function) ||
                     application && (!function.OptimizeCallArguments || function.ManagedByrefTypes.Count != 0) || method.IsImport ||
