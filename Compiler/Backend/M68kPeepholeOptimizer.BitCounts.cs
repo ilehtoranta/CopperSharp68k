@@ -167,6 +167,9 @@ internal sealed partial class M68kPeepholeOptimizer
                 // Both original edges can share the same label.
                 _buffer.Labels[shiftLabel] = at + 2;
                 _assembler.AddGeneratedBranchLabel(label, at);
+                // The old head is now the first shift. Align the repeated
+                // increment instead so a padding NOP stays out of the loop.
+                _assembler.MoveLoopAlignment(shiftLabel, label);
                 _referencedLabelNames.Add(label);
                 _unrelocatableLabelNames.Add(label);
             }

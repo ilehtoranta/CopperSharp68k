@@ -16,7 +16,7 @@ internal sealed partial class M68kPeepholeOptimizer
             // the DBcc condition. This includes CMPM searches ending in DBNE.
             if (first.Kind == M68kInstructionKind.Dbcc && first.TargetOffset is { } head && head < first.Offset &&
                 TryAllocateLoopBase(code, i, head, dataflow)) return true;
-            if (_cpu != M68kCpuTarget.M68000) continue;
+
             if ((first.Opcode & 0xFFF8) == 0x51C8 && first.TargetOffset is { } loop && loop < first.Offset &&
                 (_assembler.GeneratedCodeSizeOptions?.WidenAlignedRamTransfers == true &&
                  TryWidenCountedTransfer(code, i, loop, dataflow) ||

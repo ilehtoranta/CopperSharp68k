@@ -11,8 +11,10 @@ internal sealed partial class M68kPeepholeOptimizer
 	private (int Start, int MaxEnd)[]? _generatedSizeIntervals;
 
 	private bool GeneratedSizeEligible(int start, int end)
+		=> _cpu == M68kCpuTarget.M68000 && LoopRangeEligible(start, end);
+
+	private bool LoopRangeEligible(int start, int end)
 	{
-		if (_cpu != M68kCpuTarget.M68000) return false;
 		if (_generatedSizeIntervals is null)
 		{
 			var intervals = new List<(int Start, int MaxEnd)>();

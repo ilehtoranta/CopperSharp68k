@@ -14,27 +14,28 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kTransformTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(nameof(TransformFixture.Negate), true, 26, 1996)]
-    [InlineData(nameof(TransformFixture.Invert), true, 26, 1996)]
-    [InlineData(nameof(TransformFixture.Invert), false, 30, 2636)]
-    [InlineData(nameof(TransformFixture.Add), false, 40, 3184)]
-    [InlineData(nameof(TransformFixture.Sub), false, 40, 3184)]
-    [InlineData(nameof(TransformFixture.Xor), false, 42, 3568)]
-    public void Transform(string entry, bool ram, int maxBytes, int maxCycles)
+    [CpuBudget(26, 1996, 28, 721, 24, 261, 24, 261, nameof(TransformFixture.Negate), true)]
+    [CpuBudget(26, 1996, 28, 721, 24, 261, 24, 261, nameof(TransformFixture.Invert), true)]
+    [CpuBudget(24, 2624, 28, 721, 24, 261, 24, 261, nameof(TransformFixture.Invert), false)]
+    [CpuBudget(32, 3168, 36, 855, 34, 264, 34, 264, nameof(TransformFixture.Add), false)]
+    [CpuBudget(32, 3168, 36, 855, 34, 264, 34, 264, nameof(TransformFixture.Sub), false)]
+    [CpuBudget(34, 3552, 38, 919, 36, 328, 36, 328, nameof(TransformFixture.Xor), false)]
+    public void Transform(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string entry, bool ram)
     {
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(TransformFixture).Assembly.Location,
             EntryPoint = typeof(TransformFixture).FullName + "::" + entry, IncludedExportNames = [],
             CodeSizeOptimizations = ram ? new() { FoldNativeRamUpdates = true } : null,
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var a = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine(a.RenderAssembly(M68kCpuTarget.M68000));
+        output.WriteLine(a.RenderAssembly(cpuTarget));
 
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x101000);
@@ -69,14 +70,14 @@ public sealed class M68kTransformTests(ITestOutputHelper output)
                     _ => throw new InvalidOperationException()
                 }));
             }
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x100000);
             for (int n = 0; n < 8000 + 24 * count && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
             Assert.True(expected.Memory.AsSpan(0x1fffc, 0xc0010).SequenceEqual(bus.Memory.AsSpan(0x1fffc, 0xc0010)));
             if (count == 64)
             {
-                output.WriteLine($"BENCH {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                output.WriteLine($"BENCH {cpuTarget} {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                 Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
             }
         }

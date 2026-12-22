@@ -665,12 +665,12 @@ public sealed record M68kCodeSizeOptions
 	/// <summary>Fold ordinary native RAM updates into memory-destination instructions and adjacent stores/pointer increments into post-increment stores. Enable only for images whose matching accesses do not target MMIO or synchronized memory.</summary>
 	public bool FoldNativeRamUpdates { get; init; }
 
-	/// <summary>Allow longword transfers in fixed and unsigned word-length MC68000 copy and fill loops,
+	/// <summary>Allow longword transfers in fixed and unsigned word-length copy and fill loops,
 	/// including rectangles whose row strides preserve alignment.
 	/// Enable only for even-aligned ordinary RAM with nonoverlapping copies and
 	/// unobservable access width (no MMIO or shared data).</summary>
 	public bool WidenAlignedRamTransfers { get; init; }
-	/// <summary>Reuse adjacent samples across MC68000 loop iterations. Enable only for
+	/// <summary>Reuse adjacent samples across loop iterations. Enable only for
 	/// stable ordinary RAM where destination writes cannot change source samples
 	/// and the number and order of reads are unobservable.</summary>
 	public bool ReuseSlidingWindowLoads { get; init; }

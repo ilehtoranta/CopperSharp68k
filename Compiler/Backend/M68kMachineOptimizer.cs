@@ -89,8 +89,7 @@ internal static partial class M68kMachineOptimizer
 			}
 			changed |= FoldOneHotCountMasks(function);
 			changed |= FoldConstantsAndIdentities(function, statistics);
-			if (cpu == M68kCpuTarget.M68000)
-				changed |= ReassociateIntegerExpressions(function, statistics);
+			changed |= ReassociateIntegerExpressions(function, statistics);
 			changed |= FoldConstantBranches(function, statistics);
 			changed |= RemoveUnreachableBlocks(function, statistics);
 			changed |= CleanControlFlow(function, statistics);
@@ -104,15 +103,14 @@ internal static partial class M68kMachineOptimizer
 			}
 			changed |= RemoveDeadInstructions(function, statistics);
 			// Only extend live ranges of results the incoming paths already need.
-			if (cpu == M68kCpuTarget.M68000)
-				changed |= ReuseAvailableArithmetic(function, statistics, dominators);
+			changed |= ReuseAvailableArithmetic(function, statistics, dominators);
 			RemoveUnreferencedValues(function);
 		}
 		while (changed && rounds < MaximumRounds);
 
 		statistics.LoopInstructionsHoisted +=
 			M68kMachineLoopOptimizer.HoistLoopInvariants(function);
-		var packedProducts = cpu == M68kCpuTarget.M68000 && FoldPackedWordProducts(function);
+		var packedProducts = FoldPackedWordProducts(function);
 		if (statistics.LoopInstructionsHoisted != 0 || packedProducts)
 		{
 			RemoveDeadInstructions(function, statistics);

@@ -15,55 +15,56 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kClampTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(nameof(ClampFixture.Fade), 1, "fade", 36, 2684)]
-    [InlineData(nameof(ClampFixture.FixedFade), 1, "fade", 26, 2652)]
-    [InlineData(nameof(ClampFixture.FadeWord), 2, "fade", 36, 2726)]
-    [InlineData(nameof(ClampFixture.FadeLong), 4, "fade", 36, 3514)]
-    [InlineData(nameof(ClampFixture.Raise), 1, "inc", 40, 2944)]
-    [InlineData(nameof(ClampFixture.DecPositive), -2, "pos", 36, 2348)]
-    [InlineData(nameof(ClampFixture.ClearBit), 1, "bit", 42, 2964)]
-    [InlineData(nameof(ClampFixture.AddMasked), 1, "masked", 40, 2960)]
-    [InlineData(nameof(ClampFixture.LimitByte), 1, "limit", 38, 2452)]
-    [InlineData(nameof(ClampFixture.Reload), 1, "reload", 40, 3380)]
-    [InlineData(nameof(ClampFixture.Negate), -2, "neg", 36, 2250)]
-    [InlineData(nameof(ClampFixture.ClampWord), -2, "byte", 46, 3254)]
-    [InlineData(nameof(ClampFixture.ClampInt), 4, "byte", 48, 3912)]
-    [InlineData(nameof(ClampFixture.FixedClamp), -2, "byte", 36, 3222)]
-    [InlineData(nameof(ClampFixture.ClampSigned), -2, "sbyte", 50, 4158)]
-    [InlineData(nameof(ClampFixture.ClampToShort), 4, "short", 52, 4372)]
-    [InlineData(nameof(ClampFixture.ClampToWord), 4, "word", 48, 4052)]
-    [InlineData(nameof(ClampFixture.Bounded), -2, "range", 50, 4166)]
-    [InlineData(nameof(ClampFixture.ClampInPlace), -2, "range", 48, 4406)]
-    [InlineData(nameof(ClampFixture.Brighten), 1, "bright", 42, 2682)]
-    [InlineData(nameof(ClampFixture.Darken), 1, "dark", 42, 2680)]
-    [InlineData(nameof(ClampFixture.SaturateAdd), 1, "satadd", 44, 2982)]
-    [InlineData(nameof(ClampFixture.SaturateSub), 1, "satsub", 44, 2990)]
-    [InlineData(nameof(ClampFixture.AbsBytes), 1, "sad", 46, 3238)]
-    [InlineData(nameof(ClampFixture.FixedAbs), 1, "sad", 40, 3214)]
-    [InlineData(nameof(ClampFixture.AbsWords), 2, "sad", 46, 3580)]
-    [InlineData(nameof(ClampFixture.AbsSigned), -2, "sad", 48, 4080)]
-    [InlineData(nameof(ClampFixture.AbsSByte), -1, "sad", 50, 3754)]
-    [InlineData(nameof(ClampFixture.AbsInt), 4, "sad", 40, 3692)]
-    [InlineData(nameof(ClampFixture.AbsOne), -2, "abs", 34, 2748)]
-    [InlineData(nameof(ClampFixture.AbsOneInt), 4, "abs", 32, 2744)]
-    [InlineData(nameof(ClampFixture.Distance), 1, "dist", 40, 5618)]
-    [InlineData(nameof(ClampFixture.DistanceWord), -2, "dist", 46, 7198)]
-    [InlineData(nameof(ClampFixture.Delta), 1, "delta", 54, 3262)]
-    [InlineData(nameof(ClampFixture.DeltaWord), 2, "delta", 54, 3600)]
-    public void CompiledLoop(string name, int width, string operation, int maxBytes, int maxCycles)
+    [CpuBudget(36, 2684, 38, 897, 36, 317, 36, 317, nameof(ClampFixture.Fade), 1, "fade")]
+    [CpuBudget(26, 2652, 26, 889, 26, 313, 26, 313, nameof(ClampFixture.FixedFade), 1, "fade")]
+    [CpuBudget(36, 2726, 38, 906, 36, 323, 36, 323, nameof(ClampFixture.FadeWord), 2, "fade")]
+    [CpuBudget(36, 3514, 38, 912, 36, 327, 36, 327, nameof(ClampFixture.FadeLong), 4, "fade")]
+    [CpuBudget(40, 2944, 44, 964, 40, 382, 40, 382, nameof(ClampFixture.Raise), 1, "inc")]
+    [CpuBudget(36, 2348, 38, 825, 36, 269, 36, 269, nameof(ClampFixture.DecPositive), -2, "pos")]
+    [CpuBudget(42, 2964, 46, 950, 42, 330, 42, 330, nameof(ClampFixture.ClearBit), 1, "bit")]
+    [CpuBudget(40, 2960, 42, 947, 40, 329, 40, 329, nameof(ClampFixture.AddMasked), 1, "masked")]
+    [CpuBudget(38, 2452, 42, 854, 38, 298, 38, 298, nameof(ClampFixture.LimitByte), 1, "limit")]
+    [CpuBudget(40, 3380, 42, 1071, 40, 375, 40, 375, nameof(ClampFixture.Reload), 1, "reload")]
+    [CpuBudget(36, 2250, 38, 804, 36, 255, 36, 255, nameof(ClampFixture.Negate), -2, "neg")]
+    [CpuBudget(46, 3254, 50, 1083, 46, 429, 46, 429, nameof(ClampFixture.ClampWord), -2, "byte")]
+    [CpuBudget(48, 3912, 52, 1151, 48, 433, 48, 433, nameof(ClampFixture.ClampInt), 4, "byte")]
+    [CpuBudget(36, 3222, 38, 1075, 36, 425, 36, 425, nameof(ClampFixture.FixedClamp), -2, "byte")]
+    [CpuBudget(50, 4158, 52, 1302, 50, 505, 50, 505, nameof(ClampFixture.ClampSigned), -2, "sbyte")]
+    [CpuBudget(52, 4372, 54, 1325, 52, 630, 52, 630, nameof(ClampFixture.ClampToShort), 4, "short")]
+    [CpuBudget(48, 4052, 50, 1184, 48, 468, 48, 468, nameof(ClampFixture.ClampToWord), 4, "word")]
+    [CpuBudget(50, 4166, 52, 1302, 50, 509, 50, 509, nameof(ClampFixture.Bounded), -2, "range")]
+    [CpuBudget(48, 4406, 50, 1363, 48, 508, 48, 508, nameof(ClampFixture.ClampInPlace), -2, "range")]
+    [CpuBudget(42, 2682, 46, 921, 42, 342, 42, 342, nameof(ClampFixture.Brighten), 1, "bright")]
+    [CpuBudget(42, 2680, 46, 921, 42, 341, 42, 341, nameof(ClampFixture.Darken), 1, "dark")]
+    [CpuBudget(44, 2982, 46, 1049, 44, 358, 44, 358, nameof(ClampFixture.SaturateAdd), 1, "satadd")]
+    [CpuBudget(44, 2990, 46, 1049, 44, 362, 44, 362, nameof(ClampFixture.SaturateSub), 1, "satsub")]
+    [CpuBudget(46, 3238, 48, 1048, 46, 427, 46, 427, nameof(ClampFixture.AbsBytes), 1, "sad")]
+    [CpuBudget(40, 3214, 42, 1044, 40, 425, 40, 425, nameof(ClampFixture.FixedAbs), 1, "sad")]
+    [CpuBudget(46, 3580, 48, 1049, 46, 432, 46, 432, nameof(ClampFixture.AbsWords), 2, "sad")]
+    [CpuBudget(48, 4080, 52, 1306, 48, 557, 48, 557, nameof(ClampFixture.AbsSigned), -2, "sad")]
+    [CpuBudget(50, 3754, 72, 1822, 64, 1103, 64, 1103, nameof(ClampFixture.AbsSByte), -1, "sad")]
+    [CpuBudget(40, 3692, 44, 985, 40, 364, 40, 364, nameof(ClampFixture.AbsInt), 4, "sad")]
+    [CpuBudget(34, 2748, 36, 914, 34, 355, 34, 355, nameof(ClampFixture.AbsOne), -2, "abs")]
+    [CpuBudget(32, 2744, 36, 788, 32, 290, 32, 290, nameof(ClampFixture.AbsOneInt), 4, "abs")]
+    [CpuBudget(40, 5618, 44, 2391, 40, 457, 40, 457, nameof(ClampFixture.Distance), 1, "dist")]
+    [CpuBudget(46, 7198, 74, 3355, 72, 1421, 72, 1421, nameof(ClampFixture.DistanceWord), -2, "dist")]
+    [CpuBudget(54, 3262, 56, 1117, 54, 430, 54, 430, nameof(ClampFixture.Delta), 1, "delta")]
+    [CpuBudget(54, 3600, 60, 1121, 56, 436, 56, 436, nameof(ClampFixture.DeltaWord), 2, "delta")]
+    public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string name, int width, string operation)
     {
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(ClampFixture).Assembly.Location,
             EntryPoint = typeof(ClampFixture).FullName + "::" + name, IncludedExportNames = [],
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine(asm.RenderAssembly(M68kCpuTarget.M68000));
+        output.WriteLine(asm.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x100000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
@@ -140,7 +141,7 @@ public sealed class M68kClampTests(ITestOutputHelper output)
                     };
                     Write(reference, dst + i * size, size, value);
                 }
-                using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, (IM68kBus?)trace ?? bus);
+                using var cpu = M68kCoreFactory.Default.Create(model, (IM68kBus?)trace ?? bus);
                 cpu.Reset(0x10000 + image.EntryPoint, 0xF0000);
                 for (int i = 0; i < 8; i++) cpu.State.D[i] = 0xCAFE0000u + (uint)i;
                 for (int n = 0; n < 8000 + 100 * count && cpu.State.ProgramCounter != 0x1000; n++)
@@ -153,7 +154,7 @@ public sealed class M68kClampTests(ITestOutputHelper output)
                     .SequenceEqual(bus.Memory.AsSpan(dst - 4, count * size + 8)));
                 if (count == 64 && dst == (separate ? target : source))
                 {
-                    output.WriteLine($"BENCH {name} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                    output.WriteLine($"BENCH {cpuTarget} {name} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                     Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
                 }
             }

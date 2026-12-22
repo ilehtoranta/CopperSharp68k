@@ -47,17 +47,17 @@ public sealed class M68kRunTests(ITestOutputHelper output)
     [InlineData("carry", "wrong-compare", false)]
     [InlineData("carry", "flags", false)]
     [InlineData("carry", "external", false)]
-    [InlineData("carry", "other-cpu", false)]
+    [InlineData("carry", "other-cpu", true)]
     [InlineData("pair", "", true)]
     [InlineData("pair", "live", false)]
     [InlineData("pair", "wrong-compare", false)]
     [InlineData("pair", "flags", false)]
-    [InlineData("pair", "other-cpu", false)]
+    [InlineData("pair", "other-cpu", true)]
     [InlineData("select", "", true)]
     [InlineData("select", "returns", false)]
     [InlineData("select", "external", false)]
     [InlineData("select", "flags", false)]
-    [InlineData("select", "other-cpu", false)]
+    [InlineData("select", "other-cpu", true)]
     public void RequiresPrivateControlFlowAndDeadTemporaries(string pattern, string variant, bool optimized)
     {
         var a = new M68kAssembler();
@@ -156,39 +156,40 @@ public sealed class M68kRunTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(nameof(RunFixture.Encode), 64, 4650)]
-    [InlineData(nameof(RunFixture.Decode), 46, 1988)]
-    [InlineData(nameof(RunFixture.DecodePointer), 48, 1992)]
-    [InlineData(nameof(RunFixture.EncodePointer), 62, 4646)]
-    [InlineData(nameof(RunFixture.AddCarry), 30, 116)]
-    [InlineData(nameof(RunFixture.AddPair), 34, 128)]
-    [InlineData(nameof(RunFixture.SubCarry), 32, 120)]
-    [InlineData(nameof(RunFixture.SubPair), 36, 132)]
-    [InlineData(nameof(RunFixture.SelectMask), 12, 58)]
-    [InlineData(nameof(RunFixture.SelectByte), 14, 60)]
-    [InlineData(nameof(RunFixture.SelectFlag), 16, 64)]
-    [InlineData(nameof(RunFixture.SelectPair), 16, 64)]
-    [InlineData(nameof(RunFixture.SelectSignedMask), 16, 64)]
-    [InlineData(nameof(RunFixture.SelectInvertedByte), 14, 60)]
-    [InlineData(nameof(RunFixture.SelectSmall), 16, 64)]
-    [InlineData(nameof(RunFixture.SelectNegative), 16, 64)]
-    [InlineData(nameof(RunFixture.SelectSigned), 18, 64)]
-    [InlineData(nameof(RunFixture.SelectValue), 22, 82)]
-    [InlineData(nameof(RunFixture.SelectTwo), 26, 100)]
-    public void Compiled(string name, int bytes, int cycles)
+    [CpuBudget(64, 4650, 68, 1232, 64, 633, 64, 633, nameof(RunFixture.Encode))]
+    [CpuBudget(46, 1988, 50, 728, 48, 235, 48, 235, nameof(RunFixture.Decode))]
+    [CpuBudget(48, 1992, 94, 1402, 86, 868, 86, 868, nameof(RunFixture.DecodePointer))]
+    [CpuBudget(62, 4646, 106, 1755, 98, 987, 98, 987, nameof(RunFixture.EncodePointer))]
+    [CpuBudget(30, 116, 32, 24, 32, 11, 32, 11, nameof(RunFixture.AddCarry))]
+    [CpuBudget(34, 128, 42, 32, 42, 16, 42, 16, nameof(RunFixture.AddPair))]
+    [CpuBudget(32, 120, 34, 25, 34, 12, 34, 12, nameof(RunFixture.SubCarry))]
+    [CpuBudget(36, 132, 44, 33, 44, 17, 44, 17, nameof(RunFixture.SubPair))]
+    [CpuBudget(12, 58, 12, 12, 12, 4, 12, 4, nameof(RunFixture.SelectMask))]
+    [CpuBudget(14, 60, 14, 13, 14, 5, 14, 5, nameof(RunFixture.SelectByte))]
+    [CpuBudget(16, 64, 26, 22, 26, 11, 26, 11, nameof(RunFixture.SelectFlag))]
+    [CpuBudget(16, 64, 16, 14, 16, 6, 16, 6, nameof(RunFixture.SelectPair))]
+    [CpuBudget(16, 64, 16, 15, 16, 6, 16, 6, nameof(RunFixture.SelectSignedMask))]
+    [CpuBudget(14, 60, 14, 13, 14, 5, 14, 5, nameof(RunFixture.SelectInvertedByte))]
+    [CpuBudget(16, 64, 16, 14, 16, 6, 16, 6, nameof(RunFixture.SelectSmall))]
+    [CpuBudget(16, 64, 16, 14, 16, 6, 16, 6, nameof(RunFixture.SelectNegative))]
+    [CpuBudget(18, 64, 18, 14, 18, 5, 18, 5, nameof(RunFixture.SelectSigned))]
+    [CpuBudget(22, 82, 22, 17, 22, 7, 22, 7, nameof(RunFixture.SelectValue))]
+    [CpuBudget(26, 100, 26, 21, 26, 8, 26, 8, nameof(RunFixture.SelectTwo))]
+    public void Compiled(M68kCpuTarget cpuTarget, M68kCpuModel model, int bytes, int cycles,
+        string name)
     {
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(RunFixture).Assembly.Location,
             EntryPoint = typeof(RunFixture).FullName + "::" + name, IncludedExportNames = [],
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine($"ASM {name} " + string.Join(" ", asm.RenderAssembly(M68kCpuTarget.M68000)
+        output.WriteLine($"ASM {name} " + string.Join(" ", asm.RenderAssembly(cpuTarget)
             .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
         Assert.InRange(image.Code.Length, 1, bytes);
         var bus = new TestBus(0x100000);
@@ -265,7 +266,7 @@ public sealed class M68kRunTests(ITestOutputHelper output)
                 if (!name.StartsWith("Select", StringComparison.Ordinal)) Assert.Equal((uint)result, bus.ReadLong(0x2010));
             }
         }
-        output.WriteLine($"BENCH {name} {image.Code.Length} {measured}");
+        output.WriteLine($"BENCH {cpuTarget} {name} {image.Code.Length} {measured}");
         Assert.InRange(measured, 1, cycles);
 
         void Run(uint a, uint b, uint x, uint y, uint expected, int limit)
@@ -275,7 +276,7 @@ public sealed class M68kRunTests(ITestOutputHelper output)
             bus.WriteLong(0x2008, x);
             bus.WriteLong(0x200C, y);
             bus.WriteLong(0x18000, 0x1000);
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x18000);
             for (int i = 0; i < 8; i++) cpu.State.D[i] = 0xCAFE0000u + (uint)i;
             for (int n = 0; n < limit && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();

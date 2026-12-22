@@ -176,7 +176,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 if (!op.IsDecoded || op.Kind != M68kInstructionKind.Normal || op.Offset + op.Length != code[i + 1].Offset ||
                     _assembler.TryGetInstructionEffects(op.Offset, out _) || HasInternalLabel(op)) return false;
                 if (op.Opcode == 0x518F)
-                    return GeneratedSizeEligible(op.Offset, exit + 2) &&
+                    return LoopRangeEligible(op.Offset, exit + 2) &&
                         !HasNamedEntry(op.Offset, begin + 2) &&
                         CanFoldAcrossUnreferencedIlLabels(op.Offset, begin + 2, allowUnreferencedMarkers: true) &&
                         !_assembler.HasReturnAddressInRange(op.Offset + 1, begin + 2);
@@ -205,7 +205,7 @@ internal sealed partial class M68kPeepholeOptimizer
         int group = bytes ? 4 : 2;
         bool wide = (bytes || move >> 12 == 3) && plan.EvenPitch &&
             (columnReg >= 0 || columns >= group) &&
-            _assembler.GeneratedCodeSizeOptions?.WidenAlignedRamTransfers == true && GeneratedSizeEligible(begin, exit);
+            _assembler.GeneratedCodeSizeOptions?.WidenAlignedRamTransfers == true && LoopRangeEligible(begin, exit);
         var words = plan.Setup;
         if (wide && plan.Literal is null && (move & 0x38) == 0)
         {

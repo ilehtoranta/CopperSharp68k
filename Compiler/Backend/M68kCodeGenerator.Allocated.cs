@@ -1724,7 +1724,7 @@ internal sealed partial class M68kCodeGenerator
 				method,
 				foldedConstant,
 				Location(instruction.Definitions[0]),
-				PreferCompactM68000Encoding(allocated, block) &&
+				PreferCompactEncoding(allocated, block) &&
 				!instruction.ProducesConditionCodes && !instruction.ConsumesConditionCodes);
 			EmitAllocatedDefinitionNormalization(
 				allocated,
@@ -2172,7 +2172,7 @@ internal sealed partial class M68kCodeGenerator
 					method,
 					instruction,
 					Location(instruction.Definitions[0]),
-					PreferCompactM68000Encoding(allocated, block));
+					PreferCompactEncoding(allocated, block));
 				return;
 
 			case M68kMachineOperation.Address:
@@ -2624,7 +2624,7 @@ internal sealed partial class M68kCodeGenerator
 					if (_request.Cpu == M68kCpuTarget.M68000 &&
 						!instruction.ProducesConditionCodes && !instruction.ConsumesConditionCodes &&
 						TryEmitM68000LogicalShift(instruction.SourceInstruction!.OpCode, constantCount & 31,
-							destination, block.LoopDepth > 0 && !PreferCompactM68000Encoding(allocated, block)))
+							destination, block.LoopDepth > 0 && !PreferCompactEncoding(allocated, block)))
 						return;
 					if (_request.Cpu == M68kCpuTarget.M68000 && (constantCount & 31) == 16 &&
 						instruction.SourceInstruction!.OpCode == OpCodes.Shr &&
@@ -11711,9 +11711,9 @@ internal sealed partial class M68kCodeGenerator
 		}
 	}
 
-	private bool PreferCompactM68000Encoding(M68kAllocatedFunction allocated, M68kMachineBlock block) =>
-		_request.Cpu == M68kCpuTarget.M68000 && (allocated.BlockLayout.ColdBlockIds.Contains(block.Id) ||
-			SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.SizeFirstCosts);
+	private bool PreferCompactEncoding(M68kAllocatedFunction allocated, M68kMachineBlock block) =>
+		_request.Cpu == M68kCpuTarget.M68000 && allocated.BlockLayout.ColdBlockIds.Contains(block.Id) ||
+		SupportsLoopOptions && _request.CodeSizeOptimizations!.SizeFirstCosts;
 
 	private bool TryEmitM68000LogicalShift(OpCode op, int count, M68kRegister destination, bool hotLoop)
 	{
@@ -11767,11 +11767,11 @@ internal sealed partial class M68kCodeGenerator
 		if (compact && destination.Register <= M68kRegister.D7 &&
 			!instruction.ProducesConditionCodes && !instruction.ConsumesConditionCodes &&
 			(scalar < sbyte.MinValue || scalar > sbyte.MaxValue) &&
-			TryEmitCompactM68000Constant(scalar, destination.Register)) return;
+			TryEmitCompactConstant(scalar, destination.Register)) return;
 		EmitAllocatedImmediate(scalar, destination.Register);
 	}
 
-	private bool TryEmitCompactM68000Constant(int value, M68kRegister destination)
+	private bool TryEmitCompactConstant(int value, M68kRegister destination)
 	{
 		// Invert each transform to recover a possible sign-extended MOVEQ
 		// operand. All pairs cost four bytes, so try the fastest one first.

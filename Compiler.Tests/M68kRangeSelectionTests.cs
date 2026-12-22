@@ -17,7 +17,9 @@ public sealed class M68kRangeSelectionTests(ITestOutputHelper output)
 {
     [Theory]
     [InlineData(M68kCpuTarget.M68000, true)]
-    [InlineData(M68kCpuTarget.M68020, false)]
+    [InlineData(M68kCpuTarget.M68020, true)]
+    [InlineData(M68kCpuTarget.M68040, true)]
+    [InlineData(M68kCpuTarget.M68060, true)]
     public void GuardProvesOnlyTheArrayWhoseLengthWasTested(M68kCpuTarget cpu, bool proven)
     {
         using var module = new CompilationModule(typeof(RangeFixture).Assembly.Location);
@@ -102,19 +104,20 @@ public sealed class M68kRangeSelectionTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(nameof(RangeFixture.ArrayLoop), 846, 8328)]
-    [InlineData(nameof(RangeFixture.Product), 38, 5976)]
-    [InlineData(nameof(RangeFixture.Signed), 40, 266)]
-    [InlineData(nameof(RangeFixture.Unsigned), 38, 252)]
-    [InlineData(nameof(RangeFixture.Negative), 42, 274)]
-    public void ExecuteRangeFixture(string entry, int maxBytes, int maxCycles)
+    [CpuBudget(846, 8328, 838, 1084, 834, 409, 834, 409, nameof(RangeFixture.ArrayLoop))]
+    [CpuBudget(38, 5976, 36, 2131, 38, 457, 38, 457, nameof(RangeFixture.Product))]
+    [CpuBudget(40, 266, 48, 71, 48, 18, 48, 18, nameof(RangeFixture.Signed))]
+    [CpuBudget(38, 252, 38, 46, 38, 11, 38, 11, nameof(RangeFixture.Unsigned))]
+    [CpuBudget(42, 274, 52, 74, 52, 20, 52, 20, nameof(RangeFixture.Negative))]
+    public void ExecuteRangeFixture(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string entry)
     {
         bool array = entry == nameof(RangeFixture.ArrayLoop);
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(RangeFixture).Assembly.Location,
             EntryPoint = typeof(RangeFixture).FullName + "::" + entry, IncludedExportNames = [],
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = array ? M68kRuntimeProfile.Application : M68kRuntimeProfile.Freestanding,
             Imports = array ? new Dictionary<string, uint> { [M68kRuntimeImports.Allocate] = 0x2800 } : new Dictionary<string, uint>(),
             MemoryManagement = array ? M68kMemoryManagement.ExternalAllocator : M68kMemoryManagement.None,
@@ -150,14 +153,14 @@ public sealed class M68kRangeSelectionTests(ITestOutputHelper output)
                 _ => throw new InvalidOperationException()
             };
             bus.WriteLong(0x80000, 0x1000);
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x80000);
             for (int n = 0; n < 30000 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
             Assert.Equal(expected, cpu.State.D[0]);
             if (x == 64)
             {
-                output.WriteLine($"BENCH {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                output.WriteLine($"BENCH {cpuTarget} {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                 Assert.InRange(image.Code.Length, 1, maxBytes);
                 Assert.InRange(cpu.State.Cycles, 1, maxCycles);
             }

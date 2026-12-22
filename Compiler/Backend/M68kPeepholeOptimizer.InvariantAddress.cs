@@ -10,7 +10,6 @@ internal sealed partial class M68kPeepholeOptimizer
     // after allocation. Encode their product in the actual memory operand.
     private bool TryFoldScaledFieldOffset(M68kInstructionDataflow dataflow)
     {
-        if (_cpu != M68kCpuTarget.M68000) return false;
         var code = ExecutableCandidates(dataflow);
         for (int i = 0; i + 5 < code.Count; i++)
         {

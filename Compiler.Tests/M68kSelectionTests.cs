@@ -39,37 +39,38 @@ public sealed class M68kSelectionTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(nameof(SelectionFixture.Config), 50, 2822)]
-    [InlineData(nameof(SelectionFixture.Frame), 26, 2862)]
-    [InlineData(nameof(SelectionFixture.Times45), 18, 80)]
-    [InlineData(nameof(SelectionFixture.Times85), 18, 84)]
-    [InlineData(nameof(SelectionFixture.TimesNegative), 20, 86)]
-    [InlineData(nameof(SelectionFixture.ByteTable), 40, 80)]
-    [InlineData(nameof(SelectionFixture.WordTable), 46, 84)]
-    [InlineData(nameof(SelectionFixture.SignedByte), 46, 88)]
-    [InlineData(nameof(SelectionFixture.SignedWord), 52, 88)]
-    [InlineData(nameof(SelectionFixture.Effect), 0, 0)]
-    [InlineData(nameof(SelectionFixture.Alias), 0, 0)]
-    [InlineData(nameof(SelectionFixture.Changing), 0, 0)]
-    [InlineData(nameof(SelectionFixture.TimesMinus11), 18, 78)]
-    public void CompiledSelection(string entry, int maxBytes, int maxCycles)
+    [CpuBudget(50, 2822, 52, 541, 50, 332, 50, 332, nameof(SelectionFixture.Config))]
+    [CpuBudget(26, 2862, 54, 1123, 56, 654, 56, 654, nameof(SelectionFixture.Frame))]
+    [CpuBudget(18, 80, 14, 32, 14, 5, 14, 5, nameof(SelectionFixture.Times45))]
+    [CpuBudget(18, 84, 14, 32, 14, 5, 14, 5, nameof(SelectionFixture.Times85))]
+    [CpuBudget(20, 86, 14, 32, 14, 5, 14, 5, nameof(SelectionFixture.TimesNegative))]
+    [CpuBudget(40, 80, 116, 30, 116, 13, 116, 13, nameof(SelectionFixture.ByteTable))]
+    [CpuBudget(46, 84, 128, 30, 128, 13, 128, 13, nameof(SelectionFixture.WordTable))]
+    [CpuBudget(46, 88, 112, 28, 112, 13, 112, 13, nameof(SelectionFixture.SignedByte))]
+    [CpuBudget(52, 88, 122, 29, 124, 13, 124, 13, nameof(SelectionFixture.SignedWord))]
+    [CpuBudget(102, 136, 102, 30, 102, 12, 102, 12, nameof(SelectionFixture.Effect))]
+    [CpuBudget(24, 366, 64, 250, 64, 125, 64, 125, nameof(SelectionFixture.Alias))]
+    [CpuBudget(48, 760, 48, 140, 48, 80, 48, 80, nameof(SelectionFixture.Changing))]
+    [CpuBudget(18, 78, 14, 32, 14, 5, 14, 5, nameof(SelectionFixture.TimesMinus11))]
+    public void CompiledSelection(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string entry)
     {
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(SelectionFixture).Assembly.Location,
             EntryPoint = typeof(SelectionFixture).FullName + "::" + entry, IncludedExportNames = [],
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var a = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        string assembly = a.RenderAssembly(M68kCpuTarget.M68000);
+        string assembly = a.RenderAssembly(cpuTarget);
         output.WriteLine(assembly);
-        if (maxBytes != 0) Assert.InRange(image.Code.Length, 1, maxBytes);
-        if (entry == nameof(SelectionFixture.SignedByte)) Assert.Contains("move.b\t(a0,d0.w),d0", assembly);
-        if (entry == nameof(SelectionFixture.SignedWord)) Assert.Contains("move.w\t(a0,d0.w),d0", assembly);
+        Assert.InRange(image.Code.Length, 1, maxBytes);
+        if (cpuTarget == M68kCpuTarget.M68000 && entry == nameof(SelectionFixture.SignedByte)) Assert.Contains("move.b\t(a0,d0.w),d0", assembly);
+        if (cpuTarget == M68kCpuTarget.M68000 && entry == nameof(SelectionFixture.SignedWord)) Assert.Contains("move.w\t(a0,d0.w),d0", assembly);
         var bus = new TestBus(0x81000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
         foreach (uint value in new uint[] { 6, 0, 1, 2, 3, 4, 5, 7, 8, 9, 0x8000, 0xffff, 0x10000,
@@ -78,14 +79,14 @@ public sealed class M68kSelectionTests(ITestOutputHelper output)
             bus.WriteLong(0x2000, value);
             bus.WriteLong(0x2004, ~value);
             bus.WriteLong(0x80000, 0x1000);
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x80000);
             for (int n = 0; n < 8000 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
             if (value == 6)
             {
-                output.WriteLine($"BENCH {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
-                if (maxCycles != 0) Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
+                output.WriteLine($"BENCH {cpuTarget} {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+        Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
             }
             uint expected = unchecked(entry switch
             {

@@ -12,7 +12,6 @@ internal sealed partial class M68kPeepholeOptimizer
     // body, compare, continue branch]. A known first iteration skips the BRA.
     private bool TryRotateIndexLoop(M68kInstructionDataflow dataflow)
     {
-        if (_cpu != M68kCpuTarget.M68000) return false;
         var code = ExecutableCandidates(dataflow);
         for (int i = 1; i + 1 < code.Count; i++)
         {

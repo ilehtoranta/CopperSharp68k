@@ -39,7 +39,6 @@ public sealed class M68kFrameLoadReuseTests(ITestOutputHelper output)
     [InlineData("slot")]
     [InlineData("effects")]
     [InlineData("guest")]
-    [InlineData("cpu")]
     [InlineData("call")]
     [InlineData("narrow")]
     public void KeepsIndependentOrInvalidatedReads(string guard)
@@ -48,6 +47,10 @@ public sealed class M68kFrameLoadReuseTests(ITestOutputHelper output)
         var last = guard switch { "guest" => 0x2828, "narrow" => 0x382F, _ => 0x282F };
         Assert.Equal(Build(first, last, true, false, guard), Build(first, last, true, true, guard));
     }
+
+    [Fact]
+    public void LaterCpuAlsoReusesFrameLoads() =>
+        Assert.Equal(Build(0x242F, 0x282F, true, true), Build(0x242F, 0x282F, true, true, "cpu"));
 
     private static byte[] Build(int first, int last, bool flags, bool optimize, string guard = "")
     {

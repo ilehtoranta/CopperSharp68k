@@ -82,13 +82,13 @@ public sealed class M68kStreamUpdateTests(ITestOutputHelper output)
         Assert.Equal(fold, code.Any(i => i.Kind == M68kInstructionKind.Dbcc));
     }
 
-    private static M68kCompilationResult Compile(string entry, bool ram = false) =>
+    private static M68kCompilationResult Compile(string entry, bool ram = false, M68kCpuTarget cpuTarget = M68kCpuTarget.M68000) =>
         AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(StreamUpdateFixture).Assembly.Location,
             EntryPoint = typeof(StreamUpdateFixture).FullName + "::" + entry, IncludedExportNames = [],
             CodeSizeOptimizations = ram ? new() { FoldNativeRamUpdates = true } : null,
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
@@ -112,32 +112,33 @@ public sealed class M68kStreamUpdateTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(nameof(StreamUpdateFixture.Xor), 34, 2012)]
-    [InlineData(nameof(StreamUpdateFixture.Add), 34, 2780)]
-    [InlineData(nameof(StreamUpdateFixture.Subtract), 34, 2012)]
-    [InlineData(nameof(StreamUpdateFixture.FixedOr), 26, 1984)]
-    [InlineData(nameof(StreamUpdateFixture.And), 34, 2012)]
-    [InlineData(nameof(StreamUpdateFixture.Increment), 30, 2764)]
-    [InlineData(nameof(StreamUpdateFixture.Scale), 38, 4840)]
-    [InlineData(nameof(StreamUpdateFixture.UnsignedScale), 38, 5608)]
-    [InlineData(nameof(StreamUpdateFixture.FixedScale), 28, 4808)]
-    [InlineData(nameof(StreamUpdateFixture.ReverseCopy), 38, 1652)]
-    [InlineData(nameof(StreamUpdateFixture.ReverseWords), 36, 1652)]
-    [InlineData(nameof(StreamUpdateFixture.ReverseLongs), 40, 2176)]
-    [InlineData(nameof(StreamUpdateFixture.ReverseSum), 36, 1772)]
-    [InlineData(nameof(StreamUpdateFixture.Xor), 30, 1500, true)]
-    [InlineData(nameof(StreamUpdateFixture.Add), 30, 2012, true)]
-    [InlineData(nameof(StreamUpdateFixture.Subtract), 30, 1500, true)]
-    [InlineData(nameof(StreamUpdateFixture.FixedOr), 22, 1472, true)]
-    [InlineData(nameof(StreamUpdateFixture.And), 30, 1500, true)]
-    [InlineData(nameof(StreamUpdateFixture.Increment), 26, 1996, true)]
-    public void CompiledLoop(string entry, int maxBytes, int maxCycles, bool ram = false)
+    [CpuBudget(30, 2004, 32, 723, 30, 263, 30, 263, nameof(StreamUpdateFixture.Xor))]
+    [CpuBudget(28, 2768, 32, 724, 28, 262, 28, 262, nameof(StreamUpdateFixture.Add))]
+    [CpuBudget(30, 2004, 32, 723, 30, 263, 30, 263, nameof(StreamUpdateFixture.Subtract))]
+    [CpuBudget(24, 1980, 24, 717, 24, 261, 24, 261, nameof(StreamUpdateFixture.FixedOr))]
+    [CpuBudget(30, 2004, 32, 723, 30, 263, 30, 263, nameof(StreamUpdateFixture.And))]
+    [CpuBudget(24, 2752, 28, 721, 24, 261, 24, 261, nameof(StreamUpdateFixture.Increment))]
+    [CpuBudget(36, 4836, 64, 3418, 62, 1163, 62, 1163, nameof(StreamUpdateFixture.Scale))]
+    [CpuBudget(36, 5604, 38, 2262, 36, 328, 36, 328, nameof(StreamUpdateFixture.UnsignedScale))]
+    [CpuBudget(28, 4808, 58, 3478, 58, 1160, 56, 1225, nameof(StreamUpdateFixture.FixedScale))]
+    [CpuBudget(34, 1644, 36, 663, 34, 139, 34, 139, nameof(StreamUpdateFixture.ReverseCopy))]
+    [CpuBudget(36, 1652, 40, 666, 36, 140, 36, 140, nameof(StreamUpdateFixture.ReverseWords))]
+    [CpuBudget(36, 2168, 40, 669, 36, 140, 36, 140, nameof(StreamUpdateFixture.ReverseLongs))]
+    [CpuBudget(34, 1768, 38, 603, 34, 140, 34, 140, nameof(StreamUpdateFixture.ReverseSum))]
+    [CpuBudget(30, 1500, 32, 723, 30, 263, 30, 263, nameof(StreamUpdateFixture.Xor), true)]
+    [CpuBudget(24, 2000, 32, 724, 28, 262, 28, 262, nameof(StreamUpdateFixture.Add), true)]
+    [CpuBudget(30, 1500, 32, 723, 30, 263, 30, 263, nameof(StreamUpdateFixture.Subtract), true)]
+    [CpuBudget(22, 1472, 24, 717, 24, 261, 24, 261, nameof(StreamUpdateFixture.FixedOr), true)]
+    [CpuBudget(30, 1500, 32, 723, 30, 263, 30, 263, nameof(StreamUpdateFixture.And), true)]
+    [CpuBudget(20, 1984, 28, 721, 24, 261, 24, 261, nameof(StreamUpdateFixture.Increment), true)]
+    public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string entry, bool ram = false)
     {
-        var image = Compile(entry, ram);
+        var image = Compile(entry, ram, cpuTarget);
         var a = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine(a.RenderAssembly(M68kCpuTarget.M68000));
+        output.WriteLine(a.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x110000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
@@ -198,7 +199,7 @@ public sealed class M68kStreamUpdateTests(ITestOutputHelper output)
                     default: throw new InvalidOperationException();
                 }
             }
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x100000);
             for (int n = 0; n < 8000 + 32 * count && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
@@ -210,7 +211,7 @@ public sealed class M68kStreamUpdateTests(ITestOutputHelper output)
                     .SequenceEqual(bus.Memory.AsSpan(target - 4, width * count + 8)), $"Destination, count {count}");
             if (count == 64)
             {
-                output.WriteLine($"BENCH {entry} RAM={ram} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                output.WriteLine($"BENCH {cpuTarget} {entry} RAM={ram} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                 Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
             }
         }

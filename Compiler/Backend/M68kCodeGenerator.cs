@@ -22,8 +22,9 @@ internal sealed partial class M68kCodeGenerator
 		_request.CodeSizeOptimizations is not null &&
 		_request.RuntimeProfile is M68kRuntimeProfile.Resident or M68kRuntimeProfile.Freestanding &&
 		_request.OutputFormat == M68kOutputFormat.Hunk;
-	private bool SupportsGeneratedCodeSizeProfile => _request.CodeSizeOptimizations is not null &&
-		_request.Cpu == M68kCpuTarget.M68000 &&
+	private bool SupportsGeneratedCodeSizeProfile =>
+		_request.Cpu == M68kCpuTarget.M68000 && SupportsLoopOptions;
+	private bool SupportsLoopOptions => _request.CodeSizeOptimizations is not null &&
 		(_request.RuntimeProfile is M68kRuntimeProfile.Resident or M68kRuntimeProfile.Freestanding && _request.OutputFormat == M68kOutputFormat.Hunk ||
 			_request.RuntimeProfile == M68kRuntimeProfile.Rom &&
 			_request.OutputFormat is M68kOutputFormat.KickstartRom or M68kOutputFormat.Assembly) &&
@@ -463,7 +464,9 @@ internal sealed partial class M68kCodeGenerator
 		}
 		VerifyAllocatedPrePeepholeOutput();
 		_assembler.FoldNativeTailRestores();
-		_assembler.ApplyRequestedAlignments();
+		// Defer 020 loop padding until after instruction selection. Inserting
+		// a NOP before a test can hide the induction step from the matcher.
+		if (_request.Cpu != M68kCpuTarget.M68020) _assembler.ApplyRequestedAlignments();
 		var sizeFirstLoops = _request.Cpu == M68kCpuTarget.M68020
 			? M68kLoopFootprintAnalysis.SelectSizeFirstLayouts(
 				_loopLayouts,
@@ -491,10 +494,17 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.EnableRepeatedCallResultTestOptimization =
 			enableWholeImageRomSizeOptimizations &&
 			(_request.CodeSizeOptimizations is null || _request.EffectiveCodeSizeOptions!.ShareReturnSequences);
-		if (SupportsGeneratedCodeSizeProfile || SupportsRomGeneratedCodeSizeProfile)
+		bool loopOptions = SupportsLoopOptions && _request.CodeSizeOptimizations is
+			{ WidenAlignedRamTransfers: true } or { ReuseSlidingWindowLoads: true };
+		if (SupportsGeneratedCodeSizeProfile || SupportsRomGeneratedCodeSizeProfile || loopOptions)
 		{
 			var codeSizeOptions = SupportsGeneratedCodeSizeProfile
 				? _request.CodeSizeOptimizations!
+				: loopOptions ? new M68kCodeSizeOptions
+				{
+					ReuseSlidingWindowLoads = _request.CodeSizeOptimizations!.ReuseSlidingWindowLoads,
+					WidenAlignedRamTransfers = _request.CodeSizeOptimizations.WidenAlignedRamTransfers
+				}
 				: new M68kCodeSizeOptions
 				{
 					CompactGuestMemory = true,
@@ -1751,9 +1761,9 @@ internal sealed partial class M68kCodeGenerator
 					_request.CodeSizeOptimizations!.SizeFirstCosts);
 			machineFunction.PreserveCalleeSavedRegisters =
 				!_rootOnlyMethods.Contains(method.Identity);
-			machineFunction.PreferInPlaceImmediateShifts = _request.Cpu == M68kCpuTarget.M68000;
-			machineFunction.PreferLoopCallRegisters = _request.Cpu == M68kCpuTarget.M68000;
-			machineFunction.DeferLoopQuickConstants = _request.Cpu == M68kCpuTarget.M68000;
+			machineFunction.PreferInPlaceImmediateShifts = true;
+			machineFunction.PreferLoopCallRegisters = true;
+			machineFunction.DeferLoopQuickConstants = true;
 			bool romTransfers = SupportsGeneratedCodeSizeProfile && _request.OutputFormat == M68kOutputFormat.KickstartRom &&
 				_request.CodeSizeOptimizations!.OptimizeRomRegisterTransfers;
 			bool eligible = (UsesApplicationSizeOptimizations || romTransfers) &&

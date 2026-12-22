@@ -14,29 +14,30 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kStreamLayoutTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(nameof(StreamLayoutFixture.Lookup), 38, 2412)]
-    [InlineData(nameof(StreamLayoutFixture.FixedLookup), 28, 2380)]
-    [InlineData(nameof(StreamLayoutFixture.Palette), 40, 2920)]
-    [InlineData(nameof(StreamLayoutFixture.Colors), 40, 3816)]
-    [InlineData(nameof(StreamLayoutFixture.Split), 34, 2280)]
-    [InlineData(nameof(StreamLayoutFixture.Join), 34, 2280)]
-    [InlineData(nameof(StreamLayoutFixture.FixedSplit), 24, 2248)]
-    [InlineData(nameof(StreamLayoutFixture.FixedJoin), 24, 2248)]
-    [InlineData(nameof(StreamLayoutFixture.SplitBytes), 38, 2292)]
-    [InlineData(nameof(StreamLayoutFixture.JoinBytes), 38, 2292)]
-    [InlineData(nameof(StreamLayoutFixture.SplitLongs), 34, 3304)]
-    [InlineData(nameof(StreamLayoutFixture.JoinLongs), 34, 3304)]
-    [InlineData(nameof(StreamLayoutFixture.Copy), 38, 606)]
-    [InlineData(nameof(StreamLayoutFixture.CopyWords), 32, 1064)]
-    [InlineData(nameof(StreamLayoutFixture.Fill), 40, 474)]
-    [InlineData(nameof(StreamLayoutFixture.FillZero), 36, 466)]
-    [InlineData(nameof(StreamLayoutFixture.FillWords), 34, 804)]
-    [InlineData(nameof(StreamLayoutFixture.GroupedCopy), 32, 598)]
-    [InlineData(nameof(StreamLayoutFixture.GroupedFill), 30, 808)]
-    [InlineData(nameof(StreamLayoutFixture.Copy), 28, 1496, false)]
-    [InlineData(nameof(StreamLayoutFixture.CopyWords), 28, 1496, false)]
-    [InlineData(nameof(StreamLayoutFixture.Fill), 26, 1228, false)]
-    public void CompiledLoop(string entry, int maxBytes, int maxCycles, bool widen = true)
+    [CpuBudget(34, 2404, 36, 854, 34, 200, 34, 200, nameof(StreamLayoutFixture.Lookup))]
+    [CpuBudget(28, 2380, 28, 848, 28, 198, 28, 198, nameof(StreamLayoutFixture.FixedLookup))]
+    [CpuBudget(36, 2912, 40, 983, 36, 327, 36, 327, nameof(StreamLayoutFixture.Palette))]
+    [CpuBudget(36, 3808, 40, 1175, 36, 327, 36, 327, nameof(StreamLayoutFixture.Colors))]
+    [CpuBudget(30, 2272, 38, 858, 34, 201, 34, 201, nameof(StreamLayoutFixture.Split))]
+    [CpuBudget(30, 2272, 34, 855, 32, 200, 32, 200, nameof(StreamLayoutFixture.Join))]
+    [CpuBudget(24, 2248, 26, 849, 26, 198, 26, 198, nameof(StreamLayoutFixture.FixedSplit))]
+    [CpuBudget(24, 2248, 26, 849, 26, 198, 26, 198, nameof(StreamLayoutFixture.FixedJoin))]
+    [CpuBudget(38, 2292, 42, 859, 38, 201, 38, 201, nameof(StreamLayoutFixture.SplitBytes))]
+    [CpuBudget(38, 2292, 42, 859, 38, 201, 38, 201, nameof(StreamLayoutFixture.JoinBytes))]
+    [CpuBudget(30, 3296, 38, 858, 34, 201, 34, 201, nameof(StreamLayoutFixture.SplitLongs))]
+    [CpuBudget(30, 3296, 34, 855, 32, 200, 32, 200, nameof(StreamLayoutFixture.JoinLongs))]
+    [CpuBudget(38, 606, 42, 176, 38, 43, 38, 43, nameof(StreamLayoutFixture.Copy))]
+    [CpuBudget(32, 1064, 36, 314, 32, 73, 32, 73, nameof(StreamLayoutFixture.CopyWords))]
+    [CpuBudget(40, 474, 46, 144, 40, 43, 40, 43, nameof(StreamLayoutFixture.Fill))]
+    [CpuBudget(36, 466, 42, 142, 36, 43, 36, 43, nameof(StreamLayoutFixture.FillZero))]
+    [CpuBudget(34, 804, 40, 250, 34, 73, 34, 73, nameof(StreamLayoutFixture.FillWords))]
+    [CpuBudget(32, 598, 36, 172, 32, 41, 32, 41, nameof(StreamLayoutFixture.GroupedCopy))]
+    [CpuBudget(30, 808, 32, 250, 30, 73, 30, 73, nameof(StreamLayoutFixture.GroupedFill))]
+    [CpuBudget(24, 1488, 28, 596, 24, 134, 24, 134, nameof(StreamLayoutFixture.Copy), false)]
+    [CpuBudget(24, 1488, 28, 596, 24, 134, 24, 134, nameof(StreamLayoutFixture.CopyWords), false)]
+    [CpuBudget(22, 1220, 24, 464, 22, 134, 22, 134, nameof(StreamLayoutFixture.Fill), false)]
+    public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string entry, bool widen = true)
     {
         bool transfer = entry.Contains("Copy") || entry.Contains("Fill");
         var image = AmigaM68kCompiler.Compile(new()
@@ -44,14 +45,14 @@ public sealed class M68kStreamLayoutTests(ITestOutputHelper output)
             AssemblyPath = typeof(StreamLayoutFixture).Assembly.Location,
             EntryPoint = typeof(StreamLayoutFixture).FullName + "::" + entry, IncludedExportNames = [],
             CodeSizeOptimizations = transfer && widen ? new() { WidenAlignedRamTransfers = true } : null,
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine(asm.RenderAssembly(M68kCpuTarget.M68000));
+        output.WriteLine(asm.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x180000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
@@ -112,7 +113,7 @@ public sealed class M68kStreamLayoutTests(ITestOutputHelper output)
                     expected[a + offset + 1] = entry == nameof(StreamLayoutFixture.FillWords) ? (byte)0x34 : (byte)0xff;
                 }
             }
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x170000);
             for (int n = 0; n < 8000 + 80 * count && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
@@ -120,7 +121,7 @@ public sealed class M68kStreamLayoutTests(ITestOutputHelper output)
                 $"Unexpected memory at count {count}");
             if (count == 64)
             {
-                output.WriteLine($"BENCH {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                output.WriteLine($"BENCH {cpuTarget} {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                 Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
             }
         }
@@ -185,7 +186,7 @@ public sealed class M68kStreamLayoutTests(ITestOutputHelper output)
     [InlineData("", true)]
     [InlineData("disabled", false)]
     [InlineData("unowned", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     [InlineData("live-count", false)]
     [InlineData("live-flags", false)]
     [InlineData("full-width", false)]

@@ -14,52 +14,53 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kScanTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(nameof(ScanFixture.RangeByte), 1, "range", 44, 3046)]
-    [InlineData(nameof(ScanFixture.RangeWord), 2, "range", 50, 3062)]
-    [InlineData(nameof(ScanFixture.RangeSigned), -2, "range", 52, 3066)]
-    [InlineData(nameof(ScanFixture.RangeLong), 4, "range", 50, 3578)]
-    [InlineData(nameof(ScanFixture.FixedRange), 1, "range", 38, 3022)]
-    [InlineData(nameof(ScanFixture.RangeSByte), -1, "range", 50, 3066)]
-    [InlineData(nameof(ScanFixture.RangeWide), 1, "range", 50, 3314)]
-    [InlineData(nameof(ScanFixture.RangeReverse), 2, "range", 44, 3046)]
-    [InlineData(nameof(ScanFixture.CountSet), 1, "count", 30, 2184)]
-    [InlineData(nameof(ScanFixture.CountClear), 1, "count", 30, 2188)]
-    [InlineData(nameof(ScanFixture.CountTop), 1, "count", 28, 1928)]
-    [InlineData(nameof(ScanFixture.CountWordBit), 2, "count", 32, 2564)]
-    [InlineData(nameof(ScanFixture.CountMask), 1, "count", 32, 2408)]
-    [InlineData(nameof(ScanFixture.CountPattern), 1, "count", 34, 2640)]
-    [InlineData(nameof(ScanFixture.FixedSet), 1, "count", 24, 2160)]
-    [InlineData(nameof(ScanFixture.FindBit), 1, "find", 40, 1504)]
-    [InlineData(nameof(ScanFixture.FindClear), 1, "find", 40, 1504)]
-    [InlineData(nameof(ScanFixture.FixedBit), 1, "find", 30, 1472)]
-    [InlineData(nameof(ScanFixture.FindWordBit), 2, "find", 42, 1888)]
-    [InlineData(nameof(ScanFixture.FindPattern), 1, "find", 44, 2016)]
-    [InlineData(nameof(ScanFixture.AnySet), 1, "any", 32, 1488)]
-    [InlineData(nameof(ScanFixture.FindZero), 1, "find", 40, 1252)]
-    [InlineData(nameof(ScanFixture.FindNonzero), 2, "find", 40, 1252)]
-    [InlineData(nameof(ScanFixture.FindLongZero), 4, "find", 40, 1508)]
-    [InlineData(nameof(ScanFixture.FindTarget), 1, "find", 44, 1268)]
-    [InlineData(nameof(ScanFixture.FindWord), 2, "find", 44, 1268)]
-    [InlineData(nameof(ScanFixture.FindHigh), 1, "find", 44, 1268)]
-    [InlineData(nameof(ScanFixture.FindLow), -2, "find", 44, 1268)]
-    [InlineData(nameof(ScanFixture.FindLong), 4, "find", 44, 1652)]
-    [InlineData(nameof(ScanFixture.FindConst), 1, "find", 42, 1256)]
-    [InlineData(nameof(ScanFixture.AnyNonzero), 1, "any", 34, 1240)]
-    [InlineData(nameof(ScanFixture.AllBelow), 2, "all", 38, 1256)]
-    public void CompiledScan(string name, int width, string kind, int maxBytes, int maxCycles)
+    [CpuBudget(44, 3046, 48, 1047, 44, 398, 44, 398, nameof(ScanFixture.RangeByte), 1, "range")]
+    [CpuBudget(50, 3062, 54, 1051, 50, 401, 50, 401, nameof(ScanFixture.RangeWord), 2, "range")]
+    [CpuBudget(52, 3066, 56, 1052, 52, 403, 52, 403, nameof(ScanFixture.RangeSigned), -2, "range")]
+    [CpuBudget(50, 3578, 54, 1050, 50, 403, 50, 403, nameof(ScanFixture.RangeLong), 4, "range")]
+    [CpuBudget(38, 3022, 40, 1041, 38, 396, 38, 396, nameof(ScanFixture.FixedRange), 1, "range")]
+    [CpuBudget(50, 3066, 70, 1538, 64, 933, 64, 933, nameof(ScanFixture.RangeSByte), -1, "range")]
+    [CpuBudget(50, 3314, 52, 1048, 50, 399, 50, 399, nameof(ScanFixture.RangeWide), 1, "range")]
+    [CpuBudget(44, 3046, 48, 1047, 44, 398, 44, 398, nameof(ScanFixture.RangeReverse), 2, "range")]
+    [CpuBudget(30, 2184, 32, 721, 30, 231, 30, 231, nameof(ScanFixture.CountSet), 1, "count")]
+    [CpuBudget(30, 2188, 32, 721, 30, 233, 30, 233, nameof(ScanFixture.CountClear), 1, "count")]
+    [CpuBudget(28, 1928, 30, 721, 28, 231, 28, 231, nameof(ScanFixture.CountTop), 1, "count")]
+    [CpuBudget(32, 2564, 34, 849, 32, 293, 32, 293, nameof(ScanFixture.CountWordBit), 2, "count")]
+    [CpuBudget(32, 2408, 34, 849, 32, 279, 32, 279, nameof(ScanFixture.CountMask), 1, "count")]
+    [CpuBudget(34, 2640, 58, 1254, 34, 331, 34, 331, nameof(ScanFixture.CountPattern), 1, "count")]
+    [CpuBudget(24, 2160, 24, 715, 24, 229, 24, 229, nameof(ScanFixture.FixedSet), 1, "count")]
+    [CpuBudget(40, 1504, 40, 532, 40, 140, 40, 140, nameof(ScanFixture.FindBit), 1, "find")]
+    [CpuBudget(40, 1504, 40, 532, 40, 140, 40, 140, nameof(ScanFixture.FindClear), 1, "find")]
+    [CpuBudget(28, 1468, 28, 524, 28, 134, 28, 134, nameof(ScanFixture.FixedBit), 1, "find")]
+    [CpuBudget(42, 1888, 44, 660, 42, 204, 42, 204, nameof(ScanFixture.FindWordBit), 2, "find")]
+    [CpuBudget(44, 2016, 54, 1168, 44, 268, 44, 268, nameof(ScanFixture.FindPattern), 1, "find")]
+    [CpuBudget(32, 1488, 36, 528, 32, 136, 32, 136, nameof(ScanFixture.AnySet), 1, "any")]
+    [CpuBudget(40, 1252, 40, 533, 40, 141, 40, 141, nameof(ScanFixture.FindZero), 1, "find")]
+    [CpuBudget(40, 1252, 40, 533, 40, 141, 40, 141, nameof(ScanFixture.FindNonzero), 2, "find")]
+    [CpuBudget(40, 1508, 40, 533, 40, 141, 40, 141, nameof(ScanFixture.FindLongZero), 4, "find")]
+    [CpuBudget(44, 1268, 44, 536, 44, 142, 44, 142, nameof(ScanFixture.FindTarget), 1, "find")]
+    [CpuBudget(44, 1268, 44, 536, 44, 142, 44, 142, nameof(ScanFixture.FindWord), 2, "find")]
+    [CpuBudget(44, 1268, 44, 536, 44, 142, 44, 142, nameof(ScanFixture.FindHigh), 1, "find")]
+    [CpuBudget(44, 1268, 44, 536, 44, 142, 44, 142, nameof(ScanFixture.FindLow), -2, "find")]
+    [CpuBudget(44, 1652, 44, 536, 44, 142, 44, 142, nameof(ScanFixture.FindLong), 4, "find")]
+    [CpuBudget(42, 1256, 44, 534, 42, 142, 42, 142, nameof(ScanFixture.FindConst), 1, "find")]
+    [CpuBudget(34, 1240, 36, 530, 34, 138, 34, 138, nameof(ScanFixture.AnyNonzero), 1, "any")]
+    [CpuBudget(38, 1256, 40, 533, 38, 139, 38, 139, nameof(ScanFixture.AllBelow), 2, "all")]
+    public void CompiledScan(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string name, int width, string kind)
     {
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(ScanFixture).Assembly.Location,
             EntryPoint = typeof(ScanFixture).FullName + "::" + name, IncludedExportNames = [],
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine(asm.RenderAssembly(M68kCpuTarget.M68000));
+        output.WriteLine(asm.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x90000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
@@ -151,7 +152,7 @@ public sealed class M68kScanTests(ITestOutputHelper output)
                 "range" => unchecked(max - min), "find" => first, "count" => matches,
                 "any" => matches > 0 ? 1 : 0, "all" => matches == 0 ? 1 : 0, _ => throw new InvalidOperationException()
             };
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x80000);
             for (int n = 0; n < 8000 + 80 * count && cpu.State.ProgramCounter != 0x1000; n++)
                 cpu.ExecuteInstruction();
@@ -160,7 +161,7 @@ public sealed class M68kScanTests(ITestOutputHelper output)
             Assert.Equal((uint)expected, cpu.State.D[0]);
             if (count == 64)
             {
-                output.WriteLine($"BENCH {name} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                output.WriteLine($"BENCH {cpuTarget} {name} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                 Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
             }
         }

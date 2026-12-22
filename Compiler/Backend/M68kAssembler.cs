@@ -433,6 +433,12 @@ internal sealed partial class M68kAssembler
 	public void RequestLongAlignment(string label) =>
 		_longAlignmentLabels.Add(label);
 
+	internal void MoveLoopAlignment(string oldHead, string newHead)
+	{
+		if (_longAlignmentLabels.Remove(oldHead))
+			_longAlignmentLabels.Add(newHead);
+	}
+
 	// A rewrite can move an aligned block label without its preceding NOP.
 	// Keep the alignment request, but the new predecessor is not padding.
 	internal void ForgetMovedPadding(int start, int end)

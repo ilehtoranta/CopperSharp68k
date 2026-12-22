@@ -93,9 +93,12 @@ internal sealed partial class M68kPeepholeOptimizer
         if (bound >= 0) free &= ~(1 << bound);
         int available = System.Numerics.BitOperations.PopCount((uint)free);
         if (index >= 8 && (bound < 0 || ((live | bases) & (1 << bound)) != 0)) available--;
-        bool reuse = available >= taps && src.Base != dst.Base &&
+        // On 040/060 rotating the byte registers for a simple sum costs
+        // more than reloading. Weighted filters still benefit from reuse.
+        bool reuse = (width != 1 || doubleMiddle || _cpu is M68kCpuTarget.M68000 or M68kCpuTarget.M68020) &&
+            available >= taps && src.Base != dst.Base &&
             _assembler.GeneratedCodeSizeOptions?.ReuseSlidingWindowLoads == true &&
-            GeneratedSizeEligible(code[first].Offset, code[end].Offset);
+            LoopRangeEligible(code[first].Offset, code[end].Offset);
         int regs = reuse ? taps : narrow ? 1 : 2;
         if (available < regs) return null;
         Span<int> values = stackalloc int[4];

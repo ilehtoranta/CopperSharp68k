@@ -64,7 +64,7 @@ public sealed class M68kValueFlowTests(ITestOutputHelper output)
     [InlineData("relaxed", true)]
     [InlineData("constant", true)]
     [InlineData("entry", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     [InlineData("metadata", false)]
     public void RotationPreservesTheFirstTestAndActualIndex(string scenario, bool rotate)
     {
@@ -106,26 +106,27 @@ public sealed class M68kValueFlowTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(nameof(ValueFlowFixture.Dynamic), 30, 2900)]
-    [InlineData(nameof(ValueFlowFixture.Index), 26, 2862)]
-    [InlineData(nameof(ValueFlowFixture.Truncated), 26, 80)]
-    [InlineData(nameof(ValueFlowFixture.Bounded), 26, 88)]
-    [InlineData(nameof(ValueFlowFixture.Repeated), 24, 98)]
-    [InlineData(nameof(ValueFlowFixture.Join), 30, 94)]
-    public void CompiledCodeMatchesReference(string entry, int maxBytes, int maxCycles)
+    [CpuBudget(30, 2900, 34, 532, 30, 393, 30, 393, nameof(ValueFlowFixture.Dynamic))]
+    [CpuBudget(26, 2862, 30, 651, 26, 390, 26, 390, nameof(ValueFlowFixture.Index))]
+    [CpuBudget(26, 80, 32, 22, 32, 12, 32, 12, nameof(ValueFlowFixture.Truncated))]
+    [CpuBudget(26, 88, 26, 18, 26, 9, 26, 9, nameof(ValueFlowFixture.Bounded))]
+    [CpuBudget(24, 98, 24, 21, 24, 10, 24, 10, nameof(ValueFlowFixture.Repeated))]
+    [CpuBudget(30, 94, 30, 18, 30, 9, 30, 9, nameof(ValueFlowFixture.Join))]
+    public void CompiledCodeMatchesReference(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string entry)
     {
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(ValueFlowFixture).Assembly.Location,
             EntryPoint = typeof(ValueFlowFixture).FullName + "::" + entry, IncludedExportNames = [],
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var a = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine(a.RenderAssembly(M68kCpuTarget.M68000));
+        output.WriteLine(a.RenderAssembly(cpuTarget));
         var bus = new TestBus(0x81000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
         foreach (uint seed in new uint[] { 64, 0, 1, 7, 63, 65, 127, 255, 0x7fff, 0xffff, 0x10000, 0x7fffffff, 0x80000000, uint.MaxValue })
@@ -147,14 +148,14 @@ public sealed class M68kValueFlowTests(ITestOutputHelper output)
                 if (entry == nameof(ValueFlowFixture.Join)) expected = ((x & 1) == 0 ? (x + y) ^ 7 : x + y) + (x + y);
             }
             bus.WriteLong(0x80000, 0x1000);
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x80000);
             for (int n = 0; n < 8000 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
             Assert.Equal(expected, cpu.State.D[0]);
             if (seed == 64)
             {
-                output.WriteLine($"BENCH {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                output.WriteLine($"BENCH {cpuTarget} {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                 Assert.InRange(image.Code.Length, 1, maxBytes);
                 Assert.InRange(cpu.State.Cycles, 1, maxCycles);
             }

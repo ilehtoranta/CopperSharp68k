@@ -14,16 +14,17 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kRowLoopTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(nameof(RowLoopFixture.Rows), 1, 28, 1736)]
-    [InlineData(nameof(RowLoopFixture.Words), 2, 30, 1736)]
-    [InlineData(nameof(RowLoopFixture.RowSum), 4, 28, 1792)]
-    [InlineData(nameof(RowLoopFixture.Fill), 4, 26, 1660)]
-    [InlineData(nameof(RowLoopFixture.Scan), 1, 28, 1736)]
-    [InlineData(nameof(RowLoopFixture.Packed), 4, 18, 1976)]
-    [InlineData(nameof(RowLoopFixture.Pitched), 2, 30, 1736)]
-    public void CompiledRows(string entry, int width, int maxBytes, int maxCycles)
+    [CpuBudget(28, 1736, 74, 3285, 68, 1144, 68, 1144, nameof(RowLoopFixture.Rows), 1)]
+    [CpuBudget(30, 1736, 88, 3741, 82, 1600, 82, 1600, nameof(RowLoopFixture.Words), 2)]
+    [CpuBudget(28, 1792, 30, 611, 28, 157, 28, 157, nameof(RowLoopFixture.RowSum), 4)]
+    [CpuBudget(26, 1660, 28, 546, 26, 156, 26, 156, nameof(RowLoopFixture.Fill), 4)]
+    [CpuBudget(28, 1736, 32, 678, 28, 164, 28, 164, nameof(RowLoopFixture.Scan), 1)]
+    [CpuBudget(18, 1976, 78, 2348, 18, 132, 70, 1041, nameof(RowLoopFixture.Packed), 4)]
+    [CpuBudget(30, 1736, 78, 1956, 30, 164, 72, 1049, nameof(RowLoopFixture.Pitched), 2)]
+    public void CompiledRows(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string entry, int width)
     {
-        var image = Compile(entry);
+        var image = Compile(entry, cpuTarget);
         Assert.InRange(image.Code.Length, 1, maxBytes);
         bool packed = entry == nameof(RowLoopFixture.Packed);
         int srcPitch = packed ? 8 : 16, dstPitch = packed ? 8 : 12;
@@ -49,7 +50,7 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
                 else if (entry == nameof(RowLoopFixture.Fill)) expected.WriteLong((uint)src, 45);
                 else Array.Copy(expected.Memory, src, expected.Memory, dst, width);
             }
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x100000);
             for (int n = 0; n < 8000 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
@@ -58,7 +59,7 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
             Assert.True(expected.Memory.AsSpan(right - 4, 520).SequenceEqual(bus.Memory.AsSpan(right - 4, 520)));
             if (right == 0xb0000)
             {
-                output.WriteLine($"BENCH {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                output.WriteLine($"BENCH {cpuTarget} {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                 Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
             }
         }
@@ -166,11 +167,12 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(nameof(RowLoopFixture.Q15), 40, 5352)]
-    [InlineData(nameof(RowLoopFixture.Q15Fixed), 30, 5320)]
-    public void Q15WordStores(string entry, int maxBytes, int maxCycles)
+    [CpuBudget(38, 5348, 40, 2326, 38, 392, 38, 392, nameof(RowLoopFixture.Q15))]
+    [CpuBudget(30, 5320, 58, 3286, 30, 389, 30, 389, nameof(RowLoopFixture.Q15Fixed))]
+    public void Q15WordStores(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string entry)
     {
-        var image = Compile(entry);
+        var image = Compile(entry, cpuTarget);
         Assert.InRange(image.Code.Length, 1, maxBytes);
         const int left = 0x20000;
         foreach (int count in new[] { 64, 0, 1, 13, 32768, 65535 })
@@ -194,7 +196,7 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
                 int product = (short)expected.ReadWord(left + 2 * i) * (short)gain;
                 expected.WriteWord((uint)right + 2 * i, (ushort)(product >> 15));
             }
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x100000);
             for (int n = 0; n < 128 + 32 * count && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
@@ -202,19 +204,20 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
                 .SequenceEqual(bus.Memory.AsSpan(right - 2, count * 2 + 4)));
             if (count == 64)
             {
-                output.WriteLine($"BENCH {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                output.WriteLine($"BENCH {cpuTarget} {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                 Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
             }
         }
     }
 
     [Theory]
-    [InlineData(nameof(RowLoopFixture.Q15Full))]
-    [InlineData(nameof(RowLoopFixture.Q15Narrow))]
-    public void Q15ResultWidth(string entry)
+    [CpuBudget(16, 138, 16, 39, 16, 6, 16, 6, nameof(RowLoopFixture.Q15Full))]
+    [CpuBudget(18, 108, 18, 38, 18, 7, 18, 7, nameof(RowLoopFixture.Q15Narrow))]
+    public void Q15ResultWidth(M68kCpuTarget cpuTarget, M68kCpuModel model, int byteBudget, int cycleBudget,
+        string entry)
     {
-        var image = Compile(entry);
-        Assert.InRange(image.Code.Length, 1, entry == nameof(RowLoopFixture.Q15Full) ? 16 : 18);
+        var image = Compile(entry, cpuTarget);
+        Assert.InRange(image.Code.Length, 1, byteBudget);
         var bus = new TestBus(0x110000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
         int[] values = [short.MinValue, -32767, -16384, -1, 0, 1, 16384, short.MaxValue];
@@ -224,10 +227,12 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
             bus.WriteLong(0x2000, 0x12340000u | (ushort)a);
             bus.WriteLong(0x200c, 0xabcd0000u | (ushort)b);
             bus.WriteLong(0x100000, 0x1000);
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x100000);
             for (int n = 0; n < 64 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+            Assert.InRange((long)cpu.State.Cycles, 1, cycleBudget);
+            output.WriteLine($"BENCH {cpuTarget} {entry} {image.Code.Length} {cpu.State.Cycles}");
             int result = (a * b) >> 15;
             Assert.Equal(entry == nameof(RowLoopFixture.Q15Full) ? result : (short)result, (int)cpu.State.D[0]);
         }
@@ -241,7 +246,7 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
     [InlineData("different-shift", false)]
     [InlineData("different-source", false)]
     [InlineData("extra-entry", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void Q15ShortcutRequiresNarrowResult(string guard, bool fold)
     {
         var a = new M68kAssembler();
@@ -259,20 +264,20 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
         Assert.Equal(fold, M68kInstructionDataflow.Analyze(a).Instructions.Any(i => i.Opcode == 0x4840));
     }
 
-    private M68kCompilationResult Compile(string entry)
+    private M68kCompilationResult Compile(string entry, M68kCpuTarget cpuTarget = M68kCpuTarget.M68000)
     {
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(RowLoopFixture).Assembly.Location,
             EntryPoint = typeof(RowLoopFixture).FullName + "::" + entry, IncludedExportNames = [],
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var a = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine(a.RenderAssembly(M68kCpuTarget.M68000));
+        output.WriteLine(a.RenderAssembly(cpuTarget));
         return image;
     }
 }

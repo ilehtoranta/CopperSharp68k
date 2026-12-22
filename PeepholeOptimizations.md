@@ -1062,6 +1062,51 @@ Each binary runs on the corresponding Copper68k 1.5.4 interpreter. The
 budgets catch regressions in these models. Hardware timing remains
 unverified.
 
+### Four-CPU regression matrix
+
+The optimization benchmarks cover 576 configurations per CPU. The 552
+`CpuBudget` rows in 26 suites and the 24 `M68kBlockTests` cases each
+compile for 68000, 68020, 68040 and 68060 and execute on the matching
+Copper68k interpreter. Each row lists four pairs of maximum code bytes
+and emulated cycles in that order, followed by the fixture arguments.
+The tests retain their reference results and checks for memory effects.
+To add a case, measure all four outputs and supply all four pairs.
+
+The shared passes cover arithmetic scheduling, reassociation, common
+subexpressions, loop-invariant loads and addresses, range proofs, loop
+rotation, condition reuse, frame loads, register transfers, bounded
+unrolling, carry chains, conditional selection and Q15 result narrowing.
+The 68020 applies alignment after loop matching so padding cannot hide
+an induction step. A rotated bit scan aligns its repeated increment.
+
+Instruction selection still varies by CPU. Later targets retain native
+paired division with its D2 result convention, signed division by powers
+of two and native long multiplication in place of large synthesized
+products. The explicit RAM widening and sliding-window options require
+the same eligible method ranges and caller guarantees on every target.
+The 68040 and 68060 reload simple byte sums when register rotation would
+cost more. These changes do not enable unrelated ROM size policies.
+
+The comparison below uses Release builds against `3832ce182`. It counts
+only cases with successful execution and recorded measurements in both
+runs of the original 539 instrumented cases. The original run missed
+one measurement per CPU and failed 31 later-target cases involving
+comparison loops and sliding-window reads. The totals exclude those
+cases, the additional 13 arithmetic and Q15 cases and the separate block
+suite. Long-running cases have a large influence on summed cycles.
+
+| Target | Comparable cases | Code bytes before → after | Emulated cycles before → after | Faster / slower | Larger |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 68000 | 538 | 20,470 → 20,470 | 5,596,192 → 5,596,192 | 0 / 0 | 0 |
+| 68020 | 527 | 34,298 → 23,458 | 3,817,508 → 1,997,074 | 448 / 2 | 12 |
+| 68040 | 528 | 31,876 → 21,940 | 989,748 → 700,512 | 399 / 9 | 8 |
+| 68060 | 528 | 31,864 → 22,058 | 990,152 → 703,207 | 399 / 9 | 8 |
+
+The slower cases cost one extra cycle on the 68020 and one to eight
+on the 68040 and 68060. Some shorter conditional selections and row
+loops account for this tradeoff. The measured limits apply per case,
+so improvements elsewhere cannot compensate for a regression.
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the

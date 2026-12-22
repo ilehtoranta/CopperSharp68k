@@ -14,27 +14,28 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kCompactLoopTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(nameof(CompactLoopFixture.Copy256), 4, 4, 256, 20, 6456)]
-    [InlineData(nameof(CompactLoopFixture.CopyFour), 4, 4, 4, 18, 128)]
-    [InlineData(nameof(CompactLoopFixture.Copy192), 1, 1, 192, 20, 3320)]
-    [InlineData(nameof(CompactLoopFixture.ByteToWord), 1, 2, 0, 28, 1748)]
-    [InlineData(nameof(CompactLoopFixture.ByteToLong), 1, 4, 0, 28, 2004)]
-    [InlineData(nameof(CompactLoopFixture.SignedByteToWord), -1, 2, 0, 30, 2004)]
-    [InlineData(nameof(CompactLoopFixture.SignedByteToLong), -1, 4, 0, 32, 2516)]
-    [InlineData(nameof(CompactLoopFixture.WordToLong), 2, 4, 0, 28, 2004)]
-    [InlineData(nameof(CompactLoopFixture.SignedWordToLong), -2, 4, 0, 26, 2000)]
-    [InlineData(nameof(CompactLoopFixture.WordToByte), 2, 1, 0, 28, 1748)]
-    [InlineData(nameof(CompactLoopFixture.LongToByte), 4, 1, 0, 26, 2000)]
-    [InlineData(nameof(CompactLoopFixture.LongToWord), 4, 2, 0, 26, 2000)]
-    [InlineData(nameof(CompactLoopFixture.FixedExpand), 1, 4, 64, 22, 1980)]
-    [InlineData(nameof(CompactLoopFixture.FixedTruncate), 4, 2, 64, 20, 1976)]
-    [InlineData(nameof(CompactLoopFixture.ByteRows), 0, 1, 0, 72, 1042)]
-    [InlineData(nameof(CompactLoopFixture.WordRows), 0, 2, 0, 62, 1226)]
-    [InlineData(nameof(CompactLoopFixture.FixedByteRows), 0, 1, 8, 34, 434)]
-    [InlineData(nameof(CompactLoopFixture.FixedWordRows), 0, 2, 8, 34, 596)]
-    [InlineData(nameof(CompactLoopFixture.ByteRows), 0, 1, 0, 50, 1492, false)]
-    [InlineData(nameof(CompactLoopFixture.WordRows), 0, 2, 0, 52, 1500, false)]
-    public void CompiledLoop(string entry, int source, int dest, int fixedCount, int maxBytes, int maxCycles,
+    [CpuBudget(20, 6456, 22, 1678, 20, 388, 20, 388, nameof(CompactLoopFixture.Copy256), 4, 4, 256)]
+    [CpuBudget(18, 128, 18, 26, 18, 7, 18, 7, nameof(CompactLoopFixture.CopyFour), 4, 4, 4)]
+    [CpuBudget(20, 3320, 22, 1262, 20, 292, 20, 292, nameof(CompactLoopFixture.Copy192), 1, 1, 192)]
+    [CpuBudget(28, 1748, 30, 659, 28, 199, 28, 199, nameof(CompactLoopFixture.ByteToWord), 1, 2, 0)]
+    [CpuBudget(28, 2004, 30, 659, 28, 199, 28, 199, nameof(CompactLoopFixture.ByteToLong), 1, 4, 0)]
+    [CpuBudget(30, 2004, 48, 1302, 46, 841, 46, 841, nameof(CompactLoopFixture.SignedByteToWord), -1, 2, 0)]
+    [CpuBudget(32, 2516, 48, 1494, 46, 841, 46, 841, nameof(CompactLoopFixture.SignedByteToLong), -1, 4, 0)]
+    [CpuBudget(28, 2004, 30, 659, 28, 199, 28, 199, nameof(CompactLoopFixture.WordToLong), 2, 4, 0)]
+    [CpuBudget(26, 2000, 30, 660, 26, 198, 26, 198, nameof(CompactLoopFixture.SignedWordToLong), -2, 4, 0)]
+    [CpuBudget(28, 1748, 30, 659, 28, 199, 28, 199, nameof(CompactLoopFixture.WordToByte), 2, 1, 0)]
+    [CpuBudget(26, 2000, 30, 660, 26, 198, 26, 198, nameof(CompactLoopFixture.LongToByte), 4, 1, 0)]
+    [CpuBudget(26, 2000, 30, 660, 26, 198, 26, 198, nameof(CompactLoopFixture.LongToWord), 4, 2, 0)]
+    [CpuBudget(22, 1980, 22, 653, 22, 197, 22, 197, nameof(CompactLoopFixture.FixedExpand), 1, 4, 64)]
+    [CpuBudget(20, 1976, 22, 654, 20, 196, 20, 196, nameof(CompactLoopFixture.FixedTruncate), 4, 2, 64)]
+    [CpuBudget(72, 1042, 84, 314, 72, 107, 72, 107, nameof(CompactLoopFixture.ByteRows), 0, 1, 0)]
+    [CpuBudget(62, 1226, 74, 393, 64, 122, 64, 122, nameof(CompactLoopFixture.WordRows), 0, 2, 0)]
+    [CpuBudget(34, 434, 36, 104, 34, 42, 34, 42, nameof(CompactLoopFixture.FixedByteRows), 0, 1, 8)]
+    [CpuBudget(34, 596, 34, 136, 34, 55, 34, 55, nameof(CompactLoopFixture.FixedWordRows), 0, 2, 8)]
+    [CpuBudget(50, 1492, 58, 560, 50, 166, 50, 166, nameof(CompactLoopFixture.ByteRows), 0, 1, 0, false)]
+    [CpuBudget(52, 1500, 62, 563, 54, 168, 54, 168, nameof(CompactLoopFixture.WordRows), 0, 2, 0, false)]
+    public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string entry, int source, int dest, int fixedCount,
         bool widen = true)
     {
         bool rows = source == 0;
@@ -43,14 +44,14 @@ public sealed class M68kCompactLoopTests(ITestOutputHelper output)
             AssemblyPath = typeof(CompactLoopFixture).Assembly.Location,
             EntryPoint = typeof(CompactLoopFixture).FullName + "::" + entry, IncludedExportNames = [],
             CodeSizeOptimizations = new() { WidenAlignedRamTransfers = rows && widen },
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine(asm.RenderAssembly(M68kCpuTarget.M68000));
+        output.WriteLine(asm.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x110000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
@@ -96,7 +97,7 @@ public sealed class M68kCompactLoopTests(ITestOutputHelper output)
                 else if (dest == 2) expected.WriteWord(dst, (ushort)value);
                 else expected.WriteLong(dst, value);
             }
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x100000);
             for (int n = 0; n < 8000 + 100 * count * height && cpu.State.ProgramCounter != 0x1000; n++)
                 cpu.ExecuteInstruction();
@@ -106,7 +107,7 @@ public sealed class M68kCompactLoopTests(ITestOutputHelper output)
                 $"Unexpected memory at {count} columns and {height} rows");
             if ((count, height) == sample)
             {
-                output.WriteLine($"BENCH {entry}{(widen ? "" : "Narrow")} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                output.WriteLine($"BENCH {cpuTarget} {entry}{(widen ? "" : "Narrow")} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                 Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
             }
         }
@@ -157,7 +158,7 @@ public sealed class M68kCompactLoopTests(ITestOutputHelper output)
     [InlineData("counter-live", false)]
     [InlineData("seed-flags", false)]
     [InlineData("entry", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void FullUnrollRequiresIndependentBody(string guard, bool unroll)
     {
         var a = new M68kAssembler();
@@ -213,7 +214,7 @@ public sealed class M68kCompactLoopTests(ITestOutputHelper output)
     [InlineData("disabled", false)]
     [InlineData("no-spare", false)]
     [InlineData("small", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void RegisterFillPreservesLivePattern(string guard, bool wide)
     {
         var a = new M68kAssembler

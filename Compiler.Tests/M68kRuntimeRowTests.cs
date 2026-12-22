@@ -15,37 +15,38 @@ public sealed class M68kRuntimeRowTests(ITestOutputHelper output)
 {
     [Theory]
     // The three-column case deliberately overlaps the two rectangles.
-    [InlineData(nameof(RuntimeRowFixture.Rows), 1, 60, 1832, false)]
-    [InlineData(nameof(RuntimeRowFixture.Words), 2, 66, 1852, false)]
-    [InlineData(nameof(RuntimeRowFixture.Packed), 1, 46, 1676)]
-    [InlineData(nameof(RuntimeRowFixture.Pitched), 2, 86, 1916, false)]
-    [InlineData(nameof(RuntimeRowFixture.Advance), 1, 74, 1876)]
-    [InlineData(nameof(RuntimeRowFixture.RowFill), 4, 52, 1752)]
-    [InlineData(nameof(RuntimeRowFixture.RowSum), 4, 56, 1892)]
-    [InlineData(nameof(RuntimeRowFixture.Sum), 2, 32, 1496)]
-    [InlineData(nameof(RuntimeRowFixture.Subtract), 2, 36, 1504)]
-    [InlineData(nameof(RuntimeRowFixture.FixedSum), 2, 22, 1464)]
-    [InlineData(nameof(RuntimeRowFixture.FillByte), 1, 50, 520)]
-    [InlineData(nameof(RuntimeRowFixture.FillWord), 2, 38, 820)]
-    [InlineData(nameof(RuntimeRowFixture.FixedFillByte), 1, 30, 450)]
-    [InlineData(nameof(RuntimeRowFixture.FixedFillWord), 2, 24, 772)]
-    [InlineData(nameof(RuntimeRowFixture.FillByte), 1, 28, 1240, false)]
-    [InlineData(nameof(RuntimeRowFixture.FillWord), 2, 28, 1240, false)]
-    public void CompiledLoop(string entry, int width, int maxBytes, int maxCycles, bool widen = true)
+    [CpuBudget(58, 1828, 90, 3295, 80, 1231, 80, 1231, nameof(RuntimeRowFixture.Rows), 1, false)]
+    [CpuBudget(64, 1848, 98, 3654, 90, 1606, 90, 1606, nameof(RuntimeRowFixture.Words), 2, false)]
+    [CpuBudget(44, 1672, 94, 4511, 84, 1295, 84, 1295, nameof(RuntimeRowFixture.Packed), 1)]
+    [CpuBudget(82, 1908, 128, 5089, 118, 1811, 118, 1811, nameof(RuntimeRowFixture.Pitched), 2, false)]
+    [CpuBudget(70, 1868, 74, 689, 70, 181, 70, 181, nameof(RuntimeRowFixture.Advance), 1)]
+    [CpuBudget(48, 1744, 54, 559, 48, 166, 48, 166, nameof(RuntimeRowFixture.RowFill), 4)]
+    [CpuBudget(54, 1888, 60, 627, 54, 169, 54, 169, nameof(RuntimeRowFixture.RowSum), 4)]
+    [CpuBudget(28, 1488, 32, 533, 28, 137, 28, 137, nameof(RuntimeRowFixture.Sum), 2)]
+    [CpuBudget(32, 1496, 36, 535, 32, 137, 32, 137, nameof(RuntimeRowFixture.Subtract), 2)]
+    [CpuBudget(22, 1464, 24, 527, 22, 135, 22, 135, nameof(RuntimeRowFixture.FixedSum), 2)]
+    [CpuBudget(50, 520, 54, 154, 50, 49, 50, 49, nameof(RuntimeRowFixture.FillByte), 1)]
+    [CpuBudget(38, 820, 44, 254, 38, 76, 38, 76, nameof(RuntimeRowFixture.FillWord), 2)]
+    [CpuBudget(30, 450, 32, 136, 30, 42, 30, 42, nameof(RuntimeRowFixture.FixedFillByte), 1)]
+    [CpuBudget(24, 772, 24, 240, 24, 71, 24, 71, nameof(RuntimeRowFixture.FixedFillWord), 2)]
+    [CpuBudget(24, 1232, 28, 468, 24, 134, 24, 134, nameof(RuntimeRowFixture.FillByte), 1, false)]
+    [CpuBudget(24, 1232, 28, 468, 24, 134, 24, 134, nameof(RuntimeRowFixture.FillWord), 2, false)]
+    public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string entry, int width, bool widen = true)
     {
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(RuntimeRowFixture).Assembly.Location,
             EntryPoint = typeof(RuntimeRowFixture).FullName + "::" + entry, IncludedExportNames = [],
             CodeSizeOptimizations = new() { WidenAlignedRamTransfers = widen },
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine(asm.RenderAssembly(M68kCpuTarget.M68000));
+        output.WriteLine(asm.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         bool rectangle = entry is "Rows" or "Words" or "Advance" or "Pitched" or "Packed" or "RowSum" or "RowFill";
         var bus = new TestBus(0x160000);
@@ -98,7 +99,7 @@ public sealed class M68kRuntimeRowTests(ITestOutputHelper output)
                 }
                 else sum = unchecked(sum + (entry == "Subtract" ? -1 : 1) * (short)expected.ReadWord((uint)src));
             }
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x150000);
             for (int n = 0; n < 8000 + 80 * columns * rows && cpu.State.ProgramCounter != 0x1000; n++)
                 cpu.ExecuteInstruction();
@@ -109,7 +110,7 @@ public sealed class M68kRuntimeRowTests(ITestOutputHelper output)
                 $"Unexpected memory at {columns} columns and {rows} rows");
             if (columns * rows == 64)
             {
-                output.WriteLine($"BENCH {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                output.WriteLine($"BENCH {cpuTarget} {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                 Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
             }
         }

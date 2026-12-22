@@ -14,45 +14,46 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kLoopKernelTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(nameof(KernelFixture.Totals), 36, 2396)]
-    [InlineData(nameof(KernelFixture.Copy), 22, 1472)]
-    [InlineData(nameof(KernelFixture.CopyLong), 22, 1984)]
-    [InlineData(nameof(KernelFixture.CopyWord), 22, 1472)]
-    [InlineData(nameof(KernelFixture.Fill), 18, 1200)]
-    [InlineData(nameof(KernelFixture.FillWord), 22, 1208)]
-    [InlineData(nameof(KernelFixture.Mismatch), 38, 1486)]
-    [InlineData(nameof(KernelFixture.Find), 34, 1214)]
-    [InlineData(nameof(KernelFixture.Runtime), 50, 1522)]
-    [InlineData(nameof(KernelFixture.Uneven), 40, 1552)]
-    [InlineData(nameof(KernelFixture.Escaped), 0, 0)]
-    [InlineData(nameof(KernelFixture.Copy), 22, 570, true)]
-    [InlineData(nameof(KernelFixture.CopyWord), 22, 1050, true)]
-    [InlineData(nameof(KernelFixture.Fill), 22, 450, true)]
-    [InlineData(nameof(KernelFixture.FillWord), 22, 800, true)]
-    [InlineData(nameof(KernelFixture.CopyTail), 22, 1510, true)]
-    [InlineData(nameof(KernelFixture.FillZero), 18, 408, true)]
-    public void Kernel(string entry, int maxBytes, int maxCycles, bool widen = false)
+    [CpuBudget(32, 2388, 86, 2409, 86, 1300, 86, 1300, nameof(KernelFixture.Totals))]
+    [CpuBudget(18, 1464, 20, 590, 18, 132, 18, 132, nameof(KernelFixture.Copy))]
+    [CpuBudget(18, 1976, 20, 590, 18, 132, 18, 132, nameof(KernelFixture.CopyLong))]
+    [CpuBudget(18, 1464, 20, 590, 18, 132, 18, 132, nameof(KernelFixture.CopyWord))]
+    [CpuBudget(16, 1196, 16, 458, 16, 132, 16, 132, nameof(KernelFixture.Fill))]
+    [CpuBudget(20, 1204, 20, 460, 20, 132, 20, 132, nameof(KernelFixture.FillWord))]
+    [CpuBudget(34, 1478, 36, 656, 34, 134, 34, 134, nameof(KernelFixture.Mismatch))]
+    [CpuBudget(32, 1210, 36, 526, 32, 134, 32, 134, nameof(KernelFixture.Find))]
+    [CpuBudget(50, 1522, 56, 667, 50, 141, 50, 141, nameof(KernelFixture.Runtime))]
+    [CpuBudget(36, 1544, 40, 686, 36, 140, 36, 140, nameof(KernelFixture.Uneven))]
+    [CpuBudget(74, 1596, 70, 333, 72, 157, 72, 157, nameof(KernelFixture.Escaped))]
+    [CpuBudget(18, 536, 20, 158, 18, 36, 18, 36, nameof(KernelFixture.Copy), true)]
+    [CpuBudget(18, 1016, 20, 302, 18, 68, 18, 68, nameof(KernelFixture.CopyWord), true)]
+    [CpuBudget(20, 404, 20, 124, 20, 36, 20, 36, nameof(KernelFixture.Fill), true)]
+    [CpuBudget(20, 756, 20, 236, 20, 68, 20, 68, nameof(KernelFixture.FillWord), true)]
+    [CpuBudget(18, 1486, 20, 599, 18, 134, 18, 134, nameof(KernelFixture.CopyTail), true)]
+    [CpuBudget(16, 396, 16, 122, 16, 36, 16, 36, nameof(KernelFixture.FillZero), true)]
+    public void Kernel(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string entry, bool widen = false)
     {
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(KernelFixture).Assembly.Location,
             EntryPoint = typeof(KernelFixture).FullName + "::" + entry, IncludedExportNames = [],
             CodeSizeOptimizations = widen ? new() { WidenAlignedRamTransfers = true } : null,
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var a = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine(a.RenderAssembly(M68kCpuTarget.M68000));
+        output.WriteLine(a.RenderAssembly(cpuTarget));
         var bus = new TestBus(0x81000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
-        if (maxBytes > 0) Assert.InRange(image.Code.Length, 1, maxBytes);
+        Assert.InRange(image.Code.Length, 1, maxBytes);
         const int source = 0x20000, destination = 0x40000;
         if (entry == nameof(KernelFixture.Escaped))
         {
-            Assert.Equal(KernelFixture.Escaped(), Run(source, destination, 0, false));
+            Assert.Equal(KernelFixture.Escaped(), Run(source, destination, 0, true));
         }
         else if (entry == nameof(KernelFixture.Totals))
         {
@@ -126,13 +127,13 @@ public sealed class M68kLoopKernelTests(ITestOutputHelper output)
             bus.WriteLong(0x2004, unchecked((uint)to));
             bus.WriteLong(0x2008, (uint)count | 0xdead0000);
             bus.WriteLong(0x80000, 0x1000);
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x80000);
             for (int n = 0; n < 150000 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
             if (measure)
             {
-                output.WriteLine($"BENCH {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                output.WriteLine($"BENCH {cpuTarget} {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                 Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
             }
             return cpu.State.D[0];

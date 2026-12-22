@@ -15,28 +15,29 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(nameof(LoopAndCallFixture.FixedField), 22, 1844)]
-    [InlineData(nameof(LoopAndCallFixture.TwoFields), 28, 3380)]
-    [InlineData(nameof(LoopAndCallFixture.AcrossCalls), 38, 192)]
-    [InlineData(nameof(LoopAndCallFixture.CallLoop), 32, 4924)]
-    [InlineData(nameof(LoopAndCallFixture.Compare), 26, 70)]
-    [InlineData(nameof(LoopAndCallFixture.Combine), 40, 3230)]
-    [InlineData(nameof(LoopAndCallFixture.DotSum), 32, 3276)]
-    [InlineData(nameof(LoopAndCallFixture.FindZero), 24, 1002)]
-    public void CompiledCodeMatchesReference(string entry, int maxBytes, int maxCycles)
+    [CpuBudget(20, 1840, 20, 587, 20, 133, 20, 133, nameof(LoopAndCallFixture.FixedField))]
+    [CpuBudget(26, 3376, 26, 843, 26, 261, 26, 261, nameof(LoopAndCallFixture.TwoFields))]
+    [CpuBudget(38, 192, 38, 41, 38, 21, 38, 21, nameof(LoopAndCallFixture.AcrossCalls))]
+    [CpuBudget(32, 4924, 32, 1165, 32, 517, 32, 517, nameof(LoopAndCallFixture.CallLoop))]
+    [CpuBudget(24, 70, 26, 18, 24, 7, 24, 7, nameof(LoopAndCallFixture.Compare))]
+    [CpuBudget(38, 3226, 42, 881, 40, 268, 40, 268, nameof(LoopAndCallFixture.Combine))]
+    [CpuBudget(30, 3272, 54, 1943, 30, 327, 30, 327, nameof(LoopAndCallFixture.DotSum))]
+    [CpuBudget(22, 1002, 22, 355, 22, 93, 22, 93, nameof(LoopAndCallFixture.FindZero))]
+    public void CompiledCodeMatchesReference(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string entry)
     {
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(LoopAndCallFixture).Assembly.Location,
             EntryPoint = typeof(LoopAndCallFixture).FullName + "::" + entry, IncludedExportNames = [],
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var a = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine(a.RenderAssembly(M68kCpuTarget.M68000));
+        output.WriteLine(a.RenderAssembly(cpuTarget));
         var bus = new TestBus(0x81000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
         foreach (uint seed in new uint[] { 17, 0, 1, 41, 42, 43, 63, 64, 0x7fffffff, 0x80000000, uint.MaxValue })
@@ -83,7 +84,7 @@ public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
                 if (sums != null) expected = sums[^1];
             }
             bus.WriteLong(0x80000, 0x1000);
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x80000);
             for (int i = 0; i < 5000 && cpu.State.ProgramCounter != 0x1000; i++) cpu.ExecuteInstruction();
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
@@ -93,7 +94,7 @@ public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
                     Assert.Equal(sums[j], bus.ReadLong(destination + 4 * j));
             if (seed == 42)
             {
-                output.WriteLine($"BENCH {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                output.WriteLine($"BENCH {cpuTarget} {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                 Assert.InRange(image.Code.Length, 1, maxBytes);
                 Assert.InRange(cpu.State.Cycles, 1, maxCycles);
             }
@@ -307,7 +308,7 @@ public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
         a.EmitWord(0x4E75);
         a.OptimizeForCpu(scenario == "cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
         var code = M68kInstructionDataflow.Analyze(a).Instructions;
-        Assert.Equal(scenario == "stable", code.Any(i => i.Opcode == 0xD6A8 && i.ExtensionWord == 12));
+        Assert.Equal(scenario is "stable" or "cpu", code.Any(i => i.Opcode == 0xD6A8 && i.ExtensionWord == 12));
     }
 
     [Theory]
@@ -396,7 +397,7 @@ public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
     [InlineData("address", false)]
     [InlineData("clobber", false)]
     [InlineData("join", true)]
-    [InlineData("cpu", false)]
+    [InlineData("cpu", true)]
     public void ReusingBranchFlagsRequiresAgreementOnEveryPath(string scenario, bool reuse)
     {
         var a = new M68kAssembler();

@@ -21,7 +21,7 @@ public sealed class M68kThroughputTests(ITestOutputHelper output)
     [InlineData("call", 8, false)]
     [InlineData("volatile", 8, false)]
     [InlineData("checked", 8, false)]
-    [InlineData("other-cpu", 8, false)]
+    [InlineData("other-cpu", 8, true)]
     public void SchedulingReducesPeakWithinPureRegions(string scenario, int count, bool schedule)
     {
         var f = new M68kMachineFunction("pressure", 0);
@@ -68,7 +68,7 @@ public sealed class M68kThroughputTests(ITestOutputHelper output)
     [InlineData("shared", false)]
     [InlineData("flags", false)]
     [InlineData("barrier", false)]
-    [InlineData("other-cpu", false)]
+    [InlineData("other-cpu", true)]
     public void ReassociationRequiresPrivateUncheckedIntegers(string scenario, bool fold)
     {
         var f = new M68kMachineFunction("offsets", 0);
@@ -159,27 +159,28 @@ public sealed class M68kThroughputTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(nameof(ThroughputFixture.Bytes), 1, 30, 1484)]
-    [InlineData(nameof(ThroughputFixture.Words), 2, 30, 1484)]
-    [InlineData(nameof(ThroughputFixture.Longs), 4, 30, 1996)]
-    [InlineData(nameof(ThroughputFixture.Offsets), 0, 10, 44)]
-    [InlineData(nameof(ThroughputFixture.Masks), 0, 14, 52)]
-    [InlineData(nameof(ThroughputFixture.Cancel), 0, 12, 52)]
-    [InlineData(nameof(ThroughputFixture.Pressure), 0, 64, 216)]
-    public void CompiledCodeMatchesReference(string entry, int width, int maxBytes, int maxCycles)
+    [CpuBudget(24, 1478, 24, 656, 24, 135, 24, 135, nameof(ThroughputFixture.Bytes), 1)]
+    [CpuBudget(24, 1478, 24, 656, 24, 135, 24, 135, nameof(ThroughputFixture.Words), 2)]
+    [CpuBudget(24, 1990, 24, 656, 24, 135, 24, 135, nameof(ThroughputFixture.Longs), 4)]
+    [CpuBudget(10, 44, 10, 9, 10, 4, 10, 4, nameof(ThroughputFixture.Offsets), 0)]
+    [CpuBudget(14, 52, 14, 11, 14, 4, 14, 4, nameof(ThroughputFixture.Masks), 0)]
+    [CpuBudget(12, 52, 12, 11, 12, 4, 12, 4, nameof(ThroughputFixture.Cancel), 0)]
+    [CpuBudget(64, 216, 64, 37, 64, 30, 64, 30, nameof(ThroughputFixture.Pressure), 0)]
+    public void CompiledCodeMatchesReference(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string entry, int width)
     {
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(ThroughputFixture).Assembly.Location,
             EntryPoint = typeof(ThroughputFixture).FullName + "::" + entry, IncludedExportNames = [],
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var a = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine(a.RenderAssembly(M68kCpuTarget.M68000));
+        output.WriteLine(a.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x81000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
@@ -209,7 +210,7 @@ public sealed class M68kThroughputTests(ITestOutputHelper output)
                 };
             }
             bus.WriteLong(0x80000, 0x1000);
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x80000);
             for (int n = 0; n < 8000 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
@@ -222,7 +223,7 @@ public sealed class M68kThroughputTests(ITestOutputHelper output)
             }
             if (seed == 64)
             {
-                output.WriteLine($"BENCH {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                output.WriteLine($"BENCH {cpuTarget} {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                 Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
             }
         }

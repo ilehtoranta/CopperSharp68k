@@ -37,11 +37,10 @@ internal sealed partial class M68kPeepholeOptimizer
             if (mul.Length != 2 || (mul.Opcode & 0xF1F8) is not (0xC0C0 or 0xC1C0) ||
                 _assembler.TryGetInstructionEffects(mul.Offset, out _)) continue;
             int destination = (mul.Opcode >> 9) & 7;
-            if (_cpu == M68kCpuTarget.M68000 && TryFoldQ15Result(instructions, index, destination, dataflow))
+            if (TryFoldQ15Result(instructions, index, destination, dataflow))
                 return true;
             if (index == 0) continue;
             var op = instructions[index - 1];
-            if (_cpu == M68kCpuTarget.M68000)
             {
                 int extended = op.Opcode & 7;
                 if (op.Opcode == (0x48C0 | extended) &&

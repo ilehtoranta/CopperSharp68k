@@ -46,9 +46,7 @@ internal static class M68kMachineArithmeticOptimizer
 	{
 		var plans = new Dictionary<int, M68kIntegerArithmeticPlan>();
 		// Pairing is also useful for native long division on 68020 and later.
-		// The remaining strength reductions select MC68000 instructions only.
 		CombineDivisions(function, cpu, module);
-		if (cpu != M68kCpuTarget.M68000) return plans;
 		if (module != null) M68kMachineLoopOptimizer.HoistLoopLoads(function, module);
 		var ranges = new M68kIntegerRangeAnalysis(function);
 		ranges.ProveArrayAccesses();
@@ -162,7 +160,13 @@ internal static class M68kMachineArithmeticOptimizer
 						}
 					}
 				}
-				if (plan is null) continue;
+				// Paired long division uses D2 on later CPUs. Keep the native
+				// divide and its result convention. Large synthesized products
+				// also cost more space than a native MULS.L.
+				if (plan is null || cpu != M68kCpuTarget.M68000 &&
+					(instruction.Definitions.Length == 2 || plan.Kind is M68kIntegerArithmeticKind.SignedPowerOfTwoDivision
+						or M68kIntegerArithmeticKind.FactoredWordMultiply
+						or M68kIntegerArithmeticKind.ShiftSubtractMultiply)) continue;
 				plans.Add(instruction.Id, plan);
 				if (plan.Kind is M68kIntegerArithmeticKind.SignedWordMultiply or M68kIntegerArithmeticKind.UnsignedWordMultiply &&
 					instruction.Uses.All(value => IsPrivateOperandCopy(function, value, instruction.Id)))

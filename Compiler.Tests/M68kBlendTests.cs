@@ -124,48 +124,49 @@ public sealed class M68kBlendTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(nameof(BlendFixture.BlendByte), 1, "Blend", 52, 4084)]
-    [InlineData(nameof(BlendFixture.CachedByte), 1, "Cached", 50, 3572)]
-    [InlineData(nameof(BlendFixture.MaskByte), 1, "Mask", 50, 3064)]
-    [InlineData(nameof(BlendFixture.MergeByte), 1, "Merge", 48, 3316)]
-    [InlineData(nameof(BlendFixture.BlendWord), 2, "Blend", 52, 4084)]
-    [InlineData(nameof(BlendFixture.CachedWord), 2, "Cached", 50, 3572)]
-    [InlineData(nameof(BlendFixture.MaskWord), 2, "Mask", 50, 3064)]
-    [InlineData(nameof(BlendFixture.MergeWord), 2, "Merge", 48, 3316)]
-    [InlineData(nameof(BlendFixture.BlendLong), 4, "Blend", 50, 6128)]
-    [InlineData(nameof(BlendFixture.CachedLong), 4, "Cached", 48, 5360)]
-    [InlineData(nameof(BlendFixture.MaskLong), 4, "Mask", 48, 4596)]
-    [InlineData(nameof(BlendFixture.MergeLong), 4, "Merge", 46, 4976)]
-    [InlineData(nameof(BlendFixture.AddWord), 2, "Add", 40, 2532)]
-    [InlineData(nameof(BlendFixture.AddLong), 4, "Add", 38, 3552)]
-    [InlineData(nameof(BlendFixture.SubWord), 2, "Sub", 40, 2532)]
-    [InlineData(nameof(BlendFixture.SubLong), 4, "Sub", 38, 3552)]
-    [InlineData(nameof(BlendFixture.LeftWord), 2, "Left", 38, 2020)]
-    [InlineData(nameof(BlendFixture.LeftLong), 4, "Left", 34, 2780)]
-    [InlineData(nameof(BlendFixture.RightWord), 2, "Right", 36, 2276)]
-    [InlineData(nameof(BlendFixture.RightLong), 4, "Right", 34, 2914)]
-    [InlineData(nameof(BlendFixture.ExpandByte), 1, "Expand", 42, 3680)]
-    [InlineData(nameof(BlendFixture.SwapByte), 1, "Swap", 42, 3680)]
-    [InlineData(nameof(BlendFixture.PaletteByte), 1, "Palette", 52, 4980)]
-    [InlineData(nameof(BlendFixture.PaletteWord), 2, "Palette", 56, 5492)]
-    [InlineData(nameof(BlendFixture.PaletteLong), 4, "Palette", 58, 6768)]
-    [InlineData(nameof(BlendFixture.ReverseByte), 1, "Reverse", 52, 4980)]
-    [InlineData(nameof(BlendFixture.ReverseWord), 2, "Reverse", 56, 5492)]
-    [InlineData(nameof(BlendFixture.ReverseLong), 4, "Reverse", 58, 6768)]
-    public void Compiled(string name, int width, string op, int bytes, int cycles)
+    [CpuBudget(52, 4084, 56, 1436, 52, 588, 52, 588, nameof(BlendFixture.BlendByte), 1, "Blend")]
+    [CpuBudget(50, 3572, 54, 1244, 50, 524, 50, 524, nameof(BlendFixture.CachedByte), 1, "Cached")]
+    [CpuBudget(50, 3064, 56, 1054, 54, 463, 54, 463, nameof(BlendFixture.MaskByte), 1, "Mask")]
+    [CpuBudget(48, 3316, 52, 1180, 48, 460, 48, 460, nameof(BlendFixture.MergeByte), 1, "Merge")]
+    [CpuBudget(52, 4084, 56, 1436, 54, 589, 54, 589, nameof(BlendFixture.BlendWord), 2, "Blend")]
+    [CpuBudget(50, 3572, 54, 1244, 52, 525, 52, 525, nameof(BlendFixture.CachedWord), 2, "Cached")]
+    [CpuBudget(50, 3064, 56, 1055, 52, 462, 52, 462, nameof(BlendFixture.MaskWord), 2, "Mask")]
+    [CpuBudget(48, 3316, 52, 1180, 50, 461, 50, 461, nameof(BlendFixture.MergeWord), 2, "Merge")]
+    [CpuBudget(50, 6128, 56, 1437, 52, 588, 52, 588, nameof(BlendFixture.BlendLong), 4, "Blend")]
+    [CpuBudget(48, 5360, 54, 1245, 50, 524, 50, 524, nameof(BlendFixture.CachedLong), 4, "Cached")]
+    [CpuBudget(48, 4596, 52, 1052, 50, 461, 50, 461, nameof(BlendFixture.MaskLong), 4, "Mask")]
+    [CpuBudget(46, 4976, 52, 1181, 48, 460, 48, 460, nameof(BlendFixture.MergeLong), 4, "Merge")]
+    [CpuBudget(40, 2532, 44, 922, 42, 332, 42, 332, nameof(BlendFixture.AddWord), 2, "Add")]
+    [CpuBudget(38, 3552, 94, 3547, 92, 1997, 92, 1997, nameof(BlendFixture.AddLong), 4, "Add")]
+    [CpuBudget(40, 2532, 44, 922, 42, 332, 42, 332, nameof(BlendFixture.SubWord), 2, "Sub")]
+    [CpuBudget(38, 3552, 96, 3611, 94, 2061, 94, 2061, nameof(BlendFixture.SubLong), 4, "Sub")]
+    [CpuBudget(38, 2020, 76, 2268, 72, 1422, 72, 1422, nameof(BlendFixture.LeftWord), 2, "Left")]
+    [CpuBudget(34, 2780, 76, 3034, 70, 1357, 70, 1357, nameof(BlendFixture.LeftLong), 4, "Left")]
+    [CpuBudget(36, 2276, 80, 2586, 74, 1549, 74, 1549, nameof(BlendFixture.RightWord), 2, "Right")]
+    [CpuBudget(34, 2914, 80, 3354, 74, 1485, 74, 1485, nameof(BlendFixture.RightLong), 4, "Right")]
+    [CpuBudget(42, 3680, 44, 1110, 42, 458, 42, 458, nameof(BlendFixture.ExpandByte), 1, "Expand")]
+    [CpuBudget(42, 3680, 44, 1110, 42, 458, 42, 458, nameof(BlendFixture.SwapByte), 1, "Swap")]
+    [CpuBudget(52, 4980, 56, 1500, 52, 460, 52, 460, nameof(BlendFixture.PaletteByte), 1, "Palette")]
+    [CpuBudget(56, 5492, 60, 1628, 58, 589, 58, 589, nameof(BlendFixture.PaletteWord), 2, "Palette")]
+    [CpuBudget(58, 6768, 64, 1757, 60, 652, 60, 652, nameof(BlendFixture.PaletteLong), 4, "Palette")]
+    [CpuBudget(52, 4980, 56, 1500, 52, 460, 52, 460, nameof(BlendFixture.ReverseByte), 1, "Reverse")]
+    [CpuBudget(56, 5492, 60, 1628, 58, 589, 58, 589, nameof(BlendFixture.ReverseWord), 2, "Reverse")]
+    [CpuBudget(58, 6768, 64, 1757, 60, 652, 60, 652, nameof(BlendFixture.ReverseLong), 4, "Reverse")]
+    public void Compiled(M68kCpuTarget cpuTarget, M68kCpuModel model, int bytes, int cycles,
+        string name, int width, string op)
     {
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(BlendFixture).Assembly.Location,
             EntryPoint = typeof(BlendFixture).FullName + "::" + name, IncludedExportNames = [],
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine($"ASM {name} " + string.Join(" ", asm.RenderAssembly(M68kCpuTarget.M68000)
+        output.WriteLine($"ASM {name} " + string.Join(" ", asm.RenderAssembly(cpuTarget)
             .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
         Assert.InRange(image.Code.Length, 1, bytes);
         var bus = new TestBus(0x200000);
@@ -248,7 +249,7 @@ public sealed class M68kBlendTests(ITestOutputHelper output)
             bus.WriteLong(0x2008, (uint)dst);
             bus.WriteLong(0x200C, op == "Mask" ? uniform : table);
             bus.WriteLong(0x18000, 0x1000);
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x18000);
             for (int r = 0; r < 8; r++) cpu.State.D[r] = 0xCAFE0000u + (uint)r;
             for (int i = 0; i < 500 + 100 * count && cpu.State.ProgramCounter != 0x1000; i++) cpu.ExecuteInstruction();
@@ -258,7 +259,7 @@ public sealed class M68kBlendTests(ITestOutputHelper output)
             Assert.True(expected.AsSpan(dst - 1, size + 2).SequenceEqual(bus.Memory.AsSpan(dst - 1, size + 2)));
             if (count == 64 && dst == buffer && src != dst && pattern == 0)
             {
-                output.WriteLine($"BENCH {name} {image.Code.Length} {cpu.State.Cycles}");
+                output.WriteLine($"BENCH {cpuTarget} {name} {image.Code.Length} {cpu.State.Cycles}");
                 Assert.InRange((long)cpu.State.Cycles, 1, cycles);
             }
         }

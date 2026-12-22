@@ -14,28 +14,29 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kWideRowTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(typeof(RuntimeRowFixture), nameof(RuntimeRowFixture.Rows), 1, 68, 1208)]
-    [InlineData(typeof(RuntimeRowFixture), nameof(RuntimeRowFixture.Words), 2, 68, 1562)]
-    [InlineData(typeof(RuntimeRowFixture), nameof(RuntimeRowFixture.Pitched), 2, 88, 1626)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.FixedBytes), 1, 28, 808)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.FixedWords), 2, 30, 1288)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.FixedByteFill), 1, 28, 612)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.FixedWordFill), 2, 30, 964)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.ByteFill), 1, 62, 996)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.WordFill), 2, 58, 1210)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.Grouped), 1, 64, 922)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.OddPitch), 1, 58, 1828)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.FixedTail), 1, 28, 616)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.SumBytes), 1, 28, 1740)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.SumWords), 2, 28, 1740)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.SubBytes), 1, 32, 1748)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.SubWords), 2, 32, 1748)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.FixedSumBytes), 1, 22, 1716)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.FixedSumWords), 2, 22, 1716)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.SumLongs), 4, 24, 1608)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.Copy), 1, 24, 1488)]
-    [InlineData(typeof(WideRowFixture), nameof(WideRowFixture.Signed), 2, 28, 1488)]
-    public void CompiledLoop(Type fixture, string entry, int width, int maxBytes, int maxCycles)
+    [CpuBudget(68, 1208, 90, 3295, 80, 1231, 80, 1231, typeof(RuntimeRowFixture), nameof(RuntimeRowFixture.Rows), 1)]
+    [CpuBudget(68, 1562, 98, 3654, 90, 1606, 90, 1606, typeof(RuntimeRowFixture), nameof(RuntimeRowFixture.Words), 2)]
+    [CpuBudget(88, 1626, 128, 5089, 118, 1811, 118, 1811, typeof(RuntimeRowFixture), nameof(RuntimeRowFixture.Pitched), 2)]
+    [CpuBudget(24, 584, 74, 3285, 68, 1144, 68, 1144, typeof(WideRowFixture), nameof(WideRowFixture.FixedBytes), 1)]
+    [CpuBudget(30, 904, 88, 3741, 82, 1600, 82, 1600, typeof(WideRowFixture), nameof(WideRowFixture.FixedWords), 2)]
+    [CpuBudget(24, 388, 24, 92, 24, 36, 24, 36, typeof(WideRowFixture), nameof(WideRowFixture.FixedByteFill), 1)]
+    [CpuBudget(30, 580, 30, 132, 30, 52, 30, 52, typeof(WideRowFixture), nameof(WideRowFixture.FixedWordFill), 2)]
+    [CpuBudget(62, 996, 76, 304, 62, 101, 62, 101, typeof(WideRowFixture), nameof(WideRowFixture.ByteFill), 1)]
+    [CpuBudget(58, 1210, 66, 385, 58, 118, 58, 118, typeof(WideRowFixture), nameof(WideRowFixture.WordFill), 2)]
+    [CpuBudget(64, 922, 94, 3297, 84, 1231, 84, 1231, typeof(WideRowFixture), nameof(WideRowFixture.Grouped), 1)]
+    [CpuBudget(58, 1828, 64, 697, 58, 177, 58, 177, typeof(WideRowFixture), nameof(WideRowFixture.OddPitch), 1)]
+    [CpuBudget(28, 616, 74, 2893, 68, 1008, 68, 1008, typeof(WideRowFixture), nameof(WideRowFixture.FixedTail), 1)]
+    [CpuBudget(28, 1740, 32, 596, 28, 200, 28, 200, typeof(WideRowFixture), nameof(WideRowFixture.SumBytes), 1)]
+    [CpuBudget(28, 1740, 32, 596, 28, 200, 28, 200, typeof(WideRowFixture), nameof(WideRowFixture.SumWords), 2)]
+    [CpuBudget(32, 1748, 36, 598, 32, 200, 32, 200, typeof(WideRowFixture), nameof(WideRowFixture.SubBytes), 1)]
+    [CpuBudget(32, 1748, 36, 598, 32, 200, 32, 200, typeof(WideRowFixture), nameof(WideRowFixture.SubWords), 2)]
+    [CpuBudget(22, 1716, 24, 590, 22, 198, 22, 198, typeof(WideRowFixture), nameof(WideRowFixture.FixedSumBytes), 1)]
+    [CpuBudget(22, 1716, 24, 590, 22, 198, 22, 198, typeof(WideRowFixture), nameof(WideRowFixture.FixedSumWords), 2)]
+    [CpuBudget(24, 1608, 26, 529, 24, 135, 24, 135, typeof(WideRowFixture), nameof(WideRowFixture.SumLongs), 4)]
+    [CpuBudget(24, 1488, 28, 596, 24, 134, 24, 134, typeof(WideRowFixture), nameof(WideRowFixture.Copy), 1)]
+    [CpuBudget(28, 1488, 32, 533, 28, 137, 28, 137, typeof(WideRowFixture), nameof(WideRowFixture.Signed), 2)]
+    public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        Type fixture, string entry, int width)
     {
         bool sum = entry.Contains("Sum") || entry.StartsWith("Sub", StringComparison.Ordinal) || entry == "Signed";
         bool rectangle = !sum && entry != "Copy";
@@ -44,14 +45,14 @@ public sealed class M68kWideRowTests(ITestOutputHelper output)
             AssemblyPath = fixture.Assembly.Location,
             EntryPoint = fixture.FullName + "::" + entry, IncludedExportNames = [],
             CodeSizeOptimizations = new() { WidenAlignedRamTransfers = rectangle },
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine(asm.RenderAssembly(M68kCpuTarget.M68000));
+        output.WriteLine(asm.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x160000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
@@ -109,7 +110,7 @@ public sealed class M68kWideRowTests(ITestOutputHelper output)
                 }
                 else Array.Copy(expected.Memory, src, expected.Memory, dst, width);
             }
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x150000);
             for (int n = 0; n < 8000 + 100 * count * rows && cpu.State.ProgramCounter != 0x1000; n++)
                 cpu.ExecuteInstruction();
@@ -120,7 +121,7 @@ public sealed class M68kWideRowTests(ITestOutputHelper output)
                 $"Unexpected memory at {count} columns and {rows} rows");
             if ((count, rows) == benchmark)
             {
-                output.WriteLine($"BENCH {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                output.WriteLine($"BENCH {cpuTarget} {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                 Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
             }
         }
@@ -166,7 +167,7 @@ public sealed class M68kWideRowTests(ITestOutputHelper output)
     [InlineData("live-counter", 4)]
     [InlineData("reads-counter", 4)]
     [InlineData("extra-entry", 4)]
-    [InlineData("other-cpu", 4)]
+    [InlineData("other-cpu", 0)]
     public void DbraSetupRequiresWordOnlyCounter(string guard, int setupBytes)
     {
         var a = new M68kAssembler();

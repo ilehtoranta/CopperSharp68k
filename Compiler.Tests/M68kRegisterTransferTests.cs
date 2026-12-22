@@ -74,7 +74,7 @@ public sealed class M68kRegisterTransferTests
             Assert.Equal(original, Build(ops, true, guard: "live"));
             Assert.Equal(original, Build(ops, true, guard: "entry"));
             Assert.Equal(original, Build(ops, true, guard: "effects"));
-            Assert.Equal(original, Build(ops, true, guard: "cpu"));
+            Assert.Equal(Build(ops, true), Build(ops, true, guard: "cpu"));
         }
         Assert.Equal(Build(address, false), Build(address, true, M68kConditionCodeSet.Zero));
         ushort[] alias = [0x321A, 0x48C1, 0xD5C1]; // (A2)+ and destination A2

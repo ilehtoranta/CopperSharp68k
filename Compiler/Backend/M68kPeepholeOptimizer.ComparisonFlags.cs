@@ -11,7 +11,6 @@ internal sealed partial class M68kPeepholeOptimizer
     // for a different relation in a successor. Check every incoming path.
     private bool TryReuseComparisonFlags(M68kInstructionDataflow dataflow)
     {
-        if (_cpu != M68kCpuTarget.M68000) return false;
         var code = ExecutableCandidates(dataflow);
         for (int i = 1; i + 1 < code.Count; i++)
         {

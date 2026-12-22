@@ -51,7 +51,7 @@ internal sealed partial class M68kPeepholeOptimizer
         int spare = temps & ~(1 << value);
         if (spare == 0 || start == 1 && a.Base == output.Base ||
             _assembler.GeneratedCodeSizeOptions?.ReuseSlidingWindowLoads != true ||
-            !GeneratedSizeEligible(code[first].Offset, code[end].Offset))
+            !LoopRangeEligible(code[first].Offset, code[end].Offset))
         {
             // Preserve both original reads, including their order, when
             // the store could overwrite the next iteration's input.

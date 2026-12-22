@@ -14,32 +14,33 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kStreamArithmeticTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(nameof(StreamArithmeticFixture.Sum), 28, 1616)]
-    [InlineData(nameof(StreamArithmeticFixture.Stride), 32, 2132)]
-    [InlineData(nameof(StreamArithmeticFixture.SumBoth), 42, 3308)]
-    [InlineData(nameof(StreamArithmeticFixture.Copy), 28, 1496)]
-    [InlineData(nameof(StreamArithmeticFixture.Fill), 28, 1232)]
-    [InlineData(nameof(StreamArithmeticFixture.Signed), 40, 5420)]
-    [InlineData(nameof(StreamArithmeticFixture.Unsigned), 40, 5482)]
-    [InlineData(nameof(StreamArithmeticFixture.FixedDot), 30, 5388)]
-    [InlineData(nameof(StreamArithmeticFixture.Interleaved), 36, 2532)]
-    [InlineData(nameof(StreamArithmeticFixture.FixedPair), 26, 2496)]
-    [InlineData(nameof(StreamArithmeticFixture.Padded), 28, 3008)]
-    [InlineData(nameof(StreamArithmeticFixture.Stereo), 26, 5496)]
-    public void CompiledLoop(string entry, int maxBytes, int maxCycles)
+    [CpuBudget(24, 1608, 26, 529, 24, 135, 24, 135, nameof(StreamArithmeticFixture.Sum))]
+    [CpuBudget(26, 2120, 28, 593, 26, 199, 26, 199, nameof(StreamArithmeticFixture.Stride))]
+    [CpuBudget(36, 3296, 40, 856, 36, 329, 36, 329, nameof(StreamArithmeticFixture.SumBoth))]
+    [CpuBudget(24, 1488, 28, 596, 24, 134, 24, 134, nameof(StreamArithmeticFixture.Copy))]
+    [CpuBudget(22, 1220, 24, 464, 22, 134, 22, 134, nameof(StreamArithmeticFixture.Fill))]
+    [CpuBudget(36, 5412, 38, 2071, 36, 266, 36, 266, nameof(StreamArithmeticFixture.Signed))]
+    [CpuBudget(36, 5474, 38, 2071, 36, 266, 36, 266, nameof(StreamArithmeticFixture.Unsigned))]
+    [CpuBudget(28, 5384, 56, 3031, 28, 263, 54, 1099, nameof(StreamArithmeticFixture.FixedDot))]
+    [CpuBudget(32, 2524, 34, 725, 32, 202, 32, 202, nameof(StreamArithmeticFixture.Interleaved))]
+    [CpuBudget(24, 2492, 26, 719, 24, 199, 24, 199, nameof(StreamArithmeticFixture.FixedPair))]
+    [CpuBudget(26, 3004, 28, 783, 26, 263, 26, 263, nameof(StreamArithmeticFixture.Padded))]
+    [CpuBudget(24, 5492, 26, 2062, 24, 262, 24, 262, nameof(StreamArithmeticFixture.Stereo))]
+    public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string entry)
     {
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(StreamArithmeticFixture).Assembly.Location,
             EntryPoint = typeof(StreamArithmeticFixture).FullName + "::" + entry, IncludedExportNames = [],
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var a = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine(a.RenderAssembly(M68kCpuTarget.M68000));
+        output.WriteLine(a.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x110000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
@@ -89,7 +90,7 @@ public sealed class M68kStreamArithmeticTests(ITestOutputHelper output)
                     _ => throw new InvalidOperationException()
                 }));
             }
-            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x100000);
             for (int n = 0; n < 8000 + 32 * count && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
@@ -97,7 +98,7 @@ public sealed class M68kStreamArithmeticTests(ITestOutputHelper output)
             else Assert.Equal(x ^ y, cpu.State.D[0]);
             if (count == 64)
             {
-                output.WriteLine($"BENCH {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                output.WriteLine($"BENCH {cpuTarget} {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                 Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
             }
         }

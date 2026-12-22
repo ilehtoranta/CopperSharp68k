@@ -14,59 +14,60 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kFilterTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(nameof(FilterFixture.MaxByte), 1, ">", -1, 50, 2308)]
-    [InlineData(nameof(FilterFixture.MinByte), 1, "<", 255, 52, 2178)]
-    [InlineData(nameof(FilterFixture.LastMax), 1, ">=", 0, 48, 2248)]
-    [InlineData(nameof(FilterFixture.LastMin), 2, "<=", 65535, 56, 2260)]
-    [InlineData(nameof(FilterFixture.MaxWord), 2, ">", 0, 52, 2186)]
-    [InlineData(nameof(FilterFixture.MinWord), 2, "<", 65536, 58, 2320)]
-    [InlineData(nameof(FilterFixture.MinSigned), -2, "<", 32767, 56, 2194)]
-    [InlineData(nameof(FilterFixture.MaxSigned), -2, ">", -32768, 56, 2194)]
-    [InlineData(nameof(FilterFixture.MaxLong), 4, ">", int.MinValue, 56, 2596)]
-    [InlineData(nameof(FilterFixture.FixedMax), 1, ">", -1, 34, 2258)]
-    [InlineData(nameof(FilterFixture.FixedMin), 2, "<", 65535, 44, 2152)]
-    [InlineData(nameof(FilterFixture.FixedFullMax), 1, ">", 127, 38, 2097230)]
-    [InlineData(nameof(FilterFixture.FixedOddMin), 2, "<", 65535, 52, 16536)]
-    [InlineData(nameof(FilterFixture.MaxSeed), 1, ">", 127, 48, 2164)]
-    [InlineData(nameof(FilterFixture.MaxSByte), -1, ">", -128, 48, 2176)]
-    [InlineData(nameof(FilterFixture.ByteSumXor), 1, "sumxor", 0, 36, 2016)]
-    [InlineData(nameof(FilterFixture.WordSumXor), 2, "sumxor", 0, 38, 2024)]
-    [InlineData(nameof(FilterFixture.SignedSumXor), -2, "sumxor", 0, 40, 2536)]
-    [InlineData(nameof(FilterFixture.LongSumXor), 4, "sumxor", 0, 36, 2532)]
-    [InlineData(nameof(FilterFixture.FixedSumXor), 1, "sumxor", 0, 30, 1992)]
-    [InlineData(nameof(FilterFixture.ByteAndOr), 1, "andor", 0, 36, 2016)]
-    [InlineData(nameof(FilterFixture.WordAndOr), 2, "andor", 0, 46, 2036)]
-    [InlineData(nameof(FilterFixture.LongAndOr), 4, "andor", 0, 44, 2544)]
-    [InlineData(nameof(FilterFixture.ByteSumOr), 1, "sumor", 0, 36, 2016)]
-    [InlineData(nameof(FilterFixture.WordSumSquares), -2, "squares", 0, 42, 5232)]
-    [InlineData(nameof(FilterFixture.ByteSumSquares), 1, "squares", 0, 46, 5492)]
-    [InlineData(nameof(FilterFixture.ByteSumCount), 1, "sumcount", 0, 38, 2398)]
-    [InlineData(nameof(FilterFixture.WordSumMax), 2, "summax", 0, 42, 2670)]
-    [InlineData(nameof(FilterFixture.KeepByte), 1, "nz", 0, 40, 2206)]
-    [InlineData(nameof(FilterFixture.KeepWord), 2, "nz", 0, 44, 2224)]
-    [InlineData(nameof(FilterFixture.KeepLong), 4, "nz", 0, 44, 2686)]
-    [InlineData(nameof(FilterFixture.FixedKeep), 1, "nz", 0, 30, 2174)]
-    [InlineData(nameof(FilterFixture.KeepZero), 1, "zero", 0, 40, 1978)]
-    [InlineData(nameof(FilterFixture.KeepHigh), 1, "high", 0, 48, 2368)]
-    [InlineData(nameof(FilterFixture.KeepLow), -2, "low", 0, 52, 2302)]
-    [InlineData(nameof(FilterFixture.KeepBit), 1, "bit", 0, 44, 2732)]
-    [InlineData(nameof(FilterFixture.KeepEqual), 2, "eq", 0, 52, 2344)]
-    [InlineData(nameof(FilterFixture.CopyIf), 1, "same", 0, 40, 2710)]
-    [InlineData(nameof(FilterFixture.KeepNegative), -2, "neg", 0, 44, 2182)]
-    public void CompiledLoop(string name, int width, string operation, int seed, int maxBytes, int maxCycles)
+    [CpuBudget(50, 2308, 54, 799, 50, 278, 50, 278, nameof(FilterFixture.MaxByte), 1, ">", -1)]
+    [CpuBudget(52, 2178, 54, 797, 52, 275, 52, 275, nameof(FilterFixture.MinByte), 1, "<", 255)]
+    [CpuBudget(48, 2248, 50, 808, 48, 301, 48, 301, nameof(FilterFixture.LastMax), 1, ">=", 0)]
+    [CpuBudget(56, 2260, 60, 813, 56, 300, 56, 300, nameof(FilterFixture.LastMin), 2, "<=", 65535)]
+    [CpuBudget(52, 2186, 56, 800, 52, 278, 52, 278, nameof(FilterFixture.MaxWord), 2, ">", 0)]
+    [CpuBudget(58, 2320, 60, 800, 58, 277, 58, 277, nameof(FilterFixture.MinWord), 2, "<", 65536)]
+    [CpuBudget(56, 2194, 60, 802, 56, 278, 56, 278, nameof(FilterFixture.MinSigned), -2, "<", 32767)]
+    [CpuBudget(56, 2194, 60, 802, 56, 278, 56, 278, nameof(FilterFixture.MaxSigned), -2, ">", -32768)]
+    [CpuBudget(56, 2596, 60, 805, 56, 284, 56, 284, nameof(FilterFixture.MaxLong), 4, ">", int.MinValue)]
+    [CpuBudget(34, 2258, 34, 786, 34, 270, 34, 270, nameof(FilterFixture.FixedMax), 1, ">", -1)]
+    [CpuBudget(44, 2152, 44, 790, 44, 271, 44, 271, nameof(FilterFixture.FixedMin), 2, "<", 65535)]
+    [CpuBudget(38, 2097230, 40, 786452, 38, 262154, 38, 262154, nameof(FilterFixture.FixedFullMax), 1, ">", 127)]
+    [CpuBudget(52, 16536, 52, 6182, 52, 2067, 52, 2067, nameof(FilterFixture.FixedOddMin), 2, "<", 65535)]
+    [CpuBudget(48, 2164, 50, 794, 48, 273, 48, 273, nameof(FilterFixture.MaxSeed), 1, ">", 127)]
+    [CpuBudget(48, 2176, 58, 1068, 52, 664, 52, 664, nameof(FilterFixture.MaxSByte), -1, ">", -128)]
+    [CpuBudget(36, 2016, 38, 664, 36, 267, 36, 267, nameof(FilterFixture.ByteSumXor), 1, "sumxor", 0)]
+    [CpuBudget(38, 2024, 40, 665, 38, 268, 38, 268, nameof(FilterFixture.WordSumXor), 2, "sumxor", 0)]
+    [CpuBudget(40, 2536, 42, 793, 40, 332, 40, 332, nameof(FilterFixture.SignedSumXor), -2, "sumxor", 0)]
+    [CpuBudget(36, 2532, 40, 666, 36, 267, 36, 267, nameof(FilterFixture.LongSumXor), 4, "sumxor", 0)]
+    [CpuBudget(30, 1992, 30, 658, 30, 265, 30, 265, nameof(FilterFixture.FixedSumXor), 1, "sumxor", 0)]
+    [CpuBudget(36, 2016, 38, 664, 36, 267, 36, 267, nameof(FilterFixture.ByteAndOr), 1, "andor", 0)]
+    [CpuBudget(46, 2036, 50, 671, 46, 271, 46, 271, nameof(FilterFixture.WordAndOr), 2, "andor", 0)]
+    [CpuBudget(44, 2544, 46, 668, 44, 270, 44, 270, nameof(FilterFixture.LongAndOr), 4, "andor", 0)]
+    [CpuBudget(36, 2016, 38, 664, 36, 267, 36, 267, nameof(FilterFixture.ByteSumOr), 1, "sumor", 0)]
+    [CpuBudget(42, 5232, 44, 2265, 42, 396, 42, 396, nameof(FilterFixture.WordSumSquares), -2, "squares", 0)]
+    [CpuBudget(46, 5492, 48, 2203, 46, 396, 46, 396, nameof(FilterFixture.ByteSumSquares), 1, "squares", 0)]
+    [CpuBudget(38, 2398, 40, 779, 38, 305, 38, 305, nameof(FilterFixture.ByteSumCount), 1, "sumcount", 0)]
+    [CpuBudget(42, 2670, 44, 857, 42, 335, 42, 335, nameof(FilterFixture.WordSumMax), 2, "summax", 0)]
+    [CpuBudget(40, 2206, 42, 779, 40, 255, 40, 255, nameof(FilterFixture.KeepByte), 1, "nz", 0)]
+    [CpuBudget(44, 2224, 50, 787, 46, 258, 46, 258, nameof(FilterFixture.KeepWord), 2, "nz", 0)]
+    [CpuBudget(44, 2686, 50, 787, 46, 258, 46, 258, nameof(FilterFixture.KeepLong), 4, "nz", 0)]
+    [CpuBudget(30, 2174, 30, 771, 30, 251, 30, 251, nameof(FilterFixture.FixedKeep), 1, "nz", 0)]
+    [CpuBudget(40, 1978, 42, 741, 40, 217, 40, 217, nameof(FilterFixture.KeepZero), 1, "zero", 0)]
+    [CpuBudget(48, 2368, 52, 830, 48, 302, 48, 302, nameof(FilterFixture.KeepHigh), 1, "high", 0)]
+    [CpuBudget(52, 2302, 56, 820, 54, 291, 54, 291, nameof(FilterFixture.KeepLow), -2, "low", 0)]
+    [CpuBudget(44, 2732, 46, 888, 44, 300, 44, 300, nameof(FilterFixture.KeepBit), 1, "bit", 0)]
+    [CpuBudget(52, 2344, 56, 827, 54, 298, 54, 298, nameof(FilterFixture.KeepEqual), 2, "eq", 0)]
+    [CpuBudget(40, 2710, 44, 844, 40, 318, 40, 318, nameof(FilterFixture.CopyIf), 1, "same", 0)]
+    [CpuBudget(44, 2182, 50, 780, 46, 251, 46, 251, nameof(FilterFixture.KeepNegative), -2, "neg", 0)]
+    public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
+        string name, int width, string operation, int seed)
     {
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(FilterFixture).Assembly.Location,
             EntryPoint = typeof(FilterFixture).FullName + "::" + name, IncludedExportNames = [],
-            Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Hunk,
+            Cpu = cpuTarget, OutputFormat = M68kOutputFormat.Hunk,
             RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
-        output.WriteLine(asm.RenderAssembly(M68kCpuTarget.M68000));
+        output.WriteLine(asm.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0xC0000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
@@ -165,7 +166,7 @@ public sealed class M68kFilterTests(ITestOutputHelper output)
                 }
                 int expected = filter ? (operation == "same" ? count : written) :
                     extremum ? position : unchecked(a + (b << 1));
-                using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+                using var cpu = M68kCoreFactory.Default.Create(model, bus);
                 cpu.Reset(0x10000 + image.EntryPoint, 0xB0000);
                 for (int i = 0; i < 8; i++) cpu.State.D[i] = 0xCAFE0000u + (uint)i;
                 for (int n = 0; n < 8000 + 80 * count && cpu.State.ProgramCounter != 0x1000; n++)
@@ -177,7 +178,7 @@ public sealed class M68kFilterTests(ITestOutputHelper output)
                     .SequenceEqual(bus.Memory.AsSpan(destination - 4, count * stride + 8)));
                 if (count is 64 or 513 or 65536 && !miss && destination == 0x70000)
                 {
-                    output.WriteLine($"BENCH {name} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                    output.WriteLine($"BENCH {cpuTarget} {name} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
                     Assert.InRange((long)cpu.State.Cycles, 1, maxCycles);
                 }
             }

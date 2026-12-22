@@ -116,7 +116,7 @@ internal sealed partial class M68kPeepholeOptimizer
     {
         if (plan is not { Transfer: true } || count <= 0 ||
             _assembler.GeneratedCodeSizeOptions?.WidenAlignedRamTransfers != true ||
-            !GeneratedSizeEligible(first, end)) return count;
+            !LoopRangeEligible(first, end)) return count;
         int move = plan.Body[0];
         int group = (move >> 12) switch { 1 => 4, 3 => 2, _ => 0 };
         if (group == 0 || count % group != 0) return count;
@@ -216,7 +216,7 @@ internal sealed partial class M68kPeepholeOptimizer
         int first = fixedFill ? guard : guard - 1;
         if (first < 0) return false;
         int start = code[first].Offset;
-        if (!GeneratedSizeEligible(start, exit) || !HasSingleLoopEntry(start, exit, repeat, start, start)) return false;
+        if (!LoopRangeEligible(start, exit) || !HasSingleLoopEntry(start, exit, repeat, start, start)) return false;
         var words = new List<int>();
         for (int n = first; n <= latch; n++)
         {

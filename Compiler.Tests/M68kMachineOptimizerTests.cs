@@ -1299,7 +1299,7 @@ public sealed class M68kMachineOptimizerTests
 	[InlineData("ordered", false)]
 	[InlineData("call", false)]
 	[InlineData("throw", false)]
-	[InlineData("other-cpu", false)]
+	[InlineData("other-cpu", true)]
 	public void ArithmeticReuseRequiresAvailableResultsOnBothArms(string scenario, bool reuse)
 	{
 		var function = new M68kMachineFunction("arithmetic-join", 0);

@@ -9,7 +9,6 @@ internal sealed partial class M68kPeepholeOptimizer
 {
     private bool TryFoldCarryAndSelect(M68kInstructionDataflow flow)
     {
-        if (_cpu != M68kCpuTarget.M68000) return false;
         var code = ExecutableCandidates(flow);
         for (int i = 0; i + 4 < code.Count; i++)
         {
