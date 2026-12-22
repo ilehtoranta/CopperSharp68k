@@ -75,7 +75,7 @@ Implemented transformations include:
 - generalized dead instruction elimination with memory, volatile, safepoint,
   exception, condition-code, caller-frame, and managed-owner barriers;
 - exact local/argument-home load forwarding and overwritten-store removal in
-  loop-free functions, avoiding live-range extension across backedges;
+  loop-free functions, plus exact store-to-load forwarding within iterations;
 - conservative LICM for pure, non-throwing 32-bit data-register arithmetic in
   call-free loops without fixed-register values. Copies, conversions, address
   values, narrow values, and condition-dependent operations remain in place.
@@ -175,9 +175,26 @@ arithmetic. The `Totals` fixture uses 32 bytes on the 68000, 68040 and
 The 64-iteration `M68kSelectionTests.Frame` case above fell further from
 58 to 26 code bytes and from 6,056 to 2,862 emulated MC68000 cycles.
 
-## MC68000 arithmetic reuse across blocks
+## Loop forwarding and spill live ranges
 
-After dead code removal, the MC68000 pass looks for an existing 32-bit
+On all four CPUs, loop forwarding tracks full-width integer stores to
+non-GC local and argument homes. A load can reuse a matching value in
+the same block or along a chain of single-successor, single-predecessor
+edges dominated by the store. A join or backedge starts with no facts.
+Address exposure disqualifies the home throughout the function. Overlapping
+writes kill affected facts, and calls, volatile accesses and unknown writes
+clear them. The pass retains the stores.
+
+The spill rewriter splits data-register integers into short register
+segments around calls and register pressure peaks. A new definition can
+feed the immediately following arithmetic operation after its spill store.
+For reloads, a block can keep one scalar in a register across nearby
+integer operations when at most five values are live and none needs a
+register pair. The next allocation round colors the resulting temporaries.
+
+## Arithmetic reuse across blocks
+
+After dead code removal, the shared pass looks for an existing 32-bit
 add, subtract, multiply, AND, OR or XOR on every incoming path. It treats
 coalescible scalar copies and equal integer constants as equivalent during
 lookup, preserving the original operands and their register constraints.
@@ -187,8 +204,23 @@ expression, a phi selects the corresponding result at the join.
 
 The search follows at most eight blocks on each incoming path and stops
 at calls, memory effects, clobbers, throwing operations and backedges.
-It skips exception-handling functions and loop blocks. The pass never
-inserts a calculation on a path missing the expression.
+It skips exception-handling functions and loop blocks. When just one arm
+of a short diamond computes the expression and the join repeats it,
+partial redundancy elimination moves one calculation before the branch.
+Both arms must lead directly to the join, and the operands must already
+be available at the fork. Keeping the condition setup next to the branch
+preserves opportunities to emit a bit test.
+
+The following results are code bytes and peak Copper68k cycles over the
+inputs in `M68kFlowTests`, before and after the changes.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| Pressure | 128/524 → 126/520 | 128/94 → 126/93 | 128/46 → 126/45 | 128/46 → 126/45 |
+| Diamond | 32/114 → 30/110 | 32/23 → 30/23 | 32/11 → 30/11 | 32/11 → 30/11 |
+
+The scalar loop fixture already uses registers and stays unchanged.
+`FrameSliceForwardingTests` checks exact frame accesses directly in machine IR.
 
 At input 64, the `M68kValueFlowTests` fixture `Repeated` reuses the value
 tested by a branch and goes from 30 to 24 code bytes and 110 to 98 emulated

@@ -95,12 +95,7 @@ internal static partial class M68kMachineOptimizer
 			changed |= CleanControlFlow(function, statistics);
 			var dominators = M68kControlFlowAnalysis.ComputeDominators(function);
 			changed |= EliminateCommonExpressions(function, statistics, dominators);
-			if (function.Blocks.All(static block => block.LoopDepth == 0))
-			{
-				changed |= M68kMachineMemoryAnalysis.Optimize(
-					function,
-					statistics);
-			}
+			changed |= M68kMachineMemoryAnalysis.Optimize(function, statistics, dominators);
 			changed |= RemoveDeadInstructions(function, statistics);
 			// Only extend live ranges of results the incoming paths already need.
 			changed |= ReuseAvailableArithmetic(function, statistics, dominators);

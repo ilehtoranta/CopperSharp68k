@@ -433,8 +433,27 @@ internal static class M68kSpillRewriter
 		foreach (var block in function.Blocks.ToArray())
 		{
 			var rewritten = new List<M68kMachineInstruction>();
+			// Give a spilled scalar separate register live ranges on either
+			// side of a pressure peak. Keep at most one segment open, and
+			// leave space for two-address results and fixed-register staging.
+			int resident = -1, registerValue = -1, remaining = 0;
 			foreach (var original in block.Instructions)
 			{
+				bool arithmetic = original.Operation is (M68kMachineOperation.Add or
+					M68kMachineOperation.Subtract or M68kMachineOperation.And or
+					M68kMachineOperation.Or or M68kMachineOperation.Xor) &&
+					original.MemoryEffect == M68kMachineMemoryEffect.None &&
+					original.ExactMemoryAccesses.IsDefaultOrEmpty &&
+					original.Clobbers.IsEmpty && !original.IsSafepoint && !original.MayThrow &&
+					original.LogicalCall == null && !original.RequiresLiveCallerFrame;
+				bool lowPressure = arithmetic && liveness != null &&
+					liveness.LiveBefore.TryGetValue(original.Id, out var live) &&
+					live.Count <= 5 && live.All(id => function.Values[id].Width != M68kMachineValueWidth.LongPair);
+				// The defining temporary is still available immediately after
+				// its store. Reuse it even at peak pressure for the next use.
+				bool adjacent = remaining == 0 && arithmetic && original.Uses.Contains(resident);
+				if (!adjacent && (!lowPressure || remaining <= 0)) resident = -1;
+				remaining--;
 				if (IsCopyWithinOneSpillSlot(function, layout, original))
 				{
 					// The source already occupies the destination's slot.  Keeping
@@ -484,13 +503,24 @@ internal static class M68kSpillRewriter
 					{
 						continue;
 					}
+					int value = uses[index];
+					if (value == resident)
+					{
+						uses[index] = registerValue;
+						continue;
+					}
 					uses[index] = CreateReloadOrRematerialization(
-						function,
-						layout,
-						definitions,
-						uses[index],
-						instruction.IlOffset,
-						rewritten);
+						function, layout, definitions, value, instruction.IlOffset, rewritten);
+					if (lowPressure && layout.Slots.ContainsKey(value) &&
+						function.Values[value] is { Kind: CilStackValueKind.Int32,
+							Width: M68kMachineValueWidth.Long, IsGcReference: false,
+							PrecoloredRegister: null, AllowedRegisters: var allowed } &&
+						allowed == M68kRegisterSet.Data)
+					{
+						resident = value;
+						registerValue = uses[index];
+						remaining = 6;
+					}
 				}
 
 				var stores = new List<M68kMachineInstruction>();
@@ -543,6 +573,16 @@ internal static class M68kSpillRewriter
 				};
 				rewritten.Add(instruction);
 				rewritten.AddRange(stores);
+				if (stores is [var store] && original.Definitions is [var result] &&
+					(arithmetic || original.Operation == M68kMachineOperation.Copy) &&
+					function.Values[result] is { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long,
+						IsGcReference: false, PrecoloredRegister: null, AllowedRegisters: var registers } &&
+					registers == M68kRegisterSet.Data)
+				{
+					resident = result;
+					registerValue = store.Uses[0];
+					remaining = 0;
+				}
 				foreach (var value in deadGcSpills)
 				{
 					var slot = layout.Slots[value].Index;

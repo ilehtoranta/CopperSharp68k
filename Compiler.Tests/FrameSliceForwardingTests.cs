@@ -63,6 +63,63 @@ public sealed class FrameSliceForwardingTests
         Assert.Equal(2, f.Block.Instructions.Count(i => i.Operation == M68kMachineOperation.LocalStore));
     }
 
+    [Theory]
+    [InlineData("same", true)]
+    [InlineData("next", true)]
+    [InlineData("overlap", false)]
+    [InlineData("disjoint", true)]
+    [InlineData("call", false)]
+    [InlineData("volatile", false)]
+    [InlineData("escape", false)]
+    [InlineData("header", false)]
+    [InlineData("unknown-write", false)]
+    [InlineData("gc", false)]
+    [InlineData("narrow", false)]
+    [InlineData("argument", true)]
+    public void LoopForwardingRequiresAnUninterruptedStore(string scenario, bool forward)
+    {
+        var f = new Fixture();
+        f.Block.LoopDepth = 1;
+        int size = scenario == "narrow" ? 2 : 4;
+        if (scenario == "gc") f.Function.LocalHomes[0] = new M68kFrameHome(0, 4, true);
+        f.Store(f.First, 0, size);
+        if (scenario == "unknown-write") f.Block.Instructions.Add(f.Function.CreateInstruction(
+            M68kMachineOperation.Store, 1, memoryEffect: M68kMachineMemoryEffect.Write));
+        if (scenario == "overlap") f.Store(f.Second, 2, 2);
+        if (scenario == "disjoint") f.Store(f.Second, 4, 4);
+        if (scenario == "call") f.Block.Instructions.Add(f.Function.CreateInstruction(M68kMachineOperation.Call, 1));
+        if (scenario == "volatile") f.Block.Instructions[0] = f.Block.Instructions[0] with
+            { MemoryEffect = M68kMachineMemoryEffect.Write | M68kMachineMemoryEffect.Volatile };
+        f.Load(0, size);
+        if (scenario == "argument")
+        {
+            f.Function.ArgumentHomes[0] = new M68kFrameHome(0, 4, false);
+            f.Block.Instructions[0] = f.Block.Instructions[0] with { Operation = M68kMachineOperation.ArgumentStore };
+            f.Block.Instructions[1] = f.Block.Instructions[1] with { Operation = M68kMachineOperation.ArgumentLoad };
+        }
+        var body = f.Block;
+        if (scenario is "next" or "header")
+        {
+            body = new M68kMachineBlock(1, 1) { LoopDepth = 1 };
+            f.Function.Blocks.Add(body);
+            body.Instructions.Add(f.Block.Instructions[^1]);
+            f.Block.Instructions.RemoveAt(f.Block.Instructions.Count - 1);
+            f.Block.Successors.Add(1);
+            body.Predecessors.Add(0);
+            body.Successors.Add(0);
+            f.Block.Predecessors.Add(1);
+            if (scenario == "header") (body.Instructions[0], f.Block.Instructions[0]) =
+                (f.Block.Instructions[0], body.Instructions[0]);
+        }
+        if (scenario == "escape") body.Instructions.Add(f.Function.CreateInstruction(
+            M68kMachineOperation.LocalAddress, 2, argumentIndex: 0));
+        f.Optimize();
+        var read = Assert.Single(f.Function.Blocks.SelectMany(b => b.Instructions),
+            op => op.Operation is M68kMachineOperation.LocalLoad or M68kMachineOperation.ArgumentLoad or M68kMachineOperation.Copy);
+        Assert.Equal(forward, read.Operation == M68kMachineOperation.Copy);
+        if (forward) Assert.Equal([f.First.Id], read.Uses);
+    }
+
     private sealed class Fixture
     {
         public readonly M68kMachineFunction Function = new("frame-slices", 0);
@@ -91,6 +148,6 @@ public sealed class FrameSliceForwardingTests
                 argumentIndex: 0, memoryOffset: offset, memorySize: size));
 
         public void Optimize() => M68kMachineMemoryAnalysis.Optimize(Function,
-            new M68kMachineOptimizer.MutableStatistics());
+            new M68kMachineOptimizer.MutableStatistics(), M68kControlFlowAnalysis.ComputeDominators(Function));
     }
 }

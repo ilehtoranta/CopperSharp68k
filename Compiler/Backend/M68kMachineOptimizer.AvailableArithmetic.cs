@@ -69,17 +69,28 @@ internal static partial class M68kMachineOptimizer
 		var removed = new HashSet<int>();
 		foreach (var (block, key, value) in consumers)
 		{
-			// A single incoming definition must reach every predecessor. If
-			// each arm computed its own result, merge those results using the
-			// original destination. No computation is inserted on a new path.
 			int first = block.Predecessors[0];
-			if (!Available(first, out int a)) continue;
-			if (block.Predecessors.Count == 1) substitutions[value] = a;
+			bool left = Available(first, out int a);
+			if (block.Predecessors.Count == 1)
+			{
+				if (!left) continue;
+				substitutions[value] = a;
+			}
 			else
 			{
 				int second = block.Predecessors[1];
-				if (second == first || !Available(second, out int b)) continue;
-				if (a == b) substitutions[value] = a;
+				if (second == first) continue;
+				bool right = Available(second, out int b);
+				if (!left && !right) continue;
+				if (left != right)
+				{
+					int source = left ? a : b;
+					if (removed.Contains(source) ||
+						!LiftPartial(blocks[left ? first : second], blocks[left ? second : first], source))
+						continue;
+					substitutions[value] = source;
+				}
+				else if (a == b) substitutions[value] = a;
 				else
 				{
 					if (blocks[first].Successors.Count != 1 || blocks[second].Successors.Count != 1) continue;
@@ -87,6 +98,47 @@ internal static partial class M68kMachineOptimizer
 				}
 			}
 			removed.Add(value);
+
+			// A short diamond executes the join on both paths. Lift the one
+			// existing computation to the fork, where it replaces both copies
+			// without an edge block, a new phi, or speculative execution.
+			bool LiftPartial(M68kMachineBlock arm, M68kMachineBlock other, int source)
+			{
+				if (arm.Predecessors is not [var parent] || other.Predecessors is not [var sibling] ||
+					parent != sibling || !transparent.ContainsKey(arm.Id) || !transparent.ContainsKey(other.Id) ||
+					arm.Successors.Count != 1 || other.Successors.Count != 1 ||
+					arm.Instructions.Count > 5 || other.Instructions.Count > 5 ||
+					arm.Phis.Count != 0 || other.Phis.Count != 0) return false;
+				var fork = blocks[parent];
+				if (fork.LoopDepth != 0 || fork.Successors.Count != 2 ||
+					fork.Instructions.LastOrDefault() is not
+						{ Operation: M68kMachineOperation.ConditionalBranch, ConsumesConditionCodes: false } branch ||
+					Boundary(branch) || !dominators[block.Id].Contains(parent)) return false;
+				var op = arm.Instructions.FirstOrDefault(i => i.Definitions is [var id] && id == source);
+				// Arm-local staging copies need not dominate the fork. Use the
+				// join's actual operands, never the canonical alias IDs.
+				var duplicate = block.Instructions.First(i => i.Definitions is [var id] && id == value);
+				if (op == null || block.Phis.Any(p => duplicate.Uses.Contains(p.Definition)) ||
+					block.Instructions.Any(i => i.Definitions.Any(duplicate.Uses.Contains)) ||
+					branch.Definitions.Any(duplicate.Uses.Contains)) return false;
+				// Keep compare/test producers adjacent to the branch so the
+				// selector can still fuse them (including AND into BTST).
+				int insert = fork.Instructions.Count - 1;
+				if (insert > 0 && fork.Instructions[insert - 1] is { Definitions: [var condition] } test &&
+					branch.Uses.Contains(condition) && !Boundary(test) &&
+					!duplicate.Uses.Contains(condition))
+				{
+					insert--;
+					while (insert > 0 && fork.Instructions[insert - 1] is
+						{ Operation: M68kMachineOperation.Constant or M68kMachineOperation.Copy,
+						  Definitions: [var input] } setup && test.Uses.Contains(input) &&
+						!Boundary(setup) && !duplicate.Uses.Contains(input))
+						insert--;
+				}
+				arm.Instructions.Remove(op);
+				fork.Instructions.Insert(insert, duplicate with { Definitions = op.Definitions });
+				return true;
+			}
 
 			bool Available(int predecessor, out int result)
 			{

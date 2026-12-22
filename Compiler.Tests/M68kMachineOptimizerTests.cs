@@ -1294,13 +1294,13 @@ public sealed class M68kMachineOptimizerTests
 
 	[Theory]
 	[InlineData("commuted", true)]
-	[InlineData("dead", false)]
-	[InlineData("missing", false)]
-	[InlineData("ordered", false)]
+	[InlineData("dead", true)]
+	[InlineData("missing", true)]
+	[InlineData("ordered", true)]
 	[InlineData("call", false)]
 	[InlineData("throw", false)]
 	[InlineData("other-cpu", true)]
-	public void ArithmeticReuseRequiresAvailableResultsOnBothArms(string scenario, bool reuse)
+	public void ArithmeticReuseMergesOrLiftsAvailableResults(string scenario, bool reuse)
 	{
 		var function = new M68kMachineFunction("arithmetic-join", 0);
 		var entry = AddBlock(function, 0, 0);
@@ -1337,7 +1337,13 @@ public sealed class M68kMachineOptimizerTests
 			scenario == "other-cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
 
 		Assert.Equal(reuse ? 1 : 0, statistics.CommonExpressionsRemoved);
-		if (reuse)
+		if (scenario is "missing" or "ordered" or "dead")
+		{
+			Assert.Contains(entry.Instructions, op => op.Definitions.Contains(a) && op.Uses.SequenceEqual([x, y]));
+			Assert.Contains(join.Instructions, op => op.Uses.Contains(a));
+			Assert.DoesNotContain(join.Phis, phi => phi.Definition == duplicate);
+		}
+		else if (reuse)
 		{
 			var phi = Assert.Single(join.Phis, phi => phi.Definition == duplicate);
 			Assert.Equal(a, phi.Inputs[left.Id]);

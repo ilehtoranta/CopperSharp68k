@@ -15,17 +15,33 @@ internal static class M68kMachineMemoryAnalysis
 {
 	public static bool Optimize(
 		M68kMachineFunction function,
-		M68kMachineOptimizer.MutableStatistics statistics)
+		M68kMachineOptimizer.MutableStatistics statistics,
+		IReadOnlyDictionary<int, HashSet<int>> dominators)
 	{
 		var changed = false;
+		bool loops = function.Blocks.Any(b => b.LoopDepth != 0);
+		if (loops && function.HasExceptionHandlers) return false;
+		var exposed = new HashSet<M68kMemoryObject>();
+		if (loops)
+			foreach (var op in function.Blocks.SelectMany(b => b.Instructions))
+				if (TryGetEscapedFrameObject(op, out var home)) exposed.Add(home);
+
+		// In loops carry stores only along straight-line, dominating edges.
+		// Headers start empty, even when the latch appears first in layout.
+		var exits = new Dictionary<int, Dictionary<M68kMemoryObject, int>>();
 		foreach (var block in function.Blocks)
 		{
+			if (loops && block.LoopDepth == 0) continue;
 			var available = new Dictionary<M68kMemoryObject, int>();
-			var escaped = new HashSet<M68kMemoryObject>();
+			if (loops && block.Predecessors is [var parent] && parent != block.Id &&
+				dominators[block.Id].Contains(parent) && exits.Remove(parent, out var incoming))
+				available = incoming;
+			var escaped = new HashSet<M68kMemoryObject>(exposed);
 			for (var index = 0; index < block.Instructions.Count; index++)
 			{
 				var instruction = block.Instructions[index];
-				if ((instruction.MemoryEffect & M68kMachineMemoryEffect.Volatile) != 0)
+				if ((instruction.MemoryEffect & M68kMachineMemoryEffect.Volatile) != 0 ||
+					loops && IsLoopBarrier(instruction))
 				{
 					available.Clear();
 					continue;
@@ -34,6 +50,8 @@ internal static class M68kMachineMemoryAnalysis
 				{
 					if (!escaped.Any(read.Overlaps) &&
 						available.TryGetValue(read, out var value) &&
+						(!loops || instruction.Uses.IsEmpty && instruction.Definitions is [var target] &&
+							Integer(value) && Integer(target) && instruction.MemoryEffect == M68kMachineMemoryEffect.Read) &&
 						CanForward(function, instruction, value))
 					{
 						block.Instructions[index] = instruction with
@@ -52,7 +70,7 @@ internal static class M68kMachineMemoryAnalysis
 						statistics.LoadsForwarded++;
 						changed = true;
 					}
-					else if (instruction.Definitions is [var definition])
+					else if (!loops && instruction.Definitions is [var definition])
 					{
 						available[read] = definition;
 					}
@@ -63,7 +81,9 @@ internal static class M68kMachineMemoryAnalysis
 				{
 					foreach (var alias in available.Keys.Where(write.Overlaps).ToArray())
 						available.Remove(alias);
-					available[write] = stored;
+					if (!loops || instruction.MemoryEffect == M68kMachineMemoryEffect.Write &&
+						FullWidthHome(instruction, write))
+						available[write] = stored;
 					continue;
 				}
 				if (TryGetEscapedFrameObject(instruction, out var escapedObject))
@@ -77,6 +97,13 @@ internal static class M68kMachineMemoryAnalysis
 				{
 					available.Clear();
 				}
+			}
+
+			if (loops)
+			{
+				if (block.Successors.Count == 1 && available.Count != 0)
+					exits[block.Id] = available;
+				continue;
 			}
 
 			var overwritten = new HashSet<M68kMemoryObject>();
@@ -119,7 +146,28 @@ internal static class M68kMachineMemoryAnalysis
 			}
 		}
 		return changed;
+
+		bool FullWidthHome(M68kMachineInstruction op, M68kMemoryObject location)
+		{
+			var homes = location.Kind == M68kMemoryObjectKind.FrameSlot ? function.LocalHomes : function.ArgumentHomes;
+			return op.ArgumentIndex is int index && homes.TryGetValue(index, out var home) &&
+				!home.HasGcReferences && location.Offset >= 0 && location.Offset <= home.Size - 4 &&
+				(location.Size == 4 || location.Size == 0 && home.Size == 4);
+		}
+
+		bool Integer(int id) => function.Values[id] is
+			{ Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long,
+			  IsGcReference: false, PrecoloredRegister: null };
 	}
+
+	private static bool IsLoopBarrier(M68kMachineInstruction op) =>
+		IsBarrier(op) || op.LogicalCall != null || op.RequiresLiveCallerFrame ||
+		op.TransportsManagedByrefOwner || !op.Clobbers.IsEmpty ||
+		op.ProducesConditionCodes || op.ConsumesConditionCodes ||
+		op.Operation is M68kMachineOperation.LocalStore or M68kMachineOperation.ArgumentStore &&
+			op.Uses.Length != 1 ||
+		!op.ExactMemoryAccesses.IsDefaultOrEmpty &&
+			!TryGetExactFrameRead(op, out _) && !TryGetExactFrameWrite(op, out _);
 
 	private static bool TryGetExactFrameRead(
 		M68kMachineInstruction instruction,
