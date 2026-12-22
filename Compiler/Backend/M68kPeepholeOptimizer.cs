@@ -207,6 +207,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				TryOptimizeDataRegisterImmediate(dataflow) ||
 				TrySynthesizeSizeFirstDataRegisterConstant(dataflow) ||
 				TryUseDestructiveQuickImmediate(dataflow) ||
+				TryFuseRangePredicates(dataflow) ||
 				TryReuseComparisonFlags(dataflow) ||
 				TryReplaceCompareZeroWithTest() ||
 				TryUseRegisterCompareForSmallImmediate(dataflow) ||
@@ -327,7 +328,10 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 						TryCompactGeneratedMemory(dataflow) ||
 						TryDeferGeneratedNormalization(dataflow) ||
 						TryRemoveDeadInstruction(dataflow) ||
-						TryRotateIndexLoop(dataflow);
+						TryRotateIndexLoop(dataflow) ||
+						// Keep the full index expression until stream and loop
+						// recognition have exhausted their opportunities.
+						TryFoldIndexExpressions(dataflow);
 				}
 			}
 			finally

@@ -29,6 +29,8 @@ internal sealed partial class M68kPeepholeOptimizer
         // Recognize loops from their register and memory effects on every
         // target. Select the countdown instruction when emitting the loop.
         var code = ExecutableCandidates(dataflow);
+        if (_assembler.GeneratedCodeSizeOptions?.FuseReadOnlyLoops == true &&
+            TryFuseReadOnlyLoops(code, dataflow)) return true;
         for (int i = 0; i + 2 < code.Count; i++)
         {
             var init = code[i];

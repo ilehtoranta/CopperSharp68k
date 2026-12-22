@@ -1138,6 +1138,58 @@ on the 68040 and 68060. Some shorter conditional selections and row
 loops account for this tradeoff. The measured limits apply per case,
 so improvements elsewhere cannot compensate for a regression.
 
+### Shared traversals, indexed fields and range predicates
+
+Set `M68kCodeSizeOptions.FuseReadOnlyLoops` to `true` for stable ordinary
+RAM where repeated reads have no observable effects. The option defaults
+to `false`. Keep it off for memory-mapped devices, shared data and buffers
+that can change asynchronously. It uses the same eligible method ranges
+and runtime profiles as sliding-window load reuse.
+
+The loop matcher combines two adjacent reductions with the same base,
+index, element width and positive small constant or unsigned word bound.
+The accumulators must be independent. Each iteration reads one byte, word
+or longword and updates both accumulators. A zero runtime count skips
+the load. Stores, unrecognized operations, other entry points and live
+scratch registers prevent fusion. The 68020 uses a full-width countdown
+for runtime lengths. The other targets use DBRA.
+
+The following two transformations do not require the RAM option.
+
+- Indexed field access combines register copies, small offsets, shifts and
+  additions into a base, a long index and a signed byte displacement.
+  The 68000 scales in a data register. Later targets encode factors of
+  2, 4 and 8 in the index extension word. Three-field records can compute
+  three times the index with two adds before scaling. The original memory
+  access width and the live register and flag values must be preserved.
+- Range checks such as `x >= 10 && x < 100` become a single unsigned
+  comparison of `x - 10` with 90. The subtraction wraps modulo 2³².
+  A runtime upper bound requires a zero lower bound and proof that the
+  upper bound fits an unsigned word. The matcher checks both exits for
+  live flags and registers before removing the first branch.
+
+`M68kTraversalTests` compares Release Hunk code with commit `736150171`.
+Each row totals five complete functions. Traversal timings use 64 elements.
+Address and range timings sum each function's maximum over the tested
+inputs. Correctness tests include 0 and 65,535 elements, negative indices,
+signed integer extremes, boundary values and indexed stores. Cycle counts
+come from the corresponding Copper68k interpreters.
+
+| Target | Operation | Code bytes before → after | Emulated cycles before → after |
+| --- | --- | ---: | ---: |
+| 68000 | Traversals | 314 → 178 | 42,310 → 12,092 |
+| 68000 | Addresses | 130 → 100 | 530 → 436 |
+| 68000 | Predicates | 128 → 108 | 386 → 328 |
+| 68020 | Traversals | 324 → 196 | 10,124 → 3,118 |
+| 68020 | Addresses | 132 → 92 | 137 → 82 |
+| 68020 | Predicates | 122 → 104 | 87 → 73 |
+| 68040 | Traversals | 314 → 180 | 5,325 → 1,337 |
+| 68040 | Addresses | 132 → 92 | 55 → 31 |
+| 68040 | Predicates | 128 → 108 | 40 → 30 |
+| 68060 | Traversals | 314 → 180 | 5,325 → 1,337 |
+| 68060 | Addresses | 132 → 92 | 55 → 31 |
+| 68060 | Predicates | 128 → 108 | 40 → 30 |
+
 ### Conditional countdowns
 
 A forward Bcc followed by a backward DBRA can use DBcc and move the

@@ -495,7 +495,7 @@ internal sealed partial class M68kCodeGenerator
 			enableWholeImageRomSizeOptimizations &&
 			(_request.CodeSizeOptimizations is null || _request.EffectiveCodeSizeOptions!.ShareReturnSequences);
 		bool loopOptions = SupportsLoopOptions && _request.CodeSizeOptimizations is
-			{ WidenAlignedRamTransfers: true } or { ReuseSlidingWindowLoads: true };
+			{ WidenAlignedRamTransfers: true } or { ReuseSlidingWindowLoads: true } or { FuseReadOnlyLoops: true };
 		if (SupportsGeneratedCodeSizeProfile || SupportsRomGeneratedCodeSizeProfile || loopOptions)
 		{
 			var codeSizeOptions = SupportsGeneratedCodeSizeProfile
@@ -503,6 +503,7 @@ internal sealed partial class M68kCodeGenerator
 				: loopOptions ? new M68kCodeSizeOptions
 				{
 					ReuseSlidingWindowLoads = _request.CodeSizeOptimizations!.ReuseSlidingWindowLoads,
+					FuseReadOnlyLoops = _request.CodeSizeOptimizations.FuseReadOnlyLoops,
 					WidenAlignedRamTransfers = _request.CodeSizeOptimizations.WidenAlignedRamTransfers
 				}
 				: new M68kCodeSizeOptions
