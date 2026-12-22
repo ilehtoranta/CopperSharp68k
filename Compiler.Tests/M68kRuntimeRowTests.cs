@@ -15,9 +15,9 @@ public sealed class M68kRuntimeRowTests(ITestOutputHelper output)
 {
     [Theory]
     // The three-column case deliberately overlaps the two rectangles.
-    [CpuBudget(58, 1828, 90, 3295, 80, 1231, 80, 1231, nameof(RuntimeRowFixture.Rows), 1, false)]
-    [CpuBudget(64, 1848, 98, 3654, 90, 1606, 90, 1606, nameof(RuntimeRowFixture.Words), 2, false)]
-    [CpuBudget(44, 1672, 94, 4511, 84, 1295, 84, 1295, nameof(RuntimeRowFixture.Packed), 1)]
+    [CpuBudget(58, 1828, 64, 698, 58, 177, 58, 177, nameof(RuntimeRowFixture.Rows), 1, false)]
+    [CpuBudget(64, 1848, 72, 703, 64, 180, 64, 180, nameof(RuntimeRowFixture.Words), 2, false)]
+    [CpuBudget(44, 1672, 36, 557, 42, 142, 42, 142, nameof(RuntimeRowFixture.Packed), 1)]
     [CpuBudget(82, 1908, 128, 5089, 118, 1811, 118, 1811, nameof(RuntimeRowFixture.Pitched), 2, false)]
     [CpuBudget(70, 1868, 74, 689, 70, 181, 70, 181, nameof(RuntimeRowFixture.Advance), 1)]
     [CpuBudget(48, 1744, 54, 559, 48, 166, 48, 166, nameof(RuntimeRowFixture.RowFill), 4)]
@@ -57,7 +57,7 @@ public sealed class M68kRuntimeRowTests(ITestOutputHelper output)
             : entry.StartsWith("Fixed", StringComparison.Ordinal) ? [(64, 1)]
             : [(64, 1), (0, 1), (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (7, 1), (32768, 1), (65535, 1)];
         if (entry is "Packed" or "Pitched" or "Advance") sizes = [.. sizes, (1, 65535)];
-        if (entry == "Packed") sizes = [.. sizes, (256, 257)];
+        if (entry == "Packed") sizes = [.. sizes, (256, 256), (256, 257)];
         foreach (var (columns, rows) in sizes)
         {
             int b = columns == 3 ? a + width : 0xb0000;

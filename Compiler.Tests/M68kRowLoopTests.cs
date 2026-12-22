@@ -14,13 +14,13 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kRowLoopTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(28, 1736, 74, 3285, 68, 1144, 68, 1144, nameof(RowLoopFixture.Rows), 1)]
-    [CpuBudget(30, 1736, 88, 3741, 82, 1600, 82, 1600, nameof(RowLoopFixture.Words), 2)]
+    [CpuBudget(28, 1736, 36, 681, 32, 166, 32, 166, nameof(RowLoopFixture.Rows), 1)]
+    [CpuBudget(30, 1736, 34, 686, 32, 165, 32, 165, nameof(RowLoopFixture.Words), 2)]
     [CpuBudget(28, 1792, 30, 611, 28, 157, 28, 157, nameof(RowLoopFixture.RowSum), 4)]
     [CpuBudget(26, 1660, 28, 546, 26, 156, 26, 156, nameof(RowLoopFixture.Fill), 4)]
     [CpuBudget(28, 1736, 32, 678, 28, 164, 28, 164, nameof(RowLoopFixture.Scan), 1)]
-    [CpuBudget(18, 1976, 78, 2348, 18, 132, 70, 1041, nameof(RowLoopFixture.Packed), 4)]
-    [CpuBudget(30, 1736, 78, 1956, 30, 164, 72, 1049, nameof(RowLoopFixture.Pitched), 2)]
+    [CpuBudget(18, 1976, 20, 590, 18, 132, 18, 132, nameof(RowLoopFixture.Packed), 4)]
+    [CpuBudget(30, 1736, 34, 686, 30, 164, 30, 164, nameof(RowLoopFixture.Pitched), 2)]
     public void CompiledRows(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry, int width)
     {

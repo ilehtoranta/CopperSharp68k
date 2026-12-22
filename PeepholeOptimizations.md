@@ -417,6 +417,37 @@ MC68000 model using 8 × 8 rectangles or 64 signed words.
 | Signed word subtraction | 46 → 36 | 4,956 → 1,504 |
 | Fixed signed word sum | 38 → 22 | 5,444 → 1,464 |
 
+### Row pointers and brief indexed operands across CPUs
+
+The row planner accepts a bound compared against either the counter or
+a copy of it. It tracks native `MULS.L D1,D0` for constant or stable
+register pitches and includes the index scale in the byte stride.
+A scaled longword sum can then use `ADD.L (An)+,Dn` inside the loop.
+
+For contiguous, unwidened transfers with two runtime word bounds, the
+68020 uses `MULU.W`, skips a zero product and counts down in 32 bits.
+The 68040 and 68060 use the same product with a DBRA loop. When the low
+word expires, clearing it and subtracting one from the full counter
+either borrows from the high word or signals completion. The 68000
+retains nested DBRA loops. Tests cover empty rectangles, overlapping
+buffers and products of 65,536 and 65,792 elements.
+
+Each cell gives Release code bytes and Copper68k cycles for 8 × 8 copies.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed packed longwords | 18 / 1976 | 20 / 590 | 18 / 132 | 18 / 132 |
+| Runtime packed bytes | 44 / 1672 | 36 / 557 | 42 / 142 | 42 / 142 |
+| Runtime words with constant pitches | 64 / 1848 | 72 / 703 | 64 / 180 | 64 / 180 |
+
+Outside loops, all four CPUs can sign-extend a word index in the
+address calculation. Inside loops the optimizer keeps the explicit
+arithmetic available for sliding windows and pointer induction.
+The 68020, 68040 and 68060 can also
+absorb a shift or doubling into the brief extension word up to scale 8.
+A live index, a store of the computed index itself, or a live X flag
+from the shift prevents removal of the corresponding operation.
+
 ### Aligned rectangles, unsigned sums and DBRA setup
 
 With `WidenAlignedRamTransfers` enabled, the MC68000 row planner can
@@ -1064,8 +1095,8 @@ unverified.
 
 ### Four-CPU regression matrix
 
-The optimization benchmarks cover 576 configurations per CPU. The 552
-`CpuBudget` rows in 26 suites and the 24 `M68kBlockTests` cases each
+The original matrix covered 576 configurations per CPU across 26
+`CpuBudget` suites and `M68kBlockTests`. All current benchmark rows
 compile for 68000, 68020, 68040 and 68060 and execute on the matching
 Copper68k interpreter. Each row lists four pairs of maximum code bytes
 and emulated cycles in that order, followed by the fixture arguments.

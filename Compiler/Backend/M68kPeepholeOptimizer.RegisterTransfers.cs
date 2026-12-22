@@ -56,7 +56,58 @@ internal sealed partial class M68kPeepholeOptimizer
             _buffer.RemoveBytes(copy.Offset, 2);
             return true;
         }
+        // Keep explicit index arithmetic inside loops for subsequent
+        // pointer induction and sliding-window recognition rounds.
+        int loopStart = int.MaxValue;
+        for (int i = code.Count - 1; i > 0; i--)
+        {
+            if (code[i].TargetOffset is int target && target <= code[i].Offset)
+                loopStart = Math.Min(loopStart, target);
+            if (code[i].Offset < loopStart && code[i].Length == 4 && code[i - 1].Length == 2 &&
+                TryFoldBriefIndex(code, i - 1, dataflow)) return true;
+        }
         return false;
+    }
+
+    // Fold sign extension or scaling directly into a brief Dn index.
+    // Only MOVE to/from a data register overwrites NZVC without other
+    // side effects. A shifted index also defines X, which MOVE preserves.
+    private bool TryFoldBriefIndex(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        int op = code[i].Opcode, index = op & 7;
+        var access = code[i + 1];
+        int move = access.Opcode, ext = access.ExtensionWord;
+        if ((move >> 12) is not (1 or 2 or 3) || (ext & 0xF900) != (index << 12 | 0x0800)) return false;
+        bool load = (move & 0x1F8) == 0x30;
+        bool store = (move & 0x1F8) == 0x180;
+        if (!load && (!store || (move & 7) == index)) return false;
+
+        int scale = ext >> 9 & 3;
+        bool signed = (op & 0xFFF8) == 0x48C0;
+        if (signed)
+        {
+            if (scale != 0 && _cpu == M68kCpuTarget.M68000) return false;
+            ext &= ~0x0800;
+        }
+        else
+        {
+            if (_cpu == M68kCpuTarget.M68000) return false;
+            int shift = (op & 0xF1F8) == 0xE188 ? op >> 9 & 7 : op == (0xD080 | index << 9 | index) ? 1 : 0;
+            if (shift == 0 || scale + shift > 3) return false;
+            ext += shift << 9;
+        }
+        int end = access.Offset + 4;
+        if (!flow.TryGetFacts(access.Offset, out var facts) ||
+            (facts.LiveDataAfter & (1 << index)) != 0 ||
+            !signed && (facts.LiveConditionsAfter & M68kConditionCodeSet.Extend) != 0 ||
+            !CanFoldRegisterTransfer(code, i, i + 1, lastLength: 4) ||
+            HasNamedEntry(code[i].Offset, end)) return false;
+
+        MoveLabelsToOffset(access.Offset, end, code[i].Offset);
+        _buffer.WriteWord(access.Offset + 2, ext);
+        _buffer.RemoveBytes(code[i].Offset, 2);
+        return true;
     }
 
     // Spend only the bytes saved by removing the counter or shortening
@@ -320,9 +371,9 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
-    private bool CanFoldRegisterTransfer(IReadOnlyList<M68kEmittedInstruction> code, int first, int last)
+    private bool CanFoldRegisterTransfer(IReadOnlyList<M68kEmittedInstruction> code, int first, int last, int lastLength = 2)
     {
-        int start = code[first].Offset, end = code[last].Offset + 2;
+        int start = code[first].Offset, end = code[last].Offset + lastLength;
         for (int i = first; i <= last; i++)
         {
             var op = code[i];

@@ -360,7 +360,7 @@ internal static class M68kMachineModuleOptimizer
 			var changed = false;
 			foreach (var function in functions.Values)
 			{
-				if (M68kLocalViewScalarizer.Run(function, module, cpu))
+				if (M68kLocalViewScalarizer.Run(function, module))
 				{
 					function.OptimizationStatistics = M68kMachineOptimizer.Run(function, cpu);
 					changed = true;

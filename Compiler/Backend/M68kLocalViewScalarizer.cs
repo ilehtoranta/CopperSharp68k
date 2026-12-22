@@ -15,7 +15,7 @@ namespace CopperSharp.Compiler.Backend;
 /// </summary>
 internal static class M68kLocalViewScalarizer
 {
-    public static bool Run(M68kMachineFunction function, CompilationModule module, M68kCpuTarget cpu)
+    public static bool Run(M68kMachineFunction function, CompilationModule module)
     {
         if (function.HasExceptionHandlers || function.HasDynamicStackAllocation) return false;
         var instructions = function.Blocks.SelectMany(b => b.Instructions).ToArray();
@@ -31,27 +31,23 @@ internal static class M68kLocalViewScalarizer
 
         var fields = new Dictionary<int, (int Local, int Offset, bool Address)>();
         var fieldAddresses = new Dictionary<int, (int Local, int Offset)>();
-        if (cpu == M68kCpuTarget.M68000)
+        // Compound assignments use ldflda, dup, ldind and stind. Keep the
+        // derived address distinct from an address of the whole struct.
+        foreach (var op in instructions)
         {
-            // Compound assignments use ldflda, dup, ldind and stind. Keep the
-            // derived address distinct from an address of the whole struct.
-            foreach (var block in function.Blocks.Where(b => b.LoopDepth > 0))
-            foreach (var op in block.Instructions)
-            {
-                if (op.Operation != M68kMachineOperation.Load || op.Uses is not [var owner] ||
-                    op.Definitions is not [var pointer] || !addresses.TryGetValue(owner, out var home) ||
-                    !candidates.Contains(home) || op.MemoryOffset != 0 || op.IsSafepoint ||
-                    op.Origin is not { SourceInstruction.Operand: int token } origin ||
-                    origin.SourceInstruction.OpCode != OpCodes.Ldflda || origin.SourceInstruction.IsVolatile ||
-                    op.MemoryEffect != M68kMachineMemoryEffect.Read) continue;
-                var member = module.ResolveFieldToken(token, origin.SourceMethod, origin.SourceInstruction.Offset);
-                if (member.IsStatic || member.ExternalOffset != null || member.Type.Size != 4 ||
-                    member.Type.Kind is not (CilTypeKind.SignedInteger or CilTypeKind.UnsignedInteger) ||
-                    module.IsTransparentScalarField(member)) continue;
-                int offset = module.GetTypeLayout(member).FieldOffsets[member.Handle];
-                if (offset >= 0 && (offset & 3) == 0 && offset <= function.LocalHomes[home].Size - 4)
-                    fieldAddresses.Add(pointer, (home, offset));
-            }
+            if (op.Operation != M68kMachineOperation.Load || op.Uses is not [var owner] ||
+                op.Definitions is not [var pointer] || !addresses.TryGetValue(owner, out var home) ||
+                !candidates.Contains(home) || op.MemoryOffset != 0 || op.IsSafepoint ||
+                op.Origin is not { SourceInstruction.Operand: int token } origin ||
+                origin.SourceInstruction.OpCode != OpCodes.Ldflda || origin.SourceInstruction.IsVolatile ||
+                op.MemoryEffect != M68kMachineMemoryEffect.Read) continue;
+            var member = module.ResolveFieldToken(token, origin.SourceMethod, origin.SourceInstruction.Offset);
+            if (member.IsStatic || member.ExternalOffset != null || member.Type.Size != 4 ||
+                member.Type.Kind is not (CilTypeKind.SignedInteger or CilTypeKind.UnsignedInteger) ||
+                module.IsTransparentScalarField(member)) continue;
+            int offset = module.GetTypeLayout(member).FieldOffsets[member.Handle];
+            if (offset >= 0 && (offset & 3) == 0 && offset <= function.LocalHomes[home].Size - 4)
+                fieldAddresses.Add(pointer, (home, offset));
         }
         if (fieldAddresses.Count != 0)
         {

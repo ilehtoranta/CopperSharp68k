@@ -52,6 +52,7 @@ internal sealed partial class M68kPeepholeOptimizer
             if (!op.IsDecoded || op.Offset + op.Length != code[i + 1].Offset || HasInternalLabel(op) ||
                 HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
             if (i == start + 1 || op.Offset == done.Offset || op.Offset == next.Offset || i == end - 1) continue;
+            if (i >= pos && i < end - 2 && IsChannelMultiply(op)) continue;
             if (op.Kind != M68kInstructionKind.Normal || !flow.TryGetFacts(op.Offset, out var step) ||
                 step.Effects.IsBarrier || step.Effects.ReadsConditions != M68kConditionCodeSet.None) return false;
         }
@@ -86,6 +87,18 @@ internal sealed partial class M68kPeepholeOptimizer
             }
             var cmp = code[pos++];
             int operand = copy ? temp : counter;
+            if (copy && (cmp.Opcode & 0xF180) == 0x7000)
+            {
+                int limit = cmp.Opcode >> 9 & 7;
+                int compare = code[pos++].Opcode;
+                if (limit == counter || limit == y ||
+                    (counter >= 8 || compare != (0xB080 | counter << 9 | limit)) &&
+                    (limit == temp || compare != (0xB080 | temp << 9 | limit)))
+                    return false;
+                controls |= 1 << limit;
+                count = cmp.Opcode & 127;
+                return count != 0;
+            }
             if (operand < 8 && (cmp.Opcode & 0xFFF8) == (0xB080 | operand << 9))
             {
                 bound = cmp.Opcode & 7;
@@ -99,7 +112,8 @@ internal sealed partial class M68kPeepholeOptimizer
                 if (count == 0) count = 8;
                 return true;
             }
-            if (cmp.Opcode != (0x0C80 | counter) || counter >= 8) return false;
+            if ((operand >= 8 || cmp.Opcode != (0x0C80 | operand)) &&
+                (counter >= 8 || cmp.Opcode != (0x0C80 | counter))) return false;
             count = (int)cmp.ExtensionLong;
             return count is > 0 and <= 65536;
         }
@@ -227,7 +241,17 @@ internal sealed partial class M68kPeepholeOptimizer
             else if (literal is >= -128 and <= 127) words.Add(0x7000 | (move & 7) << 9 | (literal & 255));
             else words.AddRange([0x203C | (move & 7) << 9, literal >> 16, literal & 65535]);
         }
-        int rowGuard = Guard(rowReg);
+        // Two unsigned word bounds have an exact long product. Test
+        // the entire result, including multiples of 65536.
+        bool runtimeFlat = _cpu != M68kCpuTarget.M68000 && !wide && rowReg >= 0 && columnReg >= 0 && plan.Advances.Count == 0;
+        bool longLatch = runtimeFlat && _cpu == M68kCpuTarget.M68020;
+        if (runtimeFlat)
+        {
+            words.Add(0xC0C0 | rowReg << 9 | columnReg);
+            if (!longLatch) words.Add(0x5380 | rowReg);
+            flatten = true;
+        }
+        int rowGuard = runtimeFlat ? Branch(longLatch ? 0x6700 : 0x6500) : Guard(rowReg);
         // Compute gaps from the original width first. For partial groups
         // rotate the remainder into the high bits once, then copy both
         // count and remainder into the inner register on each row.
@@ -236,13 +260,13 @@ internal sealed partial class M68kPeepholeOptimizer
             int shift = partial ? 0xE098 : 0xE048; // ROR.L or LSR.W
             words.Add(shift | (bytes ? 2 : 1) << 9 | columnReg);
         }
-        int columnGuard = partial ? Branch(0x6700) : Guard(columnReg);
+        int columnGuard = runtimeFlat ? -1 : partial ? Branch(0x6700) : Guard(columnReg);
         if (!flatten && rowReg < 0) Seed(plan.Outer, rows);
         int rowOffset = begin + 2 * words.Count;
         int trips = wide ? columns / group : columns;
         bool single = columnReg < 0 && trips == 1;
-        if (columnReg >= 0) words.Add((partial ? 0x2000 : 0x3000) | plan.Inner << 9 | columnReg);
-        else if (!single) Seed(plan.Inner, trips);
+        if (!runtimeFlat && columnReg >= 0) words.Add((partial ? 0x2000 : 0x3000) | plan.Inner << 9 | columnReg);
+        else if (!runtimeFlat && !single) Seed(plan.Inner, trips);
         int skipWord = -1, enter = -1, skipByte = -1;
         if (partial)
         {
@@ -255,8 +279,18 @@ internal sealed partial class M68kPeepholeOptimizer
         }
         int elementOffset = begin + 2 * words.Count;
         words.Add(wide ? 0x2000 | mode : move);
+        if (longLatch) words.Add(0x5380 | rowReg);
         int innerLatch = begin + 2 * words.Count;
-        if (!single) words.AddRange([0x51C8 | plan.Inner, 0]);
+        int counter = runtimeFlat ? rowReg : plan.Inner;
+        if (!single) words.AddRange([longLatch ? 0x6600 : 0x51C8 | counter, 0]);
+        int more = -1;
+        if (runtimeFlat && !longLatch)
+        {
+            // DBRA leaves $ffff in the low word. Borrow from the high
+            // word to start another 65536 iterations, or exit on carry.
+            words.AddRange([0x4240 | counter, 0x5380 | counter]);
+            more = Branch(0x6400);
+        }
         if (!partial && word) words.Add(0x3000 | mode);
         if (tail)
         {
@@ -298,7 +332,8 @@ internal sealed partial class M68kPeepholeOptimizer
             _buffer.Branches.Add(new(skipByte, initial.Target));
         }
         else _buffer.Labels[row] = rowOffset;
-        if (!single) _buffer.Branches.Add(new(innerLatch, repeat.Target, CanRelaxToShort: false));
+        if (!single) _buffer.Branches.Add(new(innerLatch, repeat.Target, CanRelaxToShort: longLatch));
+        if (more >= 0) _buffer.Branches.Add(new(more, repeat.Target));
         if (!flatten) _buffer.Branches.Add(new(outerLatch, row, CanRelaxToShort: false));
         int at = begin;
         foreach (int opcode in words) { _buffer.WriteWord(at, opcode); at += 2; }
@@ -340,13 +375,14 @@ internal sealed partial class M68kPeepholeOptimizer
                 Y == 0 ? other.Factor : Factor);
     }
 
-    private static RowPlan? PlanRows(IReadOnlyList<M68kEmittedInstruction> code, int update, int increment,
+    private RowPlan? PlanRows(IReadOnlyList<M68kEmittedInstruction> code, int update, int increment,
         int body, int latch, int x, int y, RowCounts counts, int controls, int live, bool spill = false)
     {
         int last = code[latch - 1].Opcode;
         bool addressSum = latch >= body + 2 && (last & 0xF1F8) == 0xD1C0 &&
             (code[latch - 2].Opcode & 0xFFF8) == (0x2030 | (last & 7) << 9);
-        bool sum = (last & 0xF1F8) == 0xD090;
+        bool indexedSum = (last & 0xF1F8) == 0xD0B0;
+        bool sum = indexedSum || (last & 0xF1F8) == 0xD090;
         bool indexedStore = (last & 0xF1F8) is 0x1180 or 0x3180;
         if (!sum && !addressSum && !indexedStore && (last & 0xF1F8) is not (0x1080 or 0x2080 or 0x3080)) return null;
         int width = sum || addressSum || last >> 12 == 2 ? 4 : last >> 12 == 3 ? 2 : 1;
@@ -400,7 +436,23 @@ internal sealed partial class M68kPeepholeOptimizer
         regs[y] = new(-1, 0, 1, 0);
         for (int i = body; i < finish; i++)
         {
-            if (i + 13 <= finish && IsRowProduct(code, i, y, out int factor))
+            if (IsChannelMultiply(code[i]))
+            {
+                // MULS.L D1,D0 computes the low 32 bits of y * pitch.
+                // Only a constant or an unchanged input can be a row pitch.
+                if (regs[0] != new RowValue(-1, 0, 1, 0) || ((indices | updated) & 1) != 0) return null;
+                int stride = regs[1].Base;
+                if (regs[1].Literal) regs[0] = regs[0].Times(regs[1].Constant);
+                else if (stride is >= 0 and < 8 && regs[1] == new RowValue(stride, 0, 0, 0) &&
+                    (updated & (1 << stride)) == 0)
+                {
+                    bases |= 1 << stride;
+                    regs[0] = new(-1, 0, 1, 0, stride);
+                }
+                else return null;
+                written |= 1;
+            }
+            else if (i + 13 <= finish && IsRowProduct(code, i, y, out int factor))
             {
                 if ((indices & 15) != 0 || factor < 4 || ((written | updated) & (1 << factor)) != 0)
                     return null;
@@ -422,7 +474,7 @@ internal sealed partial class M68kPeepholeOptimizer
 
         int dest = addressSum ? code[finish].Opcode & 7 : sum ? last & 7 : last >> 9 & 7;
         int cursor = addressSum ? LoadCursor(code[finish]) :
-            indexedStore ? IndexedCursor(code[latch - 1], dest) : Cursor(regs[8 + dest], dest);
+            indexedStore || indexedSum ? IndexedCursor(code[latch - 1], dest) : Cursor(regs[8 + dest], dest);
         if (cursor < 0) return null;
         int operation;
         if (addressSum)
@@ -512,11 +564,13 @@ internal sealed partial class M68kPeepholeOptimizer
 
         int IndexedCursor(M68kEmittedInstruction op, int reg)
         {
-            if (op.Length != 4 || (op.ExtensionWord & 0x8FFF) != 0x0800) return -1;
+            if (op.Length != 4 || (op.ExtensionWord & 0x89FF) != 0x0800) return -1;
             var address = regs[8 + reg];
             var offset = regs[op.ExtensionWord >> 12];
             if (offset.Base != -1 || address.Y != 0 && offset.Y != 0 && address.Factor != offset.Factor) return -1;
-            return Cursor(address.Plus(offset), reg);
+            int scale = op.ExtensionWord >> 9 & 3;
+            if (scale != 0 && _cpu == M68kCpuTarget.M68000) return -1;
+            return Cursor(address.Plus(offset.Times(1 << scale)), reg);
         }
 
         void Reset()

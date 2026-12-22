@@ -14,7 +14,8 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kLoopKernelTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(32, 2388, 86, 2409, 86, 1300, 86, 1300, nameof(KernelFixture.Totals))]
+    [CpuBudget(32, 2388, 36, 661, 32, 265, 32, 265, nameof(KernelFixture.Totals))]
+    [CpuBudget(58, 6392, 60, 1435, 58, 912, 58, 912, nameof(KernelFixture.Compound))]
     [CpuBudget(18, 1464, 20, 590, 18, 132, 18, 132, nameof(KernelFixture.Copy))]
     [CpuBudget(18, 1976, 20, 590, 18, 132, 18, 132, nameof(KernelFixture.CopyLong))]
     [CpuBudget(18, 1464, 20, 590, 18, 132, 18, 132, nameof(KernelFixture.CopyWord))]
@@ -55,11 +56,12 @@ public sealed class M68kLoopKernelTests(ITestOutputHelper output)
         {
             Assert.Equal(KernelFixture.Escaped(), Run(source, destination, 0, true));
         }
-        else if (entry == nameof(KernelFixture.Totals))
+        else if (entry is nameof(KernelFixture.Totals) or nameof(KernelFixture.Compound))
         {
             foreach (int count in new[] { 0, 1, 64, 13 })
             {
                 uint x = 7, y = 3;
+                if (entry == nameof(KernelFixture.Compound)) x += (uint)count;
                 for (int n = 0; n < count; n++)
                 {
                     uint item = unchecked(0xfffffff0u + (uint)n);
@@ -67,6 +69,7 @@ public sealed class M68kLoopKernelTests(ITestOutputHelper output)
                     x = unchecked(x + item);
                     y ^= x;
                 }
+                if (entry == nameof(KernelFixture.Compound)) y = unchecked(y + x);
                 Assert.Equal(unchecked(x + y), Run(source, destination, count, count == 64));
             }
         }
@@ -207,6 +210,23 @@ public static unsafe class KernelFixture
             state.X += a[i];
             state.Y ^= state.X;
         }
+        return state.X + state.Y;
+    }
+
+    public static uint Compound()
+    {
+        Pair state;
+        state.X = 7;
+        state.Y = 3;
+        var a = (uint*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        state.X += (uint)count;
+        for (int i = 0; i < count; i++)
+        {
+            state.X += a[i];
+            state.Y ^= state.X;
+        }
+        state.Y += state.X;
         return state.X + state.Y;
     }
 
