@@ -186,7 +186,7 @@ internal sealed partial class M68kCodeGenerator
 			// Rehoming may have removed the last use of a saved register.
 			allocated = RefineAllocatedPreservation(allocated);
 		}
-		ReuseAccumulatorSamples(allocated);
+		allocated = ReuseAccumulatorSamples(allocated);
 		ReuseNormalizedReturns(allocated);
 		RemoveKnownMasks(allocated);
 		PrepareConditionalSave(method, abi, allocated);

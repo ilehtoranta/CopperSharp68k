@@ -26,6 +26,22 @@ internal static partial class M68kMachineOptimizer
 			_ => throw new InvalidOperationException()
 		};
 
+		public bool? Over(M68kKnownBits.Bits bits)
+		{
+			if (Condition is M68kCondition.Equal or M68kCondition.NotEqual)
+			{
+				if ((Bound & bits.Zero) != 0 || (~Bound & bits.One) != 0)
+					return Condition == M68kCondition.NotEqual;
+				return (bits.Zero | bits.One) == uint.MaxValue ? Matches(bits.One) : null;
+			}
+			// Choose the sign bit first when finding signed extrema.
+			bool signed = Condition is M68kCondition.GreaterOrEqual or M68kCondition.GreaterThan
+				or M68kCondition.LessThan or M68kCondition.LessOrEqual;
+			uint sign = signed ? 0x80000000u & ~(bits.Zero | bits.One) : 0;
+			bool low = Matches(bits.One | sign);
+			return low == Matches(~bits.Zero & ~sign) ? low : null;
+		}
+
 		public bool? Over(M68kIntegerRangeAnalysis.Bounds range)
 		{
 			// In signed order a predicate can change only at zero (unsigned
@@ -84,6 +100,7 @@ internal static partial class M68kMachineOptimizer
 
 		bool Scalar(int id) => function.Values[id] is
 			{ Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long, IsGcReference: false };
+		M68kKnownBits? knownBits = null;
 		var tests = new Dictionary<int, PathTest>();
 		var loopTests = new Dictionary<int, (int Left, int Right, M68kCondition Condition)>();
 		foreach (var block in blocks.Values)
@@ -117,6 +134,8 @@ internal static partial class M68kMachineOptimizer
 				result[block.Id] = test.Matches(unchecked((uint)bits));
 			else if (ranges?.Get(value) is { } range && test.Over(range) is bool proven)
 				result[block.Id] = proven;
+			else if (!branch.ConsumesConditionCodes && test.Over((knownBits ??= new(function)).Get(value)) is bool decided)
+				result[block.Id] = decided;
 			else tests[block.Id] = test;
 		}
 		// At a shared test, redirect just the proven taken edge. Other

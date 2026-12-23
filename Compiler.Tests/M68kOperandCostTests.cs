@@ -13,6 +13,26 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class M68kOperandCostTests(ITestOutputHelper output)
 {
+    private static uint Walk(uint x, uint y, uint step)
+    {
+        uint sum = 0;
+        for (uint i = 0; i < (y & 31); i++) sum += (x + step * i) & ~3u;
+        return sum;
+    }
+
+    private static uint Reduce(uint x, uint y, int mode)
+    {
+        uint a = 0, b = 1, c = 3;
+        for (uint i = 0; i < (y & 31); i++)
+        {
+            uint v = mode == 3 ? x * i : x + i;
+            a += v;
+            c += mode == 2 ? i : v;
+            b ^= mode == 1 ? x - i : v;
+        }
+        return a + b + c;
+    }
+
     private static uint Accumulate(uint x, uint y, int mode)
     {
         uint a = 0, b = 1, c = 3;
@@ -26,6 +46,16 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [CpuBudget(98, 7908, 82, 1135, 76, 365, 76, 365, nameof(OperandFixture.Products))]
+    [CpuBudget(16, 82, 16, 18, 16, 7, 16, 7, nameof(OperandFixture.SetFlag))]
+    [CpuBudget(16, 82, 16, 18, 16, 7, 16, 7, nameof(OperandFixture.Impossible))]
+    [CpuBudget(28, 102, 28, 23, 28, 9, 28, 9, nameof(OperandFixture.Maybe))]
+    [CpuBudget(48, 1424, 58, 321, 48, 174, 48, 174, nameof(OperandFixture.Stride))]
+    [CpuBudget(62, 2302, 70, 447, 62, 331, 62, 331, nameof(OperandFixture.OddStride))]
+    [CpuBudget(44, 1172, 54, 289, 44, 142, 44, 142, nameof(OperandFixture.StrideTest))]
+    [CpuBudget(64, 2436, 70, 449, 64, 332, 64, 332, nameof(OperandFixture.Shared))]
+    [CpuBudget(72, 2936, 76, 541, 72, 426, 72, 426, nameof(OperandFixture.Distinct))]
+    [CpuBudget(64, 2436, 70, 449, 64, 332, 64, 332, nameof(OperandFixture.Separated))]
     [CpuBudget(50, 1792, 58, 320, 50, 235, 50, 235, nameof(OperandFixture.Dual))]
     [CpuBudget(68, 2808, 74, 511, 68, 394, 68, 394, nameof(OperandFixture.Triple))]
     [CpuBudget(42, 2350, 44, 429, 42, 261, 42, 261, nameof(OperandFixture.Fold))]
@@ -67,7 +97,10 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
             nameof(OperandFixture.Dual) or nameof(OperandFixture.Triple) or nameof(OperandFixture.Fold) or
             nameof(OperandFixture.WordCall) or nameof(OperandFixture.SignedCall) or nameof(OperandFixture.Narrow) or
             nameof(OperandFixture.ShiftMask) or nameof(OperandFixture.Packed) or nameof(OperandFixture.Merge) or
-            nameof(OperandFixture.Unknown))
+            nameof(OperandFixture.Unknown) or nameof(OperandFixture.SetFlag) or nameof(OperandFixture.Impossible) or
+            nameof(OperandFixture.Maybe) or nameof(OperandFixture.Stride) or nameof(OperandFixture.OddStride) or
+            nameof(OperandFixture.StrideTest) or nameof(OperandFixture.Shared) or nameof(OperandFixture.Distinct) or
+            nameof(OperandFixture.Separated) or nameof(OperandFixture.Products))
         {
             Assert.NotEmpty(image.AllocationStatistics);
             Assert.All(image.AllocationStatistics, method =>
@@ -106,6 +139,16 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
                 nameof(OperandFixture.Base) => y == 0 ? x : x + y,
                 nameof(OperandFixture.Local) => y == 0 ? x : x + y,
                 nameof(OperandFixture.Replace) => y == 0 ? x : x + (x ^ y),
+                nameof(OperandFixture.SetFlag) => x + 1,
+                nameof(OperandFixture.Impossible) => x - 1,
+                nameof(OperandFixture.Maybe) => (x & 16) != 0 ? x + 1 : x - 1,
+                nameof(OperandFixture.Stride) => Walk(x & ~3u, y, 4),
+                nameof(OperandFixture.OddStride) => Walk(x & ~3u, y, 3),
+                nameof(OperandFixture.StrideTest) => (x & ~3u) + 4 * (y & 31),
+                nameof(OperandFixture.Products) => Reduce(x & 255, y, 3),
+                nameof(OperandFixture.Shared) => Reduce(x, y, 0),
+                nameof(OperandFixture.Distinct) => Reduce(x, y, 1),
+                nameof(OperandFixture.Separated) => Reduce(x, y, 2),
                 nameof(OperandFixture.Dual) => Accumulate(x, y, 0),
                 nameof(OperandFixture.Triple) => Accumulate(x, y, 1),
                 nameof(OperandFixture.Fold) => Accumulate(x, y, 2),
@@ -140,6 +183,105 @@ public static unsafe class OperandFixture
 {
     private static uint X() => *(uint*)0x4000;
     private static uint Y() => *(uint*)0x4004;
+
+    public static uint SetFlag()
+    {
+        uint x = X();
+        return ((x | 16) & 16) != 0 ? x + 1 : x - 1;
+    }
+
+    public static uint Impossible()
+    {
+        uint x = X();
+        return (x & 0x55) == 0x20 ? x + 1 : x - 1;
+    }
+
+    public static uint Maybe()
+    {
+        uint x = X();
+        return (x & 16) != 0 ? x + 1 : x - 1;
+    }
+
+    public static uint Stride()
+    {
+        uint x = X() & ~3u, count = Y() & 31, sum = 0;
+        for (uint i = 0; i < count; i++)
+        {
+            sum += x & ~3u;
+            x += 4;
+        }
+        return sum;
+    }
+
+    public static uint OddStride()
+    {
+        uint x = X() & ~3u, count = Y() & 31, sum = 0;
+        for (uint i = 0; i < count; i++)
+        {
+            sum += x & ~3u;
+            x += 3;
+        }
+        return sum;
+    }
+
+    public static uint StrideTest()
+    {
+        uint x = X() & ~3u, count = Y() & 31;
+        for (uint i = 0; i < count; i++)
+        {
+            if ((x & 3) != 0) return 7;
+            x += 4;
+        }
+        return x;
+    }
+
+    public static uint Products()
+    {
+        uint x = X() & 255, count = Y() & 31, a = 0, b = 1, c = 3;
+        for (uint i = 0; i < count; i++)
+        {
+            a += x * i;
+            c += x * i;
+            b ^= x * i;
+        }
+        return a + b + c;
+    }
+
+    public static uint Shared()
+    {
+        uint x = X(), count = Y() & 31, a = 0, b = 1, c = 3;
+        for (uint i = 0; i < count; i++)
+        {
+            a += x + i;
+            c += x + i;
+            b ^= x + i;
+        }
+        return a + b + c;
+    }
+
+    public static uint Distinct()
+    {
+        uint x = X(), count = Y() & 31, a = 0, b = 1, c = 3;
+        for (uint i = 0; i < count; i++)
+        {
+            a += x + i;
+            c += x + i;
+            b ^= x - i;
+        }
+        return a + b + c;
+    }
+
+    public static uint Separated()
+    {
+        uint x = X(), count = Y() & 31, a = 0, b = 1, c = 3;
+        for (uint i = 0; i < count; i++)
+        {
+            a += x + i;
+            c += i;
+            b ^= x + i;
+        }
+        return a + b + c;
+    }
 
     public static uint Dual()
     {

@@ -460,12 +460,30 @@ internal static partial class M68kMachineOptimizer
 		MutableStatistics statistics)
 	{
 		var constants = BuildConstantMap(function);
+		M68kKnownBits? bits = null;
 		var changed = false;
 		foreach (var block in function.Blocks)
 		{
 			for (var index = 0; index < block.Instructions.Count; index++)
 			{
 				var instruction = block.Instructions[index];
+				if (block.LoopDepth > 0 && !function.HasExceptionHandlers &&
+					instruction.Operation is M68kMachineOperation.And or M68kMachineOperation.Or &&
+					IsPlainInteger(function, instruction) && instruction.Uses is [var input, var mask] &&
+					constants.TryGetValue(mask, out var literal) && literal.TryGetIntegral(out var number) &&
+					CanSubstitute(function, instruction.Definitions[0], input))
+				{
+					var known = (bits ??= new(function)).Get(input);
+					uint value = unchecked((uint)number);
+					if (instruction.Operation == M68kMachineOperation.And
+						? (~value & ~known.Zero) == 0 : (value & ~known.One) == 0)
+					{
+						block.Instructions[index] = AsCopy(instruction, input);
+						statistics.ConstantsFolded++;
+						changed = true;
+						continue;
+					}
+				}
 				if (TryEvaluate(function, instruction, constants, out var folded))
 				{
 					block.Instructions[index] = AsConstant(instruction, folded);

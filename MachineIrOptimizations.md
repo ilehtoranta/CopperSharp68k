@@ -702,6 +702,45 @@ Only the mixed-return control allows an existing four-byte register save.
 | ShiftMask | 28/130 → 24/118 | 28/27 → 24/25 | 28/10 → 24/9 | 28/10 → 24/9 |
 | Merge | 52/196 → 46/180 | 52/42 → 46/39 | 52/15 → 46/14 | 52/15 → 46/14 |
 
+## Known-bit branches, loop alignment and shared expressions
+
+The branch pass also uses the known bits of a 32-bit integer compared
+with a constant. A conflicting bit disproves equality, even for a value
+inside the numerical bounds. For ordered comparisons the pass checks
+both extrema in the appropriate signed or unsigned order.
+
+The analysis computes a fixed point across phi inputs before using loop
+facts. Addition and subtraction preserve low bits up to the first
+unknown carry or borrow input. This proves an aligned offset stays
+aligned across a multiple-of-four step, including unsigned wraparound.
+Unresolved cycles and runs exceeding 40 rounds discard the phi facts.
+Loop masks with proven identity become copies before register allocation.
+
+After allocation, repeated expressions can reuse a surviving data
+register across several accumulator updates. An intervening single-use
+copy can stay in its source register when its immediate consumer is an
+independent in-place update. For a lowered integer product, the pass
+checks both operand chains, the unchecked multiply and the D0 result
+before removing duplicate setup and arithmetic. It does not merge
+separate memory reads or cross calls.
+
+The ten added `M68kOperandCostTests` fixtures each check 64 input pairs
+and require zero spills and zero saved bytes. Each cell gives emitted
+bytes and peak modeled cycles before and after the changes. `Maybe`
+and `OddStride` retain their original code sizes and cycle budgets.
+`Distinct` reuses the sum twice and still computes the difference.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| SetFlag | 32/116 → 16/82 | 32/25 → 16/18 | 32/12 → 16/7 | 32/12 → 16/7 |
+| Impossible | 36/120 → 16/82 | 34/25 → 16/18 | 36/12 → 16/7 | 36/12 → 16/7 |
+| Stride | 62/2302 → 48/1424 | 70/447 → 58/321 | 62/331 → 48/174 | 62/331 → 48/174 |
+| StrideTest | 58/1800 → 44/1172 | 70/446 → 54/289 | 58/237 → 44/142 | 58/237 → 44/142 |
+| Shared | 72/3180 → 64/2436 | 78/573 → 70/449 | 72/456 → 64/332 | 72/456 → 64/332 |
+| Distinct | 76/3308 → 72/2936 | 80/603 → 76/541 | 76/488 → 72/426 | 76/488 → 72/426 |
+| Separated | 70/2932 → 64/2436 | 76/542 → 70/449 | 70/425 → 64/332 | 70/425 → 64/332 |
+| Products | 154/19296 → 98/7908 | 98/2623 → 82/1135 | 92/551 → 76/365 | 92/551 → 76/365 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in
