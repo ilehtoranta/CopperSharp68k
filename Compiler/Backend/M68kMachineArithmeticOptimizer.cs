@@ -265,11 +265,14 @@ internal static class M68kMachineArithmeticOptimizer
 		var constants = new Dictionary<(CilStackValueKind, M68kMachineValueWidth, ulong), int>();
 		var frameMemory = module is null ? null : new M68kArithmeticFrameMemory(function, module, definitions);
 		var nextIdentity = -1;
+		var available = new Dictionary<(int Block, DivisionKey Key), (M68kMachineInstruction First, int? Other)>();
+		var blocks = function.Blocks.ToDictionary(b => b.Id);
+		M68kIntegerRangeAnalysis? ranges = null;
+		bool combinedAny = false, registerDivisor = false;
 		foreach (var block in function.Blocks)
 		{
 			var aliases = new Dictionary<int, int>();
 			var memory = new Dictionary<M68kMemoryObject, int>();
-			var available = new Dictionary<DivisionKey, (M68kMachineInstruction First, int? Other)>();
 			for (var index = 0; index < block.Instructions.Count; index++)
 			{
 				var instruction = block.Instructions[index];
@@ -281,10 +284,21 @@ internal static class M68kMachineArithmeticOptimizer
 					function.Values[result].Width != M68kMachineValueWidth.Long)
 					continue;
 				var key = new DivisionKey(Canonical(left), Canonical(right), IsUnsigned(instruction));
-				if (!available.TryGetValue(key, out var previous))
+				var owner = block;
+				if (!available.TryGetValue((block.Id, key), out var previous))
 				{
-					available.Add(key, (instruction, null));
-					continue;
+					// Only inherit a matching computation on a unique incoming
+					// edge. Never hoist the first divide or speculate a fault.
+					if (function.HasExceptionHandlers || block.LoopDepth != 0 ||
+						block.Predecessors is not [var parent] || blocks[parent].LoopDepth != 0 ||
+						!available.TryGetValue((parent, key), out previous) ||
+						previous.First.Operation == instruction.Operation ||
+						!ProfitablePair(blocks[parent], previous.First, instruction, index))
+					{
+						available.Add((block.Id, key), (instruction, null));
+						continue;
+					}
+					owner = blocks[parent];
 				}
 				var first = previous.First;
 				int reused;
@@ -292,7 +306,7 @@ internal static class M68kMachineArithmeticOptimizer
 				{
 					// Its output is fixed to D0; keep an ordinary SSA copy if it must
 					// survive another operation rather than extending that fixed live range.
-					reused = PreserveResult(first, first.Definitions[0]);
+					reused = PreserveResult(owner, first, first.Definitions[0]);
 				}
 				else if (previous.Other is { } saved) reused = saved;
 				else
@@ -305,11 +319,11 @@ internal static class M68kMachineArithmeticOptimizer
 					var secondary = function.CreateValue(CilStackValueKind.Int32,
 						M68kMachineValueWidth.Long, M68kRegisterSet.From(secondaryRegister), secondaryRegister);
 					var combined = first with { Definitions = first.Definitions.Add(secondary.Id) };
-					var firstIndex = block.Instructions.FindIndex(candidate => candidate.Id == first.Id);
-					block.Instructions[firstIndex] = combined;
+					var firstIndex = owner.Instructions.FindIndex(candidate => candidate.Id == first.Id);
+					owner.Instructions[firstIndex] = combined;
 					definitions[secondary.Id] = combined;
-					reused = PreserveResult(combined, secondary.Id);
-					available[key] = (combined, reused);
+					reused = PreserveResult(owner, combined, secondary.Id);
+					available[(owner.Id, key)] = (combined, reused);
 				}
 				// PreserveResult inserts before the current position, so locate the
 				// consumer again. The operand-evaluation instructions stay in place.
@@ -324,16 +338,32 @@ internal static class M68kMachineArithmeticOptimizer
 					ProducesConditionCodes = false
 				};
 				definitions[result] = block.Instructions[index];
+				combinedAny = true;
+				registerDivisor |= !constants.ContainsValue(key.Right);
 			}
 
-			int PreserveResult(M68kMachineInstruction producer, int output)
+			bool ProfitablePair(M68kMachineBlock parent, M68kMachineInstruction first, M68kMachineInstruction second, int at)
+			{
+				static bool Barrier(M68kMachineInstruction i) => i.IsSafepoint || i.LogicalCall != null ||
+					i.Operation == M68kMachineOperation.Call;
+				if (parent.Instructions.SkipWhile(i => i.Id != first.Id).Skip(1).Any(Barrier) ||
+					block.Instructions.Take(at).Any(Barrier) ||
+					first.MemoryEffect != M68kMachineMemoryEffect.None || second.MemoryEffect != M68kMachineMemoryEffect.None ||
+					first.IsSafepoint || second.IsSafepoint) return false;
+				ranges ??= new M68kIntegerRangeAnalysis(function);
+				return ranges.Get(first.Uses[0]) is { } dividend && ranges.Get(first.Uses[1]) is { } divisor &&
+					CanUseWordDivision(dividend, divisor, IsUnsigned(first)) &&
+					(divisor.Minimum != divisor.Maximum || !BitOperations.IsPow2((uint)Math.Abs(divisor.Minimum)));
+			}
+
+			int PreserveResult(M68kMachineBlock owner, M68kMachineInstruction producer, int output)
 			{
 				var saved = function.CreateValue(CilStackValueKind.Int32, M68kMachineValueWidth.Long,
 					M68kRegisterSet.DataOrAddress);
 				var copy = function.CreateInstruction(M68kMachineOperation.Copy, producer.IlOffset,
 					uses: [output], definitions: [saved.Id], origin: producer.Origin);
-				var producerIndex = block.Instructions.FindIndex(candidate => candidate.Id == producer.Id);
-				block.Instructions.Insert(producerIndex + 1, copy);
+				var producerIndex = owner.Instructions.FindIndex(candidate => candidate.Id == producer.Id);
+				owner.Instructions.Insert(producerIndex + 1, copy);
 				definitions[saved.Id] = copy;
 				return saved.Id;
 			}
@@ -415,6 +445,12 @@ internal static class M68kMachineArithmeticOptimizer
 				return identity;
 			}
 		}
+		// Dead fixed-register input copies would otherwise overwrite a live
+		// result and force the allocator to save and restore it.
+		// With a register divisor the extra input constraint can instead
+		// help coalesce D0 with the primary result on the 68000.
+		if (combinedAny && (cpu != M68kCpuTarget.M68000 || !registerDivisor))
+			M68kMachineOptimizer.CleanAfterModuleRewrite(function);
 	}
 
 	private static bool IsPrivateFrame(M68kMemoryObject memory) =>

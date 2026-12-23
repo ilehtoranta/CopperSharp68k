@@ -390,6 +390,7 @@ internal static class M68kMachineModuleOptimizer
 				functions,
 				module);
 			var localGlobals = FindLocallyOwnedGlobals(functions);
+			var readOnly = M68kMachineOptimizer.ReadOnlyTargets(functions, summaries);
 			foreach (var (identity, function) in functions)
 			{
 				if (!methodsByIdentity.TryGetValue(identity, out var method) ||
@@ -418,7 +419,7 @@ internal static class M68kMachineModuleOptimizer
 						annotation.HeapOwners,
 						function,
 						CanonicalOwners: annotation.CanonicalOwners));
-				if (!promotion.Changed)
+				if (!M68kMachineOptimizer.ForwardAcrossCalls(function, module, readOnly) && !promotion.Changed)
 				{
 					continue;
 				}

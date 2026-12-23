@@ -1,0 +1,171 @@
+/*
+- Copyright (C) 2026 Ilkka Lehtoranta
+- SPDX-License-Identifier: MIT
+ */
+
+using System.Runtime.CompilerServices;
+using Amiga;
+using Copper68k;
+using CopperSharp.Compiler.Backend;
+using CopperSharp.Targets.Amiga;
+using Xunit.Abstractions;
+
+namespace CopperSharp.Compiler.Tests;
+
+public sealed class M68kEffectFlowTests(ITestOutputHelper output)
+{
+    [Theory]
+    [CpuBudget(68, 332, 66, 71, 66, 28, 66, 28, nameof(EffectFlowFixture.ReadOnly))]
+    [CpuBudget(82, 386, 80, 83, 80, 35, 80, 35, nameof(EffectFlowFixture.Mutating))]
+    [CpuBudget(36, 168, 36, 35, 36, 14, 36, 14, nameof(EffectFlowFixture.Masks))]
+    [CpuBudget(46, 178, 46, 39, 46, 16, 46, 16, nameof(EffectFlowFixture.SplitMask))]
+    [CpuBudget(60, 342, 46, 76, 46, 18, 46, 18, nameof(EffectFlowFixture.Across))]
+    [CpuBudget(52, 338, 48, 82, 48, 19, 48, 19, nameof(EffectFlowFixture.Signed))]
+    [CpuBudget(64, 482, 64, 92, 64, 22, 64, 22, nameof(EffectFlowFixture.Other))]
+    [CpuBudget(42, 278, 28, 60, 28, 10, 28, 10, nameof(EffectFlowFixture.Direct))]
+    public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
+    {
+        var image = AmigaM68kCompiler.Compile(new()
+        {
+            AssemblyPath = typeof(EffectFlowFixture).Assembly.Location,
+            EntryPoint = typeof(EffectFlowFixture).FullName + "::" + name, IncludedExportNames = [],
+            Cpu = target, OutputFormat = M68kOutputFormat.Hunk,
+            RuntimeProfile = M68kRuntimeProfile.Freestanding, MemoryManagement = M68kMemoryManagement.None,
+            ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
+        });
+        output.WriteLine($"ASM {target} {name} {Convert.ToHexString(image.Code)}");
+        Assert.InRange(image.Code.Length, 1, bytes);
+        var bus = new TestBus(0x100000);
+        ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
+        const uint mask = 0x12345678;
+        long peak = 0;
+        foreach (uint x in new uint[] { 0, 1, 0xff, 256, 511, 512, 0x7fff, 0x8000, 0xffff, 0x1234abcd, 0x7FFFFFFF, 0x80000000, uint.MaxValue })
+        foreach (uint y in new uint[] { 0, 1, 2, 7, 32 })
+        {
+            uint expected = name switch
+            {
+                nameof(EffectFlowFixture.ReadOnly) => x + x + y,
+                nameof(EffectFlowFixture.Mutating) => x + (x ^ 7) + y,
+                nameof(EffectFlowFixture.Masks) => ((x & mask) + (y ^ mask)) | mask,
+                nameof(EffectFlowFixture.SplitMask) => y == 0 ? (x ^ mask) + 1 : (x ^ mask) + (y & mask),
+                nameof(EffectFlowFixture.Across) => (ushort)x / 13u + (y == 0 ? 0u : (ushort)x % 13u),
+                nameof(EffectFlowFixture.Signed) => unchecked((uint)((short)x % 13 + (y == 0 ? 0 : (short)x / 13))),
+                nameof(EffectFlowFixture.Other) => (ushort)x / 13u + (y == 0 ? 0u : (ushort)x % 17u),
+                nameof(EffectFlowFixture.Direct) => (ushort)x / 13u + (ushort)x % 13u,
+                _ => throw new InvalidOperationException()
+            };
+            Check((int)x, (int)y, expected);
+        }
+        output.WriteLine($"BENCH {target} {name} {image.Code.Length} {peak}");
+        Assert.InRange(peak, 1, cycles);
+        void Check(int i, int n, uint expected)
+        {
+            bus.WriteLong(0x2004, (uint)n);
+            bus.WriteLong(0x2008, (uint)i);
+            Array.Fill(bus.Memory, (byte)0xa5, 0x17f00, 0x100);
+            bus.WriteLong(0x18000, 0x1000);
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
+            cpu.Reset(0x10000 + image.EntryPoint, 0x18000);
+            for (int r = 0; r < 8; r++) cpu.State.D[r] = 0xCAFE0000u + (uint)r;
+            for (int k = 0; k < 5000 && cpu.State.ProgramCounter != 0x1000; k++)
+                cpu.ExecuteInstruction();
+            Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+            Assert.Equal(0x18004u, cpu.State.A[7]);
+            Assert.Equal(expected, cpu.State.D[0]);
+            peak = Math.Max(peak, (long)cpu.State.Cycles);
+        }
+    }
+}
+
+public static class EffectFlowFixture
+{
+    private static uint X() => APTR.ReadUInt32((APTR)0x2008, 0);
+    private static uint Y() => APTR.ReadUInt32((APTR)0x2004, 0);
+
+    private const uint Mask = 0x12345678;
+    private struct Pair
+    {
+        public uint First;
+        public uint Second;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Init(ref Pair p, uint x, uint y)
+    {
+        p.First = x;
+        p.Second = y;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint Look(ref Pair p) => p.Second;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint Change(ref Pair p)
+    {
+        p.First ^= 7;
+        return p.Second;
+    }
+
+    public static uint ReadOnly()
+    {
+        Pair p = default;
+        Init(ref p, X(), Y());
+        uint a = p.First;
+        uint b = Look(ref p);
+        return (a + p.First) + b;
+    }
+
+    public static uint Mutating()
+    {
+        Pair p = default;
+        Init(ref p, X(), Y());
+        uint a = p.First;
+        uint b = Change(ref p);
+        return (a + p.First) + b;
+    }
+
+    public static uint Masks()
+    {
+        uint x = X(), y = Y();
+        return ((x & Mask) + (y ^ Mask)) | Mask;
+    }
+
+    public static uint SplitMask()
+    {
+        uint x = X(), y = Y();
+        uint t = x ^ Mask;
+        if (y == 0) return t + 1;
+        return t + (y & Mask);
+    }
+
+    public static uint Across()
+    {
+        uint x = (ushort)X(), y = Y();
+        uint q = x / 13;
+        if (y == 0) return q;
+        return q + x % 13;
+    }
+
+    public static uint Signed()
+    {
+        int x = (short)X();
+        uint y = Y();
+        int r = x % 13;
+        if (y == 0) return (uint)r;
+        return (uint)(r + x / 13);
+    }
+
+    public static uint Other()
+    {
+        uint x = (ushort)X(), y = Y();
+        uint q = x / 13;
+        if (y == 0) return q;
+        return q + x % 17;
+    }
+
+    public static uint Direct()
+    {
+        uint x = (ushort)X();
+        return x / 13 + x % 13;
+    }
+}

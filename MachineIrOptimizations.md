@@ -490,6 +490,39 @@ a loop whose backedge changes a value.
 | Clear | 26/122 → 22/106 | 26/27 → 22/23 | 26/11 → 22/9 | 26/11 → 22/9 |
 | Correlated | 42/172 → 34/150 | 42/40 → 34/34 | 42/16 → 34/13 | 42/16 → 34/13 |
 
+## Memory effects, shared constants and paired division
+
+The memory promotion pass uses method summaries and direct call targets
+to identify read-only helpers. A repeated 32-bit field load from a local
+struct can reuse a value that already lives across the call and past the
+second load. Writes, volatile accesses and unresolved calls stop reuse.
+Recursive or unproven callees stay conservative.
+
+After a spill-free allocation, the allocator can share a large integer
+constant used by arithmetic before a branch and in a single-predecessor
+successor. It keeps the trial allocation only if it introduces no spills,
+no new saved registers and no increase in unsatisfied copy preferences.
+
+A quotient and remainder can share one division across a single incoming
+edge outside loops. This requires identical operands and signedness,
+range proof for word division and no intervening calls. The original
+division stays in place. Cleanup also removes dead fixed-register operand
+copies from pairs within a block. On the 68000, functions with a paired
+register divisor keep the previous operand staging to avoid extra moves.
+
+`M68kEffectFlowTests` compares results across 65 input combinations per
+case and CPU. The figures show code bytes and peak modeled Copper68k cycles
+before and after optimization. Controls cover a mutating helper, repeated
+masks within a block and different divisors.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| ReadOnly | 72/346 → 68/332 | 70/75 → 66/71 | 70/30 → 66/28 | 70/30 → 66/28 |
+| SplitMask | 52/190 → 46/178 | 52/42 → 46/39 | 52/17 → 46/16 | 52/17 → 46/16 |
+| Across | 64/482 → 60/342 | 64/92 → 46/76 | 64/22 → 46/18 | 64/22 → 46/18 |
+| Signed | 52/490 → 52/338 | 52/99 → 48/82 | 52/20 → 48/19 | 52/20 → 48/19 |
+| Direct | 46/282 → 42/278 | 32/62 → 28/60 | 32/14 → 28/10 | 32/14 → 28/10 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

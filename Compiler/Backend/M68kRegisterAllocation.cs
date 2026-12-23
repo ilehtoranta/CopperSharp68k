@@ -936,7 +936,7 @@ internal sealed record M68kAllocatedFunction(
 	M68kBlockLayoutPlan BlockLayout,
 	M68kMethodAllocationStatistics Statistics);
 
-internal static class M68kRegisterAllocatorPipeline
+internal static partial class M68kRegisterAllocatorPipeline
 {
 	private const int MaximumAllocationIterations = 32;
 
@@ -978,6 +978,8 @@ internal static class M68kRegisterAllocatorPipeline
 			var allocation = M68kGraphColoringAllocator.Allocate(
 				function,
 				interference);
+			if (iteration == 1 && allocation.SpilledValues.Count == 0)
+				ShareLargeConstants(function, ref blockLiveness, ref instructionLiveness, ref interference, ref allocation);
 			M68kGraphColoringAllocator.VerifyAllocation(
 				function,
 				interference,
