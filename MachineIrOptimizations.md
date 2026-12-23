@@ -523,6 +523,40 @@ masks within a block and different divisors.
 | Signed | 52/490 → 52/338 | 52/99 → 48/82 | 52/20 → 48/19 | 52/20 → 48/19 |
 | Direct | 46/282 → 42/278 | 32/62 → 28/60 | 32/14 → 28/10 | 32/14 → 28/10 |
 
+## Field writes, repeated calls and conditional helpers
+
+For single-block helpers with known 32-bit field stores, the memory pass
+records the argument number, field offset and size. At a direct call it
+maps each store to a frame range and invalidates overlapping loads, even
+when different arguments alias. An unknown address clears all candidates.
+This covers direct stores and compound assignments through field addresses.
+
+The same pass reuses the result of a repeated call to a deterministic
+integer helper. Both calls must use the same register arguments after
+tracing copies, and the earlier result must already be live past the second
+call. The accepted operations exclude memory reads, exceptions and nested
+calls. The device test changes the input between reads to check that both
+reads execute.
+
+A private static comparison helper with one call site and two short return
+paths can be inlined into a single-block caller. The two paths either
+return directly or feed a shared continuation through a phi. The compiler
+requires an estimated byte count no larger than the original caller and
+callee combined, applies the CPU cost model and verifies the new control
+flow before accepting it. Single-use counting excludes roots and counts
+address references. The pass honors `NoInlining`.
+
+`M68kEffectFlowTests` records code bytes and peak modeled Copper68k cycles
+before and after each change. The different-argument, changing-device and
+overlapping-write controls keep their original budgets.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| Disjoint | 84/390 → 80/376 | 82/84 → 78/80 | 82/35 → 78/33 | 82/35 → 78/33 |
+| Repeat | 32/202 → 24/132 | 32/43 → 24/28 | 32/20 → 24/11 | 32/20 → 24/11 |
+| Minimum | 42/198 → 32/162 | 42/45 → 32/37 | 42/18 → 32/14 | 42/18 → 32/14 |
+| Limit | 30/112 → 26/102 | 30/27 → 26/24 | 30/10 → 26/9 | 30/10 → 26/9 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in
@@ -542,7 +576,7 @@ closed-world target set when the metadata model can enumerate one; monomorphic
 sites become direct logical calls. Framework-private virtual-shaped methods
 without runtime slots remain conservative.
 
-The current transactional inliner handles direct, single-block scalar callees.
+The general transactional inliner handles direct, single-block scalar callees.
 It honors `NoInlining` and rejects recursive SCC edges, EH, `localloc`, and
 safepoints. In addition to pure scalar bodies, bounded guest-memory wrappers and
 attributed value-type constructors/accessors have dedicated admission rules.

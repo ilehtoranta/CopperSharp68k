@@ -23,6 +23,12 @@ public sealed class M68kEffectFlowTests(ITestOutputHelper output)
     [CpuBudget(52, 338, 48, 82, 48, 19, 48, 19, nameof(EffectFlowFixture.Signed))]
     [CpuBudget(64, 482, 64, 92, 64, 22, 64, 22, nameof(EffectFlowFixture.Other))]
     [CpuBudget(42, 278, 28, 60, 28, 10, 28, 10, nameof(EffectFlowFixture.Direct))]
+    [CpuBudget(80, 376, 78, 80, 78, 33, 78, 33, nameof(EffectFlowFixture.Disjoint))]
+    [CpuBudget(24, 132, 24, 28, 24, 11, 24, 11, nameof(EffectFlowFixture.Repeat))]
+    [CpuBudget(44, 260, 44, 56, 44, 25, 44, 25, nameof(EffectFlowFixture.Distinct))]
+    [CpuBudget(32, 162, 32, 37, 32, 14, 32, 14, nameof(EffectFlowFixture.Minimum))]
+    [CpuBudget(26, 102, 26, 24, 26, 9, 26, 9, nameof(EffectFlowFixture.Limit))]
+    [CpuBudget(16, 128, 16, 28, 16, 9, 16, 9, nameof(EffectFlowFixture.ReadTwice))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()
@@ -52,6 +58,12 @@ public sealed class M68kEffectFlowTests(ITestOutputHelper output)
                 nameof(EffectFlowFixture.Signed) => unchecked((uint)((short)x % 13 + (y == 0 ? 0 : (short)x / 13))),
                 nameof(EffectFlowFixture.Other) => (ushort)x / 13u + (y == 0 ? 0u : (ushort)x % 17u),
                 nameof(EffectFlowFixture.Direct) => (ushort)x / 13u + (ushort)x % 13u,
+                nameof(EffectFlowFixture.Disjoint) => x + x + (y ^ 7),
+                nameof(EffectFlowFixture.Repeat) => ((x ^ 37) + 3) * 2,
+                nameof(EffectFlowFixture.Distinct) => ((x ^ 37) + 3) + ((y ^ 37) + 3),
+                nameof(EffectFlowFixture.Minimum) => Math.Min(x, y) + 3,
+                nameof(EffectFlowFixture.Limit) => x > 255 ? 255u : x,
+                nameof(EffectFlowFixture.ReadTwice) => x + y,
                 _ => throw new InvalidOperationException()
             };
             Check((int)x, (int)y, expected);
@@ -68,7 +80,12 @@ public sealed class M68kEffectFlowTests(ITestOutputHelper output)
             cpu.Reset(0x10000 + image.EntryPoint, 0x18000);
             for (int r = 0; r < 8; r++) cpu.State.D[r] = 0xCAFE0000u + (uint)r;
             for (int k = 0; k < 5000 && cpu.State.ProgramCounter != 0x1000; k++)
+            {
                 cpu.ExecuteInstruction();
+                // Change the device value as soon as the first helper has read it.
+                if (name == nameof(EffectFlowFixture.ReadTwice) && cpu.State.D[0] == (uint)i)
+                    bus.WriteLong(0x2008, (uint)n);
+            }
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
             Assert.Equal(0x18004u, cpu.State.A[7]);
             Assert.Equal(expected, cpu.State.D[0]);
@@ -105,6 +122,54 @@ public static class EffectFlowFixture
         p.First ^= 7;
         return p.Second;
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint ChangeSecond(ref Pair p)
+    {
+        p.Second ^= 7;
+        return p.Second;
+    }
+
+    public static uint Disjoint()
+    {
+        Pair p = default;
+        Init(ref p, X(), Y());
+        uint a = p.First;
+        uint b = ChangeSecond(ref p);
+        return (a + p.First) + b;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint Mix(uint x) => (x ^ 37) + 3;
+
+    public static uint Repeat()
+    {
+        uint x = X();
+        return Mix(x) + Mix(x);
+    }
+
+    public static uint Distinct()
+    {
+        uint x = X(), y = Y();
+        return Mix(x) + Mix(y);
+    }
+
+    public static uint ReadTwice() => X() + X();
+
+    private static uint Min(uint x, uint y)
+    {
+        if (x < y) return x;
+        return y;
+    }
+
+    private static uint Clamp(uint x)
+    {
+        if (x > 255) return 255;
+        return x;
+    }
+
+    public static uint Minimum() => Min(X(), Y()) + 3;
+    public static uint Limit() => Clamp(X());
 
     public static uint ReadOnly()
     {

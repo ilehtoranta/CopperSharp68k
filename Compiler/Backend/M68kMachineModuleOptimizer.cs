@@ -65,7 +65,7 @@ internal static class M68kMachineInliningPolicy
 /// owns call-graph facts even when a call is not transformed: later ABI lowering,
 /// inlining, reachability, and effect summaries consume one deterministic graph.
 /// </summary>
-internal static class M68kMachineModuleOptimizer
+internal static partial class M68kMachineModuleOptimizer
 {
 	public static M68kMachineModuleOptimizationStatistics Run(
 		IReadOnlyList<CilMethod> methods,
@@ -222,6 +222,31 @@ internal static class M68kMachineModuleOptimizer
 				if (FoldInlinedGuestMemoryDisplacements(function, module))
 					function.OptimizationStatistics = M68kMachineOptimizer.Run(function, cpu);
 			RunMemoryPromotionFixedPoint(methods, methodsByIdentity, functions, module, cpu);
+		}
+		if (roots != null && functions.Values.Any(f => f.Blocks.Count == 3))
+		{
+			var unique = FindSingleUseInlineCandidates(functions, module, roots, foldedMethodAliases);
+			foreach (var (id, caller) in functions)
+			{
+				if (!methodsByIdentity.TryGetValue(id, out var method) || caller.Blocks is not [var block])
+					continue;
+				foreach (var call in block.Instructions.Where(i => i.Operation == M68kMachineOperation.Call).ToArray())
+				{
+					if (call.LogicalCall is not { DispatchKind: M68kMachineCallDispatchKind.Direct,
+							RequiresNullCheck: false, ResolvedTargets: [var callee] } ||
+						!unique.Contains(callee) || noInlineMethods?.Contains(callee) == true ||
+						!methodsByIdentity.TryGetValue(callee, out var helper) ||
+						(helper.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Private ||
+						(helper.Attributes & MethodAttributes.Static) == 0 ||
+						(helper.ImplAttributes & MethodImplAttributes.NoInlining) != 0 ||
+						!functions.TryGetValue(callee, out var target) || target.Blocks.Count != 3 ||
+						componentByMethod[id] == componentByMethod[callee] ||
+						!InlineConditional(method, caller, block, call, target, cpu)) continue;
+					inlined++;
+					singleUseInlined++;
+					break;
+				}
+			}
 		}
 		beforeRetention?.Invoke();
 		foreach (var function in functions.Values)
@@ -391,6 +416,9 @@ internal static class M68kMachineModuleOptimizer
 				module);
 			var localGlobals = FindLocallyOwnedGlobals(functions);
 			var readOnly = M68kMachineOptimizer.ReadOnlyTargets(functions, summaries);
+			var writers = M68kMachineOptimizer.FieldWriters(functions, module);
+			var pure = functions.Where(p => readOnly.Contains(p.Key) && M68kMachineOptimizer.PureScalar(p.Value))
+				.Select(p => p.Key).ToHashSet();
 			foreach (var (identity, function) in functions)
 			{
 				if (!methodsByIdentity.TryGetValue(identity, out var method) ||
@@ -419,7 +447,8 @@ internal static class M68kMachineModuleOptimizer
 						annotation.HeapOwners,
 						function,
 						CanonicalOwners: annotation.CanonicalOwners));
-				if (!M68kMachineOptimizer.ForwardAcrossCalls(function, module, readOnly) && !promotion.Changed)
+				var forwarded = M68kMachineOptimizer.ForwardAcrossCalls(function, module, readOnly, writers);
+				if (!M68kMachineOptimizer.ReusePureCalls(function, pure) && !forwarded && !promotion.Changed)
 				{
 					continue;
 				}

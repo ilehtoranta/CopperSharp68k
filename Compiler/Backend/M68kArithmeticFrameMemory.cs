@@ -114,7 +114,10 @@ internal sealed class M68kArithmeticFrameMemory
 			: null;
 	}
 
-	private bool TryField(M68kMachineInstruction instruction, out int displacement, out int size)
+	internal M68kMemoryObject? FieldAt(int owner, int displacement, int size) =>
+		Slice(AddressOf(owner), displacement, size);
+
+	internal bool TryField(M68kMachineInstruction instruction, out int displacement, out int size)
 	{
 		displacement = size = 0;
 		var method = instruction.Origin?.SourceMethod ?? _function.SourceMethod;

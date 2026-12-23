@@ -60,10 +60,129 @@ internal static partial class M68kMachineOptimizer
 		op.LogicalCall is { DispatchKind: M68kMachineCallDispatchKind.Direct, RequiresNullCheck: false,
 			ResolvedTargets: [var target] } ? target : null;
 
-	internal static bool ForwardAcrossCalls(M68kMachineFunction f, CompilationModule module,
-		IReadOnlySet<CilMethodIdentity> readOnly)
+	// Reading memory is enough to disqualify a call, even when it cannot
+	// write. In particular two reads of a device register must both execute.
+	internal static bool PureScalar(M68kMachineFunction f) =>
+		!f.HasExceptionHandlers && !f.HasDynamicStackAllocation &&
+		f.Blocks is [var block] && block.Successors.Count == 0 && block.Phis.Count == 0 &&
+		block.Instructions.LastOrDefault() is { Operation: Op.Return, Uses.Length: 1 } &&
+		f.Values.Values.All(v => v.Kind == CilStackValueKind.Int32 && !v.IsGcReference) &&
+		block.Instructions.All(i => !i.MayThrow && !i.IsSafepoint && i.LogicalCall == null &&
+			i.MemoryEffect == M68kMachineMemoryEffect.None && i.ExactMemoryAccesses.IsDefaultOrEmpty &&
+			!i.ConsumesConditionCodes && i.SourceInstruction?.IsVolatile != true &&
+			i.Operation is Op.Argument or Op.Copy or Op.Constant or Op.Add or Op.Subtract or
+				Op.And or Op.Or or Op.Xor or Op.Return);
+
+	internal static bool ReusePureCalls(M68kMachineFunction f, IReadOnlySet<CilMethodIdentity> pure)
 	{
-		if (readOnly.Count == 0 || f.HasExceptionHandlers || f.LocalHomes.Count == 0 ||
+		if (pure.Count == 0 || f.HasExceptionHandlers || f.HasDynamicStackAllocation ||
+			f.Values.Values.Any(v => v.IsGcReference)) return false;
+		bool changed = false;
+		foreach (var block in f.Blocks)
+		{
+			var code = block.Instructions;
+			if (code.Count(i => i.Operation == Op.Call) < 2) continue;
+			var copies = new Dictionary<int, int>();
+			(CilMethodIdentity Target, int[] Args, int Result)? previous = null;
+			for (int n = 0; n < code.Count; n++)
+			{
+				var op = code[n];
+				if (op is { Operation: Op.Copy, Uses: [var input], Definitions: [var output] } &&
+					f.Values[input].Kind == CilStackValueKind.Int32 && f.Values[output].Kind == CilStackValueKind.Int32 &&
+					f.Values[input].Width == f.Values[output].Width)
+					copies[output] = copies.GetValueOrDefault(input, input);
+				if (op.Operation != Op.Call)
+				{
+					if (op.IsSafepoint || op.LogicalCall != null || op.Operation == Op.OutgoingArgumentPush)
+						previous = null;
+					continue;
+				}
+				if (DirectTarget(op) is not { } target || !pure.Contains(target) ||
+					op.LogicalCall is not { ArgumentValueIds: { Length: 1 or 2 } args, ResultValueIds: [var result] } ||
+					op.Uses.Length != args.Length || op.Definitions is not [var physical] ||
+					!op.Uses.All(v => copies.ContainsKey(v) &&
+						f.Values[v].PrecoloredRegister is M68kRegister.D0 or M68kRegister.D1) ||
+					!args.Select(v => copies.GetValueOrDefault(v, v)).SequenceEqual(op.Uses.Select(v => copies[v])) ||
+					n + 1 >= code.Count || code[n + 1] is not { Operation: Op.Copy, Uses: [var src], Definitions: [var dst] } ||
+					src != physical || dst != result || f.Values[result].PrecoloredRegister != null)
+				{
+					previous = null;
+					continue;
+				}
+
+				var operands = op.Uses.Select(v => copies.GetValueOrDefault(v, v)).ToArray();
+				// Reuse only results already live through the later call.
+				if (previous is { } old && old.Target == target && old.Args.SequenceEqual(operands) &&
+					code.Skip(n + 2).Any(i => i.Uses.Contains(old.Result)))
+				{
+					code[n] = f.CreateInstruction(Op.Copy, op.IlOffset, uses: [old.Result],
+						definitions: [physical], origin: op.Origin);
+					changed = true;
+				}
+				else previous = (target, operands, result);
+			}
+		}
+		return changed;
+	}
+
+	internal readonly record struct FieldWrite(int Argument, int Offset, int Size);
+
+	internal static Dictionary<CilMethodIdentity, List<FieldWrite>> FieldWriters(
+		IReadOnlyDictionary<CilMethodIdentity, M68kMachineFunction> functions, CompilationModule module)
+	{
+		var result = new Dictionary<CilMethodIdentity, List<FieldWrite>>();
+		foreach (var (id, f) in functions)
+		{
+			if (f.HasExceptionHandlers || f.Blocks is not [var block] ||
+				!block.Instructions.Any(i => i.Operation == Op.Store)) continue;
+			var defs = block.Instructions.Where(i => i.Definitions.Length == 1)
+				.ToDictionary(i => i.Definitions[0]);
+			var memory = new M68kArithmeticFrameMemory(f, module, defs);
+			var writes = new List<FieldWrite>();
+			if (block.Instructions.All(Collect) && writes.Count != 0) result[id] = writes;
+
+			M68kMachineInstruction? Source(int value)
+			{
+				while (defs.TryGetValue(value, out var op))
+				{
+					if (op is not { Operation: Op.Copy, Uses: [var input] }) return op;
+					value = input;
+				}
+				return null;
+			}
+
+			bool Collect(M68kMachineInstruction op)
+			{
+				if (op.IsSafepoint || op.LogicalCall != null || op.SourceInstruction?.IsVolatile == true ||
+					(op.MemoryEffect & M68kMachineMemoryEffect.Volatile) != 0) return false;
+				if (op.Operation != Op.Store)
+					return op.Operation is Op.Argument or Op.Copy or Op.Load or Op.Constant or
+						Op.Add or Op.Subtract or Op.Xor or Op.And or Op.Or or Op.Return &&
+						(op.MemoryEffect & M68kMachineMemoryEffect.Write) == 0;
+				if (op.Uses is not [var owner, _] || op.MemoryOffset != 0 || op.MemorySize != 0) return false;
+				var field = op;
+				// Compound assignments use ldflda followed by stind.i4.
+				if (op.SourceInstruction?.OpCode == OpCodes.Stind_I4)
+				{
+					if (Source(owner) is not { Operation: Op.Load, Uses: [var address] } load ||
+						load.SourceInstruction?.OpCode != OpCodes.Ldflda) return false;
+					field = load;
+					owner = address;
+				}
+				else if (op.SourceInstruction?.OpCode != OpCodes.Stfld) return false;
+				if (Source(owner) is not { Operation: Op.Argument, ArgumentIndex: int arg } ||
+					!memory.TryField(field, out int offset, out int size) || size != 4) return false;
+				writes.Add(new(arg, offset, size));
+				return true;
+			}
+		}
+		return result;
+	}
+
+	internal static bool ForwardAcrossCalls(M68kMachineFunction f, CompilationModule module,
+		IReadOnlySet<CilMethodIdentity> readOnly, IReadOnlyDictionary<CilMethodIdentity, List<FieldWrite>> writers)
+	{
+		if ((readOnly.Count == 0 && writers.Count == 0) || f.HasExceptionHandlers || f.LocalHomes.Count == 0 ||
 			f.HasDynamicStackAllocation || f.Values.Values.Any(v => v.IsGcReference)) return false;
 		M68kArithmeticFrameMemory? memory = null;
 		bool changed = false;
@@ -78,10 +197,29 @@ internal static partial class M68kMachineOptimizer
 			for (int index = 0; index < code.Count; index++)
 			{
 				var op = code[index];
-				if (op.Operation == Op.Call && DirectTarget(op) is { } target && readOnly.Contains(target))
+				if (op.Operation == Op.Call && DirectTarget(op) is { } target)
 				{
-					calls++;
-					continue;
+					if (readOnly.Contains(target))
+					{
+						calls++;
+						continue;
+					}
+					if (writers.TryGetValue(target, out var writes))
+					{
+						var args = op.LogicalCall!.ArgumentValueIds;
+						foreach (var write in writes)
+						{
+							if ((uint)write.Argument >= args.Length ||
+								memory.FieldAt(args[write.Argument], write.Offset, write.Size) is not { } slice)
+							{
+								loads.Clear();
+								break;
+							}
+							foreach (var key in loads.Keys.Where(slice.Overlaps).ToArray()) loads.Remove(key);
+						}
+						calls++;
+						continue;
+					}
 				}
 				if (op.IsSafepoint || op.LogicalCall != null || op.Operation == Op.Call ||
 					(op.MemoryEffect & (M68kMachineMemoryEffect.Write | M68kMachineMemoryEffect.Volatile)) != 0 ||
