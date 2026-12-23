@@ -45,7 +45,26 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
         return mode == 0 ? a + b : mode == 1 ? a + b + c : a ^ b;
     }
 
+    private static uint ExitSum(uint x, uint y, uint step, bool early = false)
+    {
+        uint count = y & 31;
+        if (early && count > 3) count = 3;
+        return x * count + count * (count - 1) / 2 + count * step;
+    }
+
     [Theory]
+    [CpuBudget(16, 78, 16, 18, 16, 7, 16, 7, nameof(OperandFixture.WordMask))]
+    [CpuBudget(54, 288, 54, 64, 54, 27, 54, 27, nameof(OperandFixture.BothCalls))]
+    [CpuBudget(24, 100, 24, 23, 24, 8, 24, 8, nameof(OperandFixture.ReturnMask))]
+    [CpuBudget(32, 120, 32, 27, 32, 12, 32, 12, nameof(OperandFixture.ArgumentMask))]
+    [CpuBudget(28, 112, 28, 25, 28, 12, 28, 12, nameof(OperandFixture.ArgumentTest))]
+    [CpuBudget(62, 248, 62, 56, 62, 22, 62, 22, nameof(OperandFixture.Uncertain))]
+    [CpuBudget(42, 176, 42, 38, 42, 15, 42, 15, nameof(OperandFixture.Disjoint))]
+    [CpuBudget(12, 70, 12, 16, 12, 5, 12, 5, nameof(OperandFixture.PackedLow))]
+    [CpuBudget(38, 168, 38, 36, 38, 14, 38, 14, nameof(OperandFixture.Overlap))]
+    [CpuBudget(50, 1556, 58, 293, 50, 205, 50, 205, nameof(OperandFixture.ExitFour))]
+    [CpuBudget(46, 1540, 54, 288, 46, 203, 46, 203, nameof(OperandFixture.ExitOne))]
+    [CpuBudget(70, 476, 80, 105, 70, 66, 70, 66, nameof(OperandFixture.ExitBreak))]
     [CpuBudget(98, 7908, 82, 1135, 76, 365, 76, 365, nameof(OperandFixture.Products))]
     [CpuBudget(16, 82, 16, 18, 16, 7, 16, 7, nameof(OperandFixture.SetFlag))]
     [CpuBudget(16, 82, 16, 18, 16, 7, 16, 7, nameof(OperandFixture.Impossible))]
@@ -100,7 +119,11 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
             nameof(OperandFixture.Unknown) or nameof(OperandFixture.SetFlag) or nameof(OperandFixture.Impossible) or
             nameof(OperandFixture.Maybe) or nameof(OperandFixture.Stride) or nameof(OperandFixture.OddStride) or
             nameof(OperandFixture.StrideTest) or nameof(OperandFixture.Shared) or nameof(OperandFixture.Distinct) or
-            nameof(OperandFixture.Separated) or nameof(OperandFixture.Products))
+            nameof(OperandFixture.Separated) or nameof(OperandFixture.Products) or
+            nameof(OperandFixture.ReturnMask) or nameof(OperandFixture.ArgumentMask) or nameof(OperandFixture.ArgumentTest) or
+            nameof(OperandFixture.WordMask) or nameof(OperandFixture.BothCalls) or nameof(OperandFixture.Disjoint) or
+            nameof(OperandFixture.PackedLow) or nameof(OperandFixture.Overlap) or nameof(OperandFixture.ExitFour) or
+            nameof(OperandFixture.ExitOne) or nameof(OperandFixture.ExitBreak))
         {
             Assert.NotEmpty(image.AllocationStatistics);
             Assert.All(image.AllocationStatistics, method =>
@@ -109,7 +132,7 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
                 Assert.Equal(0, method.SavedBytes);
             });
         }
-        if (name == nameof(OperandFixture.Mixed))
+        if (name is nameof(OperandFixture.Mixed) or nameof(OperandFixture.Uncertain))
         {
             Assert.NotEmpty(image.AllocationStatistics);
             Assert.All(image.AllocationStatistics, method => Assert.Equal(0, method.SpilledValues));
@@ -149,6 +172,18 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
                 nameof(OperandFixture.Shared) => Reduce(x, y, 0),
                 nameof(OperandFixture.Distinct) => Reduce(x, y, 1),
                 nameof(OperandFixture.Separated) => Reduce(x, y, 2),
+                nameof(OperandFixture.WordMask) => x & 65535,
+                nameof(OperandFixture.BothCalls) => (x | 16) + 1 + ((y & 16) != 0 ? y + 1 : y - 1),
+                nameof(OperandFixture.ReturnMask) => x & 0x00ff00ff,
+                nameof(OperandFixture.ArgumentMask) => (x & 0x00ff00ff) + 1,
+                nameof(OperandFixture.ArgumentTest) => (x | 16) + 1,
+                nameof(OperandFixture.Uncertain) => (y == 0 ? x & 255 : x) & 0x00ff00ff,
+                nameof(OperandFixture.Disjoint) => (x & 0x00ff0000) + (y & 255),
+                nameof(OperandFixture.PackedLow) => 0x40,
+                nameof(OperandFixture.Overlap) => ((x & 511) + (y & 255)) & 511,
+                nameof(OperandFixture.ExitFour) => ExitSum(x, y, 4),
+                nameof(OperandFixture.ExitOne) => ExitSum(x, y, 1),
+                nameof(OperandFixture.ExitBreak) => ExitSum(x, y, 4, true),
                 nameof(OperandFixture.Dual) => Accumulate(x, y, 0),
                 nameof(OperandFixture.Triple) => Accumulate(x, y, 1),
                 nameof(OperandFixture.Fold) => Accumulate(x, y, 2),
@@ -183,6 +218,59 @@ public static unsafe class OperandFixture
 {
     private static uint X() => *(uint*)0x4000;
     private static uint Y() => *(uint*)0x4004;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint Color(uint x) => x & 0x00ff00ff;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint Adjust(uint x) => (x & 0x00ff00ff) + 1;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint Flagged(uint x) => (x & 16) != 0 ? x + 1 : x - 1;
+
+    public static uint WordMask() => Word() & 65535;
+    public static uint BothCalls() => Flagged(X() | 16) + Flagged(Y());
+    public static uint ReturnMask() => Color(X()) & 0x00ff00ff;
+    public static uint ArgumentMask() => Adjust(X() & 0x00ff00ff);
+    public static uint ArgumentTest() => Flagged(X() | 16);
+    public static uint Uncertain() => Either(X(), Y()) & 0x00ff00ff;
+    public static uint Disjoint() => ((X() & 0x00ff0000) + (Y() & 255)) & 0x00ff00ff;
+    public static uint PackedLow() => ((X() << 8) | 0x40) & 255;
+    public static uint Overlap() => ((X() & 511) + (Y() & 255)) & 511;
+
+    public static uint ExitFour()
+    {
+        uint x = X(), count = Y() & 31, sum = 0, offset = 0;
+        for (uint i = 0; i < count; i++)
+        {
+            sum += x + i;
+            offset += 4;
+        }
+        return sum + offset;
+    }
+
+    public static uint ExitOne()
+    {
+        uint x = X(), count = Y() & 31, sum = 0, offset = 0;
+        for (uint i = 0; i < count; i++)
+        {
+            sum += x + i;
+            offset += 1;
+        }
+        return sum + offset;
+    }
+
+    public static uint ExitBreak()
+    {
+        uint x = X(), count = Y() & 31, sum = 0, offset = 0;
+        for (uint i = 0; i < count; i++)
+        {
+            if (i == 3) break;
+            sum += x + i;
+            offset += 4;
+        }
+        return sum + offset;
+    }
 
     public static uint SetFlag()
     {

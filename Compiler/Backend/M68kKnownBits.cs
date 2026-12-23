@@ -17,9 +17,12 @@ internal sealed class M68kKnownBits
 	private readonly Dictionary<int, M68kMachinePhi> phis;
 	private readonly Dictionary<int, Bits> facts = new();
 
-	internal M68kKnownBits(M68kMachineFunction function)
+	private readonly IReadOnlyDictionary<int, Bits>? seeds;
+
+	internal M68kKnownBits(M68kMachineFunction function, IReadOnlyDictionary<int, Bits>? seeds = null)
 	{
 		f = function;
+		this.seeds = seeds;
 		Definitions = f.Blocks.SelectMany(b => b.Instructions).Where(i => i.Definitions.Length == 1)
 			.ToDictionary(i => i.Definitions[0]);
 		phis = f.Blocks.SelectMany(b => b.Phis).ToDictionary(p => p.Definition);
@@ -75,6 +78,7 @@ internal sealed class M68kKnownBits
 		if (facts.TryGetValue(id, out var known)) return known;
 		if (depth >= 48 || f.Values[id] is not { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long })
 			return default;
+		if (seeds != null && seeds.TryGetValue(id, out var seed)) return seed;
 		if (inputs != null && inputs.TryGetValue(id, out var phi)) return phi;
 		facts[id] = default;
 		return facts[id] = Compute(id, depth + 1);
@@ -107,6 +111,10 @@ internal sealed class M68kKnownBits
 		if (a == Pending || b == Pending) return Pending;
 		if (op.Operation is Op.Add or Op.Subtract)
 		{
+			// Disjoint possible ones make ADD equivalent to OR at every bit.
+			// Keep the ADD when it already has a good two-address allocation.
+			if (op.Operation == Op.Add && (a.Zero | b.Zero) == uint.MaxValue)
+				return new(a.Zero & b.Zero, a.One | b.One);
 			// Carries and borrows only propagate towards higher bits.
 			uint unknown = ~(a.Zero | a.One) | ~(b.Zero | b.One);
 			uint low = unchecked((unknown & (0u - unknown)) - 1);

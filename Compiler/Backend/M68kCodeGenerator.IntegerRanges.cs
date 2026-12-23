@@ -6,6 +6,7 @@
 using System.Reflection;
 using System.Reflection.Emit;
 using CopperSharp.Compiler.Metadata;
+using Bits = CopperSharp.Compiler.Backend.M68kKnownBits.Bits;
 using Bounds = CopperSharp.Compiler.Backend.M68kIntegerRangeAnalysis.Bounds;
 using Op = CopperSharp.Compiler.Backend.M68kMachineOperation;
 
@@ -98,6 +99,8 @@ internal sealed partial class M68kCodeGenerator
 
 		// Freeze all call-site evidence before changing any CFG. Meet each
 		// argument independently, then feed the bounds to return analysis.
+		var bitAnalyses = new Dictionary<M68kMachineFunction, M68kKnownBits>();
+		var bitSeeds = new Dictionary<M68kMachineFunction, Dictionary<int, Bits>>();
 		var local = new Dictionary<M68kMachineFunction, M68kIntegerRangeAnalysis>();
 		var seeds = new Dictionary<M68kMachineFunction, Dictionary<int, Bounds>>();
 		foreach (var (id, calls) in sites)
@@ -108,6 +111,7 @@ internal sealed partial class M68kCodeGenerator
 			{
 				if (arg is not { Operation: Op.Argument, ArgumentIndex: int index, Definitions: [var input] } ||
 					index < 0 || index >= method.ParameterCount) continue;
+				SeedBits(body, input, Common(calls.Select(s => BitsAt(s.Caller, s.Op.LogicalCall!.ArgumentValueIds[index]))));
 				if (Union(calls.Select(s => Range(s.Caller, s.Op.LogicalCall!.ArgumentValueIds[index]))) is { } range)
 					Seed(body, input, range);
 			}
@@ -125,13 +129,41 @@ internal sealed partial class M68kCodeGenerator
 			if (method.Signature.ReturnType.Size != 4) continue;
 			var ranges = new M68kIntegerRangeAnalysis(body, seeds.GetValueOrDefault(body));
 			var returns = body.Blocks.SelectMany(b => b.Instructions).Where(i => i.Operation == Op.Return);
+			var known = new M68kKnownBits(body, bitSeeds.GetValueOrDefault(body));
+			var shared = Common(returns.Select(i => i.Uses is [var v] ? known.Get(v) : default));
+			foreach (var (caller, op) in calls)
+				if (op.Definitions is [var resultId]) SeedBits(caller, resultId, shared);
 			if (Union(returns.Select(i => i.Uses is [var value] ? ranges.Get(value) : null)) is not { } result) continue;
 			foreach (var (caller, op) in calls)
 				if (op.Definitions is [var output]) Seed(caller, output, result);
 		}
-		foreach (var (body, facts) in seeds)
-			if (!body.HasExceptionHandlers && body.Blocks.Count > 1)
-				M68kMachineOptimizer.FoldRangeBranches(body, new M68kIntegerRangeAnalysis(body, facts), _request.Cpu);
+		foreach (var body in seeds.Keys.Union(bitSeeds.Keys))
+			if (!body.HasExceptionHandlers && (body.Blocks.Count > 1 || bitSeeds.ContainsKey(body)))
+				M68kMachineOptimizer.FoldRangeBranches(body,
+					new M68kIntegerRangeAnalysis(body, seeds.GetValueOrDefault(body)), _request.Cpu,
+					bitSeeds.TryGetValue(body, out var facts) ? new M68kKnownBits(body, facts) : null);
+
+		Bits BitsAt(M68kMachineFunction caller, int value)
+		{
+			if (!caller.Values.ContainsKey(value)) return default;
+			if (!bitAnalyses.TryGetValue(caller, out var analysis)) bitAnalyses[caller] = analysis = new(caller);
+			return analysis.Get(value);
+		}
+
+		static Bits Common(IEnumerable<Bits> inputs)
+		{
+			Bits? result = null;
+			foreach (var bits in inputs)
+				result = result is { } prior ? new Bits(prior.Zero & bits.Zero, prior.One & bits.One) : bits;
+			return result ?? default;
+		}
+
+		void SeedBits(M68kMachineFunction body, int value, Bits bits)
+		{
+			if (bits == default || body.Values[value].Kind != CilStackValueKind.Int32) return;
+			if (!bitSeeds.TryGetValue(body, out var facts)) bitSeeds[body] = facts = [];
+			facts[value] = bits;
+		}
 
 		Bounds? Range(M68kMachineFunction caller, int value)
 		{

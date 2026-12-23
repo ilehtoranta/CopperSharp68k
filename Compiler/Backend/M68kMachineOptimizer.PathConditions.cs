@@ -74,10 +74,11 @@ internal static partial class M68kMachineOptimizer
 	}
 
 	internal static void FoldRangeBranches(M68kMachineFunction function, M68kIntegerRangeAnalysis ranges,
-		M68kCpuTarget cpu)
+		M68kCpuTarget cpu, M68kKnownBits? knownBits)
 	{
 		var statistics = new MutableStatistics();
-		if (!FoldConstantBranches(function, statistics, null, ranges)) return;
+		bool changed = knownBits != null && FoldConstantsAndIdentities(function, statistics, knownBits);
+		if (!FoldConstantBranches(function, statistics, null, ranges, knownBits) && !changed) return;
 		RemoveUnreachableBlocks(function, statistics);
 		CleanControlFlow(function, statistics);
 		RemoveUnreferencedValues(function);
@@ -86,7 +87,7 @@ internal static partial class M68kMachineOptimizer
 
 	private static Dictionary<int, bool> FindImpliedBranches(M68kMachineFunction function,
 		Dictionary<int, M68kMachineBlock> blocks, Dictionary<int, M68kMachineConstant> constants,
-		MutableStatistics statistics, M68kIntegerRangeAnalysis? ranges, out bool threaded)
+		MutableStatistics statistics, M68kIntegerRangeAnalysis? ranges, M68kKnownBits? knownBits, out bool threaded)
 	{
 		threaded = false;
 		var result = new Dictionary<int, bool>();
@@ -100,7 +101,6 @@ internal static partial class M68kMachineOptimizer
 
 		bool Scalar(int id) => function.Values[id] is
 			{ Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long, IsGcReference: false };
-		M68kKnownBits? knownBits = null;
 		var tests = new Dictionary<int, PathTest>();
 		var loopTests = new Dictionary<int, (int Left, int Right, M68kCondition Condition)>();
 		foreach (var block in blocks.Values)

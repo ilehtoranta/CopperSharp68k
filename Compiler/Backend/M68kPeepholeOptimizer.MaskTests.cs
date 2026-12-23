@@ -25,7 +25,29 @@ internal sealed partial class M68kPeepholeOptimizer
                 !CanFoldAcrossUnreferencedIlLabels(constant.Offset, and.Offset + 2) ||
                 _assembler.TryGetInstructionEffects(constant.Offset, out _) || _assembler.TryGetInstructionEffects(and.Offset, out _) ||
                 !dataflow.TryGetFacts(and.Offset, out var facts) ||
-                (facts.LiveDataAfter & ((1 << source) | (1 << destination))) != 0) continue;
+                (facts.LiveDataAfter & (1 << source)) != 0) continue;
+            if ((facts.LiveDataAfter & (1 << destination)) != 0)
+            {
+                // A following Scc can leave the upper bits live. For a register
+                // copy followed by a wide mask, zero-extend the copy explicitly
+                // and keep the full AND.L result as well as all its flags.
+                if (!wide || n == 0) continue;
+                var copy = instructions[n - 1];
+                if (copy.Length != 2 || copy.Offset + 2 != constant.Offset ||
+                    copy.Opcode != (0x2000 | (destination << 9) | source) ||
+                    !GeneratedSizeEligible(copy.Offset, and.Offset + 2) ||
+                    HasAddressFixup(copy) || HasInternalLabel(copy) ||
+                    !CanFoldAcrossUnreferencedIlLabels(copy.Offset, and.Offset + 2, allowUnreferencedMarkers: true) ||
+                    _assembler.TryGetInstructionEffects(copy.Offset, out _)) continue;
+                MoveLabelsToOffset(constant.Offset, and.Offset + 2, copy.Offset);
+                _buffer.WriteWord(copy.Offset, (ushort)(0x7000 | (destination << 9)));
+                _buffer.WriteWord(constant.Offset, (ushort)(0x3000 | (destination << 9) | source));
+                _buffer.WriteWord(constant.Offset + 2, (ushort)(0x0240 | destination));
+                _buffer.WriteWord(constant.Offset + 4, (ushort)mask);
+                _buffer.RemoveBytes(and.Offset, 2);
+                _assembler.RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.NarrowOperations), 2);
+                return true;
+            }
             // Materialized C# constants use the same mask test. Both scalar
             // results are dead; retain every flag while dropping the temporary.
             MoveLabelsToOffset(constant.Offset + 2, and.Offset + 2, constant.Offset);

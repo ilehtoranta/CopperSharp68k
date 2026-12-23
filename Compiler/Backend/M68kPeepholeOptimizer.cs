@@ -9378,12 +9378,24 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 							useIndex + 1,
 							source,
 							dataflow);
-					var constantUpperWordIsUnobserved = destinationIsConstant &&
+					// AND.L with a zero-extended word mask defines all 32 bits.
+					// A word move alone would keep stale high bits in the return value.
+					if (destinationIsConstant && andSource != source && constant.ExtensionLong == 0xFFFF &&
+						useIndex == index + 1 && useFacts.LiveConditionsAfter == M68kConditionCodeSet.None)
+					{
+						_buffer.WriteWord(constant.Offset, (ushort)(0x7000 | (source << 9))); // MOVEQ #0,Dd
+						_buffer.WriteWord(constant.Offset + 2, (ushort)(0x3000 | (source << 9) | andSource));
+						_buffer.RemoveBytes(use.Offset, use.Length);
+						_buffer.RemoveBytes(constant.Offset + 4, 2);
+						return true;
+					}
+					var constantUpperWordIsUnobserved = destinationIsConstant && andSource != source &&
+						!InterveningInstructionTouchesRegister(instructions, index + 1, useIndex, andSource, dataflow) &&
 						!IsDataRegisterUpperWordObservedBeforeOverwrite(
 							instructions,
 							useIndex + 1,
 							source,
-							dataflow);
+							dataflow, observeReturn: source <= 1);
 					if ((sourceConstantIsDead && destinationUpperWordIsZero ||
 						constantUpperWordIsUnobserved) &&
 						useFacts.LiveConditionsAfter == M68kConditionCodeSet.None &&
@@ -9548,7 +9560,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		IReadOnlyList<M68kEmittedInstruction> instructions,
 		int startIndex,
 		int register,
-		M68kInstructionDataflow dataflow)
+		M68kInstructionDataflow dataflow, bool observeReturn = false)
 	{
 		var mask = (ushort)(1 << register);
 		for (var index = startIndex; index < instructions.Count; index++)
@@ -9556,7 +9568,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			var instruction = instructions[index];
 			if (instruction.Kind == M68kInstructionKind.Return)
 			{
-				return false;
+				return observeReturn;
 			}
 			if (!dataflow.TryGetFacts(instruction.Offset, out var facts) ||
 				facts.Effects.IsBarrier ||

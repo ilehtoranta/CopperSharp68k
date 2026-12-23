@@ -68,6 +68,7 @@ internal static partial class M68kMachineOptimizer
 		M68kMachineIrVerifier.Verify(function);
 		var statistics = new MutableStatistics();
 		FoldImmediateRotates(function);
+		ReconstructExitOffset(function, statistics);
 		var rounds = 0;
 		var changed = false;
 		do
@@ -457,17 +458,17 @@ internal static partial class M68kMachineOptimizer
 
 	private static bool FoldConstantsAndIdentities(
 		M68kMachineFunction function,
-		MutableStatistics statistics)
+		MutableStatistics statistics, M68kKnownBits? privateBits = null)
 	{
 		var constants = BuildConstantMap(function);
-		M68kKnownBits? bits = null;
+		var bits = privateBits;
 		var changed = false;
 		foreach (var block in function.Blocks)
 		{
 			for (var index = 0; index < block.Instructions.Count; index++)
 			{
 				var instruction = block.Instructions[index];
-				if (block.LoopDepth > 0 && !function.HasExceptionHandlers &&
+				if (!function.HasExceptionHandlers &&
 					instruction.Operation is M68kMachineOperation.And or M68kMachineOperation.Or &&
 					IsPlainInteger(function, instruction) && instruction.Uses is [var input, var mask] &&
 					constants.TryGetValue(mask, out var literal) && literal.TryGetIntegral(out var number) &&
@@ -475,8 +476,23 @@ internal static partial class M68kMachineOptimizer
 				{
 					var known = (bits ??= new(function)).Get(input);
 					uint value = unchecked((uint)number);
-					if (instruction.Operation == M68kMachineOperation.And
-						? (~value & ~known.Zero) == 0 : (value & ~known.One) == 0)
+					bool and = instruction.Operation == M68kMachineOperation.And;
+					uint result = and ? known.One & value : known.One | value;
+					uint unknown = ~(known.One | known.Zero) & (and ? value : ~value);
+					// Limit new materializations to MOVEQ. Dead producers are
+					// cleaned up separately so observable reads remain intact.
+					if (unknown == 0 && unchecked((int)result) is >= -128 and <= 127)
+					{
+						var immediate = M68kMachineConstant.Int32(unchecked((int)result));
+						block.Instructions[index] = AsConstant(instruction, immediate);
+						constants[instruction.Definitions[0]] = immediate;
+						statistics.ConstantsFolded++;
+						changed = true;
+						continue;
+					}
+					if ((block.LoopDepth > 0 || privateBits != null ||
+						bits.Definitions.TryGetValue(input, out var producer) && producer.Operation == M68kMachineOperation.Add) &&
+						(and ? (~value & ~known.Zero) == 0 : (value & ~known.One) == 0))
 					{
 						block.Instructions[index] = AsCopy(instruction, input);
 						statistics.ConstantsFolded++;
@@ -556,7 +572,7 @@ internal static partial class M68kMachineOptimizer
 		M68kMachineFunction function,
 		MutableStatistics statistics,
 		IReadOnlyDictionary<int, M68kMachineConstant>? argumentConstants,
-		M68kIntegerRangeAnalysis? ranges = null)
+		M68kIntegerRangeAnalysis? ranges = null, M68kKnownBits? knownBits = null)
 	{
 		var constants = BuildConstantMap(function);
 		if (argumentConstants != null)
@@ -577,7 +593,7 @@ internal static partial class M68kMachineOptimizer
 			}
 		}
 		var blocks = function.Blocks.ToDictionary(static block => block.Id);
-		var paths = FindImpliedBranches(function, blocks, constants, statistics, ranges, out var changed);
+		var paths = FindImpliedBranches(function, blocks, constants, statistics, ranges, knownBits, out var changed);
 		foreach (var block in function.Blocks)
 		{
 			if (block.Instructions.LastOrDefault() is not { } branch)

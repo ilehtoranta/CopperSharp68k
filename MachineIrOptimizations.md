@@ -741,6 +741,48 @@ and `OddStride` retain their original code sizes and cycle budgets.
 | Separated | 70/2932 → 64/2436 | 76/542 → 70/449 | 70/425 → 64/332 | 70/425 → 64/332 |
 | Products | 154/19296 → 98/7908 | 98/2623 → 82/1135 | 92/551 → 76/365 | 92/551 → 76/365 |
 
+## Private call bit facts, packed arithmetic and loop exits
+
+For eligible private helpers, the compiler intersects known-zero and
+known-one bits across all direct callers for each 32-bit integer argument.
+It uses those facts when analyzing the helper and intersects the facts
+from all its returns before simplifying a caller. Unknown inputs and mixed
+return paths discard conflicting evidence. The call itself remains in place.
+
+If no bit can be set in both operands of an unchecked addition, its result
+has the same known bits as a bitwise OR. This can remove a subsequent mask
+without changing the original add. A fully determined masked result can
+become a MOVEQ constant. Observable producers still execute.
+
+For a zero-based unit counter and a zero-based offset advanced by 1, 2, 4
+or 8 in the same single-block loop, the compiler can reconstruct the offset
+from the actual exit index. It requires a single exit use and no observable
+local storage. The new operation replaces an exit copy, avoids keeping the
+bound live and preserves unsigned wraparound. Checked updates and extra
+exits are excluded.
+
+The table shows emitted bytes and peak modeled cycles over 64 input pairs
+in `M68kOperandCostTests`. Each CPU has separate limits. The mixed-caller,
+mixed-return, overlapping-field and early-exit controls keep their baseline
+budgets. The mixed-return case allows its existing four-byte save. The
+other eleven new cases require zero saved bytes and all require zero spills.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| ReturnMask | 34/148 → 24/100 | 34/33 → 24/23 | 34/12 → 24/8 | 34/12 → 24/8 |
+| ArgumentMask | 38/136 → 32/120 | 38/30 → 32/27 | 38/13 → 32/12 | 38/13 → 32/12 |
+| ArgumentTest | 40/132 → 28/112 | 40/30 → 28/25 | 40/14 → 28/12 | 40/14 → 28/12 |
+| Disjoint | 48/192 → 42/176 | 48/41 → 42/38 | 48/16 → 42/15 | 48/16 → 42/15 |
+| PackedLow | 24/122 → 12/70 | 24/25 → 12/16 | 24/10 → 12/5 | 24/10 → 12/5 |
+| ExitOne | 50/1792 → 46/1540 | 58/320 → 54/288 | 50/235 → 46/203 | 50/235 → 46/203 |
+| ExitFour | 50/1792 → 50/1556 | 58/320 → 58/293 | 50/235 → 50/205 | 50/235 → 50/205 |
+
+`WordMask` separately covers a correctness issue in word-sized AND folding.
+For a mask of 65535 in the destination, MOVEQ zero followed by MOVE.W
+defines the entire return register. The old sequence left its upper word
+unchanged, so its timing is excluded from the comparison. The corrected
+fixture uses 16 bytes on all four targets.
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in
