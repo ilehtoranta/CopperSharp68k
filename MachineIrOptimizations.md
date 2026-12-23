@@ -630,6 +630,44 @@ remain conditional.
 | Bounded | 42/1172 → 34/814 | 50/252 → 40/155 | 42/157 → 34/108 | 42/157 → 34/108 |
 | Correlated | 46/2082 → 42/1568 | 58/518 → 50/294 | 46/271 → 42/207 | 46/271 → 42/207 |
 
+## Checked arithmetic, two-address operands and static addresses
+
+Range analysis tracks the extrema of products with word-sized operands
+when every possible product fits a signed long. Outside exception regions,
+the optimizer removes a signed addition check when both extrema fit.
+A checked unsigned product of two unsigned words fits in 32 bits. The
+signed multiply helper can become a native multiply for signed words or
+for unsigned words whose product cannot exceed `Int32.MaxValue`.
+Unknown bounds retain the original checked operation.
+
+After spill-free coloring, a call result copied from D0 to D1 can remain
+in D0 when a following commutative operation can overwrite its dying
+right operand. The allocator exchanges D0 and D1 over at most twelve
+integer instructions, checking liveness, fixed assignments, forbidden
+registers and interference. Interior register equalities are preserved,
+and the exchange cannot introduce a callee-saved register.
+
+The emitter can reuse a linked static address already in the requested
+address register on a conditional edge. This requires a single predecessor,
+the same linked label, no intervening edge copies and no alternate entry.
+Only the address is reused. Field loads and stores still execute.
+
+`M68kOperandCostTests` checks 64 input pairs on each target, including
+signed overflow boundaries. Each optimized example also requires zero
+spills and zero bytes of register saves. The table shows code bytes and
+peak modeled Copper68k cycles. Checked fixtures use the application profile
+with full exceptions. Their size savings include runtime code that becomes
+unreachable when the last overflow check disappears. A program with other
+throwing operations may still need that code.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| SafeAdd | 520/162 → 30/148 | 520/37 → 30/33 | 520/13 → 30/11 | 520/13 → 30/11 |
+| Scale | 680/4050 → 22/134 | 680/1196 → 22/43 | 680/434 → 22/10 | 680/434 → 22/10 |
+| UnsignedProduct | 536/1272 → 24/194 | 536/300 → 24/51 | 536/155 → 24/10 | 536/155 → 24/10 |
+| KeepLeft | 30/152 → 26/144 | 30/32 → 26/30 | 30/13 → 26/11 | 30/13 → 26/11 |
+| Base | 62/222 → 56/210 | 62/49 → 56/46 | 62/17 → 56/16 | 62/17 → 56/16 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

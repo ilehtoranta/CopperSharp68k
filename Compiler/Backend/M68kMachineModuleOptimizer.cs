@@ -146,6 +146,9 @@ internal static partial class M68kMachineModuleOptimizer
 			if (FoldInlinedGuestMemoryDisplacements(function, module))
 				function.OptimizationStatistics = M68kMachineOptimizer.Run(function, cpu);
 
+		foreach (var f in functions.Values)
+			if (M68kMachineOptimizer.RemoveProvenOverflowChecks(f, methodsByIdentity))
+				f.OptimizationStatistics = M68kMachineOptimizer.Run(f, cpu);
 		var graph = BuildCallGraph(functions, module, foldedMethodAliases);
 		var components = FindStronglyConnectedComponents(graph);
 		var singleUseCandidates = inlineSingleUseMethods || inlineMemoryHelpers

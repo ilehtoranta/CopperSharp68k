@@ -160,6 +160,14 @@ internal sealed partial class M68kIntegerRangeAnalysis
 						minimum = lhs.Minimum + rhs.Minimum;
 						maximum = lhs.Maximum + rhs.Maximum;
 					}
+					else if (instruction.Operation == M68kMachineOperation.Multiply &&
+						(lhs.IsSignedWord && rhs.IsSignedWord || lhs.IsUnsignedWord && rhs.IsUnsignedWord))
+					{
+						long a = lhs.Minimum * rhs.Minimum, b = lhs.Minimum * rhs.Maximum;
+						long c = lhs.Maximum * rhs.Minimum, d = lhs.Maximum * rhs.Maximum;
+						minimum = Math.Min(Math.Min(a, b), Math.Min(c, d));
+						maximum = Math.Max(Math.Max(a, b), Math.Max(c, d));
+					}
 					else if (instruction.Operation == M68kMachineOperation.Subtract)
 					{
 						minimum = lhs.Minimum - rhs.Maximum;

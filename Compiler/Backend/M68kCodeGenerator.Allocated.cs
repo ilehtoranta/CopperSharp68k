@@ -250,12 +250,15 @@ internal sealed partial class M68kCodeGenerator
 		{
 			_assembler.RequestLongAlignment(AllocatedBlockLabel(method, header));
 		}
+		Dictionary<int, (M68kRegister Register, string Label)>? incomingAddresses = null;
 		for (var blockIndex = 0; blockIndex < layoutBlocks.Length; blockIndex++)
 		{
 			var block = layoutBlocks[blockIndex];
 			_allocatedKnownNonNullValues.Clear();
 			_allocatedKnownNonNullRegisters.Clear();
 			_allocatedKnownStaticAddresses.Clear();
+			if (incomingAddresses != null && incomingAddresses.TryGetValue(block.Id, out var incoming))
+				_allocatedKnownStaticAddresses[incoming.Register] = incoming.Label;
 			if (nonNullBlockEntries.TryGetValue(block.Id, out var knownNonNull))
 			{
 				_allocatedKnownNonNullValues.UnionWith(knownNonNull);
@@ -381,6 +384,31 @@ internal sealed partial class M68kCodeGenerator
 					_assembler.EmitBranch(
 						M68kCondition.True,
 						AllocatedBlockLabel(method, successor));
+				}
+			}
+			// Only reuse an address already resident in the requested register.
+			// This leaves allocation, spills and the save mask unchanged. Never
+			// carry a fact across a merged label, edge copy or alternate entry.
+			if (_allocatedKnownStaticAddresses.Count != 0 && !allocated.Function.HasExceptionHandlers &&
+				_conditionalSave == null && block.LoopDepth == 0 &&
+				block.Instructions.LastOrDefault() is { Operation: M68kMachineOperation.ConditionalBranch } test &&
+				!_allocatedSuppressedInstructions.Contains(test.Id) &&
+				test.Uses.All(v => allocated.Function.Values[v].Kind == CilStackValueKind.Int32))
+			{
+				foreach (int id in block.Successors)
+				{
+					var child = blocksById[id];
+					if (id == allocated.Function.EntryBlockId || child.LoopDepth != 0 ||
+						child.Predecessors is not [var parent] || parent != block.Id ||
+						allocated.FinalDestinations.Resolve(id) != id ||
+						allocated.FinalDestinations.AliasesByDestination.ContainsKey(id) ||
+						allocated.ParallelCopies.EdgeCopies.ContainsKey((block.Id, id)) ||
+						child.Instructions.FirstOrDefault() is not { Operation: M68kMachineOperation.Load,
+							SourceInstruction: { IsVolatile: false } source, Definitions: [var dest] } load ||
+						source.OpCode != OpCodes.Ldsflda || _allocatedSuppressedInstructions.Contains(load.Id)) continue;
+					var register = allocated.Allocation.Registers[dest].Register;
+					if (_allocatedKnownStaticAddresses.TryGetValue(register, out var label))
+						(incomingAddresses ??= new())[id] = (register, label);
 				}
 			}
 			_assembler.MarkAnalysisAnchor(AllocatedBlockEndLabel(method, block.Id));
