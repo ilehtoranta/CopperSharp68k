@@ -1426,6 +1426,8 @@ internal static class M68kGraphColoringAllocator
 			ImproveLoopCallLocations(function, groups, groupForValue, groupNeighbors, graph, allocatedGroups);
 		if (spilledGroups.Count == 0)
 			ImproveFlexibleLoadLocations(function, groups, groupForValue, groupNeighbors, graph, allocatedGroups);
+		if (spilledGroups.Count == 0 && function.Blocks.Count > 1)
+			CoalescePhiReturn(function, groups, groupForValue, groupNeighbors, graph, allocatedGroups);
 		var allocated = new Dictionary<int, M68kAllocatedLocation>();
 		var spilled = new HashSet<int>();
 		foreach (var group in groups.Values)
@@ -1510,6 +1512,54 @@ internal static class M68kGraphColoringAllocator
 
 		static bool IsData(M68kRegister r) => r is M68kRegister.D0 or M68kRegister.D1;
 		static bool IsAddress(M68kRegister r) => r is M68kRegister.A0 or M68kRegister.A1;
+	}
+
+	// An incoming D0 argument and a return can share a phi web even when
+	// a short-lived literal was colored first. Recolor only after spill-free
+	// allocation, without introducing a new callee-save register.
+	private static void CoalescePhiReturn(M68kMachineFunction function,
+		IReadOnlyDictionary<int, AllocationGroup> groups, IReadOnlyDictionary<int, int> groupForValue,
+		IReadOnlyDictionary<int, HashSet<int>> neighbors, M68kInterferenceGraph graph,
+		Dictionary<int, M68kAllocatedLocation> allocated)
+	{
+		if (function.HasExceptionHandlers || groups.Values.Any(g => g.IsPair) ||
+			function.Blocks[^1].Instructions.LastOrDefault() is not
+				{ Operation: M68kMachineOperation.Return, Uses: [var result] } ||
+			function.Values[result].Kind != CilStackValueKind.Int32) return;
+		var target = groups[groupForValue[result]];
+		var current = allocated[target.Id];
+		if (target.PrecoloredRegister != null || target.IsSpillTemporary ||
+			current.Register is < M68kRegister.D2 or > M68kRegister.D7 ||
+			!CandidateIsAvailable(target, M68kRegister.D0, target.ForbiddenRegisters) ||
+			!function.Blocks.Any(b => b.Phis.Any(p => target.Members.Contains(p.Definition))) ||
+			!function.Blocks[0].Instructions.Any(i => i is
+				{ Operation: M68kMachineOperation.Copy, Uses: [var arg], Definitions: [var copy] } &&
+				function.Values[arg].PrecoloredRegister == M68kRegister.D0 && target.Members.Contains(copy))) return;
+
+		var blockers = neighbors[target.Id].Where(id => allocated[id].Register == M68kRegister.D0).ToArray();
+		if (blockers.Length > 1) return;
+		var replacement = current.Register;
+		if (blockers is [var blocker])
+		{
+			var literal = groups[blocker];
+			if (literal.PrecoloredRegister != null || literal.IsSpillTemporary || literal.Members.Count != 1 ||
+				!function.Blocks.Any(b => b.Instructions.Any(i => i is
+					{ Operation: M68kMachineOperation.Constant, Definitions: [var id] } && literal.Members.Contains(id)))) return;
+			bool Free(M68kRegister reg) => CandidateIsAvailable(literal, reg, literal.ForbiddenRegisters) &&
+				neighbors[blocker].All(n => n == target.Id || allocated[n].Register != reg);
+			if (Free(M68kRegister.D1)) replacement = M68kRegister.D1;
+			else if (!Free(replacement)) return;
+		}
+
+		// Preserve every already coalesced edge, including backedge copies.
+		foreach (var (left, right) in graph.CopyPreferences)
+		{
+			int x = groupForValue[left], y = groupForValue[right];
+			if (x != y && allocated[x].Register == allocated[y].Register &&
+				(x == target.Id || y == target.Id || blockers.Contains(x) || blockers.Contains(y))) return;
+		}
+		if (blockers is [var move]) allocated[move] = new M68kAllocatedLocation(replacement, false);
+		allocated[target.Id] = new M68kAllocatedLocation(M68kRegister.D0, false);
 	}
 
 	private static void ImproveFlexibleLoadLocations(M68kMachineFunction function,

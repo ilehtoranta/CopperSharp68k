@@ -109,6 +109,7 @@ internal static partial class M68kMachineOptimizer
 
 		statistics.LoopInstructionsHoisted +=
 			M68kMachineLoopOptimizer.HoistLoopInvariants(function);
+		UnswitchGuardedLoop(function, statistics);
 		var packedProducts = FoldPackedWordProducts(function);
 		if (statistics.LoopInstructionsHoisted != 0 || packedProducts)
 		{

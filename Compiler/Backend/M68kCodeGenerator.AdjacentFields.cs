@@ -14,13 +14,16 @@ internal sealed partial class M68kCodeGenerator
 	// Two consecutive unsigned word fields in a known local can share a
 	// longword transfer. Never infer contiguity from declaration order.
 	private void MergeAdjacentFrameFields(IReadOnlyList<CilMethod> methods,
-		IReadOnlyDictionary<CilMethodIdentity, M68kMachineFunction> functions)
+		IReadOnlyDictionary<CilMethodIdentity, M68kMachineFunction> functions,
+		IReadOnlySet<CilMethodIdentity> roots)
 	{
 		if (_usesExceptionRuntime || _request.ExceptionMode != M68kExceptionMode.Yolo ||
 			_memoryManagement != M68kMemoryManagement.None) return;
+		var aligned = AlignedFrameArguments(methods, functions, roots);
 		foreach (var method in methods)
 		{
-			if (!functions.TryGetValue(method.Identity, out var f) || f.LocalHomes.Count == 0 ||
+			aligned.TryGetValue(method.Identity, out var arguments);
+			if (!functions.TryGetValue(method.Identity, out var f) || f.LocalHomes.Count == 0 && arguments == null ||
 				f.HasExceptionHandlers || f.HasDynamicStackAllocation) continue;
 			Dictionary<int, int>? counts = null;
 			bool changed = false;
@@ -44,12 +47,13 @@ internal sealed partial class M68kCodeGenerator
 					int first = previous;
 					previous = op.Operation is Op.Load or Op.Store ? n : -1;
 					if (first < 0 || previous < 0 || code[first].Operation != op.Operation ||
-						!Field(code[first], out int local, out int offset) ||
-						!Field(op, out int other, out int lowOffset) || other != local ||
-						(offset & 1) != 0 || offset < 0 || offset > f.LocalHomes[local].Size - 4 ||
+						!Field(code[first], out var storage, out int offset) ||
+						!Field(op, out var other, out int lowOffset) || other != storage ||
+						(offset & 1) != 0 || offset < 0 || offset > storage.Size - 4 ||
 						lowOffset != offset + 2) continue;
-					var span = M68kMemoryModel.FrameObject(M68kMemoryObjectKind.FrameSlot, local,
-						f.LocalHomes[local], offset, 4);
+					int local = storage.Index;
+					var span = storage.Argument ? default : M68kMemoryModel.FrameObject(
+						M68kMemoryObjectKind.FrameSlot, local, f.LocalHomes[local], offset, 4);
 					if (op.Operation == Op.Store)
 					{
 						if (code[first].Uses is not [_, var hi] || op.Uses is not [_, var lo] ||
@@ -57,7 +61,8 @@ internal sealed partial class M68kCodeGenerator
 						int at = definitions[hi];
 						var packed = M68kMachineConstant.Int32(unchecked((int)((high << 16) | (low & 0xffff))));
 						code[at] = M68kMachineOptimizer.AsConstant(code[at], packed);
-						code[first] = f.CreateInstruction(Op.LocalStore, op.IlOffset, uses: [hi],
+						code[first] = storage.Argument ? code[first] with { MemorySize = 4 } :
+							f.CreateInstruction(Op.LocalStore, op.IlOffset, uses: [hi],
 							memoryEffect: M68kMachineMemoryEffect.Write, argumentIndex: local,
 							origin: op.Origin, memoryOffset: offset, memorySize: 4,
 							exactMemoryAccesses: [new(span, M68kExactMemoryAccessKind.Write, hi)]);
@@ -74,7 +79,9 @@ internal sealed partial class M68kCodeGenerator
 							f.Values[result].Kind != CilStackValueKind.Int32 ||
 							!M68kMachineOptimizer.IsPlainInteger(f, combine, allowNarrow: true) ||
 							!ShiftedHigh(upper, hi)) continue;
-						code[n + 1] = f.CreateInstruction(Op.LocalLoad, combine.IlOffset, definitions: [result],
+						code[n + 1] = storage.Argument ?
+							code[first] with { Definitions = [result], MemorySize = 4 } :
+							f.CreateInstruction(Op.LocalLoad, combine.IlOffset, definitions: [result],
 							memoryEffect: M68kMachineMemoryEffect.Read, argumentIndex: local,
 							origin: combine.Origin, memoryOffset: offset, memorySize: 4,
 							exactMemoryAccesses: [new(span, M68kExactMemoryAccessKind.Read, result)]);
@@ -85,22 +92,30 @@ internal sealed partial class M68kCodeGenerator
 					break;
 				}
 
-				bool Field(M68kMachineInstruction fieldOp, out int local, out int offset)
+				bool Field(M68kMachineInstruction fieldOp, out (bool Argument, int Index, int Size) storage, out int offset)
 				{
-					local = offset = -1;
+					storage = default;
+					offset = -1;
 					bool load = fieldOp.Operation == Op.Load;
 					if (fieldOp.SourceInstruction is not { IsVolatile: false } source ||
 						source.OpCode != (load ? OpCodes.Ldfld : OpCodes.Stfld) ||
 						fieldOp.MemoryEffect != (load ? M68kMachineMemoryEffect.Read : M68kMachineMemoryEffect.Write) ||
 						fieldOp.IsSafepoint || fieldOp.LogicalCall != null || fieldOp.MemoryOffset != 0 ||
 						fieldOp.MemorySize != 0 || fieldOp.Uses.Length == 0 || fieldOp.TransportsManagedByrefOwner ||
-						!definitions.TryGetValue(Root(fieldOp.Uses[0]), out int at) ||
-						code[at] is not { Operation: Op.LocalAddress, ArgumentIndex: int index, MemoryOffset: 0 } ||
-						!f.LocalHomes.TryGetValue(index, out var home) || home.HasGcReferences) return false;
+						!definitions.TryGetValue(Root(fieldOp.Uses[0]), out int at)) return false;
+					if (code[at] is { Operation: Op.LocalAddress, ArgumentIndex: int index, MemoryOffset: 0 } &&
+						f.LocalHomes.TryGetValue(index, out var home) && !home.HasGcReferences)
+						storage = (false, index, home.Size);
+					else if (code[at] is { Operation: Op.Argument, ArgumentIndex: int arg } &&
+						arguments != null && arguments.TryGetValue(arg, out int size) &&
+						arg >= 0 && arg < method.Signature.ParameterTypes.Length &&
+						method.Signature.ParameterTypes[arg].Kind == CilTypeKind.ManagedPointer &&
+						fieldOp.ExactMemoryAccesses.IsDefaultOrEmpty)
+						storage = (true, arg, size);
+					else return false;
 					var field = ResolveAllocatedField(method, fieldOp);
 					if (field.IsStatic || field.ExternalOffset != null ||
 						field.Type is not { Kind: CilTypeKind.UnsignedInteger, Size: 2 }) return false;
-					local = index;
 					return _module.GetTypeLayout(field).FieldOffsets.TryGetValue(field.Handle, out offset);
 				}
 
