@@ -52,13 +52,63 @@ internal static partial class M68kRegisterAllocatorPipeline
 				}
 			}
 		}
+		// In a two-block loop, move a repeated long literal to the
+		// unique preheader. Keep the loop unchanged if coloring needs
+		// another save, a spill or extra register transfers.
+		var hoisted = new List<(M68kMachineBlock Body, int Index, M68kMachineBlock Preheader,
+			M68kMachineInstruction Literal)>();
+		foreach (var body in function.Blocks)
+		{
+			if (body.LoopDepth != 1 || body.Predecessors is not [var edge] ||
+				body.Successors is not [var head] || head == body.Id || !body.Instructions.Any(Large)) continue;
+			// Phi lowering may already have split the incoming edge.
+			if (edge != head && !function.Blocks.Any(b => b.Id == edge && b.Predecessors is [var p] &&
+				p == head && b.Instructions is [{ Operation: Op.Branch }])) continue;
+			var header = function.Blocks.Single(b => b.Id == head);
+			if (header.Predecessors.Count != 2 || !header.Predecessors.Contains(body.Id) ||
+				header.LoopDepth != 1 || header.Id == function.EntryBlockId) continue;
+			var pre = function.Blocks.Single(b => b.Id == header.Predecessors.First(p => p != body.Id));
+			if (pre.LoopDepth != 0 || pre.Successors.Count != 1 || pre.Instructions.Count == 0 ||
+				pre.Instructions[^1].Operation != Op.Branch ||
+				changes.Any(c => c.Block == pre)) continue;
+			counts ??= M68kConditionFlowOptimizer.BuildUseCounts(function);
+			var code = body.Instructions;
+			for (int n = 0; n + 1 < code.Count; n++)
+			{
+				var literal = code[n];
+				if (!Large(literal) || !ConsumedByArithmetic(body, n) ||
+					counts.GetValueOrDefault(literal.Definitions[0]) != 1) continue;
+				int value = literal.Definitions[0];
+				int j = code.FindIndex(n + 2, i => i.ConstantValue == literal.ConstantValue && Large(i));
+				if (j < 0 || j + 1 >= code.Count || !ConsumedByArithmetic(body, j)) continue;
+				// EOR reads the mask without destroying it. AND/OR can
+				// otherwise use a dying mask as their destination and
+				// need an extra move once it becomes loop invariant.
+				if (code[n + 1].Operation != Op.Xor || code[j + 1].Operation != Op.Xor ||
+					code[n + 1].Uses is not [_, var firstMask] || firstMask != value ||
+					code[j + 1].Uses is not [_, var nextMask] || nextMask != code[j].Definitions[0]) continue;
+				int dest = code[j].Definitions[0];
+				if (counts.GetValueOrDefault(dest) != 1 ||
+					function.Values[dest].AllowedRegisters != function.Values[value].AllowedRegisters) continue;
+				var use = code[j + 1];
+				changes.Add((body, j, code[j], use));
+				code[j + 1] = use with { Uses = use.Uses.Replace(dest, value) };
+				code.RemoveAt(j);
+				hoisted.Add((body, n, pre, literal));
+				code.RemoveAt(n);
+				pre.Instructions.Insert(pre.Instructions.Count - 1, literal);
+				break;
+			}
+		}
 		if (changes.Count == 0) return;
 		var removed = changes.Select(c => function.Values[c.Literal.Definitions[0]]).ToArray();
 		foreach (var value in removed) function.Values.Remove(value.Id);
 		var blocks = M68kLivenessAnalysis.Analyze(function);
 		var trial = M68kInterferenceBuilder.Build(function, blocks);
 		var colored = M68kGraphColoringAllocator.Allocate(function, trial);
-		if (colored.SpilledValues.Count == 0 && Saves(colored).IsSubsetOf(Saves(allocation)) &&
+		if (colored.SpilledValues.Count == 0 &&
+			(hoisted.Count > 0 && !function.RequiresCalleeSaves || Saves(colored).IsSubsetOf(Saves(allocation))) &&
+			hoisted.All(h => colored.Registers[h.Literal.Definitions[0]].Register <= M68kRegister.D7) &&
 			Moves(trial, colored) <= Moves(graph, allocation))
 		{
 			liveness = blocks;
@@ -68,6 +118,11 @@ internal static partial class M68kRegisterAllocatorPipeline
 			return;
 		}
 		foreach (var value in removed) function.Values.Add(value.Id, value);
+		foreach (var (body, index, pre, literal) in hoisted)
+		{
+			pre.Instructions.Remove(literal);
+			body.Instructions.Insert(index, literal);
+		}
 		for (int n = changes.Count - 1; n >= 0; n--)
 		{
 			var (block, index, literal, use) = changes[n];

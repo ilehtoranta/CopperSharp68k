@@ -557,6 +557,41 @@ overlapping-write controls keep their original budgets.
 | Minimum | 42/198 → 32/162 | 42/45 → 32/37 | 42/18 → 32/14 | 42/18 → 32/14 |
 | Limit | 30/112 → 26/102 | 30/27 → 26/24 | 30/10 → 26/9 | 30/10 → 26/9 |
 
+## Joined field stores and loop invariants
+
+Two paths that end in a store to the same four-byte local struct field
+can pass the values to a phi and share one address calculation and store
+at the join. The pass requires identical frame ranges, a private address
+on each path and no intervening access. Volatile stores, loop edges and
+exception handlers are excluded.
+
+After a spill-free allocation, a repeated large XOR mask in a two-block
+loop can be materialized once in its preheader. The allocator recognizes
+split phi edges and tries coloring the extended live range. It rejects
+spills, new register saves and extra unsatisfied copy preferences.
+A root function that does not save registers can use another free data
+register. Mixed XOR/AND uses stay local because keeping the mask alive
+can force a move when the AND would otherwise overwrite it.
+
+An invariant one-argument pure integer helper can run once on entry to
+a guarded do-loop or a top-tested unsigned loop with a proven positive
+initial trip count. A guarded loop splits the incoming edge to preserve
+the zero-trip path. The pass requires an unchanged argument on the
+backedge, a single arithmetic use and no competing fixed register
+constraints. The result remains in D0. In fixed loops, counter setup
+stays next to the test so DBRA selection can still recognize it.
+
+`M68kEffectFlowTests` checks code bytes and peak modeled Copper68k cycles.
+Controls exercise different fields, mixed masks, high register pressure,
+zero iterations and an argument that changes with the loop index.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| StoreJoin | 88/384 → 84/384 | 84/84 → 80/84 | 84/32 → 80/32 | 84/32 → 80/32 |
+| Twin | 42/2850 → 42/2478 | 46/569 → 44/474 | 42/298 → 42/267 | 42/298 → 42/267 |
+| PureLoop | 54/2960 → 52/1032 | 60/609 → 60/205 | 54/333 → 52/115 | 54/333 → 52/115 |
+| FixedPure | 38/726 → 34/284 | 42/174 → 38/79 | 38/80 → 34/29 | 38/80 → 34/29 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

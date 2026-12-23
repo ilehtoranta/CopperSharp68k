@@ -385,7 +385,8 @@ internal static partial class M68kMachineModuleOptimizer
 			var changed = false;
 			foreach (var function in functions.Values)
 			{
-				if (M68kLocalViewScalarizer.Run(function, module))
+				var merged = iteration == 0 && M68kMachineOptimizer.SinkFieldStores(function, module);
+				if (M68kLocalViewScalarizer.Run(function, module) || merged)
 				{
 					function.OptimizationStatistics = M68kMachineOptimizer.Run(function, cpu);
 					changed = true;
@@ -448,7 +449,8 @@ internal static partial class M68kMachineModuleOptimizer
 						function,
 						CanonicalOwners: annotation.CanonicalOwners));
 				var forwarded = M68kMachineOptimizer.ForwardAcrossCalls(function, module, readOnly, writers);
-				if (!M68kMachineOptimizer.ReusePureCalls(function, pure) && !forwarded && !promotion.Changed)
+				var reused = M68kMachineOptimizer.ReusePureCalls(function, pure);
+				if (!M68kMachineOptimizer.HoistPureCalls(function, pure) && !reused && !forwarded && !promotion.Changed)
 				{
 					continue;
 				}

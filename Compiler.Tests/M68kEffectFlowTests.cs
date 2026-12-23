@@ -14,6 +14,35 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class M68kEffectFlowTests(ITestOutputHelper output)
 {
+    private static uint LoopReference(uint x, uint y, bool pressure)
+    {
+        uint a = 0, b = 1, c = 2, d = 3, e = 4;
+        for (uint i = 0; i < y; i++)
+        {
+            a = ((a + x) ^ 0x12345678) + (i & 0x12345678);
+            b += a;
+            c ^= b;
+            d += c;
+            e ^= d;
+        }
+        return pressure ? a + b + c + d + e : a;
+    }
+
+    private static uint TwinReference(uint x, uint y)
+    {
+        uint a = 0;
+        for (uint i = 0; i < y; i++)
+            a = (((a + x) ^ 0x12345678) + i) ^ 0x12345678;
+        return a;
+    }
+
+    private static uint ChangingReference(uint x, uint y)
+    {
+        uint sum = 0;
+        for (uint i = 0; i < y; i++) sum += ((x + i) ^ 37) + 3;
+        return sum;
+    }
+
     [Theory]
     [CpuBudget(68, 332, 66, 71, 66, 28, 66, 28, nameof(EffectFlowFixture.ReadOnly))]
     [CpuBudget(82, 386, 80, 83, 80, 35, 80, 35, nameof(EffectFlowFixture.Mutating))]
@@ -29,6 +58,14 @@ public sealed class M68kEffectFlowTests(ITestOutputHelper output)
     [CpuBudget(32, 162, 32, 37, 32, 14, 32, 14, nameof(EffectFlowFixture.Minimum))]
     [CpuBudget(26, 102, 26, 24, 26, 9, 26, 9, nameof(EffectFlowFixture.Limit))]
     [CpuBudget(16, 128, 16, 28, 16, 9, 16, 9, nameof(EffectFlowFixture.ReadTwice))]
+    [CpuBudget(84, 384, 80, 84, 80, 32, 80, 32, nameof(EffectFlowFixture.StoreJoin))]
+    [CpuBudget(86, 380, 82, 83, 82, 32, 82, 32, nameof(EffectFlowFixture.DifferentField))]
+    [CpuBudget(42, 2850, 46, 569, 42, 298, 42, 298, nameof(EffectFlowFixture.LoopMask))]
+    [CpuBudget(42, 2478, 44, 474, 42, 267, 42, 267, nameof(EffectFlowFixture.Twin))]
+    [CpuBudget(92, 4846, 96, 936, 92, 663, 92, 663, nameof(EffectFlowFixture.Pressure))]
+    [CpuBudget(52, 1032, 60, 205, 52, 115, 52, 115, nameof(EffectFlowFixture.PureLoop))]
+    [CpuBudget(54, 3672, 58, 739, 54, 430, 54, 430, nameof(EffectFlowFixture.ChangingLoop))]
+    [CpuBudget(34, 284, 38, 79, 34, 29, 34, 29, nameof(EffectFlowFixture.FixedPure))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()
@@ -64,6 +101,14 @@ public sealed class M68kEffectFlowTests(ITestOutputHelper output)
                 nameof(EffectFlowFixture.Minimum) => Math.Min(x, y) + 3,
                 nameof(EffectFlowFixture.Limit) => x > 255 ? 255u : x,
                 nameof(EffectFlowFixture.ReadTwice) => x + y,
+                nameof(EffectFlowFixture.StoreJoin) => y == 0 ? x + 7 : x - 3,
+                nameof(EffectFlowFixture.DifferentField) => y == 0 ? x + 7 : y,
+                nameof(EffectFlowFixture.LoopMask) => LoopReference(x, y, false),
+                nameof(EffectFlowFixture.Twin) => TwinReference(x, y),
+                nameof(EffectFlowFixture.Pressure) => LoopReference(x, y, true),
+                nameof(EffectFlowFixture.PureLoop) => y * ((x ^ 37) + 3),
+                nameof(EffectFlowFixture.ChangingLoop) => ChangingReference(x, y),
+                nameof(EffectFlowFixture.FixedPure) => 8 * ((x ^ 37) + 3),
                 _ => throw new InvalidOperationException()
             };
             Check((int)x, (int)y, expected);
@@ -170,6 +215,78 @@ public static class EffectFlowFixture
 
     public static uint Minimum() => Min(X(), Y()) + 3;
     public static uint Limit() => Clamp(X());
+
+    public static uint StoreJoin()
+    {
+        uint x = X(), y = Y();
+        Pair p = default;
+        Init(ref p, x, y);
+        if (y == 0) p.Second = x + 7;
+        else p.Second = x - 3;
+        return Look(ref p);
+    }
+
+    public static uint DifferentField()
+    {
+        uint x = X(), y = Y();
+        Pair p = default;
+        Init(ref p, x, y);
+        if (y == 0) p.Second = x + 7;
+        else p.First = x - 3;
+        return Look(ref p);
+    }
+
+    public static uint LoopMask()
+    {
+        uint y = Y(), a = 0;
+        for (uint i = 0; i < y; i++)
+            a = ((a + APTR.ReadUInt32((APTR)0x2008, 0)) ^ Mask) + (i & Mask);
+        return a;
+    }
+
+    public static uint Twin()
+    {
+        uint y = Y(), a = 0;
+        for (uint i = 0; i < y; i++)
+            a = (((a + APTR.ReadUInt32((APTR)0x2008, 0)) ^ Mask) + i) ^ Mask;
+        return a;
+    }
+
+    public static uint Pressure()
+    {
+        uint y = Y(), a = 0, b = 1, c = 2, d = 3, e = 4;
+        for (uint i = 0; i < y; i++)
+        {
+            a = ((a + APTR.ReadUInt32((APTR)0x2008, 0)) ^ Mask) + (i & Mask);
+            b += a;
+            c ^= b;
+            d += c;
+            e ^= d;
+        }
+        return a + b + c + d + e;
+    }
+
+    public static uint PureLoop()
+    {
+        uint x = X(), y = Y(), sum = 0;
+        if (y == 0) return 0;
+        do { sum += Mix(x); } while (--y != 0);
+        return sum;
+    }
+
+    public static uint ChangingLoop()
+    {
+        uint x = X(), y = Y(), sum = 0;
+        for (uint i = 0; i < y; i++) sum += Mix(x + i);
+        return sum;
+    }
+
+    public static uint FixedPure()
+    {
+        uint x = X(), sum = 0;
+        for (uint i = 0; i < 8; i++) sum += Mix(x);
+        return sum;
+    }
 
     public static uint ReadOnly()
     {
