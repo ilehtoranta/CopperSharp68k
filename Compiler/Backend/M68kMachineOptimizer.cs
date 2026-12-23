@@ -89,6 +89,7 @@ internal static partial class M68kMachineOptimizer
 				// pass through CanSubstitute.
 				changed |= SimplifyCopiesAndPhis(function, statistics, simplifyCopies: false);
 			}
+			changed |= FoldConditionalArithmetic(function, statistics);
 			changed |= FoldOneHotCountMasks(function);
 			changed |= FoldConstantsAndIdentities(function, statistics);
 			changed |= ReassociateIntegerExpressions(function, statistics);

@@ -819,6 +819,47 @@ controls retain their original budgets.
 | SignShift | 30/134 → 24/118 | 30/27 → 24/24 | 30/10 → 24/9 | 30/10 → 24/9 |
 | BoundShift | 44/194 → 38/182 | 44/42 → 38/39 | 44/18 → 38/15 | 44/18 → 38/15 |
 
+## Conditional arithmetic, invariant terms and equal arguments
+
+For an unchecked 32-bit add or subtract immediately after a join, a
+single-use choice between zero and a small constant can become a quick
+update on the nonzero edge. The zero edge forwards the original value.
+The pass leaves checked operations and comparisons that already produce
+a Boolean alone.
+
+An unchanged loop input can carry a precomputed expression instead of
+the original value when that expression is its only use in the body.
+The allocator moves a pure chain of integer operations on constants
+and immediate shifts to the preheader. Calls and memory accesses stay
+in place. Trial allocation checks spills, saved registers and copy
+preferences. Shifted terms also require a single-use D0 result to consume
+the term in place. The no-call `FixedTerm` example grew in an earlier
+trial, so the final pass leaves it unchanged.
+
+For private register-only helpers, all surviving direct calls must agree
+that the same SSA value reaches both arguments through plain copies.
+The callee can then use one entry value, allowing unused argument cleanup
+to remove redundant caller moves. This is limited to straight-line integer
+helpers without memory effects and preserves the formal calling convention.
+Separate reads and differing arguments at any call site prevent merging.
+
+Each cell shows emitted bytes and peak modeled cycles over 64 input pairs.
+The fourteen new `M68kOperandCostTests` fixtures require zero spills and
+zero saved bytes, with separate byte and cycle limits on every CPU. The
+seven unchanged cases cover Boolean increments, two nonzero choices,
+unprofitable or varying loop terms, a single shift helper call, differing
+call sites and independent reads.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| PlusFlag | 32/156 → 30/148 | 32/36 → 30/35 | 32/13 → 30/12 | 32/13 → 30/12 |
+| MinusFlag | 34/160 → 30/156 | 34/37 → 30/36 | 34/14 → 30/13 | 34/14 → 30/13 |
+| NegFlag | 32/156 → 30/148 | 32/36 → 30/35 | 32/13 → 30/12 | 32/13 → 30/12 |
+| CallTerm | 72/5066 → 68/3374 | 76/1030 → 72/697 | 72/575 → 68/392 | 72/575 → 68/392 |
+| TermMask | 70/4322 → 64/3346 | 74/906 → 68/692 | 70/544 → 64/390 | 70/544 → 64/390 |
+| SameArgs | 18/88 → 16/84 | 18/20 → 16/19 | 18/7 → 16/6 | 18/7 → 16/6 |
+| RepeatMix | 44/264 → 42/264 | 44/60 → 42/60 | 44/23 → 42/23 | 44/23 → 42/23 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

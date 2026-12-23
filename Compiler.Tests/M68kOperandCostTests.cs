@@ -60,7 +60,32 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
         return result;
     }
 
+    private static uint LoopTerm(uint x, uint y, int mode)
+    {
+        uint result = 0;
+        for (uint i = 0; i < (y & 31); i++)
+        {
+            uint term = mode == 3 ? x & 0x00ff00ff : ((mode == 2 ? x + i : x) & 255) << 8;
+            result += (mode is 1 or 3 ? i ^ 17u : i) + term;
+        }
+        return result;
+    }
+
     [Theory]
+    [CpuBudget(42, 264, 42, 60, 42, 23, 42, 23, nameof(OperandFixture.RepeatMix))]
+    [CpuBudget(64, 3346, 68, 692, 64, 390, 64, 390, nameof(OperandFixture.TermMask))]
+    [CpuBudget(30, 148, 30, 35, 30, 12, 30, 12, nameof(OperandFixture.NegFlag))]
+    [CpuBudget(30, 148, 30, 35, 30, 12, 30, 12, nameof(OperandFixture.PlusFlag))]
+    [CpuBudget(30, 156, 30, 36, 30, 13, 30, 13, nameof(OperandFixture.MinusFlag))]
+    [CpuBudget(30, 148, 30, 34, 30, 13, 30, 13, nameof(OperandFixture.Bump))]
+    [CpuBudget(32, 156, 32, 36, 32, 13, 32, 13, nameof(OperandFixture.Choice))]
+    [CpuBudget(54, 3016, 58, 564, 54, 295, 54, 295, nameof(OperandFixture.FixedTerm))]
+    [CpuBudget(68, 3374, 72, 697, 68, 392, 68, 392, nameof(OperandFixture.CallTerm))]
+    [CpuBudget(60, 3512, 64, 657, 60, 388, 60, 388, nameof(OperandFixture.Changing))]
+    [CpuBudget(16, 84, 16, 19, 16, 6, 16, 6, nameof(OperandFixture.SameArgs))]
+    [CpuBudget(20, 102, 20, 24, 20, 8, 20, 8, nameof(OperandFixture.SameMix))]
+    [CpuBudget(38, 228, 38, 50, 38, 19, 38, 19, nameof(OperandFixture.SplitArgs))]
+    [CpuBudget(30, 146, 30, 33, 30, 12, 30, 12, nameof(OperandFixture.ReadArgs))]
     [CpuBudget(42, 1408, 50, 256, 42, 171, 42, 171, nameof(OperandFixture.Twins))]
     [CpuBudget(50, 3696, 56, 1149, 50, 329, 50, 329, nameof(OperandFixture.Paired))]
     [CpuBudget(58, 4196, 62, 1241, 58, 423, 58, 423, nameof(OperandFixture.Different))]
@@ -146,7 +171,12 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
             nameof(OperandFixture.Twins) or nameof(OperandFixture.Paired) or nameof(OperandFixture.Different) or
             nameof(OperandFixture.JoinMask) or nameof(OperandFixture.DeepMask) or nameof(OperandFixture.CallMask) or
             nameof(OperandFixture.ProductAlign) or nameof(OperandFixture.ProductBits) or nameof(OperandFixture.SignShift) or
-            nameof(OperandFixture.BoundShift) or nameof(OperandFixture.WideShift))
+            nameof(OperandFixture.BoundShift) or nameof(OperandFixture.WideShift) or
+            nameof(OperandFixture.PlusFlag) or nameof(OperandFixture.MinusFlag) or nameof(OperandFixture.NegFlag) or
+            nameof(OperandFixture.Choice) or nameof(OperandFixture.Bump) or nameof(OperandFixture.FixedTerm) or
+            nameof(OperandFixture.CallTerm) or nameof(OperandFixture.TermMask) or nameof(OperandFixture.Changing) or
+            nameof(OperandFixture.SameArgs) or nameof(OperandFixture.SameMix) or nameof(OperandFixture.SplitArgs) or
+            nameof(OperandFixture.ReadArgs) or nameof(OperandFixture.RepeatMix))
         {
             Assert.NotEmpty(image.AllocationStatistics);
             Assert.All(image.AllocationStatistics, method =>
@@ -219,6 +249,20 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
                 nameof(OperandFixture.SignShift) => (x & 0x7fffffffu) >> 8,
                 nameof(OperandFixture.BoundShift) => (x & 255) << (int)(y & 7),
                 nameof(OperandFixture.WideShift) => ((x & 255) << (int)y) & 65535,
+                nameof(OperandFixture.RepeatMix) => ((x << 3) ^ x) + ((y << 3) ^ y),
+                nameof(OperandFixture.TermMask) => LoopTerm(x, y, 3),
+                nameof(OperandFixture.NegFlag) => y == 0 ? x : x - 8,
+                nameof(OperandFixture.PlusFlag) => x + (y == 0 ? 0u : 4u),
+                nameof(OperandFixture.MinusFlag) => x - (y == 0 ? 3u : 0u),
+                nameof(OperandFixture.Bump) => x + (x < y ? 1u : 0u),
+                nameof(OperandFixture.Choice) => x + (y == 0 ? 4u : 5u),
+                nameof(OperandFixture.FixedTerm) => LoopTerm(x, y, 0),
+                nameof(OperandFixture.CallTerm) => LoopTerm(x, y, 1),
+                nameof(OperandFixture.Changing) => LoopTerm(x, y, 2),
+                nameof(OperandFixture.SameArgs) => x + x,
+                nameof(OperandFixture.SameMix) => (x << 3) ^ x,
+                nameof(OperandFixture.SplitArgs) => x + x + x + y,
+                nameof(OperandFixture.ReadArgs) => x + y,
                 nameof(OperandFixture.Dual) => Accumulate(x, y, 0),
                 nameof(OperandFixture.Triple) => Accumulate(x, y, 1),
                 nameof(OperandFixture.Fold) => Accumulate(x, y, 2),
@@ -373,6 +417,84 @@ public static unsafe class OperandFixture
     public static uint SignShift() => (uint)(((int)(X() & 0x7fffffff) >> 8) & 0x7fffff);
     public static uint BoundShift() => ((X() & 255) << (int)(Y() & 7)) & 65535;
     public static uint WideShift() => ((X() & 255) << (int)Y()) & 65535;
+
+    public static uint RepeatMix()
+    {
+        uint x = X(), y = Y();
+        return PairMix(x, x) + PairMix(y, y);
+    }
+
+    public static uint TermMask()
+    {
+        uint x = X(), count = Y() & 31, sum = 0;
+        for (uint i = 0; i < count; i++)
+            sum += MixIndex(i) + (x & 0x00ff00ff);
+        return sum;
+    }
+
+    public static uint NegFlag() => X() + (Y() == 0 ? 0u : unchecked((uint)-8));
+
+    public static uint PlusFlag() => X() + (Y() == 0 ? 0u : 4u);
+    public static uint MinusFlag() => X() - (Y() == 0 ? 3u : 0u);
+    public static uint Choice() => X() + (Y() == 0 ? 4u : 5u);
+    public static uint Bump()
+    {
+        uint x = X();
+        return x + (x < Y() ? 1u : 0u);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint MixIndex(uint i) => i ^ 17;
+
+    public static uint FixedTerm()
+    {
+        uint x = X(), count = Y() & 31, sum = 0;
+        for (uint i = 0; i < count; i++)
+            sum += i + ((x & 255) << 8);
+        return sum;
+    }
+
+    public static uint CallTerm()
+    {
+        uint x = X(), count = Y() & 31, sum = 0;
+        for (uint i = 0; i < count; i++)
+            sum += MixIndex(i) + ((x & 255) << 8);
+        return sum;
+    }
+
+    public static uint Changing()
+    {
+        uint x = X(), count = Y() & 31, sum = 0;
+        for (uint i = 0; i < count; i++)
+            sum += i + (((x + i) & 255) << 8);
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint PairSum(uint a, uint b) => a + b;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint PairMix(uint a, uint b) => (a << 3) ^ b;
+
+    public static uint SameArgs()
+    {
+        uint v = X();
+        return PairSum(v, v);
+    }
+
+    public static uint SameMix()
+    {
+        uint v = X();
+        return PairMix(v, v);
+    }
+
+    public static uint SplitArgs()
+    {
+        uint v = X();
+        return PairSum(v, v) + PairSum(v, Y());
+    }
+
+    public static uint ReadArgs() => PairSum(X(), Y());
 
     public static uint SetFlag()
     {

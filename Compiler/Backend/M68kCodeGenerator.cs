@@ -363,7 +363,7 @@ internal sealed partial class M68kCodeGenerator
 		MergeAdjacentFrameFields(methods, rawFunctions, optimizerRoots);
 		MaterializeSurvivingPlatformBases(methods, rawFunctions);
 		var specialized = PropagatePrivateArguments(methods, rawFunctions, optimizerRoots);
-		PropagatePrivateRanges(methods, rawFunctions, optimizerRoots);
+		PropagatePrivateRanges(methods, rawFunctions, optimizerRoots, specialized);
 		EliminateOverwrittenInitialization(methods, rawFunctions, optimizerRoots);
 		EliminateUnusedPrivateResults(methods, rawFunctions, optimizerRoots);
 		ElideUnusedRegisterArguments(methods, rawFunctions, specialized);

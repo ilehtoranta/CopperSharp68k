@@ -979,7 +979,10 @@ internal static partial class M68kRegisterAllocatorPipeline
 				function,
 				interference);
 			if (iteration == 1 && allocation.SpilledValues.Count == 0)
+			{
 				ShareLargeConstants(function, ref blockLiveness, ref instructionLiveness, ref interference, ref allocation);
+				HoistInvariantTerm(function, ref blockLiveness, ref instructionLiveness, ref interference, ref allocation);
+			}
 			if (iteration == 1 && allocation.SpilledValues.Count == 0)
 				allocation = ReuseArithmeticOperands(function, instructionLiveness, interference, allocation);
 			M68kGraphColoringAllocator.VerifyAllocation(

@@ -189,10 +189,11 @@ internal static partial class M68kRegisterAllocatorPipeline
 			M68kMachineOptimizer.IsPlainInteger(function, use) && use.Uses.Contains(b.Instructions[n].Definitions[0]);
 		static bool Barrier(M68kMachineInstruction i) => i.IsSafepoint || i.LogicalCall != null ||
 			i.Operation == Op.Call || !i.Clobbers.IsEmpty;
-		static HashSet<M68kRegister> Saves(M68kAllocationResult result) => result.Registers.Values
+	}
+
+	private static HashSet<M68kRegister> Saves(M68kAllocationResult result) => result.Registers.Values
 			.Select(loc => loc.Register).Where(r => r is >= M68kRegister.D2 and <= M68kRegister.D7 or
 				>= M68kRegister.A2 and <= M68kRegister.A6).ToHashSet();
-		static int Moves(M68kInterferenceGraph g, M68kAllocationResult result) =>
+	private static int Moves(M68kInterferenceGraph g, M68kAllocationResult result) =>
 			g.CopyPreferences.Count(p => result.Registers[p.Left].Register != result.Registers[p.Right].Register);
-	}
 }

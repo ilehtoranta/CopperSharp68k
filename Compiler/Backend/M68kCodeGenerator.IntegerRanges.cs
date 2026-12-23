@@ -53,7 +53,7 @@ internal sealed partial class M68kCodeGenerator
 
 	private void PropagatePrivateRanges(IReadOnlyList<CilMethod> methods,
 		IReadOnlyDictionary<CilMethodIdentity, M68kMachineFunction> functions,
-		IReadOnlySet<CilMethodIdentity> roots)
+		IReadOnlySet<CilMethodIdentity> roots, HashSet<CilMethodIdentity> specialized)
 	{
 		if (_usesExceptionRuntime || _request.ExceptionMode != M68kExceptionMode.Yolo ||
 			_request.RuntimeProfile != M68kRuntimeProfile.Freestanding ||
@@ -142,6 +142,36 @@ internal sealed partial class M68kCodeGenerator
 				M68kMachineOptimizer.FoldRangeBranches(body,
 					new M68kIntegerRangeAnalysis(body, seeds.GetValueOrDefault(body)), _request.Cpu,
 					bitSeeds.TryGetValue(body, out var facts) ? new M68kKnownBits(body, facts) : null);
+
+		// Use the same closed set of direct calls as range propagation.
+		// A repeated read or a call is its own value, even if its address
+		// or callee matches an earlier one.
+		foreach (var (id, calls) in sites)
+		{
+			if (!eligible.TryGetValue(id, out var method) || method.ParameterCount < 2 ||
+				functions[id].Blocks.Count != 1 || IsAlwaysInlinedMethod(method) || IsNativeShadowMathLeaf(method)) continue;
+			var pairs = new HashSet<(int First, int Second)>();
+			for (int j = 1; j < method.ParameterCount; j++)
+			for (int i = 0; i < j; i++)
+				pairs.Add((i, j));
+			foreach (var (caller, op) in calls)
+			{
+				if (pairs.Count == 0) break;
+				var args = op.LogicalCall!.ArgumentValueIds;
+				if (args.Any(v => !caller.Values.ContainsKey(v))) { pairs.Clear(); break; }
+				if (!bitAnalyses.TryGetValue(caller, out var analysis)) bitAnalyses[caller] = analysis = new(caller);
+				int Source(int v)
+				{
+					for (int n = 0; n < 16 && analysis.Definitions.TryGetValue(v, out var copy) &&
+						copy.Operation == Op.Copy && M68kMachineOptimizer.IsPlainInteger(caller, copy); n++)
+						v = copy.Uses[0];
+					return v;
+				}
+				pairs.RemoveWhere(pair => Source(args[pair.First]) != Source(args[pair.Second]));
+			}
+			if (pairs.Count > 0 && M68kMachineOptimizer.MergeEquivalentArguments(functions[id], pairs, _request.Cpu))
+				specialized.Add(id);
+		}
 
 		Bits BitsAt(M68kMachineFunction caller, int value)
 		{
