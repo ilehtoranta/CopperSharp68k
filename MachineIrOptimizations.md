@@ -450,6 +450,46 @@ for counts of 0, 1, 2, 7 and 32.
 | WritePair | 34/138 → 26/122 | 34/32 → 26/27 | 34/13 → 26/11 | 34/13 → 26/11 |
 | Select | 46/208 → 38/176 | 46/48 → 38/41 | 46/20 → 38/16 | 46/20 → 38/16 |
 
+## Integer ranges, helper initialization and sparse constants
+
+For private static helpers with register arguments, the compiler takes the
+smallest interval covering all known incoming values for each 32-bit integer
+parameter. An unknown caller value cancels the fact for that parameter.
+It also combines the ranges of all normal integer returns and supplies
+the result to direct callers. Comparisons fold only if the entire interval
+has one outcome, including at the boundary between negative and nonnegative
+values. Exported roots, address-taken methods, explicit register ABIs and
+indirect targets are excluded.
+
+The initialization pass tracks up to 64 bytes written through a helper's
+first by-reference parameter. It intersects coverage at joins and across
+returns. If the helper overwrites a whole reference-free stack local before
+any observation, its caller can omit both the entry clear and an explicit
+`initobj` in the entry prefix. A partial write, an unproved predecessor,
+a read or a nested call in the helper prevents the optimization. Both
+interprocedural passes target freestanding builds without managed memory
+or exception handling.
+
+Sparse conditional constant propagation revisits executable users when an
+SSA value changes from unknown to constant or varying. A phi considers
+only executable incoming edges. The analysis tracks integer copies and
+ordinary arithmetic and follows proven zero and nonzero branches. For
+a repeated entry test, the compiler analyzes its two outcomes separately
+and uses a constant only where every reaching analysis agrees. This keeps
+the analysis bounded without duplicating generated code.
+
+`M68kRangeFlowTests` checks code bytes and peak modeled Copper68k cycles as
+`bytes/cycles`. Controls include mixed caller ranges, a signed range
+crossing zero, partial writes on one path, independent conditions and
+a loop whose backedge changes a value.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| Argument | 50/146 → 32/120 | 50/33 → 32/27 | 50/15 → 32/12 | 50/15 → 32/12 |
+| Result | 44/158 → 22/100 | 44/35 → 22/22 | 44/15 → 22/9 | 44/15 → 22/9 |
+| Clear | 26/122 → 22/106 | 26/27 → 22/23 | 26/11 → 22/9 | 26/11 → 22/9 |
+| Correlated | 42/172 → 34/150 | 42/40 → 34/34 | 42/16 → 34/13 | 42/16 → 34/13 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

@@ -27,9 +27,11 @@ internal sealed partial class M68kIntegerRangeAnalysis
 	private readonly Dictionary<int, Bounds?> _cache = new();
 	private readonly HashSet<int> _visiting = new();
 
-	public M68kIntegerRangeAnalysis(M68kMachineFunction function)
+	public M68kIntegerRangeAnalysis(M68kMachineFunction function, IReadOnlyDictionary<int, Bounds>? seeds = null)
 	{
 		_function = function;
+		if (seeds != null)
+			foreach (var (id, range) in seeds) _cache[id] = range;
 		_definitions = function.Blocks.SelectMany(static block => block.Instructions)
 			.SelectMany(instruction => instruction.Definitions.Select(value => (value, instruction)))
 			.ToDictionary(static pair => pair.value, static pair => pair.instruction);

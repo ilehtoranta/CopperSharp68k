@@ -26,6 +26,19 @@ internal static partial class M68kMachineOptimizer
 			_ => throw new InvalidOperationException()
 		};
 
+		public bool? Over(M68kIntegerRangeAnalysis.Bounds range)
+		{
+			// In signed order a predicate can change only at zero (unsigned
+			// comparisons), the bound, or immediately after the bound.
+			if (range.Minimum < int.MinValue || range.Maximum > int.MaxValue) return null;
+			bool result = Matches(unchecked((uint)range.Minimum));
+			ReadOnlySpan<long> cuts = [0, (int)Bound, (long)(int)Bound + 1];
+			foreach (long cut in cuts)
+				if (cut > range.Minimum && cut <= range.Maximum && Matches(unchecked((uint)cut)) != result)
+					return null;
+			return result;
+		}
+
 		public bool? Implies(bool taken, PathTest next)
 		{
 			// In unsigned order both predicates are constant between these
@@ -44,9 +57,20 @@ internal static partial class M68kMachineOptimizer
 		}
 	}
 
+	internal static void FoldRangeBranches(M68kMachineFunction function, M68kIntegerRangeAnalysis ranges,
+		M68kCpuTarget cpu)
+	{
+		var statistics = new MutableStatistics();
+		if (!FoldConstantBranches(function, statistics, null, ranges)) return;
+		RemoveUnreachableBlocks(function, statistics);
+		CleanControlFlow(function, statistics);
+		RemoveUnreferencedValues(function);
+		function.OptimizationStatistics = Run(function, cpu);
+	}
+
 	private static Dictionary<int, bool> FindImpliedBranches(M68kMachineFunction function,
 		Dictionary<int, M68kMachineBlock> blocks, Dictionary<int, M68kMachineConstant> constants,
-		MutableStatistics statistics, out bool threaded)
+		MutableStatistics statistics, M68kIntegerRangeAnalysis? ranges, out bool threaded)
 	{
 		threaded = false;
 		var result = new Dictionary<int, bool>();
@@ -87,6 +111,8 @@ internal static partial class M68kMachineOptimizer
 			var test = new PathTest(value, condition, bound);
 			if (constants.TryGetValue(value, out var known) && known.TryGetIntegral(out var bits))
 				result[block.Id] = test.Matches(unchecked((uint)bits));
+			else if (ranges?.Get(value) is { } range && test.Over(range) is bool proven)
+				result[block.Id] = proven;
 			else tests[block.Id] = test;
 		}
 		// At a shared test, redirect just the proven taken edge. Other

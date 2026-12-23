@@ -93,6 +93,11 @@ internal static partial class M68kMachineOptimizer
 			changed |= ReassociateIntegerExpressions(function, statistics);
 			changed |= FactorIntegerExpressions(function, statistics);
 			changed |= SimplifyDemandedBits(function, statistics);
+			if (rounds == 1 && PropagateSparseConstants(function, statistics))
+			{
+				RemoveUnreachableBlocks(function, statistics);
+				changed = true;
+			}
 			changed |= FoldConstantBranches(function, statistics, argumentConstants);
 			changed |= RemoveUnreachableBlocks(function, statistics);
 			changed |= CleanControlFlow(function, statistics);
@@ -532,7 +537,8 @@ internal static partial class M68kMachineOptimizer
 	private static bool FoldConstantBranches(
 		M68kMachineFunction function,
 		MutableStatistics statistics,
-		IReadOnlyDictionary<int, M68kMachineConstant>? argumentConstants)
+		IReadOnlyDictionary<int, M68kMachineConstant>? argumentConstants,
+		M68kIntegerRangeAnalysis? ranges = null)
 	{
 		var constants = BuildConstantMap(function);
 		if (argumentConstants != null)
@@ -553,7 +559,7 @@ internal static partial class M68kMachineOptimizer
 			}
 		}
 		var blocks = function.Blocks.ToDictionary(static block => block.Id);
-		var paths = FindImpliedBranches(function, blocks, constants, statistics, out var changed);
+		var paths = FindImpliedBranches(function, blocks, constants, statistics, ranges, out var changed);
 		foreach (var block in function.Blocks)
 		{
 			if (block.Instructions.LastOrDefault() is not { } branch)
