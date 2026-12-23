@@ -783,6 +783,42 @@ defines the entire return register. The old sequence left its upper word
 unchanged, so its timing is excluded from the comparison. The corrected
 fixture uses 16 bytes on all four targets.
 
+## Equivalent induction variables, shared literals and bit propagation
+
+In a single-body loop, a second integer counter can use the control
+counter's header and body values when both have the same literal seed
+and unchecked increment. This works for nonzero seeds and non-unit steps.
+The pass requires compatible register constraints and rejects observable
+local storage, extra backedges and independently used updates.
+
+Large integer constants can be shared across joins when the defining
+block dominates the use. Within a block the allocator can also keep a
+literal across a call. Trial allocation excludes clobbered registers
+and rejects spills, new callee saves and additional broken copy
+preferences. On a single incoming edge, the pass leaves same-register
+reloads to the late optimizer to avoid adding a return move.
+
+For an unchecked 32-bit product, the first unknown bit in each factor
+and the guaranteed trailing zeros in the other bound the known low bits.
+Arithmetic right shifts propagate a proven sign. A variable shift keeps
+only the facts shared by every count consistent with its low five bits.
+
+Each cell shows emitted bytes and peak modeled cycles over 64 input pairs
+in `M68kOperandCostTests`. All eleven fixtures require zero spills and
+zero saved bytes. The different-step, deep-branch and unrestricted-shift
+controls retain their original budgets.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| Twins | 46/1660 → 42/1408 | 54/288 → 50/256 | 46/203 → 42/171 | 46/203 → 42/171 |
+| Paired | 58/4196 → 50/3696 | 62/1241 → 56/1149 | 58/423 → 50/329 | 58/423 → 50/329 |
+| JoinMask | 48/196 → 42/184 | 48/44 → 42/41 | 48/17 → 42/16 | 48/17 → 42/16 |
+| CallMask | 38/168 → 34/160 | 38/36 → 34/34 | 38/13 → 34/13 | 38/13 → 34/13 |
+| ProductAlign | 24/114 → 20/102 | 22/41 → 16/38 | 22/9 → 16/6 | 22/9 → 16/6 |
+| ProductBits | 34/142 → 24/120 | 32/46 → 22/41 | 32/12 → 22/9 | 32/12 → 22/9 |
+| SignShift | 30/134 → 24/118 | 30/27 → 24/24 | 30/10 → 24/9 | 30/10 → 24/9 |
+| BoundShift | 44/194 → 38/182 | 44/42 → 38/39 | 44/18 → 38/15 | 44/18 → 38/15 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

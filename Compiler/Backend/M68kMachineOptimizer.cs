@@ -68,7 +68,7 @@ internal static partial class M68kMachineOptimizer
 		M68kMachineIrVerifier.Verify(function);
 		var statistics = new MutableStatistics();
 		FoldImmediateRotates(function);
-		ReconstructExitOffset(function, statistics);
+		SimplifyInductionVariables(function, statistics);
 		var rounds = 0;
 		var changed = false;
 		do

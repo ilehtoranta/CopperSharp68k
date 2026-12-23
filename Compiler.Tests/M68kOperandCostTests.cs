@@ -52,7 +52,26 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
         return x * count + count * (count - 1) / 2 + count * step;
     }
 
+    private static uint Series(uint x, uint y, uint start, uint step, uint offsetStep)
+    {
+        uint result = x;
+        for (uint i = 0; i < (y & 31); i++)
+            result = (result + start + offsetStep * i) ^ (start + step * i);
+        return result;
+    }
+
     [Theory]
+    [CpuBudget(42, 1408, 50, 256, 42, 171, 42, 171, nameof(OperandFixture.Twins))]
+    [CpuBudget(50, 3696, 56, 1149, 50, 329, 50, 329, nameof(OperandFixture.Paired))]
+    [CpuBudget(58, 4196, 62, 1241, 58, 423, 58, 423, nameof(OperandFixture.Different))]
+    [CpuBudget(42, 184, 42, 41, 42, 16, 42, 16, nameof(OperandFixture.JoinMask))]
+    [CpuBudget(56, 198, 60, 46, 56, 17, 56, 17, nameof(OperandFixture.DeepMask))]
+    [CpuBudget(34, 160, 34, 34, 34, 13, 34, 13, nameof(OperandFixture.CallMask))]
+    [CpuBudget(20, 102, 16, 38, 16, 6, 16, 6, nameof(OperandFixture.ProductAlign))]
+    [CpuBudget(24, 120, 22, 41, 22, 9, 22, 9, nameof(OperandFixture.ProductBits))]
+    [CpuBudget(24, 118, 24, 24, 24, 9, 24, 9, nameof(OperandFixture.SignShift))]
+    [CpuBudget(38, 182, 38, 39, 38, 15, 38, 15, nameof(OperandFixture.BoundShift))]
+    [CpuBudget(44, 242, 44, 42, 44, 18, 44, 18, nameof(OperandFixture.WideShift))]
     [CpuBudget(16, 78, 16, 18, 16, 7, 16, 7, nameof(OperandFixture.WordMask))]
     [CpuBudget(54, 288, 54, 64, 54, 27, 54, 27, nameof(OperandFixture.BothCalls))]
     [CpuBudget(24, 100, 24, 23, 24, 8, 24, 8, nameof(OperandFixture.ReturnMask))]
@@ -123,7 +142,11 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
             nameof(OperandFixture.ReturnMask) or nameof(OperandFixture.ArgumentMask) or nameof(OperandFixture.ArgumentTest) or
             nameof(OperandFixture.WordMask) or nameof(OperandFixture.BothCalls) or nameof(OperandFixture.Disjoint) or
             nameof(OperandFixture.PackedLow) or nameof(OperandFixture.Overlap) or nameof(OperandFixture.ExitFour) or
-            nameof(OperandFixture.ExitOne) or nameof(OperandFixture.ExitBreak))
+            nameof(OperandFixture.ExitOne) or nameof(OperandFixture.ExitBreak) or
+            nameof(OperandFixture.Twins) or nameof(OperandFixture.Paired) or nameof(OperandFixture.Different) or
+            nameof(OperandFixture.JoinMask) or nameof(OperandFixture.DeepMask) or nameof(OperandFixture.CallMask) or
+            nameof(OperandFixture.ProductAlign) or nameof(OperandFixture.ProductBits) or nameof(OperandFixture.SignShift) or
+            nameof(OperandFixture.BoundShift) or nameof(OperandFixture.WideShift))
         {
             Assert.NotEmpty(image.AllocationStatistics);
             Assert.All(image.AllocationStatistics, method =>
@@ -145,6 +168,7 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
             uint at = 0x10000 + (uint)relocation.Offset;
             bus.WriteLong(at, bus.ReadLong(at) + 0x10000);
         }
+        const uint mask = 0x00ff00ff;
         long peak = 0;
         uint[] values = [0, 1, 0x7fff, 0x8000, 0xffff, 0x7fffffff, 0x80000000, uint.MaxValue];
         foreach (uint x in values)
@@ -184,6 +208,17 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
                 nameof(OperandFixture.ExitFour) => ExitSum(x, y, 4),
                 nameof(OperandFixture.ExitOne) => ExitSum(x, y, 1),
                 nameof(OperandFixture.ExitBreak) => ExitSum(x, y, 4, true),
+                nameof(OperandFixture.Twins) => Series(x, y, 0, 1, 1),
+                nameof(OperandFixture.Paired) => Series(x, y, 7, 3, 3),
+                nameof(OperandFixture.Different) => Series(x, y, 7, 3, 4),
+                nameof(OperandFixture.JoinMask) => ((x ^ mask) + (y == 0 ? 1u : 2u)) ^ mask,
+                nameof(OperandFixture.DeepMask) => y == 0 ? x ^ mask : y == 1 ? (x ^ mask) + 1 : ((x ^ mask) + y) ^ mask,
+                nameof(OperandFixture.CallMask) => ((x ^ mask) + y) ^ mask,
+                nameof(OperandFixture.ProductAlign) => x * 12,
+                nameof(OperandFixture.ProductBits) => (x * 40) | 2,
+                nameof(OperandFixture.SignShift) => (x & 0x7fffffffu) >> 8,
+                nameof(OperandFixture.BoundShift) => (x & 255) << (int)(y & 7),
+                nameof(OperandFixture.WideShift) => ((x & 255) << (int)y) & 65535,
                 nameof(OperandFixture.Dual) => Accumulate(x, y, 0),
                 nameof(OperandFixture.Triple) => Accumulate(x, y, 1),
                 nameof(OperandFixture.Fold) => Accumulate(x, y, 2),
@@ -271,6 +306,73 @@ public static unsafe class OperandFixture
         }
         return sum + offset;
     }
+
+    public static uint Twins()
+    {
+        uint sum = X(), count = Y() & 31, offset = 0;
+        for (uint i = 0; i < count; i += 1)
+        {
+            sum = (sum + offset) ^ i;
+            offset += 1;
+        }
+        return sum;
+    }
+
+    public static uint Paired()
+    {
+        uint sum = X(), count = Y() & 31, offset = 7;
+        for (uint i = 7; i < 7 + count * 3; i += 3)
+        {
+            sum = (sum + offset) ^ i;
+            offset += 3;
+        }
+        return sum;
+    }
+
+    public static uint Different()
+    {
+        uint sum = X(), count = Y() & 31, offset = 7;
+        for (uint i = 7; i < 7 + count * 3; i += 3)
+        {
+            sum = (sum + offset) ^ i;
+            offset += 4;
+        }
+        return sum;
+    }
+
+    private const uint Mask = 0x00ff00ff;
+
+    public static uint JoinMask()
+    {
+        uint x = X(), y = Y(), v = x ^ Mask;
+        if (y == 0) v++; else v += 2;
+        return v ^ Mask;
+    }
+
+    public static uint DeepMask()
+    {
+        uint x = X(), y = Y(), v = x ^ Mask;
+        if (y == 0) return v;
+        if (y == 1) return v + 1;
+        return (v + y) ^ Mask;
+    }
+
+    public static uint CallMask()
+    {
+        uint x = X() ^ Mask;
+        return (x + Y()) ^ Mask;
+    }
+
+    public static uint ProductAlign() => (X() * 12) & ~3u;
+    public static uint ProductBits()
+    {
+        uint value = X() * 40;
+        return (value & 7) == 0 ? value | 2 : 1;
+    }
+
+    public static uint SignShift() => (uint)(((int)(X() & 0x7fffffff) >> 8) & 0x7fffff);
+    public static uint BoundShift() => ((X() & 255) << (int)(Y() & 7)) & 65535;
+    public static uint WideShift() => ((X() & 255) << (int)Y()) & 65535;
 
     public static uint SetFlag()
     {

@@ -14,7 +14,7 @@ internal static partial class M68kMachineOptimizer
 	// Two zero-based recurrences updated once on the same backedge satisfy
 	// offset == index << k modulo 2^32, including the zero-trip case. Use
 	// the actual exit index so the limit need not stay live across the loop.
-	private static void ReconstructExitOffset(M68kMachineFunction f, MutableStatistics statistics)
+	private static void SimplifyInductionVariables(M68kMachineFunction f, MutableStatistics statistics)
 	{
 		if (f.HasExceptionHandlers || f.LocalHomes.Count != 0 || f.HasDynamicStackAllocation ||
 			!f.Blocks.Any(b => b.Predecessors.Count == 2 && b.Phis.Count >= 2)) return;
@@ -48,23 +48,45 @@ internal static partial class M68kMachineOptimizer
 				exit.Predecessors is not [var prior] || prior != head.Id || exit.Successors.Count != 0) continue;
 			int index = read.Uses[0];
 			var counter = head.Phis.Find(p => p.Definition == index);
-			if (counter == null || !Recurrence(counter, out _, out _, out int unit) || unit != 1) continue;
+			if (counter == null || !Recurrence(counter, out int start, out _, out int unit)) continue;
+			var bodyIndex = body.Phis.Find(p => p.Inputs.TryGetValue(head.Id, out int v) && v == index);
+			if (bodyIndex == null) continue;
 			foreach (var phi in head.Phis)
 			{
-				if (phi == counter || uses.GetValueOrDefault(phi.Definition) != 2 ||
+				if (phi == counter ||
 					!CanSubstitute(f, phi.Definition, index) ||
 					!Recurrence(phi, out int seed, out int update, out int step) ||
-					step is not (1 or 2 or 4 or 8) || !Single(seed) || !Single(update)) continue;
+					!Single(seed) || !Single(update)) continue;
 				var inner = body.Phis.Find(p => p.Inputs.TryGetValue(head.Id, out int v) && v == phi.Definition);
+				if (inner == null) continue;
+				var add = defs[defs[update].Uses[0]];
+				if (!Single(add.Definitions[0]) || !Single(add.Uses[0])) continue;
+				var initial = defs[defs[seed].Uses[0]].ConstantValue;
+				// Equal seeds and equal unchecked increments on the same
+				// backedge imply equality at every header and body entry.
+				// Reuse the body phi, preserving the old and updated versions.
+				if (!Single(inner.Definition) && step == unit &&
+					initial == defs[defs[start].Uses[0]].ConstantValue &&
+					CanSubstitute(f, inner.Definition, bodyIndex.Definition))
+				{
+					RemoveCounter();
+					ApplySubstitutions(f, new Dictionary<int, int>
+					{
+						[phi.Definition] = index,
+						[inner.Definition] = bodyIndex.Definition
+					});
+					return;
+				}
+				if (unit != 1 || step is not (1 or 2 or 4 or 8) ||
+					initial is not { Bits: 0 } || defs[defs[start].Uses[0]].ConstantValue is not { Bits: 0 } ||
+					uses.GetValueOrDefault(phi.Definition) != 2 || !Single(inner.Definition)) continue;
 				int at = exit.Phis.FindIndex(p => p.Inputs.TryGetValue(head.Id, out int v) && v == phi.Definition);
-				if (inner == null || !Single(inner.Definition) || at < 0) continue;
+				if (at < 0) continue;
 				int output = exit.Phis[at].Definition;
 				int use = exit.Instructions.FindIndex(i => i.Uses is [var src] && src == output);
 				if (!Single(output) || use < 0 || exit.Instructions[use] is not { Operation: Op.Copy } copy ||
 					!IsPlainInteger(f, copy) || !CanSubstitute(f, output, index) ||
 					!f.Values[copy.Definitions[0]].AllowedRegisters.Overlaps(M68kRegisterSet.Data)) continue;
-				var add = defs[defs[update].Uses[0]];
-				if (!Single(add.Definitions[0]) || !Single(add.Uses[0])) continue;
 
 				exit.Phis[at] = new(output, new Dictionary<int, int> { [head.Id] = index });
 				if (step != 1)
@@ -75,15 +97,20 @@ internal static partial class M68kMachineOptimizer
 							copy.SourceInstruction?.NextOffset ?? copy.IlOffset + 1),
 						Immediate = System.Numerics.BitOperations.Log2((uint)step)
 					};
-				body.Instructions.Remove(defs[update]);
-				body.Instructions.Remove(add);
-				body.Instructions.Remove(defs[add.Uses[0]]);
-				blocks[head.Predecessors.Single(p => p != body.Id)].Instructions.Remove(defs[seed]);
-				body.Phis.Remove(inner);
-				head.Phis.Remove(phi);
-				statistics.PhisRemoved += 2;
-				statistics.InstructionsRemoved += 4;
+				RemoveCounter();
 				return;
+
+				void RemoveCounter()
+				{
+					body.Instructions.Remove(defs[update]);
+					body.Instructions.Remove(add);
+					body.Instructions.Remove(defs[add.Uses[0]]);
+					blocks[head.Predecessors.Single(p => p != body.Id)].Instructions.Remove(defs[seed]);
+					body.Phis.Remove(inner);
+					head.Phis.Remove(phi);
+					statistics.PhisRemoved += 2;
+					statistics.InstructionsRemoved += 4;
+				}
 			}
 
 			bool Recurrence(M68kMachinePhi p, out int seed, out int update, out int step)
@@ -92,8 +119,8 @@ internal static partial class M68kMachineOptimizer
 				if (!Scalar(p.Definition) || p.Inputs.Count != 2 || !p.Inputs.TryGetValue(body.Id, out update)) return false;
 				int entry = head.Predecessors.Single(id => id != body.Id);
 				if (!p.Inputs.TryGetValue(entry, out seed) || !LocalStore(seed) || !blocks[entry].Instructions.Contains(defs[seed]) ||
-					!defs.TryGetValue(defs[seed].Uses[0], out var zero) || zero.Operation != Op.Constant ||
-					zero.ConstantValue is not { Bits: 0 } ||
+					!defs.TryGetValue(defs[seed].Uses[0], out var literalSeed) || literalSeed.Operation != Op.Constant ||
+					literalSeed.ConstantValue is not { Kind: M68kMachineConstantKind.Int32 } ||
 					!LocalStore(update) || !body.Instructions.Contains(defs[update]) ||
 					!defs.TryGetValue(defs[update].Uses[0], out var add) || add.Operation != Op.Add ||
 					!IsPlainInteger(f, add) || !body.Instructions.Contains(add) ||

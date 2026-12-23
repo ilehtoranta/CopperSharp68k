@@ -3,6 +3,7 @@
 - SPDX-License-Identifier: MIT
  */
 
+using System.Numerics;
 using System.Reflection.Emit;
 using Op = CopperSharp.Compiler.Backend.M68kMachineOperation;
 
@@ -87,13 +88,41 @@ internal sealed class M68kKnownBits
 	private Bits Compute(int id, int depth)
 	{
 		if (!Definitions.TryGetValue(id, out var op)) return default;
-		if (op is { Operation: Op.Shift, Uses: [var src], Immediate: int n, SourceInstruction.OpCode: var shift }
-			&& n is > 0 and < 32)
+		if (op.Operation == Op.Shift && op.SourceInstruction is { OpCode: var shift } &&
+			(shift == OpCodes.Shl || shift == OpCodes.Shr || shift == OpCodes.Shr_Un) &&
+			op.Uses.Length is 1 or 2 && Scalar(op.Uses[0]))
 		{
-			var x = Read(src, depth);
-			if (x == Pending) return Pending;
-			if (shift == OpCodes.Shl) return new(~(~x.Zero << n), x.One << n);
-			if (shift == OpCodes.Shr_Un) return new(~(~x.Zero >> n), x.One >> n);
+			var value = Read(op.Uses[0], depth);
+			if (value == Pending) return Pending;
+			if (op.Immediate is int n && op.Uses.Length == 1) return Shift(value, shift, n & 31);
+			if (op.Immediate != null || op.Uses.Length != 2 || !Scalar(op.Uses[1])) return default;
+			var counts = Read(op.Uses[1], depth);
+			if (counts == Pending) return Pending;
+			// CIL uses only the low five count bits. Intersect all feasible
+			// results, including the unshifted value when zero is possible.
+			uint zero = uint.MaxValue, one = uint.MaxValue;
+			for (int count = 0; count < 32; count++)
+			{
+				if (((uint)count & counts.Zero) != 0 || (~(uint)count & counts.One & 31) != 0) continue;
+				var possible = Shift(value, shift, count);
+				zero &= possible.Zero;
+				one &= possible.One;
+				if ((zero | one) == 0) break;
+			}
+			return new(zero, one);
+		}
+		if (op is { Operation: Op.Multiply, Uses: [var lhs, var rhs], SourceInstruction.OpCode: var multiply,
+			MayThrow: false, LogicalCall: null } && multiply == OpCodes.Mul && Scalar(lhs) && Scalar(rhs))
+		{
+			var left = Read(lhs, depth);
+			var right = Read(rhs, depth);
+			if (left == Pending || right == Pending) return Pending;
+			// Each unknown contribution starts at the first uncertain bit
+			// of one operand plus the guaranteed trailing zeros of the other.
+			int width = Math.Min(Precision(left, right), Precision(right, left));
+			uint mask = width >= 32 ? uint.MaxValue : (1u << width) - 1;
+			uint product = unchecked(left.One * right.One);
+			return new(~product & mask, product & mask);
 		}
 		if (op.Operation == Op.Copy && op.Uses is [var input] && !op.MayThrow &&
 			op.SpillSlotIndex == null && op.LogicalCall == null && op.Clobbers.IsEmpty &&
@@ -127,5 +156,19 @@ internal sealed class M68kKnownBits
 			Op.Or => new(a.Zero & b.Zero, a.One | b.One),
 			_ => new((a.Zero & b.Zero) | (a.One & b.One), (a.One & b.Zero) | (a.Zero & b.One))
 		};
+	}
+
+	private bool Scalar(int id) => f.Values[id] is
+		{ Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long, IsGcReference: false };
+
+	private static int Precision(Bits a, Bits b) =>
+		BitOperations.TrailingZeroCount(~(a.Zero | a.One)) + BitOperations.TrailingZeroCount(~b.Zero);
+
+	private static Bits Shift(Bits x, OpCode shift, int n)
+	{
+		if (shift == OpCodes.Shl) return new(~(~x.Zero << n), x.One << n);
+		if (shift == OpCodes.Shr_Un) return new(~(~x.Zero >> n), x.One >> n);
+		// Sign-fill only the mask whose sign bit is proven.
+		return new(unchecked((uint)((int)x.Zero >> n)), unchecked((uint)((int)x.One >> n)));
 	}
 }

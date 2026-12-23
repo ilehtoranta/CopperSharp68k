@@ -15,7 +15,7 @@ internal static partial class M68kRegisterAllocatorPipeline
 	private static void ShareLargeConstants(M68kMachineFunction function, ref M68kLivenessInfo liveness,
 		ref M68kInstructionLiveness instructions, ref M68kInterferenceGraph graph, ref M68kAllocationResult allocation)
 	{
-		if (function.HasExceptionHandlers || function.Blocks.Count < 2 ||
+		if (function.HasExceptionHandlers || function.Blocks.Count == 0 ||
 			function.Values.Values.Any(v => v.IsGcReference || v.IsRegisterPair)) return;
 		var changes = new List<(M68kMachineBlock Block, int Index, M68kMachineInstruction Literal,
 			M68kMachineInstruction Use)>();
@@ -48,10 +48,60 @@ internal static partial class M68kRegisterAllocatorPipeline
 					changes.Add((target, n, literal, use));
 					target.Instructions[n + 1] = use with { Uses = use.Uses.Replace(dest, value) };
 					target.Instructions.RemoveAt(n);
+					counts[value] = counts.GetValueOrDefault(value) + 1;
 					break;
 				}
 			}
 		}
+		// Traverse definitions before dominated uses. Across a join the
+		// original definition must be available on every incoming path.
+		// Recoloring below forbids all registers clobbered by intervening
+		// calls. Neither endpoint may be in a loop. No new load is inserted.
+		var shared = new HashSet<int>();
+		if (function.Blocks.Where(b => b.LoopDepth == 0)
+			.SelectMany(b => b.Instructions).Where(Large).Take(2).Count() == 2)
+		{
+			var dominators = M68kControlFlowAnalysis.ComputeDominators(function);
+			var available = new Dictionary<M68kMachineConstant, List<(int Block, int Value, int Barrier)>>();
+			foreach (var target in function.Blocks.Where(b => b.LoopDepth == 0)
+				.OrderBy(b => dominators[b.Id].Count))
+			{
+				var code = target.Instructions;
+				int barrier = 0;
+				for (int n = 0; n + 1 < code.Count; n++)
+				{
+					var literal = code[n];
+					if (Barrier(literal)) barrier++;
+					if (!Large(literal) || literal.ConstantValue is not { } key ||
+						!ConsumedByArithmetic(target, n)) continue;
+					var use = code[n + 1];
+					int dest = literal.Definitions[0];
+					if (use.Uses is not [_, var right] || right != dest ||
+						(counts ??= M68kConditionFlowOptimizer.BuildUseCounts(function)).GetValueOrDefault(dest) != 1)
+						continue;
+					if (!available.TryGetValue(key, out var candidates)) available[key] = candidates = [];
+					int prior = candidates.FindLastIndex(c => dominators[target.Id].Contains(c.Block) &&
+						function.Values[c.Value].AllowedRegisters == function.Values[dest].AllowedRegisters);
+					if (prior < 0)
+					{
+						candidates.Add((target.Id, dest, barrier));
+						continue;
+					}
+					var (origin, source, priorBarrier) = candidates[prior];
+					// On a single incoming edge, the late immediate pass can
+					// already remove a reload into the same register. Recoloring
+					// can cost a return move without saving a load.
+					if (origin != target.Id && target.Predecessors.Count == 1 &&
+						allocation.Registers[source] == allocation.Registers[dest]) continue;
+					if (origin == target.Id && barrier == priorBarrier) continue;
+					shared.Add(source);
+					changes.Add((target, n, literal, use));
+					code[n + 1] = use with { Uses = use.Uses.Replace(dest, source) };
+					code.RemoveAt(n);
+				}
+			}
+		}
+
 		// In a two-block loop, move a repeated long literal to the
 		// unique preheader. Keep the loop unchanged if coloring needs
 		// another save, a spill or extra register transfers.
@@ -107,7 +157,8 @@ internal static partial class M68kRegisterAllocatorPipeline
 		var trial = M68kInterferenceBuilder.Build(function, blocks);
 		var colored = M68kGraphColoringAllocator.Allocate(function, trial);
 		if (colored.SpilledValues.Count == 0 &&
-			(hoisted.Count > 0 && !function.RequiresCalleeSaves || Saves(colored).IsSubsetOf(Saves(allocation))) &&
+			((hoisted.Count > 0 || shared.Count > 0) && !function.RequiresCalleeSaves || Saves(colored).IsSubsetOf(Saves(allocation))) &&
+			shared.All(v => colored.Registers[v].Register <= M68kRegister.D7) &&
 			hoisted.All(h => colored.Registers[h.Literal.Definitions[0]].Register <= M68kRegister.D7) &&
 			Moves(trial, colored) <= Moves(graph, allocation))
 		{
