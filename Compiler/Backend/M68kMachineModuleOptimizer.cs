@@ -386,7 +386,8 @@ internal static partial class M68kMachineModuleOptimizer
 			foreach (var function in functions.Values)
 			{
 				var merged = iteration == 0 && M68kMachineOptimizer.SinkFieldStores(function, module);
-				if (M68kLocalViewScalarizer.Run(function, module) || merged)
+				var promoted = M68kMachineOptimizer.PromoteLoopStore(function, module);
+				if (M68kLocalViewScalarizer.Run(function, module) || merged || promoted)
 				{
 					function.OptimizationStatistics = M68kMachineOptimizer.Run(function, cpu);
 					changed = true;
@@ -665,6 +666,12 @@ internal static partial class M68kMachineModuleOptimizer
 					componentByMethod[callerMethod.Identity] == componentByMethod[bodyIdentity] ||
 					(targetMethod.ImplAttributes & MethodImplAttributes.NoInlining) != 0)
 				{
+					continue;
+				}
+				if (!tinyMemoryOnly && bodyIdentity == targetIdentity &&
+					TryScalarizeArgument(callerMethod, caller, block, index, targetMethod, target, module, cpu))
+				{
+					count++;
 					continue;
 				}
 				if (TryRewriteExactGuestMemoryWrapperCall(

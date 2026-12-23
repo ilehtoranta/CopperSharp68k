@@ -85,6 +85,7 @@ internal static partial class M68kMachineOptimizer
 		bool Scalar(int id) => function.Values[id] is
 			{ Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long, IsGcReference: false };
 		var tests = new Dictionary<int, PathTest>();
+		var loopTests = new Dictionary<int, (int Left, int Right, M68kCondition Condition)>();
 		foreach (var block in blocks.Values)
 		{
 			if (block.Successors is not [var a, var b] || a == b ||
@@ -95,6 +96,9 @@ internal static partial class M68kMachineOptimizer
 				!branch.Clobbers.IsEmpty || !branch.ExactMemoryAccesses.IsDefaultOrEmpty ||
 				branch.RequiresLiveCallerFrame || branch.TransportsManagedByrefOwner ||
 				branch.Uses.Length is < 1 or > 2 || !Scalar(branch.Uses[0])) continue;
+			if (block.LoopDepth > 0 && branch.Uses is [var lhs, var rhs] && Scalar(rhs) &&
+				!branch.ConsumesConditionCodes && M68kCodeGenerator.TryGetRelationalBranch(op, out var relation))
+				loopTests[block.Id] = (lhs, rhs, relation);
 			uint bound = 0;
 			if (branch.Uses.Length == 2)
 			{
@@ -158,6 +162,49 @@ internal static partial class M68kMachineOptimizer
 					break;
 				}
 				child = blocks[parent];
+			}
+		}
+		// A guard inside a loop applies on the edge into this iteration,
+		// not on the next backedge. Only trace copies and single-input phis
+		// on a chain with one entrance. Stop at any merge or updated value.
+		if (loopTests.Count > 1)
+		{
+			var aliases = new Dictionary<int, int>(copies);
+			foreach (var b in blocks.Values)
+			{
+				if (b.Predecessors is not [var pred] || b.Id == function.EntryBlockId) continue;
+				foreach (var phi in b.Phis)
+					if (phi.Inputs.Count == 1 && phi.Inputs.TryGetValue(pred, out int source) &&
+						Scalar(source) && Scalar(phi.Definition)) aliases[phi.Definition] = source;
+			}
+			foreach (var (id, current) in loopTests)
+			{
+				var child = blocks[id];
+				for (int depth = 0; depth < 8 && child.Id != function.EntryBlockId &&
+					child.Predecessors is [var parent] && parent != id && blocks[parent].LoopDepth > 0; depth++)
+				{
+					if (loopTests.TryGetValue(parent, out var guard) &&
+						Resolve(aliases, current.Left) == Resolve(aliases, guard.Left))
+					{
+						bool taken = blocks[parent].Successors[0] == child.Id;
+						int left = Resolve(aliases, guard.Right), right = Resolve(aliases, current.Right);
+						if (left == right)
+						{
+							// The low bit in the 68k condition code selects its complement.
+							if (guard.Condition == current.Condition) result[id] = taken;
+							else if (((int)guard.Condition ^ 1) == (int)current.Condition) result[id] = !taken;
+						}
+						else if (constants.TryGetValue(left, out var first) && first.TryGetIntegral(out var x) &&
+							constants.TryGetValue(right, out var second) && second.TryGetIntegral(out var y))
+						{
+							var prior = new PathTest(current.Left, guard.Condition, unchecked((uint)x));
+							var next = new PathTest(current.Left, current.Condition, unchecked((uint)y));
+							if (prior.Implies(taken, next) is bool proven) result[id] = proven;
+						}
+						if (result.ContainsKey(id)) break;
+					}
+					child = blocks[parent];
+				}
 			}
 		}
 		if (!tests.Keys.Any(id => blocks[id].LoopDepth != 0) ||

@@ -592,6 +592,44 @@ zero iterations and an argument that changes with the loop index.
 | PureLoop | 54/2960 → 52/1032 | 60/609 → 60/205 | 54/333 → 52/115 | 54/333 → 52/115 |
 | FixedPure | 38/726 → 34/284 | 42/174 → 38/79 | 38/80 → 34/29 | 38/80 → 34/29 |
 
+## By-value struct arguments, loop stores and repeated guards
+
+The inliner can replace a by-value argument to a private static helper
+with scalar field reads at the original stack push. It accepts a single
+reference-free local struct of up to 32 bytes, one or two 32-bit field
+reads and a small scalar computation. The replacement must fit the
+estimated byte budget for argument setup, call and result handling.
+The original local initialization and argument evaluation remain ordered.
+Other call sites retain the existing ABI.
+
+For a top-tested loop that updates one initialized local field, the
+preheader reads the original value and a header phi carries it across
+iterations. The exit stores the final value once. A zero-trip loop writes
+back the original bits in private frame storage. The pass requires an
+exact four-byte match and a single exit with no other predecessors.
+It rejects volatile accesses, intervening calls and additional memory
+operations in the loop.
+
+A loop guard can imply a later comparison on the same path. The pass
+follows up to eight single-predecessor edges through copies and
+single-input phis. For constant limits it checks implication at the
+signed and unsigned boundary values. For runtime limits it requires the
+same operands and an identical or complementary comparison. Merges and
+updated indices stop the proof.
+
+`M68kEffectFlowTests` checks code bytes and peak modeled Copper68k cycles
+before and after optimization. Controls include a helper that observes
+and modifies the field, zero trips and a narrower inner bound that must
+remain conditional.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| SelectField | 78/390 → 50/232 | 76/78 → 48/48 | 76/29 → 48/19 | 76/29 → 48/19 |
+| CombineFields | 88/444 → 62/290 | 86/91 → 60/62 | 86/34 → 60/25 | 86/34 → 60/25 |
+| UpdateField | 92/2788 → 90/1668 | 94/558 → 92/340 | 88/286 → 86/192 | 88/286 → 86/192 |
+| Bounded | 42/1172 → 34/814 | 50/252 → 40/155 | 42/157 → 34/108 | 42/157 → 34/108 |
+| Correlated | 46/2082 → 42/1568 | 58/518 → 50/294 | 46/271 → 42/207 | 46/271 → 42/207 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

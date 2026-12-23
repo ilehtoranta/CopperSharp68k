@@ -43,6 +43,12 @@ public sealed class M68kEffectFlowTests(ITestOutputHelper output)
         return sum;
     }
 
+    private static uint ObservedReference(uint x, uint y)
+    {
+        for (uint i = 0; i < y; i++) x = (x + i) ^ 7;
+        return x;
+    }
+
     [Theory]
     [CpuBudget(68, 332, 66, 71, 66, 28, 66, 28, nameof(EffectFlowFixture.ReadOnly))]
     [CpuBudget(82, 386, 80, 83, 80, 35, 80, 35, nameof(EffectFlowFixture.Mutating))]
@@ -66,6 +72,13 @@ public sealed class M68kEffectFlowTests(ITestOutputHelper output)
     [CpuBudget(52, 1032, 60, 205, 52, 115, 52, 115, nameof(EffectFlowFixture.PureLoop))]
     [CpuBudget(54, 3672, 58, 739, 54, 430, 54, 430, nameof(EffectFlowFixture.ChangingLoop))]
     [CpuBudget(34, 284, 38, 79, 34, 29, 34, 29, nameof(EffectFlowFixture.FixedPure))]
+    [CpuBudget(50, 232, 48, 48, 48, 19, 48, 19, nameof(EffectFlowFixture.SelectField))]
+    [CpuBudget(62, 290, 60, 62, 60, 25, 60, 25, nameof(EffectFlowFixture.CombineFields))]
+    [CpuBudget(90, 1668, 92, 340, 86, 192, 86, 192, nameof(EffectFlowFixture.UpdateField))]
+    [CpuBudget(114, 5924, 116, 1230, 110, 574, 110, 574, nameof(EffectFlowFixture.Observed))]
+    [CpuBudget(34, 814, 40, 155, 34, 108, 34, 108, nameof(EffectFlowFixture.Bounded))]
+    [CpuBudget(42, 1568, 50, 294, 42, 207, 42, 207, nameof(EffectFlowFixture.Correlated))]
+    [CpuBudget(46, 1494, 56, 323, 46, 190, 46, 190, nameof(EffectFlowFixture.Partial))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()
@@ -109,6 +122,13 @@ public sealed class M68kEffectFlowTests(ITestOutputHelper output)
                 nameof(EffectFlowFixture.PureLoop) => y * ((x ^ 37) + 3),
                 nameof(EffectFlowFixture.ChangingLoop) => ChangingReference(x, y),
                 nameof(EffectFlowFixture.FixedPure) => 8 * ((x ^ 37) + 3),
+                nameof(EffectFlowFixture.SelectField) => y + 3,
+                nameof(EffectFlowFixture.CombineFields) => x ^ y,
+                nameof(EffectFlowFixture.UpdateField) => x + y * (y - 1) / 2,
+                nameof(EffectFlowFixture.Observed) => ObservedReference(x, y),
+                nameof(EffectFlowFixture.Bounded) => 16 * x + 120,
+                nameof(EffectFlowFixture.Correlated) => x * y + y * (y - 1) / 2,
+                nameof(EffectFlowFixture.Partial) => x * Math.Min(y, 7u),
                 _ => throw new InvalidOperationException()
             };
             Check((int)x, (int)y, expected);
@@ -285,6 +305,71 @@ public static class EffectFlowFixture
     {
         uint x = X(), sum = 0;
         for (uint i = 0; i < 8; i++) sum += Mix(x);
+        return sum;
+    }
+
+    private static uint Adjust(Pair p) => p.Second + 3;
+    private static uint Combine(Pair p) => p.First ^ p.Second;
+
+    public static uint SelectField()
+    {
+        Pair p = default;
+        p.First = X();
+        p.Second = Y();
+        return Adjust(p);
+    }
+
+    public static uint CombineFields()
+    {
+        Pair p = default;
+        Init(ref p, X(), Y());
+        return Combine(p);
+    }
+
+    public static uint UpdateField()
+    {
+        uint y = Y();
+        Pair p = default;
+        Init(ref p, 0, X());
+        for (uint i = 0; i < y; i++)
+            p.Second = p.Second + i;
+        return Look(ref p);
+    }
+
+    public static uint Observed()
+    {
+        uint y = Y();
+        Pair p = default;
+        Init(ref p, 0, X());
+        for (uint i = 0; i < y; i++)
+        {
+            p.Second = p.Second + i;
+            ChangeSecond(ref p);
+        }
+        return Look(ref p);
+    }
+
+    public static uint Bounded()
+    {
+        uint x = X(), sum = 0;
+        for (uint i = 0; i < 16; i++)
+            if (i < 32) sum += x + i;
+        return sum;
+    }
+
+    public static uint Correlated()
+    {
+        uint x = X(), y = Y(), sum = 0;
+        for (uint i = 0; i < y; i++)
+            if (i < y) sum += x + i;
+        return sum;
+    }
+
+    public static uint Partial()
+    {
+        uint x = X(), y = Y(), sum = 0;
+        for (uint i = 0; i < y; i++)
+            if (i < 7) sum += x;
         return sum;
     }
 
