@@ -13,7 +13,30 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class M68kOperandCostTests(ITestOutputHelper output)
 {
+    private static uint Accumulate(uint x, uint y, int mode)
+    {
+        uint a = 0, b = 1, c = 3;
+        for (uint i = 0; i < (y & 31); i++)
+        {
+            a += x + i;
+            b ^= x + i;
+            c += b;
+        }
+        return mode == 0 ? a + b : mode == 1 ? a + b + c : a ^ b;
+    }
+
     [Theory]
+    [CpuBudget(50, 1792, 58, 320, 50, 235, 50, 235, nameof(OperandFixture.Dual))]
+    [CpuBudget(68, 2808, 74, 511, 68, 394, 68, 394, nameof(OperandFixture.Triple))]
+    [CpuBudget(42, 2350, 44, 429, 42, 261, 42, 261, nameof(OperandFixture.Fold))]
+    [CpuBudget(30, 136, 30, 31, 30, 13, 30, 13, nameof(OperandFixture.WordCall))]
+    [CpuBudget(18, 112, 18, 26, 18, 8, 18, 8, nameof(OperandFixture.SignedCall))]
+    [CpuBudget(26, 132, 26, 29, 26, 10, 26, 10, nameof(OperandFixture.Narrow))]
+    [CpuBudget(60, 244, 60, 55, 60, 23, 60, 23, nameof(OperandFixture.Mixed))]
+    [CpuBudget(24, 118, 24, 25, 24, 9, 24, 9, nameof(OperandFixture.ShiftMask))]
+    [CpuBudget(28, 110, 28, 24, 28, 9, 28, 9, nameof(OperandFixture.Packed))]
+    [CpuBudget(46, 180, 46, 39, 46, 14, 46, 14, nameof(OperandFixture.Merge))]
+    [CpuBudget(42, 184, 42, 42, 42, 15, 42, 15, nameof(OperandFixture.Unknown))]
     [CpuBudget(30, 148, 30, 33, 30, 11, 30, 11, nameof(OperandFixture.SafeAdd))]
     [CpuBudget(22, 134, 22, 43, 22, 10, 22, 10, nameof(OperandFixture.Scale))]
     [CpuBudget(24, 194, 24, 51, 24, 10, 24, 10, nameof(OperandFixture.UnsignedProduct))]
@@ -40,7 +63,11 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
         });
         Assert.InRange(image.Code.Length, 1, bytes);
         if (name is nameof(OperandFixture.SafeAdd) or nameof(OperandFixture.Scale) or
-            nameof(OperandFixture.UnsignedProduct) or nameof(OperandFixture.KeepLeft) or nameof(OperandFixture.Base))
+            nameof(OperandFixture.UnsignedProduct) or nameof(OperandFixture.KeepLeft) or nameof(OperandFixture.Base) or
+            nameof(OperandFixture.Dual) or nameof(OperandFixture.Triple) or nameof(OperandFixture.Fold) or
+            nameof(OperandFixture.WordCall) or nameof(OperandFixture.SignedCall) or nameof(OperandFixture.Narrow) or
+            nameof(OperandFixture.ShiftMask) or nameof(OperandFixture.Packed) or nameof(OperandFixture.Merge) or
+            nameof(OperandFixture.Unknown))
         {
             Assert.NotEmpty(image.AllocationStatistics);
             Assert.All(image.AllocationStatistics, method =>
@@ -48,6 +75,12 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
                 Assert.Equal(0, method.SpilledValues);
                 Assert.Equal(0, method.SavedBytes);
             });
+        }
+        if (name == nameof(OperandFixture.Mixed))
+        {
+            Assert.NotEmpty(image.AllocationStatistics);
+            Assert.All(image.AllocationStatistics, method => Assert.Equal(0, method.SpilledValues));
+            Assert.InRange(image.AllocationStatistics.Sum(method => method.SavedBytes), 0, 4);
         }
         var bus = new TestBus();
         image.Code.CopyTo(bus.Memory.AsSpan(0x10000));
@@ -73,6 +106,17 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
                 nameof(OperandFixture.Base) => y == 0 ? x : x + y,
                 nameof(OperandFixture.Local) => y == 0 ? x : x + y,
                 nameof(OperandFixture.Replace) => y == 0 ? x : x + (x ^ y),
+                nameof(OperandFixture.Dual) => Accumulate(x, y, 0),
+                nameof(OperandFixture.Triple) => Accumulate(x, y, 1),
+                nameof(OperandFixture.Fold) => Accumulate(x, y, 2),
+                nameof(OperandFixture.WordCall) => (ushort)x + 7u,
+                nameof(OperandFixture.SignedCall) => (uint)((short)x + 5),
+                nameof(OperandFixture.Narrow) => (byte)x + 9u,
+                nameof(OperandFixture.Mixed) => (ushort)(y == 0 ? x & 255 : x) + 1u,
+                nameof(OperandFixture.ShiftMask) => (x & 255) << 8,
+                nameof(OperandFixture.Packed) => (x & 0x00ff00ff) | 0x80000000u,
+                nameof(OperandFixture.Merge) => y == 0 ? x & 255 : (x & 255) << 8,
+                nameof(OperandFixture.Unknown) => (y == 0 ? x & 255 : x) & 65535,
                 _ => throw new InvalidOperationException()
             };
             bus.WriteLong(0x4000, x);
@@ -96,6 +140,72 @@ public static unsafe class OperandFixture
 {
     private static uint X() => *(uint*)0x4000;
     private static uint Y() => *(uint*)0x4004;
+
+    public static uint Dual()
+    {
+        uint x = X(), count = Y() & 31, a = 0, b = 1;
+        for (uint i = 0; i < count; i++)
+        {
+            a += x + i;
+            b ^= x + i;
+        }
+        return a + b;
+    }
+
+    public static uint Triple()
+    {
+        uint x = X(), count = Y() & 31, a = 0, b = 1, c = 3;
+        for (uint i = 0; i < count; i++)
+        {
+            a += x + i;
+            b ^= x + i;
+            c += b;
+        }
+        return a + b + c;
+    }
+
+    public static uint Fold()
+    {
+        uint count = Y() & 31, a = 0, b = 1;
+        for (uint i = 0; i < count; i++)
+        {
+            uint v = *(uint*)0x4000 + i;
+            a += v;
+            b ^= v;
+        }
+        return a ^ b;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint Word() => X() & 65535;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Signed() => (short)X();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static ushort Small() => (byte)X();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint Either(uint x, uint y) => y == 0 ? x & 255 : x;
+
+    public static uint WordCall() => (ushort)Word() + 7u;
+    public static int SignedCall() => (short)Signed() + 5;
+    public static uint Narrow() => (byte)Small() + 9u;
+    public static uint Mixed() => (ushort)Either(X(), Y()) + 1u;
+    public static uint ShiftMask() => ((X() & 255) << 8) & 65535;
+    public static uint Packed() => ((X() & 0x00ff00ff) | 0x80000000u) & 0x80ff00ff;
+    public static uint Merge()
+    {
+        uint x = X(), y = Y();
+        uint t = y == 0 ? x & 255 : (x & 255) << 8;
+        return t & 65535;
+    }
+    public static uint Unknown()
+    {
+        uint x = X(), y = Y();
+        uint t = y == 0 ? x & 255 : x;
+        return t & 65535;
+    }
 
     public static int SafeAdd()
     {

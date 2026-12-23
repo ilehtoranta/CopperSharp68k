@@ -13,6 +13,43 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kCodeGenerator
 {
+	// Only narrow return kinds are explicitly normalized by the return emitter.
+	// A range inferred for a long expression alone does not establish that ABI fact.
+	private readonly Dictionary<CilMethodIdentity, CilStackValueKind> _normalizedReturns = new();
+
+	private void ReuseNormalizedReturns(M68kAllocatedFunction allocated)
+	{
+		if (_normalizedReturns.Count == 0 || allocated.Function.HasExceptionHandlers ||
+			allocated.Allocation.SpilledValues.Count != 0) return;
+		var registers = allocated.Allocation.Registers;
+		foreach (var block in allocated.Function.Blocks)
+		{
+			var code = block.Instructions;
+			for (int i = 2; i < code.Count; i++)
+			{
+				if (code[i] is not { Operation: Op.Convert, Uses: [var input], Definitions: [var output],
+						MayThrow: false, SourceInstruction.OpCode: var conversion } convert ||
+					code[i - 1] is not { Operation: Op.Copy, Uses: [var raw], Definitions: [var copy],
+						SourceInstruction: null, MemoryEffect: M68kMachineMemoryEffect.None } ||
+					input != copy || registers[raw].Register != M68kRegister.D0 ||
+					registers[copy].Register != M68kRegister.D0 ||
+					code[i - 2] is not { Operation: Op.Call, Definitions: [var value],
+						Origin: { SourceInstruction.Operand: int token } origin } ||
+					value != raw || origin.SourceInstruction.OpCode != OpCodes.Call ||
+					_module.ResolveMethodToken(token, origin.SourceMethod, origin.SourceInstruction.Offset)
+						.Definition is not { } target || !_normalizedReturns.TryGetValue(target.Identity, out var kind) ||
+					(allocated.Function.Values[input].Kind != allocated.Function.Values[output].Kind &&
+					 !(kind == CilStackValueKind.UnsignedByte && allocated.Function.Values[input].Kind == CilStackValueKind.UnsignedWord)))
+					continue;
+				if (conversion == OpCodes.Conv_U1 && kind == CilStackValueKind.UnsignedByte ||
+					conversion == OpCodes.Conv_I1 && kind == CilStackValueKind.SignedByte ||
+					conversion == OpCodes.Conv_U2 && kind is CilStackValueKind.UnsignedWord or CilStackValueKind.UnsignedByte ||
+					conversion == OpCodes.Conv_I2 && kind is CilStackValueKind.SignedWord or CilStackValueKind.SignedByte or CilStackValueKind.UnsignedByte)
+					_allocatedDeferredNormalizations.Add(convert.Id);
+			}
+		}
+	}
+
 	private void PropagatePrivateRanges(IReadOnlyList<CilMethod> methods,
 		IReadOnlyDictionary<CilMethodIdentity, M68kMachineFunction> functions,
 		IReadOnlySet<CilMethodIdentity> roots)
@@ -78,8 +115,14 @@ internal sealed partial class M68kCodeGenerator
 		foreach (var (id, calls) in sites)
 		{
 			if (!eligible.TryGetValue(id, out var method) || method.Signature.ReturnType is not
-				{ Size: 4, Kind: CilTypeKind.SignedInteger or CilTypeKind.UnsignedInteger }) continue;
+				{ Size: 1 or 2 or 4, Kind: CilTypeKind.SignedInteger or CilTypeKind.UnsignedInteger }) continue;
 			var body = functions[id];
+			var kinds = body.Blocks.SelectMany(b => b.Instructions).Where(i => i.Operation == Op.Return)
+				.Select(i => i.Uses is [var v] ? body.Values[v].Kind : CilStackValueKind.Int32).Distinct().ToArray();
+			if (kinds is [var kind] && kind is CilStackValueKind.SignedByte or CilStackValueKind.UnsignedByte
+				or CilStackValueKind.SignedWord or CilStackValueKind.UnsignedWord)
+				_normalizedReturns[id] = kind;
+			if (method.Signature.ReturnType.Size != 4) continue;
 			var ranges = new M68kIntegerRangeAnalysis(body, seeds.GetValueOrDefault(body));
 			var returns = body.Blocks.SelectMany(b => b.Instructions).Where(i => i.Operation == Op.Return);
 			if (Union(returns.Select(i => i.Uses is [var value] ? ranges.Get(value) : null)) is not { } result) continue;

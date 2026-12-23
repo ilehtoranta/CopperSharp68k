@@ -1167,7 +1167,7 @@ internal static class M68kAllocationStatistics
 		register <= M68kRegister.D7;
 }
 
-internal static class M68kGraphColoringAllocator
+internal static partial class M68kGraphColoringAllocator
 {
 	private sealed class AllocationGroup
 	{
@@ -1432,6 +1432,8 @@ internal static class M68kGraphColoringAllocator
 			ImproveFlexibleLoadLocations(function, groups, groupForValue, groupNeighbors, graph, allocatedGroups);
 		if (spilledGroups.Count == 0 && function.Blocks.Count > 1)
 			CoalescePhiReturn(function, groups, groupForValue, groupNeighbors, graph, allocatedGroups);
+		if (spilledGroups.Count == 0 && function.Blocks.Any(b => b.LoopDepth > 0 && b.Phis.Count >= 2))
+			PlaceAccumulatorResult(function, groups, groupForValue, groupNeighbors, graph, allocatedGroups);
 		var allocated = new Dictionary<int, M68kAllocatedLocation>();
 		var spilled = new HashSet<int>();
 		foreach (var group in groups.Values)

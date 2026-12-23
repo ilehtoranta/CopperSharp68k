@@ -668,6 +668,40 @@ throwing operations may still need that code.
 | KeepLeft | 30/152 → 26/144 | 30/32 → 26/30 | 30/13 → 26/11 | 30/13 → 26/11 |
 | Base | 62/222 → 56/210 | 62/49 → 56/46 | 62/17 → 56/16 | 62/17 → 56/16 |
 
+## Multiple accumulators, normalized returns and known bits
+
+For a loop with two accumulators feeding a final reduction, the allocator
+tries to keep the result in D0. It swaps connected groups only when the
+register constraints and existing coalesced copies survive. Two updates
+can also share an arithmetic sample when the same inputs and result
+registers survive the first update.
+
+For private direct calls in freestanding code, the caller can reuse a byte
+or word extension when every return has the same normalized kind and the
+call adapter keeps the value in D0. A masked long return alone does not
+qualify. Checked conversions retain their checks.
+
+The mask pass tracks bits known to be zero or one through longword logic
+and immediate shifts. At joins it keeps only facts shared by every input.
+It removes an identity AND or OR and its single-use constant when the
+result already occupies the input data register.
+
+`M68kOperandCostTests` checks each CPU independently over 64 input pairs.
+Cells show emitted bytes and peak modeled cycles before and after each
+change. The six cases below require zero spills and zero saved bytes.
+The five unchanged controls cover a third accumulator, a masked long
+return, mixed returns, packed fields and a join with an unknown input.
+Only the mixed-return control allows an existing four-byte register save.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| Dual | 56/2168 → 50/1792 | 64/383 → 58/320 | 56/298 → 50/235 | 56/298 → 50/235 |
+| Fold | 44/2354 → 42/2350 | 46/430 → 44/429 | 44/262 → 42/261 | 44/262 → 42/261 |
+| SignedCall | 24/124 → 18/112 | 24/30 → 18/26 | 24/11 → 18/8 | 24/11 → 18/8 |
+| Narrow | 28/132 → 26/132 | 28/30 → 26/29 | 28/11 → 26/10 | 28/11 → 26/10 |
+| ShiftMask | 28/130 → 24/118 | 28/27 → 24/25 | 28/10 → 24/9 | 28/10 → 24/9 |
+| Merge | 52/196 → 46/180 | 52/42 → 46/39 | 52/15 → 46/14 | 52/15 → 46/14 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in
