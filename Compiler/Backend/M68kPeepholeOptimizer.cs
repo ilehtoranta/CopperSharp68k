@@ -217,6 +217,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				TryCarryNativeRowAddress(dataflow) ||
 				TryFoldScaledFieldOffset(dataflow) ||
 				TryFoldConditionalCountdown(dataflow) ||
+				TryReuseAffineOffset(dataflow) ||
 				TryFoldCountedLoop(dataflow) ||
 				TryFoldRegisterTransfers(dataflow) ||
 				TryFoldWordCountdown(dataflow) ||
@@ -883,50 +884,51 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 	private static uint RotateRight(uint value, int count) =>
 		(value >> count) | (value << (32 - count));
 
-	private bool TryRemoveRedundantAddressRegisterReload(
-		M68kInstructionDataflow dataflow)
+	private bool TryRemoveRedundantAddressRegisterReload(M68kInstructionDataflow flow)
 	{
-		var instructions = _assembler.GetInstructionStream();
-		for (var index = 0; index + 1 < instructions.Count; index++)
+		var code = ExecutableCandidates(flow);
+		for (int i = 1; i + 1 < code.Count; i++)
 		{
-			var first = instructions[index];
-			if ((first.Opcode & 0xF1C0) != 0x2040 ||
-				((first.Opcode >> 3) & 7) > 1)
-			{
-				continue;
-			}
+			var reload = code[i];
+			if ((reload.Opcode & 0xF1F0) != 0x2040 || reload.Length != 2 ||
+				!Plain(reload) || !flow.TryGetFacts(reload.Offset, out var facts)) continue;
+			int destination = reload.Opcode >> 9 & 7;
+			if (destination == 7 || (reload.Opcode & 15) == 15) continue;
+			int budget = 32;
+			if (!Available(i)) continue;
+			MoveLabelsToOffset(reload.Offset, reload.Offset + 2, reload.Offset + 2);
+			_buffer.RemoveBytes(reload.Offset, 2);
+			return true;
 
-			var sourceRegister = first.Opcode & 7;
-			var sourceIsAddress = ((first.Opcode >> 3) & 7) == 1;
-			var destinationRegister = (first.Opcode >> 9) & 7;
-			var sourceMask = (ushort)(1 << sourceRegister);
-			var destinationMask = (ushort)(1 << destinationRegister);
-			for (var candidateIndex = index + 1;
-				candidateIndex < instructions.Count;
-				candidateIndex++)
+			// Prove the same MOVEA.L reaches every incoming edge. Neither
+			// register may have changed, including via auto-increment.
+			bool Available(int index)
 			{
-				var candidate = instructions[candidateIndex];
-				if (IsReferencedLabelAt(candidate.Offset))
+				var incoming = flow.PredecessorsOf(index);
+				if (index == 0 || incoming.Count == 0 || !HasOnlyLocalEntries(code[index], code, incoming))
+					return false;
+				foreach (int p in incoming)
 				{
-					break;
+					if (--budget < 0 || p >= index) return false;
+					var op = code[p];
+					if (!Plain(op)) return false;
+					if (op.Opcode == reload.Opcode && op.Length == 2) continue;
+					if (op.Kind is M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch)
+					{
+						if ((op.Opcode & 0xF000) != 0x6000 || !TryGetBranch(op.Offset, out _)) return false;
+					}
+					else if (op.Kind != M68kInstructionKind.Normal) return false;
+					if (!flow.TryGetFacts(op.Offset, out var prior) || prior.Effects.IsBarrier ||
+						(prior.Effects.DefinesAddress & (facts.Effects.UsesAddress | (1 << destination))) != 0 ||
+						(prior.Effects.DefinesData & facts.Effects.UsesData) != 0 || !Available(p)) return false;
 				}
-				if (candidate.Opcode == first.Opcode && candidate.Length == first.Length)
-				{
-					_buffer.RemoveBytes(candidate.Offset, candidate.Length);
-					return true;
-				}
-				if (!dataflow.TryGetFacts(candidate.Offset, out var facts) ||
-					facts.Effects.IsBarrier ||
-					(facts.Effects.DefinesAddress & destinationMask) != 0 ||
-					(sourceIsAddress
-						? (facts.Effects.DefinesAddress & sourceMask) != 0
-						: (facts.Effects.DefinesData & sourceMask) != 0))
-				{
-					break;
-				}
+				return true;
 			}
 		}
 		return false;
+
+		bool Plain(M68kEmittedInstruction op) => op.IsDecoded && !HasInternalLabel(op) &&
+			!HasAddressFixup(op) && !_assembler.TryGetInstructionEffects(op.Offset, out _);
 	}
 
 	private bool TryFoldSmallAbsoluteAddressLoad(M68kInstructionDataflow dataflow)

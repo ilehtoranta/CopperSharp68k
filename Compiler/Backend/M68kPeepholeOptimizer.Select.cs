@@ -13,7 +13,8 @@ internal sealed partial class M68kPeepholeOptimizer
         for (int i = 0; i + 4 < code.Count; i++)
         {
             var op = code[i];
-            if ((op.Opcode & 0xF1F8) is 0xD080 or 0x9080 && TryFoldCarry(code, i, flow)) return true;
+            if ((op.Opcode & 0xF1F8) is 0xD080 or 0x9080 &&
+                (TryFoldCarry(code, i, flow) || TryReuseCarry(code, i, flow))) return true;
             if ((op.Opcode & 0xF0F8) == 0x50C0 && TryFoldBooleanSelect(code, i, flow)) return true;
             if (op.Kind == M68kInstructionKind.ConditionalBranch && op.TargetOffset == code[i + 3].Offset &&
                 TryFoldReturnSelect(code, i, flow)) return true;

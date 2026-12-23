@@ -860,6 +860,39 @@ call sites and independent reads.
 | SameArgs | 18/88 → 16/84 | 18/20 → 16/19 | 18/7 → 16/6 | 18/7 → 16/6 |
 | RepeatMix | 44/264 → 42/264 | 44/60 → 42/60 | 44/23 → 42/23 | 44/23 → 42/23 |
 
+## Address reuse, affine offsets and carry flags
+
+These rewrites run after register allocation. Each removes at least one
+instruction without introducing a temporary, spill or register save.
+
+* A repeated register-to-register `MOVEA.L` is redundant when every incoming
+  path establishes the same register pair and preserves both values. The
+  backward search stops at calls, backedges, unknown entries and barriers.
+* In a single-entry loop with two `MOVEQ` seeds and two `ADDQ.L` updates,
+  the offset can replace a shifted index plus a small constant when both
+  the seed and stride match. The proof checks all writes in the loop and
+  requires dead condition codes after the expression.
+* For unsigned longword arithmetic, `sum < addend` uses carry directly.
+  For `difference > minuend`, the original minuend must still be available.
+  The optimizer changes HI/LS to CS/CC on the branch or set instruction
+  and checks that no later consumer needs the discarded comparison flags.
+
+Each cell shows emitted bytes and peak modeled cycles over 64 input pairs
+before and after optimization. The four targets have separate ceilings in
+`M68kOperandCostTests`. The tests also require zero spills and saved bytes
+and cover a changed address, a different stride and inclusive comparisons.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| AddressJoin | 44/166 → 40/158 | 44/36 → 40/34 | 44/18 → 40/16 | 44/18 → 40/16 |
+| AddressSplit | 28/92 → 22/80 | 28/22 → 22/19 | 28/9 → 22/7 | 28/9 → 22/7 |
+| AffineStride | 56/2648 → 54/2400 | 62/567 → 60/443 | 56/358 → 54/327 | 56/358 → 54/327 |
+| AffineOffset | 58/2896 → 54/2400 | 64/598 → 60/443 | 58/389 → 54/327 | 58/389 → 54/327 |
+| CarryStep | 34/156 → 32/150 | 34/34 → 32/33 | 34/13 → 32/12 | 34/13 → 32/12 |
+| BorrowStep | 36/160 → 34/154 | 36/35 → 34/34 | 36/14 → 34/13 | 36/14 → 34/13 |
+| CarryFlag | 30/148 → 28/142 | 30/34 → 28/33 | 30/13 → 28/12 | 30/13 → 28/12 |
+| BorrowFlag | 34/156 → 32/150 | 34/36 → 32/35 | 34/15 → 32/14 | 34/15 → 32/14 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

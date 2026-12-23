@@ -54,13 +54,13 @@ internal sealed partial class M68kPeepholeOptimizer
                         (prior.Effects.DefinesData & facts.Effects.UsesData) != 0 ||
                         (prior.Effects.WritesConditions & needed) != 0 || !AvailableAt(previous)) return false;
                 }
-                return HasOnlyLocalCompareEntries(code[index], code, incoming);
+                return HasOnlyLocalEntries(code[index], code, incoming);
             }
         }
         return false;
     }
 
-    private bool HasOnlyLocalCompareEntries(M68kEmittedInstruction op,
+    private bool HasOnlyLocalEntries(M68kEmittedInstruction op,
         IReadOnlyList<M68kEmittedInstruction> code, IReadOnlyList<int> incoming)
     {
         int at = op.Offset, end = at + op.Length;
@@ -68,7 +68,7 @@ internal sealed partial class M68kPeepholeOptimizer
         if (entries.BlocksReplacement(at - 1, end) || _assembler.HasReturnAddressInRange(at, end)) return false;
         if (!_buffer.Labels.HasOffset(at)) return true;
         // Named entries, indirect destinations and branches from outside this
-        // analysis range can arrive with independent flags.
+        // analysis range can arrive with independent register and flag values.
         bool Here(string name) => _buffer.Labels.TryGetValue(name, out int offset) && offset == at;
         foreach (var (name, offset) in _buffer.Labels)
             if (offset == at && (!name.StartsWith("method:", StringComparison.Ordinal) ||

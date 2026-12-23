@@ -72,6 +72,18 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [CpuBudget(46, 180, 46, 39, 46, 19, 46, 19, nameof(OperandFixture.AddressClobber))]
+    [CpuBudget(58, 2896, 64, 598, 58, 389, 58, 389, nameof(OperandFixture.AffineMismatch))]
+    [CpuBudget(30, 148, 38, 40, 38, 17, 38, 17, nameof(OperandFixture.CarryEqual))]
+    [CpuBudget(34, 156, 42, 42, 42, 19, 42, 19, nameof(OperandFixture.BorrowEqual))]
+    [CpuBudget(40, 158, 40, 34, 40, 16, 40, 16, nameof(OperandFixture.AddressJoin))]
+    [CpuBudget(22, 80, 22, 19, 22, 7, 22, 7, nameof(OperandFixture.AddressSplit))]
+    [CpuBudget(54, 2400, 60, 443, 54, 327, 54, 327, nameof(OperandFixture.AffineStride))]
+    [CpuBudget(54, 2400, 60, 443, 54, 327, 54, 327, nameof(OperandFixture.AffineOffset))]
+    [CpuBudget(32, 150, 32, 33, 32, 12, 32, 12, nameof(OperandFixture.CarryStep))]
+    [CpuBudget(34, 154, 34, 34, 34, 13, 34, 13, nameof(OperandFixture.BorrowStep))]
+    [CpuBudget(28, 142, 28, 33, 28, 12, 28, 12, nameof(OperandFixture.CarryFlag))]
+    [CpuBudget(32, 150, 32, 35, 32, 14, 32, 14, nameof(OperandFixture.BorrowFlag))]
     [CpuBudget(42, 264, 42, 60, 42, 23, 42, 23, nameof(OperandFixture.RepeatMix))]
     [CpuBudget(64, 3346, 68, 692, 64, 390, 64, 390, nameof(OperandFixture.TermMask))]
     [CpuBudget(30, 148, 30, 35, 30, 12, 30, 12, nameof(OperandFixture.NegFlag))]
@@ -176,7 +188,11 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
             nameof(OperandFixture.Choice) or nameof(OperandFixture.Bump) or nameof(OperandFixture.FixedTerm) or
             nameof(OperandFixture.CallTerm) or nameof(OperandFixture.TermMask) or nameof(OperandFixture.Changing) or
             nameof(OperandFixture.SameArgs) or nameof(OperandFixture.SameMix) or nameof(OperandFixture.SplitArgs) or
-            nameof(OperandFixture.ReadArgs) or nameof(OperandFixture.RepeatMix))
+            nameof(OperandFixture.ReadArgs) or nameof(OperandFixture.RepeatMix) or
+            nameof(OperandFixture.AddressJoin) or nameof(OperandFixture.AddressSplit) or nameof(OperandFixture.AddressClobber) or
+            nameof(OperandFixture.AffineStride) or nameof(OperandFixture.AffineOffset) or nameof(OperandFixture.AffineMismatch) or
+            nameof(OperandFixture.CarryStep) or nameof(OperandFixture.CarryFlag) or nameof(OperandFixture.CarryEqual) or
+            nameof(OperandFixture.BorrowStep) or nameof(OperandFixture.BorrowFlag) or nameof(OperandFixture.BorrowEqual))
         {
             Assert.NotEmpty(image.AllocationStatistics);
             Assert.All(image.AllocationStatistics, method =>
@@ -199,6 +215,13 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
             bus.WriteLong(at, bus.ReadLong(at) + 0x10000);
         }
         const uint mask = 0x00ff00ff;
+        static uint AffineSum(uint x, uint y, uint start, uint step = 2)
+        {
+            uint sum = 0;
+            for (uint i = 0; i < (y & 31); i++)
+                sum += ((start + step * i) ^ x) + (start + 2 * i);
+            return sum;
+        }
         long peak = 0;
         uint[] values = [0, 1, 0x7fff, 0x8000, 0xffff, 0x7fffffff, 0x80000000, uint.MaxValue];
         foreach (uint x in values)
@@ -263,6 +286,18 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
                 nameof(OperandFixture.SameMix) => (x << 3) ^ x,
                 nameof(OperandFixture.SplitArgs) => x + x + x + y,
                 nameof(OperandFixture.ReadArgs) => x + y,
+                nameof(OperandFixture.AddressClobber) => (x & 4) == 0 ? x + (x == 0 ? 0u : y) + 13 : y + 13 + 19,
+                nameof(OperandFixture.AffineMismatch) => AffineSum(x, y, 4, 3),
+                nameof(OperandFixture.CarryEqual) => x + y <= y ? 1u : 0u,
+                nameof(OperandFixture.BorrowEqual) => x - y >= x ? 1u : 0u,
+                nameof(OperandFixture.AddressJoin) => (x & 4) == 0 ? x + x + 13 : y + x + 19,
+                nameof(OperandFixture.AddressSplit) => x + (x == 0 ? 13u : 19u),
+                nameof(OperandFixture.AffineStride) => AffineSum(x, y, 0),
+                nameof(OperandFixture.AffineOffset) => AffineSum(x, y, 4),
+                nameof(OperandFixture.CarryStep) => x + y + (x + y < y ? 1u : 0u),
+                nameof(OperandFixture.BorrowStep) => x - y - (x - y > x ? 1u : 0u),
+                nameof(OperandFixture.CarryFlag) => x + y < y ? 1u : 0u,
+                nameof(OperandFixture.BorrowFlag) => x - y > x ? 1u : 0u,
                 nameof(OperandFixture.Dual) => Accumulate(x, y, 0),
                 nameof(OperandFixture.Triple) => Accumulate(x, y, 1),
                 nameof(OperandFixture.Fold) => Accumulate(x, y, 2),
@@ -278,6 +313,8 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
             };
             bus.WriteLong(0x4000, x);
             bus.WriteLong(0x4004, y);
+            bus.WriteLong(0x4008, 13);
+            bus.WriteLong(0x400c, 19);
             bus.WriteLong(0x200000, 0x1000);
             using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x200000);
@@ -495,6 +532,91 @@ public static unsafe class OperandFixture
     }
 
     public static uint ReadArgs() => PairSum(X(), Y());
+
+    public static uint AddressClobber()
+    {
+        uint x = X();
+        uint* p = (uint*)(0x4000 + (x & 4));
+        uint a = p[0];
+        if (x != 0) a += p[1];
+        return a + p[2];
+    }
+
+    public static uint AffineMismatch()
+    {
+        uint x = X(), count = Y() & 31, sum = 0;
+        for (uint i = 0, offset = 4; i < count; i++, offset += 3)
+            sum += (offset ^ x) + ((i << 1) + 4);
+        return sum;
+    }
+
+    public static uint CarryEqual()
+    {
+        uint x = X(), y = Y();
+        return x + y <= y ? 1u : 0u;
+    }
+
+    public static uint BorrowEqual()
+    {
+        uint x = X(), y = Y();
+        return x - y >= x ? 1u : 0u;
+    }
+
+    public static uint AddressJoin()
+    {
+        uint x = X();
+        uint* p = (uint*)(0x4000 + (x & 4));
+        uint a = p[0];
+        if (x != 0) a += x;
+        return a + p[2];
+    }
+
+    public static uint AddressSplit()
+    {
+        uint* p = (uint*)0x4000;
+        uint a = p[0];
+        return a + (a == 0 ? p[2] : p[3]);
+    }
+
+    public static uint AffineStride()
+    {
+        uint x = X(), count = Y() & 31, sum = 0;
+        for (uint i = 0, offset = 0; i < count; i++, offset += 2)
+            sum += (offset ^ x) + ((i << 1));
+        return sum;
+    }
+
+    public static uint AffineOffset()
+    {
+        uint x = X(), count = Y() & 31, sum = 0;
+        for (uint i = 0, offset = 4; i < count; i++, offset += 2)
+            sum += (offset ^ x) + ((i << 1) + 4);
+        return sum;
+    }
+
+    public static uint CarryStep()
+    {
+        uint x = X(), y = Y(), z = x + y;
+        return z < y ? z + 1 : z;
+    }
+
+    public static uint CarryFlag()
+    {
+        uint x = X(), y = Y(), z = x + y;
+        return z < y ? 1u : 0u;
+    }
+
+    public static uint BorrowStep()
+    {
+        uint x = X(), y = Y(), z = x - y;
+        return z > x ? z - 1 : z;
+    }
+
+    public static uint BorrowFlag()
+    {
+        uint x = X(), y = Y(), z = x - y;
+        return z > x ? 1u : 0u;
+    }
 
     public static uint SetFlag()
     {

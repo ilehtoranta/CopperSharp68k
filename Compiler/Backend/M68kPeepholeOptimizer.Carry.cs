@@ -7,6 +7,48 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // ADD sets C iff the sum is below the unchanged addend. SUB sets
+    // C iff the difference is above the original unsigned minuend.
+    private bool TryReuseCarry(IReadOnlyList<M68kEmittedInstruction> code, int i, M68kInstructionDataflow flow)
+    {
+        int arithmetic = code[i].Opcode, result = arithmetic >> 9 & 7, rhs = arithmetic & 7;
+        bool borrow = (arithmetic & 0xF000) == 0x9000;
+        var compare = code[i + 1];
+        var use = code[i + 2];
+        int operand = compare.Opcode & 7;
+        if (result == rhs || result == operand || compare.Opcode != (0xB080 | result << 9 | operand)) return false;
+        if (borrow)
+        {
+            if (i == 0 || code[i - 1].Opcode != (0x2000 | result << 9 | operand)) return false;
+        }
+        else if (operand != rhs) return false;
+
+        bool branch = use.Kind == M68kInstructionKind.ConditionalBranch;
+        if (branch ? (use.Opcode & 0xF000) != 0x6000 || !TryGetBranch(use.Offset, out _)
+                   : (use.Opcode & 0xF0F8) != 0x50C0) return false;
+        int condition = use.Opcode >> 8 & 15;
+        if ((condition & 14) != (borrow ? 2 : 4) || !flow.TryGetFacts(use.Offset, out var facts) ||
+            (facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0) return false;
+        int start = borrow ? i - 1 : i;
+        for (int j = start; j <= i + 2; j++)
+        {
+            var op = code[j];
+            if (!op.IsDecoded || HasInternalLabel(op) || HasAddressFixup(op) ||
+                _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                (j < i + 2 && (op.Kind != M68kInstructionKind.Normal || op.Length != 2))) return false;
+            if (j == start) continue;
+            var incoming = flow.PredecessorsOf(j);
+            if (incoming is not [var prior] || prior != j - 1 || !HasOnlyLocalEntries(op, code, incoming))
+                return false;
+        }
+
+        // HI/LS become CS/CC. CMP leaves X unchanged.
+        if (borrow) _buffer.WriteWord(use.Offset, use.Opcode ^ 0x0700);
+        MoveLabelsToOffset(compare.Offset, use.Offset, use.Offset);
+        _buffer.RemoveBytes(compare.Offset, 2);
+        return true;
+    }
+
     // A + B wraps iff the result is below B. For subtraction the compare
     // must use the original minuend, preserved by a copy before SUB.
     private bool TryFoldCarry(IReadOnlyList<M68kEmittedInstruction> code, int i, M68kInstructionDataflow flow)
