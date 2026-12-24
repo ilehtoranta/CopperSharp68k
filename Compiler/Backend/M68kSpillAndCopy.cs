@@ -966,13 +966,27 @@ internal readonly record struct M68kStorageLocation(
 
 internal readonly record struct M68kParallelCopy(
 	M68kStorageLocation Destination,
-	M68kStorageLocation Source);
+	M68kStorageLocation Source,
+	bool Exchange = false)
+{
+	internal ushort ExchangeOpcode()
+	{
+		int x = Destination.Index, y = Source.Index;
+		if (!Exchange || Destination.Kind != M68kStorageKind.Register || Source.Kind != M68kStorageKind.Register ||
+			(uint)x > (int)M68kRegister.A6 || (uint)y > (int)M68kRegister.A6)
+			throw new InvalidOperationException("EXG requires two general registers.");
+		if (x >= 8 && y < 8) (x, y) = (y, x);
+		int opcode = x >= 8 ? 0xC148 : y >= 8 ? 0xC188 : 0xC140;
+		return (ushort)(opcode | (x & 7) << 9 | (y & 7));
+	}
+}
 
 internal static class M68kParallelCopyResolver
 {
 	public static IReadOnlyList<M68kParallelCopy> Resolve(
 		IEnumerable<M68kParallelCopy> copies,
-		M68kStorageLocation temporary)
+		M68kStorageLocation temporary,
+		M68kCpuTarget cpu = M68kCpuTarget.M68000)
 	{
 		var original = copies
 			.Where(static copy => copy.Destination != copy.Source)
@@ -1000,7 +1014,26 @@ internal static class M68kParallelCopyResolver
 				continue;
 			}
 
+			// All acyclic uses (including fan-out) have drained. Each
+			// remaining destination is now also a source exactly once.
+			// A <- B, B <- C, C <- A becomes EXG A,B then EXG B,C.
 			var cycle = remaining[0];
+			var chain = new List<M68kParallelCopy> { cycle };
+			while (chain[^1].Source != cycle.Destination)
+				chain.Add(remaining.First(c => c.Destination == chain[^1].Source));
+			// Three EXGs cost more on the 020 than five register moves.
+			// Keep the exchange plan if the alternative needs stack staging.
+			bool useScratch = cpu == M68kCpuTarget.M68020 && chain.Count == 4 &&
+				temporary.Kind == M68kStorageKind.Register;
+			if (!useScratch && chain.Count <= 4 && chain.All(static c =>
+				c.Destination.Kind == M68kStorageKind.Register &&
+				(uint)c.Destination.Index <= (int)M68kRegister.A6))
+			{
+				foreach (var transfer in chain) remaining.Remove(transfer);
+				for (int n = 0; n + 1 < chain.Count; n++)
+					result.Add(chain[n] with { Exchange = true });
+				continue;
+			}
 			if (cycle.Source == temporary ||
 				cycle.Destination == temporary)
 			{
@@ -1042,6 +1075,7 @@ internal static class M68kParallelCopyResolver
 				throw new InvalidOperationException(
 					"Resolved parallel copy reads an unknown source location.");
 			}
+			if (copy.Exchange) contents[copy.Source] = contents[copy.Destination];
 			contents[copy.Destination] = value;
 		}
 		foreach (var copy in original)
@@ -1074,7 +1108,8 @@ internal static class M68kParallelCopyPlanner
 	public static M68kParallelCopyPlan Create(
 		M68kMachineFunction function,
 		M68kLivenessInfo liveness,
-		M68kAllocationResult allocation)
+		M68kAllocationResult allocation,
+		M68kCpuTarget cpu = M68kCpuTarget.M68000)
 	{
 		var result = new Dictionary<
 			(int From, int To),
@@ -1113,14 +1148,9 @@ internal static class M68kParallelCopyPlanner
 					target,
 					copies,
 					narrow);
-				if (temporary is null)
-				{
-					temporary = M68kStorageLocation.Temporary();
-					needsTemporary = true;
-				}
-				result.Add(
-					(predecessorId, target.Id),
-					M68kParallelCopyResolver.Resolve(copies, temporary.Value));
+				var plan = M68kParallelCopyResolver.Resolve(copies, temporary ?? M68kStorageLocation.Temporary(), cpu);
+				needsTemporary |= plan.Any(static copy => copy.Destination.Kind == M68kStorageKind.Temporary);
+				result.Add((predecessorId, target.Id), plan);
 			}
 		}
 		return new M68kParallelCopyPlan(result, needsTemporary);

@@ -803,6 +803,16 @@ internal sealed class M68kInstructionDataflow
 				return;
 			}
 
+			if ((opcode & 0xF1F8) == 0xC148)
+			{
+				UseAddress((opcode >> 9) & 7);
+				DefineAddress((opcode >> 9) & 7);
+				UseAddress(opcode & 7);
+				DefineAddress(opcode & 7);
+				_canRemoveWhenOutputsDead = true;
+				return;
+			}
+
 			if ((opcode & 0xF1F8) == 0xC188)
 			{
 				UseData((opcode >> 9) & 7);

@@ -254,6 +254,8 @@ internal sealed partial class M68kAssembler
 			"cmp.l\ta" + (opcode & 7) + ",d" + ((opcode >> 9) & 7)),
 		new(0xF1F8, 0xC140, static opcode =>
 			"exg\td" + ((opcode >> 9) & 7) + ",d" + (opcode & 7)),
+		new(0xF1F8, 0xC148, static opcode =>
+			"exg\ta" + ((opcode >> 9) & 7) + ",a" + (opcode & 7)),
 		new(0xF1F8, 0xC188, static opcode =>
 			"exg\td" + ((opcode >> 9) & 7) + ",a" + (opcode & 7)),
 		new(0xF0F8, 0x50C0, static opcode =>

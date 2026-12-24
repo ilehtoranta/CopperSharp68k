@@ -1894,7 +1894,8 @@ internal sealed partial class M68kCodeGenerator
 			method.Signature.ReturnType.Kind == CilTypeKind.ManagedPointer &&
 			!CilManagedByrefSummary.TryGetBorrowedParameterReturn(method, out _),
 			argumentRegisters: internalAbi.Arguments
-				.Select(static argument => argument.Register).ToArray());
+				.Select(static argument => argument.Register).ToArray(),
+			cpu: _request.Cpu);
 		var reachableStackStates = CilStackAnalyzer.AnalyzeTypes(
 			method,
 			_module,

@@ -172,7 +172,11 @@ internal sealed partial class M68kPeepholeOptimizer
                 0xD1C0 | src << 9 | temp, 0x7000 | run << 9, 0x1010 | run << 9 | src,
                 0x2000 | temp << 9 | i, 0xD080 | temp << 9 | temp, 0x5280 | temp,
                 0x2040 | src << 9 | basis, 0xD1C0 | src << 9 | temp, 0x1010 | temp << 9 | src,
-                0x7000 | k << 9, 0xC140 | run << 9 | temp) || !b.Branch(30, 0x6000, 7)) return null;
+                0x7000 | k << 9) ||
+            // Parallel-copy planning and late swap folding may encode
+            // the same symmetric EXG in opposite operand orders.
+            !(b.Match(29, 0xC140 | run << 9 | temp) || b.Match(29, 0xC140 | temp << 9 | run)) ||
+            !b.Branch(30, 0x6000, 7)) return null;
         return new(-2, src, output, n, run, value, dst + 8, basis, false);
     }
 

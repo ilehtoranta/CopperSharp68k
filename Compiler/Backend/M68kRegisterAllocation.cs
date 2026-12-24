@@ -945,7 +945,8 @@ internal static partial class M68kRegisterAllocatorPipeline
 		bool allowUntrackedManagedByrefs = false,
 		bool allowCallerBorrowedByrefs = false,
 		bool rejectManagedByrefReturn = false,
-		IReadOnlyList<M68kRegister?>? argumentRegisters = null)
+		IReadOnlyList<M68kRegister?>? argumentRegisters = null,
+		M68kCpuTarget cpu = M68kCpuTarget.M68000)
 	{
 		using var profile = M68kOptimizationProfiler.Measure("machine.register-allocation");
 		M68kArgumentHomeOptimizer.Run(function, argumentRegisters);
@@ -999,7 +1000,8 @@ internal static partial class M68kRegisterAllocatorPipeline
 				var parallelCopies = M68kParallelCopyPlanner.Create(
 					function,
 					blockLiveness,
-					allocation);
+					allocation,
+					cpu);
 				var spills = new M68kSpillLayout(
 					allSlots,
 					allRematerialized,

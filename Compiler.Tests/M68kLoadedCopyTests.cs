@@ -563,6 +563,187 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         }
     }
 
+    [Theory]
+    [CpuBudget(4, 22, 4, 6, 4, 2, 4, 2, "SwapData")]
+    [CpuBudget(4, 22, 4, 6, 4, 2, 4, 2, "SwapAddress")]
+    [CpuBudget(4, 22, 4, 6, 4, 2, 4, 2, "SwapMixed")]
+    [CpuBudget(6, 28, 6, 8, 6, 3, 6, 3, "RotateThree")]
+    [CpuBudget(8, 34, 12, 9, 8, 4, 8, 4, "RotateFour")]
+    public void RegisterPermutation(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        int[] registers = shape switch
+        {
+            "SwapData" => [0, 1],
+            "SwapAddress" => [8, 9],
+            "SwapMixed" => [8, 1],
+            "RotateThree" => [0, 8, 2],
+            _ => [0, 1, 2, 3]
+        };
+        var inputs = registers.Select((r, i) => new M68kParallelCopy(
+            M68kStorageLocation.Register((M68kRegister)r),
+            M68kStorageLocation.Register((M68kRegister)registers[(i + 1) % registers.Length]))).ToArray();
+        var plan = M68kParallelCopyResolver.Resolve(inputs, M68kStorageLocation.Register(M68kRegister.D7), target);
+        bool scratch = target == M68kCpuTarget.M68020 && shape == "RotateFour";
+        Assert.Equal(inputs.Length + (scratch ? 1 : -1), plan.Count);
+        var withoutScratch = M68kParallelCopyResolver.Resolve(inputs, M68kStorageLocation.Temporary(), target);
+        Assert.All(withoutScratch, copy => Assert.True(copy.Exchange));
+        var a = new M68kAssembler();
+        foreach (var copy in plan)
+        {
+            Assert.Equal(!scratch, copy.Exchange);
+            if (copy.Exchange) a.EmitWord(copy.ExchangeOpcode());
+            else a.EmitWord((ushort)(0x2000 | copy.Destination.Index << 9 | copy.Source.Index));
+        }
+        a.EmitWord(0x4E75);
+        var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        Assert.InRange(code.Length, 1, bytes);
+        var baseline = new M68kAssembler();
+        void Move(int src, int dst) =>
+            baseline.EmitWord((ushort)(0x2000 | (dst & 7) << 9 | (dst >= 8 ? 64 : 0) | src));
+        Move(registers[0], 7);
+        for (int i = 0; i + 1 < registers.Length; i++) Move(registers[i + 1], registers[i]);
+        Move(7, registers[^1]);
+        baseline.EmitWord(0x4E75);
+        var before = baseline.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        Assert.True(code.Length <= before.Length);
+        long peak = 0, prior = 0;
+        foreach (ushort flags in new ushort[] { 0, 1, 16, 31 })
+        {
+            var original = Execute(before, model, 128, flags);
+            var result = Execute(code, model, 128, flags);
+            for (int i = 0; i < original.Registers.Length; i++)
+                if (i != 7) Assert.Equal(original.Registers[i], result.Registers[i]);
+            if (!scratch)
+            {
+                Assert.Equal(0xA5550007u, result.Registers[7]);
+                Assert.Equal(flags, result.Flags & 31);
+            }
+            Assert.True(result.Cycles <= original.Cycles);
+            peak = Math.Max(peak, result.Cycles);
+            prior = Math.Max(prior, original.Cycles);
+        }
+        output.WriteLine($"BENCH {target} {shape} {code.Length} {peak} {before.Length} {prior}");
+        Assert.InRange(peak, 1, cycles);
+    }
+
+    [Theory]
+    [CpuBudget(6, 28, 6, 8, 6, 3, 6, 3, "ZeroFlags")]
+    [CpuBudget(8, 32, 8, 9, 8, 4, 8, 4, "SignFlags")]
+    [CpuBudget(10, 36, 10, 10, 10, 5, 10, 5, "StaleFlags")]
+    [CpuBudget(6, 34, 6, 8, 6, 3, 6, 3, "AcrossMove")]
+    [CpuBudget(8, 46, 8, 9, 8, 4, 8, 4, "AcrossAlu")]
+    [CpuBudget(8, 30, 8, 7, 8, 2, 8, 2, "AcrossBranch")]
+    public void LiveOperandFlags(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        bool memory = shape.StartsWith("Across", StringComparison.Ordinal);
+        var live = M68kConditionCodeSet.All;
+        if (memory)
+        {
+            a.EmitWord(0x2218); // MOVE.L (A0)+,D1
+            if (shape == "AcrossBranch")
+            {
+                a.EmitBranch(M68kCondition.True, "method:gap:BB2");
+                a.EmitWord(0x4E75);
+                a.Mark("method:gap:BB2");
+            }
+            else if (shape == "AcrossAlu")
+            {
+                a.EmitWord(0x5282); // ADDQ.L #1,D2
+                a.EmitWord(0xB583); // EOR.L D2,D3
+                live = M68kConditionCodeSet.None;
+            }
+            else a.EmitWord(0x264A); // MOVEA.L A2,A3
+            a.EmitWord(0xD081);
+        }
+        else
+        {
+            a.EmitWord(0x7200);
+            a.EmitWord(0x1210); // MOVE.B (A0),D1, loaded byte has bit 7 set
+            if (shape == "StaleFlags") a.EmitWord(0x7400);
+            a.EmitWord(0x0281); a.EmitLong(255);
+            if (shape == "ZeroFlags") live = M68kConditionCodeSet.Zero;
+        }
+        a.SetInstructionEffects(a.Offset, new((ushort)(memory ? 253 : 255), 0, 127, 128, live,
+            M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+        a.EmitWord(0x4E75);
+        var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        a.OptimizeForCpu(target);
+        var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        long peak = 0, prior = 0;
+        foreach (ushort flags in new ushort[] { 0, 1, 16, 31 })
+        {
+            var original = Execute(before, model, 128, flags);
+            var result = Execute(code, model, 128, flags);
+            for (int i = 0; i < original.Registers.Length; i++)
+                if (!memory || i != 1) Assert.Equal(original.Registers[i], result.Registers[i]);
+            int mask = live == M68kConditionCodeSet.All ? 31 : live == M68kConditionCodeSet.Zero ? 4 : 0;
+            Assert.Equal(original.Flags & mask, result.Flags & mask);
+            Assert.True(result.Cycles <= original.Cycles);
+            Assert.Equal(original.Accesses, result.Accesses);
+            Assert.Equal(original.Memory, result.Memory);
+            prior = Math.Max(prior, original.Cycles);
+            peak = Math.Max(peak, result.Cycles);
+        }
+        output.WriteLine($"BENCH {target} {shape} {code.Length} {peak} {before.Length} {prior} {Convert.ToHexString(code)}");
+        Assert.InRange(code.Length, 1, bytes);
+        Assert.InRange(peak, 1, cycles);
+    }
+
+    [Theory]
+    [InlineData("temp")]
+    [InlineData("destination")]
+    [InlineData("gap-flags")]
+    [InlineData("read-flags")]
+    [InlineData("other-entry")]
+    [InlineData("memory")]
+    [InlineData("overflow")]
+    [InlineData("carry")]
+    public void OperandDependenciesRetainObservableState(string guard)
+    {
+        var a = new M68kAssembler();
+        const string join = "method:guard:BB3";
+        bool mask = guard is "overflow" or "carry";
+        if (mask)
+        {
+            a.EmitWord(guard == "carry" ? (ushort)0x7200 : (ushort)0x727F);
+            if (guard == "carry") a.EmitWord(0x1210); // unsigned byte in D1
+            a.EmitWord(guard == "carry" ? (ushort)0xD210 : (ushort)0xD202);
+            a.EmitWord(0x0281); a.EmitLong(255); // clears V/C and preserves X
+        }
+        else
+        {
+            if (guard == "other-entry") a.EmitBranch(M68kCondition.CarrySet, join);
+            a.EmitWord(0x2218);
+            a.EmitWord(guard switch
+            {
+                "temp" => 0x2401,          // MOVE.L D1,D2
+                "destination" => 0x2400,   // MOVE.L D0,D2
+                "gap-flags" => 0x7400,     // MOVEQ #0,D2
+                "read-flags" => 0x5BC2,    // SMI D2
+                "memory" => 0x2410,        // MOVE.L (A0),D2
+                _ => 0x264A
+            });
+            if (guard == "other-entry") a.Mark(join);
+            a.EmitWord(0xD081);
+        }
+        a.SetInstructionEffects(a.Offset, new((ushort)(mask ? 255 : 253), 0, 127, 128,
+            M68kConditionCodeSet.All, M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+        a.EmitWord(0x4E75);
+        var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        a.OptimizeForCpu(M68kCpuTarget.M68000);
+        var after = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        foreach (ushort flags in new ushort[] { 0, 1, 16, 31 })
+        {
+            var old = Execute(before, M68kCpuModel.M68000, 128, flags);
+            var result = Execute(after, M68kCpuModel.M68000, 128, flags);
+            Assert.Equal(old.Flags, result.Flags);
+            Assert.Equal(old.Accesses, result.Accesses);
+            for (int i = 0; i < old.Registers.Length; i++)
+                if (mask || i != 1) Assert.Equal(old.Registers[i], result.Registers[i]);
+        }
+    }
+
     private static byte[] PointerAdvance(bool enabled, bool store, bool lea, string guard = "", int width = 4)
     {
         var a = new M68kAssembler();

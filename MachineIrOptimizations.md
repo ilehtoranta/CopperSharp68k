@@ -974,6 +974,51 @@ baseline sizes and peak modeled cycles on every CPU.
 | SignJoin | 16/58 → 14/54 | 16/17 → 14/15 | 16/7 → 14/6 | 16/7 → 14/6 |
 | JoinByteSum | 46/184 → 40/168 | 46/41 → 40/38 | 46/19 → 40/18 | 46/19 → 40/18 |
 
+## Register permutations, live flags and separated operands
+
+Parallel copies at block edges, incoming arguments and native export
+adapters drain independent moves before exchanging register cycles.
+A cycle of two to four registers takes one fewer EXG than the number of
+registers. The resolver verifies the resulting permutation and only
+requests a frame slot for a plan using temporary storage. The 68020
+retains a free scratch register for a four-register cycle because the
+model charges 10 cycles for three exchanges including RTS, compared
+with 9 for five moves including RTS. Longer cycles use the existing
+temporary scheme.
+
+When a mask or sign extension cannot change the value, the backend
+checks the flags needed by successors. It removes the instruction if
+every incoming path provides those flags. For example, MOVE.B into
+a zero-initialized register gives the correct Z but may give a different
+N from ANDI.L #255. A full-width TST replaces the mask when necessary.
+Arithmetic carry and overflow cannot substitute for logical flags.
+
+A memory read can absorb its arithmetic consumer across up to three
+independent register instructions or forward unconditional branches.
+Each edge must be the sole incoming path. The pass preserves the read
+and its address update in place. It rejects intervening memory accesses,
+register dependencies, traps and conflicting flag effects.
+
+Each cell compares emitted bytes and peak modeled cycles including RTS.
+The permutation baseline uses a scratch register. The other baselines
+are the original instruction sequences. Each target has independent
+ceilings. Tests also check the observable flags, register contents and
+memory accesses. The phi swap uses no temporary slot or saved register.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| SwapData | 8/28 → 4/22 | 8/7 → 4/6 | 8/4 → 4/2 | 8/4 → 4/2 |
+| SwapAddress | 8/28 → 4/22 | 8/7 → 4/6 | 8/4 → 4/2 | 8/4 → 4/2 |
+| SwapMixed | 8/28 → 4/22 | 8/7 → 4/6 | 8/4 → 4/2 | 8/4 → 4/2 |
+| RotateThree | 10/32 → 6/28 | 10/8 → 6/8 | 10/5 → 6/3 | 10/5 → 6/3 |
+| RotateFour | 12/36 → 8/34 | 12/9 → 12/9 | 12/6 → 8/4 | 12/6 → 8/4 |
+| ZeroFlags | 12/44 → 6/28 | 12/11 → 6/8 | 12/4 → 6/3 | 12/4 → 6/3 |
+| SignFlags | 12/44 → 8/32 | 12/11 → 8/9 | 12/4 → 8/4 | 12/4 → 8/4 |
+| StaleFlags | 14/48 → 10/36 | 14/12 → 10/10 | 14/5 → 10/5 | 14/5 → 10/5 |
+| AcrossMove | 8/40 → 6/34 | 8/9 → 6/8 | 8/4 → 6/3 | 8/4 → 6/3 |
+| AcrossAlu | 10/52 → 8/46 | 10/10 → 8/9 | 10/5 → 8/4 | 10/5 → 8/4 |
+| AcrossBranch | 10/46 → 8/30 | 10/11 → 8/7 | 10/4 → 8/2 | 10/4 → 8/2 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

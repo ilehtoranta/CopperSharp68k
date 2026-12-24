@@ -227,21 +227,18 @@ internal sealed partial class M68kCodeGenerator
 
     private void EmitParallelExportMoves(List<(M68kRegister Source, M68kRegister Destination)> moves)
     {
-        while (moves.Count != 0)
+        if (moves.Count == 0) return;
+        var copies = moves.Select(m => new M68kParallelCopy(
+            M68kStorageLocation.Register(m.Destination),
+            M68kStorageLocation.Register(m.Source)));
+        foreach (var copy in M68kParallelCopyResolver.Resolve(copies, M68kStorageLocation.Temporary(), _request.Cpu))
         {
-            int ready = moves.FindIndex(m => !moves.Any(other => other.Source == m.Destination));
-            if (ready >= 0)
-            {
-                var move = moves[ready]; moves.RemoveAt(ready);
-                EmitMoveRegister(move.Source, move.Destination);
-                continue;
-            }
-            // A register cycle needs one saved value. Stack staging is bounded
-            // to that cycle and is removed before calling the managed body.
-            var cycle = moves[0]; moves.RemoveAt(0);
-            EmitPushRegister(cycle.Source);
-            EmitParallelExportMoves(moves);
-            EmitPopRegister(cycle.Destination);
+            if (copy.Exchange) _assembler.EmitWord(copy.ExchangeOpcode());
+            else if (copy.Destination.Kind == M68kStorageKind.Temporary)
+                EmitPushRegister((M68kRegister)copy.Source.Index);
+            else if (copy.Source.Kind == M68kStorageKind.Temporary)
+                EmitPopRegister((M68kRegister)copy.Destination.Index);
+            else EmitMoveRegister((M68kRegister)copy.Source.Index, (M68kRegister)copy.Destination.Index);
         }
     }
 }

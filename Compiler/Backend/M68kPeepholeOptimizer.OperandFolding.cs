@@ -22,18 +22,61 @@ internal sealed partial class M68kPeepholeOptimizer
             int size = (first.Opcode >> 12) switch { 1 => 0, 3 => 1, 2 => 2, _ => -1 };
             if (size < 0 || (first.Opcode & 0x01C0) != 0 || mode is < 2 or > 5 ||
                 (first.Opcode & 7) == 7 || first.Length != (mode == 5 ? 4 : 2) ||
-                use.Length != 2 || (use.Opcode & 0x01FF) != (size << 6 | temp) ||
-                (use.Opcode >> 9 & 7) == temp ||
-                (use.Opcode & 0xF000) is not (0x8000 or 0x9000 or 0xB000 or 0xC000 or 0xD000) ||
-                !CanFoldOperands(first, use) || !flow.TryGetFacts(use.Offset, out var facts) ||
-                (facts.LiveDataAfter & (1 << temp)) != 0) continue;
+                !PlainOperand(first)) continue;
 
-            // MOVE does not affect X. The arithmetic consumer overwrites
-            // NZVC and performs exactly the same address update as MOVE.
-            _buffer.WriteWord(first.Offset, (use.Opcode & 0xFFC0) | (first.Opcode & 63));
-            MoveLabelsToOffset(use.Offset, use.Offset + 2, first.Offset);
-            _buffer.RemoveBytes(use.Offset, 2);
-            return true;
+            // Keep the memory read and its address update at the load.
+            // Move only the register operation, across a short unique path.
+            int touched = 0, prior = i;
+            var written = M68kConditionCodeSet.None;
+            for (int step = 0; step < 4; step++)
+            {
+                int next = prior + 1;
+                if (code[prior].Kind == M68kInstructionKind.UnconditionalBranch)
+                {
+                    if (code[prior].TargetOffset is not int target) break;
+                    next = InstructionIndexAtOrAfter(code, target);
+                    if (next <= prior || next >= code.Count || code[next].Offset != target) break;
+                }
+                if (next >= code.Count) break;
+                use = code[next];
+                var inputs = flow.PredecessorsOf(next);
+                if (inputs is not [var pred] || pred != prior || !use.IsDecoded || HasInternalLabel(use) ||
+                    HasAddressFixup(use) || _assembler.TryGetInstructionEffects(use.Offset, out _) ||
+                    !flow.TryGetFacts(use.Offset, out var facts) || facts.Effects.IsBarrier ||
+                    !HasOnlyLocalEntries(use, code, inputs)) break;
+                if (use.Kind == M68kInstructionKind.UnconditionalBranch &&
+                    (use.Opcode & 0xFF00) == 0x6000 && TryGetBranch(use.Offset, out _))
+                {
+                    prior = next;
+                    continue;
+                }
+                if (use.Kind != M68kInstructionKind.Normal || use.Length != 2) break;
+                int destination = use.Opcode >> 9 & 7;
+                if ((use.Opcode & 0x01FF) == (size << 6 | temp) && destination != temp &&
+                    (use.Opcode & 0xF000) is 0x8000 or 0x9000 or 0xB000 or 0xC000 or 0xD000)
+                {
+                    if ((touched & (1 << destination)) != 0 || (facts.LiveDataAfter & (1 << temp)) != 0 ||
+                        (written & facts.Effects.WritesConditions & facts.LiveConditionsAfter) != 0 ||
+                        !CanFoldAcrossUnreferencedIlLabels(first.Offset, first.Offset + first.Length)) break;
+                    _buffer.WriteWord(first.Offset, (use.Opcode & 0xFFC0) | (first.Opcode & 63));
+                    MoveLabelsToOffset(use.Offset, use.Offset + 2, use.Offset + 2);
+                    _buffer.RemoveBytes(use.Offset, 2);
+                    return true;
+                }
+
+                // Exclude memory, trapping operations, stack changes and
+                // consumers of the original MOVE flags (including X chains).
+                var effects = facts.Effects;
+                if (effects.ReadsConditions != 0 || effects.ReadsMemory != 0 || effects.WritesMemory != 0 ||
+                    effects.StackDelta != 0 || (effects.DefinesAddress & 128) != 0 ||
+                    (use.Opcode & 0xF1F8) is not (0x2040 or 0x2048 or 0x2000 or 0x2008 or
+                        0xD080 or 0x9080 or 0x8080 or 0xC080 or 0xB180 or 0x5080 or 0x5180) &&
+                    (use.Opcode & 0xF100) != 0x7000) break;
+                touched |= effects.UsesData | effects.DefinesData;
+                if ((touched & (1 << temp)) != 0) break;
+                written |= effects.WritesConditions;
+                prior = next;
+            }
         }
         return false;
     }
@@ -95,14 +138,67 @@ internal sealed partial class M68kPeepholeOptimizer
         int kind = test.Opcode & 0xFFF8;
         bool mask = kind == 0x0280 && test.Length == 6 && test.ExtensionLong is 255 or 65535;
         if ((!mask && kind is not (0x4880 or 0x48C0)) || !PlainOperand(test) ||
-            !flow.TryGetFacts(test.Offset, out var facts) ||
-            (facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0) return false;
+            !flow.TryGetFacts(test.Offset, out var facts)) return false;
         int budget = 32;
-        if (!Normalized(i, test.Opcode & 7)) return false;
+        int register = test.Opcode & 7;
+        if (!Normalized(i, register)) return false;
         int end = test.Offset + test.Length;
+        var needed = facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend;
+        budget = 24;
+        if (needed != 0 && !MatchingFlags(i))
+        {
+            // The value already fits. A full-width test recreates NZVC
+            // exactly, including N for an unsigned byte with bit 7 set.
+            if (!mask) return false;
+            _buffer.WriteWord(test.Offset, 0x4A80 | register);
+            _buffer.RemoveBytes(test.Offset + 2, test.Length - 2);
+            return true;
+        }
         MoveLabelsToOffset(test.Offset, end, end);
         _buffer.RemoveBytes(test.Offset, test.Length);
         return true;
+
+        bool MatchingFlags(int at)
+        {
+            var incoming = flow.PredecessorsOf(at);
+            if (at == 0 || incoming.Count == 0 || !HasOnlyLocalEntries(code[at], code, incoming)) return false;
+            foreach (int p in incoming)
+            {
+                if (--budget < 0 || p >= at) return false;
+                var op = code[p];
+                if (!op.IsDecoded || HasInternalLabel(op) || HasAddressFixup(op) ||
+                    _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                    !flow.TryGetFacts(op.Offset, out var prior) || prior.Effects.IsBarrier) return false;
+                if (op.Kind is M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch)
+                {
+                    if ((op.Opcode & 0xF000) != 0x6000 || !TryGetBranch(op.Offset, out _)) return false;
+                }
+                else if (op.Kind != M68kInstructionKind.Normal) return false;
+                if ((prior.Effects.WritesConditions & needed) == 0)
+                {
+                    if ((prior.Effects.DefinesData & (1 << register)) != 0 || !MatchingFlags(p)) return false;
+                    continue;
+                }
+
+                int word = op.Opcode;
+                if ((word & 0xF100) == 0x7000 && (word >> 9 & 7) == register ||
+                    word == test.Opcode && !mask) continue;
+                // MOVE sets NZ and clears VC. Arithmetic can only supply
+                // NZ here: unlike a logical mask, it may set carry/overflow.
+                bool move = (word >> 12) is 1 or 2 or 3 && (word & 0x1C0) == 0;
+                bool alu = (word >> 12) is 8 or 9 or 12 or 13 && (word >> 6 & 7) <= 2;
+                if ((word >> 9 & 7) != register || !move && !alu ||
+                    alu && (needed & (M68kConditionCodeSet.Carry | M68kConditionCodeSet.Overflow)) != 0) return false;
+                int size = move ? (word >> 12) switch { 1 => 0, 3 => 1, _ => 2 } : word >> 6 & 3;
+                if (mask)
+                {
+                    if (size < (test.ExtensionLong == 255 ? 0 : 1) ||
+                        size < 2 && (needed & M68kConditionCodeSet.Negative) != 0) return false;
+                }
+                else if (size != (kind == 0x4880 ? 1 : 2)) return false;
+            }
+            return true;
+        }
 
         bool Normalized(int at, int reg)
         {

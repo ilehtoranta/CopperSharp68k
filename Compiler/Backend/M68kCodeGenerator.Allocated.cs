@@ -665,7 +665,8 @@ internal sealed partial class M68kCodeGenerator
 			.ToArray();
 		var resolved = M68kParallelCopyResolver.Resolve(
 			parallelCopies,
-			M68kStorageLocation.Temporary());
+			M68kStorageLocation.Temporary(),
+			_request.Cpu);
 		if (resolved.Any(static copy =>
 			copy.Source.Kind == M68kStorageKind.Temporary ||
 			copy.Destination.Kind == M68kStorageKind.Temporary))
@@ -690,7 +691,11 @@ internal sealed partial class M68kCodeGenerator
 		{
 			foreach (var copy in resolved)
 			{
-				if (copy.Source.Kind == M68kStorageKind.Register)
+				if (copy.Exchange)
+				{
+					_assembler.EmitWord(copy.ExchangeOpcode());
+				}
+				else if (copy.Source.Kind == M68kStorageKind.Register)
 				{
 					EmitAllocatedMove(
 						(M68kRegister)copy.Source.Index,
@@ -13485,7 +13490,11 @@ internal sealed partial class M68kCodeGenerator
 		}
 		foreach (var copy in copies)
 		{
-			if (copy.Source.Kind == M68kStorageKind.Register &&
+			if (copy.Exchange)
+			{
+				_assembler.EmitWord(copy.ExchangeOpcode());
+			}
+			else if (copy.Source.Kind == M68kStorageKind.Register &&
 				copy.Destination.Kind == M68kStorageKind.Register)
 			{
 				EmitAllocatedMove(

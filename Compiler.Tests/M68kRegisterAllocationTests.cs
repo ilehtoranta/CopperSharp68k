@@ -1959,17 +1959,30 @@ public sealed class M68kRegisterAllocationTests
 			],
 			temporary);
 
-		Assert.Equal(
-			[
-				new M68kParallelCopy(temporary, d1),
-				new M68kParallelCopy(d1, d0),
-				new M68kParallelCopy(d0, temporary)
-			],
-			resolved);
+		Assert.Equal(new M68kParallelCopy(d0, d1, Exchange: true), Assert.Single(resolved));
 	}
 
 	[Fact]
-	public void PhiCopyPlannerUsesFreeRegisterForSwapCycle()
+	public void ParallelCopyReadsFanOutBeforeExchangingAndPreservesLongCycleFallback()
+	{
+		var r = Enumerable.Range(0, 6).Select(i => M68kStorageLocation.Register((M68kRegister)i)).ToArray();
+		var scratch = M68kStorageLocation.Temporary();
+		var plan = M68kParallelCopyResolver.Resolve(
+			[new(r[0], r[1]), new(r[1], r[0]), new(r[2], r[0]), new(r[3], r[4]), new(r[4], r[3])],
+			scratch);
+		Assert.Equal(new M68kParallelCopy(r[2], r[0]), plan[0]);
+		Assert.Equal(3, plan.Count);
+		Assert.All(plan.Skip(1), step => Assert.True(step.Exchange));
+
+		var longer = M68kParallelCopyResolver.Resolve(
+			Enumerable.Range(0, 5).Select(i => new M68kParallelCopy(r[i], r[(i + 1) % 5])), scratch);
+		Assert.Equal(6, longer.Count);
+		Assert.Equal(scratch, longer[0].Destination);
+		Assert.Equal(scratch, longer[^1].Source);
+	}
+
+	[Fact]
+	public void PhiCopyPlannerAvoidsScratchRegisterAndSaveForSwapCycle()
 	{
 		var function = new M68kMachineFunction("phi-swap", 0);
 		var predecessor = AddBlock(function, 0, 0);
@@ -2010,13 +2023,9 @@ public sealed class M68kRegisterAllocationTests
 			allocation);
 		var copies = Assert.Single(plan.EdgeCopies).Value;
 
-		Assert.Equal(3, copies.Count);
+		Assert.True(Assert.Single(copies).Exchange);
 		Assert.False(plan.NeedsTemporarySlot);
-		Assert.Contains(
-			copies,
-			static copy =>
-				copy.Destination ==
-					M68kStorageLocation.Register(M68kRegister.D2));
+		Assert.DoesNotContain(M68kRegister.D2, plan.ReferencedRegisters);
 
 		var frame = M68kAllocatedFramePlanner.Create(
 			function,
@@ -2031,7 +2040,7 @@ public sealed class M68kRegisterAllocationTests
 				FirstRootSlot: 0,
 				RootSlotCount: 0),
 			plan);
-		Assert.Equal([M68kRegister.D2], frame.CalleeSavedRegisters);
+		Assert.Empty(frame.CalleeSavedRegisters);
 	}
 
 	[Fact]
