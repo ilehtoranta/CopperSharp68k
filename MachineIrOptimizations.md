@@ -1180,6 +1180,50 @@ limits and compares execution for each input on the same processor model.
 | CopyQuickLoad | 10/44 → 6/32 | 10/9 → 6/7 | 10/4 → 6/2 | 10/4 → 6/2 |
 | CopyQuickStore | 8/40 → 6/32 | 8/8 → 6/7 | 8/4 → 6/3 | 8/4 → 6/3 |
 
+### Physical register values and indexed displacements
+
+A bounded search over up to 24 predecessor edges tracks full data-register
+values after allocation. At a join, keep only registers proven to carry
+the requested value on every incoming edge. Unknown entries, backedges
+and calls end the search. Even partial writes invalidate the old value.
+
+* A long immediate ADD, SUB, AND, OR, EOR or CMP can read a register
+  already holding the literal from MOVE.L, MOVEQ or a full register copy.
+* A brief indexed access can absorb a base displacement when the combined
+  displacement fits a signed byte. Keep the data index width and scale.
+  The 68000 uses unscaled indexing. IndexScaled uses a scale of four on
+  the other targets. Preserve the index even when displacements cancel.
+* A MOVE.L between equal data registers can disappear if its NZVC writes
+  are dead. The proof follows full copies in either direction.
+
+All three rewrites shorten the sequence without adding registers or
+stack operations. On the 68020, skip single-word savings before a requested
+loop alignment in the analysis range. An executed padding NOP can consume
+the saving and increase the loop cost.
+
+Each cell shows bytes/peak modeled cycles before and
+after including RTS. `M68kLoadedCopyTests.PhysicalValues` compares each
+input against the original sequence and enforces separate limits per CPU.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| ReuseAdd | 20/60 → 16/52 | 20/14 → 16/12 | 20/6 → 16/6 | 20/6 → 16/6 |
+| ReuseSub | 20/60 → 16/52 | 20/14 → 16/12 | 20/6 → 16/6 | 20/6 → 16/6 |
+| ReuseAnd | 20/60 → 16/52 | 20/14 → 16/12 | 20/6 → 16/6 | 20/6 → 16/6 |
+| ReuseOr | 20/60 → 16/52 | 20/14 → 16/12 | 20/6 → 16/6 | 20/6 → 16/6 |
+| ReuseXor | 20/60 → 16/52 | 20/14 → 16/12 | 20/6 → 16/6 | 20/6 → 16/6 |
+| ReuseCompare | 20/58 → 16/50 | 20/14 → 16/12 | 20/6 → 16/6 | 20/6 → 16/6 |
+| ReuseCopied | 24/72 → 20/64 | 24/16 → 20/14 | 24/8 → 20/8 | 24/8 → 20/8 |
+| IndexLoad | 10/42 → 6/34 | 10/10 → 6/8 | 10/3 → 6/2 | 10/3 → 6/2 |
+| IndexStore | 10/42 → 6/34 | 10/10 → 6/8 | 10/3 → 6/2 | 10/3 → 6/2 |
+| IndexScaled | 12/46 → 8/38 | 12/11 → 8/9 | 12/4 → 8/3 | 12/4 → 8/3 |
+| IndexZero | 10/42 → 6/34 | 10/10 → 6/8 | 10/3 → 6/2 | 10/3 → 6/2 |
+| IndexNegative | 10/42 → 6/34 | 10/10 → 6/8 | 10/3 → 6/2 | 10/3 → 6/2 |
+| IndexArithmetic | 10/44 → 6/36 | 10/10 → 6/8 | 10/3 → 6/2 | 10/3 → 6/2 |
+| EqualJoin | 16/56 → 14/52 | 16/12 → 14/11 | 16/8 → 14/7 | 16/8 → 14/7 |
+| EqualChain | 18/60 → 16/56 | 18/13 → 16/12 | 18/9 → 16/8 | 18/9 → 16/8 |
+| EqualReverse | 16/56 → 14/52 | 16/12 → 14/11 | 16/8 → 14/7 | 16/8 → 14/7 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

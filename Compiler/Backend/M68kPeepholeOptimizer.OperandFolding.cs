@@ -19,7 +19,9 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryPropagateUnaryOperand(code, i, flow) ||
                 TryCancelRegisterArithmetic(code, i, flow) ||
                 TryFoldImmediateChain(code, i, flow) ||
+                TryReuseConstantRegister(code, i, flow) ||
                 TryFoldBaseDisplacement(code, i, flow) ||
+                TryRemoveEqualDataCopy(code, i, flow) ||
                 TryRemoveNormalization(code, i, flow)) return true;
             int temp = first.Opcode >> 9 & 7;
             int mode = first.Opcode >> 3 & 7;
@@ -89,7 +91,7 @@ internal sealed partial class M68kPeepholeOptimizer
     }
 
     // LEA d(An),Am or an immediate adjustment followed by an access
-    // through Am. No index, relocation, stack update or second EA.
+    // through Am. Only simple and brief data-indexed EAs are eligible.
     private bool TryFoldBaseDisplacement(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow)
     {
@@ -127,10 +129,21 @@ internal sealed partial class M68kPeepholeOptimizer
         int target = op >> 9 & 7;
         if (lea ? target == 7 : !store && !load && !arithmetic) return false;
         int mode = store ? op >> 6 & 7 : op >> 3 & 7;
-        if (mode is not (2 or 5) || (store ? op >> 9 & 7 : op & 7) != temp ||
-            use.Length != (mode == 5 ? 4 : 2)) return false;
-        if (mode == 5) offset += unchecked((short)use.ExtensionWord);
-        int length = offset == 0 ? 2 : 4;
+        if (mode is not (2 or 5 or 6) || (store ? op >> 9 & 7 : op & 7) != temp ||
+            use.Length != (mode == 2 ? 2 : 4)) return false;
+        bool indexed = mode == 6;
+        if (indexed)
+        {
+            // Keep the index register, width and scale. Exclude address
+            // indexes (which may alias Am) and full extension words.
+            int ext = use.ExtensionWord;
+            if ((ext & 0x8100) != 0 || (_cpu == M68kCpuTarget.M68000 && (ext & 0x600) != 0))
+                return false;
+            offset += unchecked((sbyte)ext);
+            if (offset is < sbyte.MinValue or > sbyte.MaxValue) return false;
+        }
+        else if (mode == 5) offset += unchecked((short)use.ExtensionWord);
+        int length = !indexed && offset == 0 ? 2 : 4;
         if (offset is < short.MinValue or > short.MaxValue ||
             !CanFoldOperands(first, use) || !flow.TryGetFacts(use.Offset, out var facts) ||
             ((!lea || target != temp) && (facts.LiveAddressAfter & (1 << temp)) != 0)) return false;
@@ -145,14 +158,15 @@ internal sealed partial class M68kPeepholeOptimizer
             start = code[i - 1].Offset;
             address = code[i - 1].Opcode & 7;
         }
-        if (length >= end - start) return false;
-        int newMode = offset == 0 ? 2 : 5;
+        if (length >= end - start || (indexed && RisksLoopPadding(end, end - start - length))) return false;
+        int newMode = indexed ? 6 : offset == 0 ? 2 : 5;
         int replacement = store ? (op & 0xF03F) | address << 9 | newMode << 6 :
             (op & 0xFFC0) | newMode << 3 | address;
-        if (lea && offset == 0) replacement = 0x2048 | target << 9 | address;
+        if (lea && !indexed && offset == 0) replacement = 0x2048 | target << 9 | address;
         MoveLabelsToOffset(start + 1, end, start);
         _buffer.WriteWord(start, replacement);
-        if (offset != 0) _buffer.WriteWord(start + 2, unchecked((ushort)offset));
+        if (indexed) _buffer.WriteWord(start + 2, (use.ExtensionWord & 0xFF00) | (offset & 255));
+        else if (offset != 0) _buffer.WriteWord(start + 2, unchecked((ushort)offset));
         _buffer.RemoveBytes(start + length, end - start - length);
         return true;
     }

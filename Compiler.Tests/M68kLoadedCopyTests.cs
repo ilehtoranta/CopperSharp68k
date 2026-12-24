@@ -1141,6 +1141,86 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             address ? 31 : 20, deadBase);
     }
 
+    [Theory]
+    [CpuBudget(16, 52, 16, 12, 16, 6, 16, 6, "ReuseAdd")]
+    [CpuBudget(16, 52, 16, 12, 16, 6, 16, 6, "ReuseSub")]
+    [CpuBudget(16, 52, 16, 12, 16, 6, 16, 6, "ReuseAnd")]
+    [CpuBudget(16, 52, 16, 12, 16, 6, 16, 6, "ReuseOr")]
+    [CpuBudget(16, 52, 16, 12, 16, 6, 16, 6, "ReuseXor")]
+    [CpuBudget(16, 50, 16, 12, 16, 6, 16, 6, "ReuseCompare")]
+    [CpuBudget(20, 64, 20, 14, 20, 8, 20, 8, "ReuseCopied")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "IndexLoad")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "IndexStore")]
+    [CpuBudget(8, 38, 8, 9, 8, 3, 8, 3, "IndexScaled")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "IndexZero")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "IndexNegative")]
+    [CpuBudget(6, 36, 6, 8, 6, 2, 6, 2, "IndexArithmetic")]
+    [CpuBudget(14, 52, 14, 11, 14, 7, 14, 7, "EqualJoin")]
+    [CpuBudget(16, 56, 16, 12, 16, 8, 16, 8, "EqualChain")]
+    [CpuBudget(14, 52, 14, 11, 14, 7, 14, 7, "EqualReverse")]
+    public void PhysicalValues(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        void Words(params ushort[] words)
+        {
+            foreach (var word in words) a.EmitWord(word);
+        }
+        void Join()
+        {
+            Words(0x4A80); // TST.L D0
+            a.EmitBranch(M68kCondition.Equal, "method:values:BB2");
+            Words(0x264A); // MOVEA.L A2,A3
+            a.Mark("method:values:BB2");
+        }
+        bool indexed = shape.StartsWith("Index", StringComparison.Ordinal);
+        if (shape.StartsWith("Reuse", StringComparison.Ordinal))
+        {
+            Words(0x263C, 0x1234, 0x5678); // MOVE.L #$12345678,D3
+            if (shape == "ReuseCopied") Words(0x2803, 0x5283); // only D4 retains the literal
+            Join();
+            ushort op = shape switch
+            {
+                "ReuseAdd" => 0x0680, "ReuseSub" => 0x0480, "ReuseAnd" => 0x0280,
+                "ReuseOr" => 0x0080, "ReuseXor" or "ReuseCopied" => 0x0A80,
+                "ReuseCompare" => 0x0C80, _ => throw new ArgumentException(shape)
+            };
+            Words(op, 0x1234, 0x5678);
+        }
+        else if (indexed)
+        {
+            // D2.W initially holds 2. Keep the unscaled encoding on the 68000.
+            switch (shape)
+            {
+                case "IndexLoad": Words(0x43E8, 12, 0x2231, 0x2008); break;
+                case "IndexStore": Words(0x43E8, 16, 0x2380, 0x20FC); break;
+                case "IndexScaled":
+                    Words(0x7404, 0x43E8, 16, 0x2231,
+                        (ushort)(target == M68kCpuTarget.M68000 ? 0x2808 : 0x2C08));
+                    break;
+                case "IndexZero": Words(0x43E8, 12, 0x2231, 0x20F4); break;
+                case "IndexNegative": Words(0x43E8, 0xFFF0, 0x2231, 0x20F8); break;
+                case "IndexArithmetic": Words(0x43E8, 8, 0xD0B1, 0x2004); break;
+                default: throw new ArgumentException(shape);
+            }
+        }
+        else
+        {
+            Words(0x2400); // MOVE.L D0,D2
+            if (shape == "EqualChain") Words(0x2602); // D3 also equals D0
+            Words(0x9882); // SUB.L D2,D4 keeps the initial copy observable
+            Join();
+            Words(shape switch
+            {
+                "EqualJoin" => (ushort)0x2400,
+                "EqualChain" => (ushort)0x2600,
+                "EqualReverse" => (ushort)0x2002,
+                _ => throw new ArgumentException(shape)
+            });
+            Words(0xD882);
+        }
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31, indexed);
+    }
+
     private void CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false)
     {
@@ -1201,7 +1281,73 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         }
     }
 
+    [Fact]
+    public void PhysicalValuesKeepAWordBeforeAligned68020Header()
+    {
+        var a = new M68kAssembler();
+        a.EmitWord(0x2400); // MOVE.L D0,D2
+        a.EmitWord(0x9882); // SUB.L D2,D4
+        a.EmitWord(0x2400); // Removing this would leave a padding NOP.
+        a.EmitWord(0xD882);
+        const string header = "method:aligned:BB1";
+        a.RequestLongAlignment(header);
+        a.Mark(header);
+        a.SetInstructionEffects(a.Offset, new(255, 0, 127, 128, M68kConditionCodeSet.All,
+            M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+        a.EmitWord(0x4E75);
+        a.OptimizeForCpu(M68kCpuTarget.M68020);
+        a.ApplyRequestedAlignments();
+        var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        Assert.Equal("240098822400D8824E75", Convert.ToHexString(code));
+    }
+
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PhysicalValuesMustAgreeOnBothPaths(bool literal)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = new M68kAssembler();
+            if (literal)
+            {
+                a.EmitWord(0x243C);
+                a.EmitLong(0x12345678);
+            }
+            else a.EmitWord(0x2400);
+            a.EmitWord(0x9882);
+            a.EmitWord(0x4A80);
+            a.EmitBranch(M68kCondition.Equal, "method:split:BB2");
+            a.EmitWord(0x1403); // MOVE.B D3,D2 on just one edge
+            a.EmitWord(0x9882);
+            a.Mark("method:split:BB2");
+            if (literal)
+            {
+                a.EmitWord(0x0A80);
+                a.EmitLong(0x12345678);
+            }
+            else a.EmitWord(0x2400);
+            a.EmitWord(0x9882);
+            a.SetInstructionEffects(a.Offset, new(255, 0, 127, 128, M68kConditionCodeSet.All,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            Assert.EndsWith(literal ? "0A801234567898824E75" : "240098824E75", Convert.ToHexString(code));
+        }
+    }
+
+    [Theory]
+    [InlineData("literalPartial")]
+    [InlineData("literalEntry")]
+    [InlineData("indexHigh")]
+    [InlineData("indexLow")]
+    [InlineData("indexLive")]
+    [InlineData("indexEntry")]
+    [InlineData("equalPartial")]
+    [InlineData("equalFlags")]
+    [InlineData("equalEntry")]
     [InlineData("memoryValueLive")]
     [InlineData("memoryFlagsLive")]
     [InlineData("memoryMinus")]
@@ -1247,6 +1393,14 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             var a = new M68kAssembler();
             ushort[] words = shape switch
             {
+                "literalPartial" => [0x263C, 0x1234, 0x5678, 0x1600, 0x0A80, 0x1234, 0x5678],
+                "literalEntry" => [0x263C, 0x1234, 0x5678, 0x0A80, 0x1234, 0x5678],
+                "indexHigh" => [0x43E8, 120, 0x2231, 0x2008],
+                "indexLow" => [0x43E8, 0xFF80, 0x2231, 0x20FF],
+                "indexLive" or "indexEntry" => [0x43E8, 12, 0x2231, 0x2008],
+                "equalPartial" => [0x2400, 0xD882, 0x1403, 0xD882, 0x2400, 0xD882],
+                "equalFlags" => [0x2400, 0x9882, 0x2400],
+                "equalEntry" => [0x2400, 0x9882, 0x2400, 0xD882],
                 "memoryValueLive" or "memoryFlagsLive" => [0x2218, 0xB280, 0x5EC2],
                 "memoryMinus" => [0x2218, 0xB280, 0x5BC2],
                 "reverseFlagsLive" or "reverseEntry" => [0xB081, 0x57C3, 0xB280, 0x5EC2],
@@ -1284,7 +1438,9 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             for (int i = 0; i < words.Length; i++)
             {
                 if ((shape is "alternateEntry" or "shiftEntry" or "cancelEntry" && i == 1) ||
-                    (shape is "testEntry" or "reverseEntry" or "baseEntry" && i == 2)) a.Mark("external_entry");
+                    (shape == "literalEntry" && i == 3) ||
+                    (shape is "testEntry" or "reverseEntry" or "baseEntry" or "indexEntry" or "equalEntry" && i == 2))
+                    a.Mark("external_entry");
                 a.EmitWord(words[i]);
             }
             var live = shape switch
@@ -1299,7 +1455,7 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             };
             bool deadData = shape is "signed" or "outOfRange" or "sourceChanged" or "resultCarry" or
                 "negExtend" or "memoryFlagsLive" or "memoryMinus";
-            bool deadBase = shape is "baseEntry" or "offsetOverflow";
+            bool deadBase = shape is "baseEntry" or "offsetOverflow" or "indexHigh" or "indexLow" or "indexEntry";
             a.SetInstructionEffects(a.Offset, new((ushort)(deadData ? 253 : 255),
                 0, (ushort)(deadBase ? 125 : 127), 128, live, M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
             a.EmitWord(0x4E75);
