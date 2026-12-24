@@ -15,7 +15,10 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             var first = code[i];
             var use = code[i + 1];
-            if (TryFoldImmediateChain(code, i, flow) ||
+            if (TryReassignCommutativeDestination(code, i, flow) ||
+                TryPropagateUnaryOperand(code, i, flow) ||
+                TryCancelRegisterArithmetic(code, i, flow) ||
+                TryFoldImmediateChain(code, i, flow) ||
                 TryFoldBaseDisplacement(first, use, flow) ||
                 TryRemoveNormalization(code, i, flow)) return true;
             int temp = first.Opcode >> 9 & 7;

@@ -999,9 +999,68 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
                 break;
             default: throw new ArgumentException(shape);
         }
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, scratch, live, mask);
+    }
+
+    [Theory]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "ReassignAdd")]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "ReassignAnd")]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "ReassignOr")]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "ReassignXor")]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "ReassignGap")]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "NegAdd")]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "NegSub")]
+    [CpuBudget(6, 30, 6, 6, 6, 3, 6, 3, "NotXorRegister")]
+    [CpuBudget(4, 22, 4, 5, 4, 2, 4, 2, "NotIncrement")]
+    [CpuBudget(4, 22, 4, 5, 4, 2, 4, 2, "NegDecrement")]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "CancelSum")]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "CancelDifference")]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "CancelXor")]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "CancelTest")]
+    [CpuBudget(2, 16, 2, 4, 2, 1, 2, 1, "CancelDead")]
+    public void RegisterArithmetic(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        // Vary D0, use D1 as the temporary and D2 as the result.
+        ushort[] words = shape switch
+        {
+            "ReassignAdd" => [0x2200, 0xD282, 0x2401],
+            "ReassignAnd" => [0x2200, 0xC282, 0x2401],
+            "ReassignOr" => [0x2200, 0x8282, 0x2401],
+            "ReassignXor" => [0x2200, 0xB581, 0x2401],
+            "ReassignGap" => [0x2200, 0x2604, 0xC282, 0x2401],
+            "NegAdd" => [0x2200, 0x4481, 0xD481],
+            "NegSub" => [0x2200, 0x4481, 0x9481],
+            "NotXorRegister" => [0x2200, 0x4681, 0xB382],
+            "NotIncrement" => [0x4680, 0x5280],
+            "NegDecrement" => [0x4480, 0x5380],
+            "CancelSum" => [0xD480, 0xD483, 0x9480],
+            "CancelDifference" => [0x9480, 0x9483, 0xD480],
+            "CancelXor" => [0xB182, 0xB782, 0xB182],
+            "CancelTest" => [0xB182, 0xB182],
+            "CancelDead" => [0xD480, 0x9480],
+            _ => throw new ArgumentException(shape)
+        };
+        var a = new M68kAssembler();
+        foreach (var word in words) a.EmitWord(word);
+        bool scratch = words[0] == 0x2200;
+        var nz = M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero;
+        var (live, mask) = shape switch
+        {
+            "ReassignAdd" => (nz | M68kConditionCodeSet.Extend, 28),
+            "NegAdd" or "NegSub" or "NotIncrement" or "NegDecrement" or
+                "CancelSum" or "CancelDifference" => (nz, 12),
+            "CancelDead" => (M68kConditionCodeSet.None, 0),
+            _ => (M68kConditionCodeSet.All, 31)
+        };
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, scratch, live, mask);
+    }
+
+    private void CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask)
+    {
         a.SetInstructionEffects(a.Offset, new((ushort)(scratch ? 253 : 255), 0, 127, 128, live,
             M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
-        Words(0x4E75);
+        a.EmitWord(0x4E75);
         var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
         a.OptimizeForCpu(target);
         var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
@@ -1027,6 +1086,16 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData("resultCarry")]
+    [InlineData("resultLive")]
+    [InlineData("sourceChanged")]
+    [InlineData("negExtend")]
+    [InlineData("negLive")]
+    [InlineData("unaryCarry")]
+    [InlineData("cancelOverflow")]
+    [InlineData("cancelSelf")]
+    [InlineData("cancelSource")]
+    [InlineData("cancelEntry")]
     [InlineData("liveShiftX")]
     [InlineData("differentShift")]
     [InlineData("shiftEntry")]
@@ -1053,6 +1122,15 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             var a = new M68kAssembler();
             ushort[] words = shape switch
             {
+                "resultCarry" => [0x2200, 0xD282, 0x2401],
+                "resultLive" => [0x2200, 0xC282, 0x2401],
+                "sourceChanged" => [0x2200, 0x2003, 0xC481],
+                "negExtend" or "negLive" => [0x2200, 0x4481, 0xD481],
+                "unaryCarry" => [0x4680, 0x5280],
+                "cancelOverflow" => [0xD480, 0xD483, 0x9480],
+                "cancelSelf" => [0xD480, 0xD482, 0x9480],
+                "cancelSource" => [0xD480, 0xD083, 0x9480],
+                "cancelEntry" => [0xB182, 0xB782, 0xB182],
                 "liveShiftX" => [0xE088, 0xE088, 0x0280, 0, 255],
                 "differentShift" => [0xE288, 0xE480],
                 "shiftEntry" => [0xE288, 0xE488],
@@ -1074,18 +1152,20 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             };
             for (int i = 0; i < words.Length; i++)
             {
-                if ((shape is "alternateEntry" or "shiftEntry" && i == 1) ||
+                if ((shape is "alternateEntry" or "shiftEntry" or "cancelEntry" && i == 1) ||
                     (shape == "testEntry" && i == 2)) a.Mark("external_entry");
                 a.EmitWord(words[i]);
             }
             var live = shape switch
             {
+                "negExtend" => M68kConditionCodeSet.Extend,
+                "cancelSelf" or "cancelSource" or "negLive" or
                 "wouldGrow" or "dependentCopy" or "differentWidth" => M68kConditionCodeSet.Zero,
                 "wrongBit" or "testEntry" => M68kConditionCodeSet.All & ~M68kConditionCodeSet.Zero,
                 "outOfRange" => M68kConditionCodeSet.Carry,
                 _ => M68kConditionCodeSet.All
             };
-            a.SetInstructionEffects(a.Offset, new((ushort)(shape is "signed" or "outOfRange" ? 253 : 255),
+            a.SetInstructionEffects(a.Offset, new((ushort)(shape is "signed" or "outOfRange" or "sourceChanged" or "resultCarry" or "negExtend" ? 253 : 255),
                 0, 127, 128, live, M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
             a.EmitWord(0x4E75);
             var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;

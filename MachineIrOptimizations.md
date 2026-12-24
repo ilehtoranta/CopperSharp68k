@@ -1091,6 +1091,47 @@ The tests compare each input on the same CPU and enforce independent budgets.
 | LeftSet | 12/50 → 6/36 | 12/13 → 6/10 | 12/5 → 6/3 | 12/5 → 6/3 |
 | RotateSetLive | 12/52 → 8/42 | 12/13 → 8/11 | 12/5 → 8/4 | 12/5 → 8/4 |
 
+### Register arithmetic after allocation
+
+After the transfer pass redirects a commutative operation to its final
+destination, forward the original input across up to two independent
+register moves. ADD, AND, OR and EOR can then consume the input directly.
+The temporary must be dead and its source must remain unchanged.
+
+A negated operand changes ADD to SUB or SUB to ADD. Complementing one
+input of EOR can instead complement the result. NOT followed by adding
+one becomes NEG, and NEG followed by subtracting one becomes NOT.
+Changes to arithmetic flags require dead carry, overflow and extend.
+
+Cancel inverse ADD/SUB pairs or repeated EORs across up to three updates
+of the same kind to the same accumulator. Reject any update that reads
+the accumulator as its second input. If an adjacent pair cancels and the
+flags remain observable, TST can supply the needed flags. All three
+rewrites use existing registers and shorten register-only sequences.
+
+Each cell shows bytes/peak modeled cycles for the original sequence and
+the optimized result including RTS. `M68kLoadedCopyTests.RegisterArithmetic`
+checks live registers, live flags, memory and cycles on each input with
+separate byte and cycle limits per CPU.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| ReassignAdd | 8/32 → 4/24 | 8/7 → 4/5 | 8/4 → 4/2 | 8/4 → 4/2 |
+| ReassignAnd | 8/32 → 4/24 | 8/7 → 4/5 | 8/4 → 4/2 | 8/4 → 4/2 |
+| ReassignOr | 8/32 → 4/24 | 8/7 → 4/5 | 8/4 → 4/2 | 8/4 → 4/2 |
+| ReassignXor | 8/32 → 4/24 | 8/7 → 4/5 | 8/4 → 4/2 | 8/4 → 4/2 |
+| ReassignGap | 10/36 → 6/28 | 10/8 → 6/6 | 10/5 → 6/3 | 10/5 → 6/3 |
+| NegAdd | 8/34 → 4/24 | 8/7 → 4/5 | 8/4 → 4/2 | 8/4 → 4/2 |
+| NegSub | 8/34 → 4/24 | 8/7 → 4/5 | 8/4 → 4/2 | 8/4 → 4/2 |
+| NotXorRegister | 8/34 → 6/30 | 8/7 → 6/6 | 8/4 → 6/3 | 8/4 → 6/3 |
+| NotIncrement | 6/30 → 4/22 | 6/6 → 4/5 | 6/3 → 4/2 | 6/3 → 4/2 |
+| NegDecrement | 6/30 → 4/22 | 6/6 → 4/5 | 6/3 → 4/2 | 6/3 → 4/2 |
+| CancelSum | 8/40 → 4/24 | 8/7 → 4/5 | 8/4 → 4/2 | 8/4 → 4/2 |
+| CancelDifference | 8/40 → 4/24 | 8/7 → 4/5 | 8/4 → 4/2 | 8/4 → 4/2 |
+| CancelXor | 8/40 → 4/24 | 8/7 → 4/5 | 8/4 → 4/2 | 8/4 → 4/2 |
+| CancelTest | 6/32 → 4/20 | 6/6 → 4/5 | 6/3 → 4/2 | 6/3 → 4/2 |
+| CancelDead | 6/32 → 2/16 | 6/6 → 2/4 | 6/3 → 2/1 | 6/3 → 2/1 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in
