@@ -19,7 +19,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryPropagateUnaryOperand(code, i, flow) ||
                 TryCancelRegisterArithmetic(code, i, flow) ||
                 TryFoldImmediateChain(code, i, flow) ||
-                TryFoldBaseDisplacement(first, use, flow) ||
+                TryFoldBaseDisplacement(code, i, flow) ||
                 TryRemoveNormalization(code, i, flow)) return true;
             int temp = first.Opcode >> 9 & 7;
             int mode = first.Opcode >> 3 & 7;
@@ -28,7 +28,8 @@ internal sealed partial class M68kPeepholeOptimizer
                 (first.Opcode & 7) == 7 || first.Length != (mode == 5 ? 4 : 2) ||
                 !PlainOperand(first)) continue;
 
-            if (TryFoldMemoryPredicate(code, i, flow, temp, size)) return true;
+            if (TryReverseMemoryComparison(code, i, flow, temp, size) ||
+                TryFoldMemoryPredicate(code, i, flow, temp, size)) return true;
 
             // Keep the memory read and its address update at the load.
             // Move only the register operation, across a short unique path.
@@ -89,12 +90,19 @@ internal sealed partial class M68kPeepholeOptimizer
 
     // LEA d(An),Am or an immediate adjustment followed by an access
     // through Am. No index, relocation, stack update or second EA.
-    private bool TryFoldBaseDisplacement(M68kEmittedInstruction first, M68kEmittedInstruction use,
+    private bool TryFoldBaseDisplacement(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow)
     {
+        var first = code[i];
+        var use = code[i + 1];
         int temp = first.Opcode >> 9 & 7, address = temp;
         int offset = unchecked((short)first.ExtensionWord);
-        if ((first.Opcode & 0xF1F8) == 0x41E8 && first.Length == 4) // LEA d16(An),Am
+        if ((first.Opcode & 0xF1F8) == 0x2048 && first.Length == 2) // MOVEA.L An,Am
+        {
+            address = first.Opcode & 7;
+            offset = 0;
+        }
+        else if ((first.Opcode & 0xF1F8) == 0x41E8 && first.Length == 4) // LEA d16(An),Am
             address = first.Opcode & 7;
         else if ((first.Opcode & 0xF1FF) is 0xD0FC or 0x90FC && first.Length == 4)
         {
@@ -115,23 +123,37 @@ internal sealed partial class M68kPeepholeOptimizer
         bool store = move && (op & 0x38) == 0;
         bool load = move && (op & 0x1C0) == 0;
         bool arithmetic = (op >> 12) is 8 or 9 or 11 or 12 or 13 && (op >> 6 & 7) <= 2;
-        if (!store && !load && !arithmetic) return false;
+        bool lea = (op & 0xF1C0) == 0x41C0;
+        int target = op >> 9 & 7;
+        if (lea ? target == 7 : !store && !load && !arithmetic) return false;
         int mode = store ? op >> 6 & 7 : op >> 3 & 7;
         if (mode is not (2 or 5) || (store ? op >> 9 & 7 : op & 7) != temp ||
             use.Length != (mode == 5 ? 4 : 2)) return false;
         if (mode == 5) offset += unchecked((short)use.ExtensionWord);
         int length = offset == 0 ? 2 : 4;
-        if (offset is < short.MinValue or > short.MaxValue || length >= first.Length + use.Length ||
+        if (offset is < short.MinValue or > short.MaxValue ||
             !CanFoldOperands(first, use) || !flow.TryGetFacts(use.Offset, out var facts) ||
-            (facts.LiveAddressAfter & (1 << temp)) != 0) return false;
+            ((!lea || target != temp) && (facts.LiveAddressAfter & (1 << temp)) != 0)) return false;
 
+        // A copy followed by an in-place adjustment and an access can
+        // shrink even when the adjustment and access alone break even.
+        int start = first.Offset, end = use.Offset + use.Length;
+        if (address == temp && i > 0 && (code[i - 1].Opcode & 0xFFF8) == (0x2048 | temp << 9) &&
+            (code[i - 1].Opcode & 7) != 7 && CanFoldOperands(code[i - 1], first) &&
+            CanFoldAcrossUnreferencedIlLabels(code[i - 1].Offset, end))
+        {
+            start = code[i - 1].Offset;
+            address = code[i - 1].Opcode & 7;
+        }
+        if (length >= end - start) return false;
         int newMode = offset == 0 ? 2 : 5;
         int replacement = store ? (op & 0xF03F) | address << 9 | newMode << 6 :
             (op & 0xFFC0) | newMode << 3 | address;
-        MoveLabelsToOffset(use.Offset, use.Offset + use.Length, first.Offset);
-        _buffer.WriteWord(first.Offset, replacement);
-        if (offset != 0) _buffer.WriteWord(first.Offset + 2, unchecked((ushort)offset));
-        _buffer.RemoveBytes(first.Offset + length, first.Length + use.Length - length);
+        if (lea && offset == 0) replacement = 0x2048 | target << 9 | address;
+        MoveLabelsToOffset(start + 1, end, start);
+        _buffer.WriteWord(start, replacement);
+        if (offset != 0) _buffer.WriteWord(start + 2, unchecked((ushort)offset));
+        _buffer.RemoveBytes(start + length, end - start - length);
         return true;
     }
 

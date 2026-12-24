@@ -528,11 +528,7 @@ internal sealed partial class M68kPeepholeOptimizer
         if (at + 1 != skip) return null;
         // CMP reads memory as its source, so reverse the comparison.
         // Conditions that only observe V or N cannot be swapped.
-        int reversed = condition switch
-        {
-            2 => 5, 3 => 4, 4 => 3, 5 => 2, 6 or 7 => condition,
-            12 => 15, 13 => 14, 14 => 13, 15 => 12, _ => -1
-        };
+        int reversed = ReverseComparisonCondition(condition);
         if (reversed < 0) return null;
         int inputs = setup.Count == 0 ? 1 << threshold : 0;
         return new(inputs, setup, [0xB018 | size | threshold << 9 | cursor], reversed,

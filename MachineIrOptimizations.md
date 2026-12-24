@@ -1132,6 +1132,54 @@ separate byte and cycle limits per CPU.
 | CancelTest | 6/32 → 4/20 | 6/6 → 4/5 | 6/3 → 4/2 | 6/3 → 4/2 |
 | CancelDead | 6/32 → 2/16 | 6/6 → 2/4 | 6/3 → 2/1 | 6/3 → 2/1 |
 
+### Reversed comparisons and chained addresses
+
+When a memory load supplies the destination of CMP and the temporary
+dies, move the read into CMP and reverse the following Bcc or Scc.
+Preserve the read width, displacement and address updates. The swap
+preserves X and Z. Reject other live flags after the consumer.
+
+For a redundant register comparison in the opposite order, prove that
+every incoming path supplies the reversed relation. Check all NZVC bits
+during that search because the new condition can need additional flags.
+For example, reversing CS to HI adds a dependency on Z. A mixed ordering
+at a join permits only equality reuse.
+
+Combine address copies, immediate adjustments and LEA displacements when
+the signed sum fits 16 bits and the intermediate address dies or is
+overwritten by the final LEA. A zero sum can use MOVEA.L. Exclude A7,
+relocations and internal entries. Each rewrite shortens the sequence
+after register allocation without using new temporary registers.
+
+Each cell shows bytes/peak modeled cycles before and after including RTS.
+`M68kLoadedCopyTests.ComparisonAndAddressChains` enforces independent
+limits and compares execution for each input on the same processor model.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| MemoryHigher | 8/34 → 6/30 | 8/10 → 6/9 | 8/4 → 6/3 | 8/4 → 6/3 |
+| MemoryLowerSame | 8/34 → 6/30 | 8/10 → 6/9 | 8/4 → 6/3 | 8/4 → 6/3 |
+| MemoryCarryClear | 8/34 → 6/30 | 8/10 → 6/9 | 8/4 → 6/3 | 8/4 → 6/3 |
+| MemoryCarrySet | 8/34 → 6/30 | 8/10 → 6/9 | 8/4 → 6/3 | 8/4 → 6/3 |
+| MemoryEqual | 8/34 → 6/30 | 8/10 → 6/9 | 8/4 → 6/3 | 8/4 → 6/3 |
+| MemoryNotEqual | 8/34 → 6/30 | 8/10 → 6/9 | 8/4 → 6/3 | 8/4 → 6/3 |
+| MemoryGreaterEqual | 8/34 → 6/30 | 8/10 → 6/9 | 8/4 → 6/3 | 8/4 → 6/3 |
+| MemoryLess | 8/34 → 6/30 | 8/10 → 6/9 | 8/4 → 6/3 | 8/4 → 6/3 |
+| MemoryGreater | 8/34 → 6/30 | 8/10 → 6/9 | 8/4 → 6/3 | 8/4 → 6/3 |
+| MemoryLessEqual | 8/34 → 6/30 | 8/10 → 6/9 | 8/4 → 6/3 | 8/4 → 6/3 |
+| PostBranch | 10/46 → 8/42 | 10/11 → 8/10 | 10/5 → 8/4 | 10/5 → 8/4 |
+| WordField | 10/38 → 8/34 | 10/10 → 8/9 | 10/4 → 8/3 | 10/4 → 8/3 |
+| PreLong | 8/42 → 6/38 | 8/11 → 6/10 | 8/4 → 6/3 | 8/4 → 6/3 |
+| ReverseJoin | 12/46 → 10/40 | 12/11 → 10/10 | 12/6 → 10/5 | 12/6 → 10/5 |
+| ReverseBranch | 12/46 → 10/40 | 12/11 → 10/10 | 12/6 → 10/5 | 12/6 → 10/5 |
+| ReverseWord | 10/34 → 8/30 | 10/9 → 8/8 | 10/5 → 8/4 | 10/5 → 8/4 |
+| LeaPair | 10/32 → 6/24 | 10/8 → 6/6 | 10/3 → 6/2 | 10/3 → 6/2 |
+| LeaZero | 10/32 → 4/20 | 10/8 → 4/5 | 10/3 → 4/2 | 10/3 → 4/2 |
+| LeaCopy | 8/28 → 6/24 | 8/7 → 6/6 | 8/3 → 6/2 | 8/3 → 6/2 |
+| LeaInPlace | 10/32 → 6/24 | 10/8 → 6/6 | 10/3 → 6/2 | 10/3 → 6/2 |
+| CopyQuickLoad | 10/44 → 6/32 | 10/9 → 6/7 | 10/4 → 6/2 | 10/4 → 6/2 |
+| CopyQuickStore | 8/40 → 6/32 | 8/8 → 6/7 | 8/4 → 6/3 | 8/4 → 6/3 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

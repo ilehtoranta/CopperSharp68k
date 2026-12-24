@@ -1055,23 +1055,109 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         CheckRegisterSequence(a, target, model, bytes, cycles, shape, scratch, live, mask);
     }
 
-    private void CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
-        int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask)
+    [Theory]
+    [CpuBudget(6, 30, 6, 9, 6, 3, 6, 3, "MemoryHigher")]
+    [CpuBudget(6, 30, 6, 9, 6, 3, 6, 3, "MemoryLowerSame")]
+    [CpuBudget(6, 30, 6, 9, 6, 3, 6, 3, "MemoryCarryClear")]
+    [CpuBudget(6, 30, 6, 9, 6, 3, 6, 3, "MemoryCarrySet")]
+    [CpuBudget(6, 30, 6, 9, 6, 3, 6, 3, "MemoryEqual")]
+    [CpuBudget(6, 30, 6, 9, 6, 3, 6, 3, "MemoryNotEqual")]
+    [CpuBudget(6, 30, 6, 9, 6, 3, 6, 3, "MemoryGreaterEqual")]
+    [CpuBudget(6, 30, 6, 9, 6, 3, 6, 3, "MemoryLess")]
+    [CpuBudget(6, 30, 6, 9, 6, 3, 6, 3, "MemoryGreater")]
+    [CpuBudget(6, 30, 6, 9, 6, 3, 6, 3, "MemoryLessEqual")]
+    [CpuBudget(8, 42, 8, 10, 8, 4, 8, 4, "PostBranch")]
+    [CpuBudget(8, 34, 8, 9, 8, 3, 8, 3, "WordField")]
+    [CpuBudget(6, 38, 6, 10, 6, 3, 6, 3, "PreLong")]
+    [CpuBudget(10, 40, 10, 10, 10, 5, 10, 5, "ReverseJoin")]
+    [CpuBudget(10, 40, 10, 10, 10, 5, 10, 5, "ReverseBranch")]
+    [CpuBudget(8, 30, 8, 8, 8, 4, 8, 4, "ReverseWord")]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "LeaPair")]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "LeaZero")]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "LeaCopy")]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "LeaInPlace")]
+    [CpuBudget(6, 32, 6, 7, 6, 2, 6, 2, "CopyQuickLoad")]
+    [CpuBudget(6, 32, 6, 7, 6, 3, 6, 3, "CopyQuickStore")]
+    public void ComparisonAndAddressChains(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
     {
-        a.SetInstructionEffects(a.Offset, new((ushort)(scratch ? 253 : 255), 0, 127, 128, live,
+        var a = new M68kAssembler();
+        void Words(params ushort[] words)
+        {
+            foreach (var word in words) a.EmitWord(word);
+        }
+        void Branch(M68kCondition condition)
+        {
+            a.EmitBranch(condition, "method:comparison:BB2");
+            Words(0x264A); // MOVEA.L A2,A3, preserving flags
+            a.Mark("method:comparison:BB2");
+        }
+        bool scratch = true, address = false;
+        switch (shape)
+        {
+            case "PostBranch":
+                Words(0x2218, 0xB280);
+                Branch(M68kCondition.GreaterThan);
+                break;
+            case "WordField": Words(0x3228, 6, 0xB240, 0x53C3); break;
+            case "PreLong": Words(0x2220, 0xB280, 0x5DC3); break;
+            case "ReverseJoin":
+                scratch = false;
+                Words(0xB081);
+                Branch(M68kCondition.Equal);
+                Words(0xB280, 0x5EC2);
+                break;
+            case "ReverseBranch":
+                scratch = false;
+                Words(0xB081, 0x57C3, 0xB280);
+                Branch(M68kCondition.CarrySet);
+                break;
+            case "ReverseWord":
+                scratch = false;
+                Words(0xB041, 0x264A, 0xB240, 0x5CC2);
+                break;
+            case "LeaPair": address = true; Words(0x43E8, 12, 0x45E9, 20); break;
+            case "LeaZero": address = true; Words(0x43E8, 12, 0x45E9, 0xFFF4); break;
+            case "LeaCopy": address = true; Words(0x2248, 0x45E9, 24); break;
+            case "LeaInPlace": address = true; Words(0x43E8, 12, 0x43E9, 0xFFE0); break;
+            case "CopyQuickLoad": address = true; Words(0x2248, 0x5889, 0x2029, 8); break;
+            case "CopyQuickStore": address = true; Words(0x2248, 0x5989, 0x2280); break;
+            default:
+                // Compare a variable byte with the low byte of D2, then Scc D3.
+                int condition = shape switch
+                {
+                    "MemoryHigher" => 2, "MemoryLowerSame" => 3,
+                    "MemoryCarryClear" => 4, "MemoryCarrySet" => 5,
+                    "MemoryEqual" => 7, "MemoryNotEqual" => 6,
+                    "MemoryGreaterEqual" => 12, "MemoryLess" => 13,
+                    "MemoryGreater" => 14, "MemoryLessEqual" => 15,
+                    _ => throw new ArgumentException(shape)
+                };
+                Words(0x1218, 0xB202, (ushort)(0x50C3 | condition << 8));
+                break;
+        }
+        bool deadBase = address && shape != "LeaInPlace";
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, scratch && !address,
+            address ? M68kConditionCodeSet.All : M68kConditionCodeSet.Zero | M68kConditionCodeSet.Extend,
+            address ? 31 : 20, deadBase);
+    }
+
+    private void CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false)
+    {
+        a.SetInstructionEffects(a.Offset, new((ushort)(scratch ? 253 : 255), 0, (ushort)(deadBase ? 125 : 127), 128, live,
             M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
         a.EmitWord(0x4E75);
         var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
         a.OptimizeForCpu(target);
         var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
         long peak = 0, prior = 0;
-        foreach (uint value in new uint[] { 0, 127, 199, 200, 201, 255, 0x7FFFFFFF, 0x80000000, 0xA5550001, 0xFFFFFFFD, uint.MaxValue })
+        foreach (uint value in new uint[] { 0, 1, 2, 3, 127, 128, 199, 200, 201, 255, 0x7FFFFFFF, 0x80000000, 0xA5550001, 0xFFFFFFFD, uint.MaxValue })
         {
             ushort flags = (ushort)(value & 31);
             var original = Execute(before, model, 128, flags, value);
             var result = Execute(code, model, 128, flags, value);
             for (int i = 0; i < original.Registers.Length; i++)
-                if (!scratch || i != 1) Assert.Equal(original.Registers[i], result.Registers[i]);
+                if ((!scratch || i != 1) && (!deadBase || i != 9)) Assert.Equal(original.Registers[i], result.Registers[i]);
             Assert.Equal(original.Flags & mask, result.Flags & mask);
             Assert.Equal(original.Accesses, result.Accesses);
             Assert.Equal(original.Memory, result.Memory);
@@ -1086,6 +1172,45 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReversedComparisonRequiresConsistentIncomingFlags(bool clobberZero)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = new M68kAssembler();
+            a.EmitWord(0xB081); // CMP.L D1,D0
+            a.EmitBranch(M68kCondition.GreaterThan, "method:incoming:BB2");
+            if (clobberZero)
+            {
+                a.EmitWord(0x0803); // BTST changes Z, needed by the reversed HI
+                a.EmitWord(0);
+            }
+            else a.EmitWord(0xB280); // opposite orientation on this path
+            a.EmitWord((ushort)(clobberZero ? 0x57C3 : 0x5BC3)); // SEQ or SMI keeps the producer live
+            a.Mark("method:incoming:BB2");
+            a.EmitWord(0xB280);
+            a.EmitWord(0x55C2); // SCS D2
+            a.SetInstructionEffects(a.Offset, new(255, 0, 127, 128, M68kConditionCodeSet.None,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            Assert.EndsWith("B28055C24E75", Convert.ToHexString(code));
+        }
+    }
+
+    [Theory]
+    [InlineData("memoryValueLive")]
+    [InlineData("memoryFlagsLive")]
+    [InlineData("memoryMinus")]
+    [InlineData("reverseFlagsLive")]
+    [InlineData("reverseClobber")]
+    [InlineData("reverseEntry")]
+    [InlineData("baseLive")]
+    [InlineData("offsetOverflow")]
+    [InlineData("baseEntry")]
     [InlineData("resultCarry")]
     [InlineData("resultLive")]
     [InlineData("sourceChanged")]
@@ -1122,6 +1247,12 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             var a = new M68kAssembler();
             ushort[] words = shape switch
             {
+                "memoryValueLive" or "memoryFlagsLive" => [0x2218, 0xB280, 0x5EC2],
+                "memoryMinus" => [0x2218, 0xB280, 0x5BC2],
+                "reverseFlagsLive" or "reverseEntry" => [0xB081, 0x57C3, 0xB280, 0x5EC2],
+                "reverseClobber" => [0xB081, 0x57C3, 0x2803, 0xB280, 0x5EC2],
+                "baseLive" or "baseEntry" => [0x43E8, 12, 0x45E9, 20],
+                "offsetOverflow" => [0x43E8, 32767, 0x45E9, 16],
                 "resultCarry" => [0x2200, 0xD282, 0x2401],
                 "resultLive" => [0x2200, 0xC282, 0x2401],
                 "sourceChanged" => [0x2200, 0x2003, 0xC481],
@@ -1153,11 +1284,12 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             for (int i = 0; i < words.Length; i++)
             {
                 if ((shape is "alternateEntry" or "shiftEntry" or "cancelEntry" && i == 1) ||
-                    (shape == "testEntry" && i == 2)) a.Mark("external_entry");
+                    (shape is "testEntry" or "reverseEntry" or "baseEntry" && i == 2)) a.Mark("external_entry");
                 a.EmitWord(words[i]);
             }
             var live = shape switch
             {
+                "memoryValueLive" or "memoryMinus" or "reverseEntry" or "reverseClobber" or
                 "negExtend" => M68kConditionCodeSet.Extend,
                 "cancelSelf" or "cancelSource" or "negLive" or
                 "wouldGrow" or "dependentCopy" or "differentWidth" => M68kConditionCodeSet.Zero,
@@ -1165,8 +1297,11 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
                 "outOfRange" => M68kConditionCodeSet.Carry,
                 _ => M68kConditionCodeSet.All
             };
-            a.SetInstructionEffects(a.Offset, new((ushort)(shape is "signed" or "outOfRange" or "sourceChanged" or "resultCarry" or "negExtend" ? 253 : 255),
-                0, 127, 128, live, M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            bool deadData = shape is "signed" or "outOfRange" or "sourceChanged" or "resultCarry" or
+                "negExtend" or "memoryFlagsLive" or "memoryMinus";
+            bool deadBase = shape is "baseEntry" or "offsetOverflow";
+            a.SetInstructionEffects(a.Offset, new((ushort)(deadData ? 253 : 255),
+                0, (ushort)(deadBase ? 125 : 127), 128, live, M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
             a.EmitWord(0x4E75);
             var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
             a.OptimizeForCpu(target);

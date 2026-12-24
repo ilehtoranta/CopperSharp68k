@@ -419,7 +419,7 @@ public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
     [Theory]
     [InlineData("same", true)]
     [InlineData("opposite-equal", true)]
-    [InlineData("opposite-carry", false)]
+    [InlineData("opposite-carry", true)]
     [InlineData("other-width", false)]
     [InlineData("other-source", false)]
     [InlineData("other-immediate", false)]
@@ -459,6 +459,12 @@ public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
         a.OptimizeForCpu(scenario == "cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
         var code = M68kInstructionDataflow.Analyze(a).Instructions;
         Assert.Equal(reuse ? 1 : 2, code.Count(i => (i.Opcode & 0xF000) == 0xB000 || i.Opcode == 0x0C81));
+        if (scenario == "opposite-carry")
+        {
+            // D0 < D1 uses HI after CMP.L D0,D1. Equality must fall through.
+            Assert.Contains(code, i => (i.Opcode & 0xFF00) == 0x6200);
+            Assert.DoesNotContain(code, i => (i.Opcode & 0xFF00) == 0x6500);
+        }
     }
 }
 

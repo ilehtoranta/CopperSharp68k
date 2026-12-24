@@ -7,6 +7,57 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    private static int ReverseComparisonCondition(int condition) => condition switch
+    {
+        2 => 5, 3 => 4, 4 => 3, 5 => 2, 6 or 7 => condition,
+        12 => 15, 13 => 14, 14 => 13, 15 => 12, _ => -1
+    };
+
+    // Swapping CMP operands preserves X and Z. Rewrite one relational
+    // consumer only when no other user observes the changed N, V or C.
+    private bool TryReverseConsumer(M68kEmittedInstruction compare, M68kEmittedInstruction use,
+        M68kInstructionDataflow flow, out int replacement)
+    {
+        replacement = 0;
+        int reversed = ReverseComparisonCondition(use.Opcode >> 8 & 15);
+        if (reversed < 0 || use.Offset != compare.Offset + compare.Length ||
+            !use.IsDecoded || HasInternalLabel(use) || HasAddressFixup(use) ||
+            _assembler.TryGetInstructionEffects(use.Offset, out _) ||
+            !flow.TryGetFacts(use.Offset, out var facts) ||
+            (facts.LiveConditionsAfter & ~(M68kConditionCodeSet.Extend | M68kConditionCodeSet.Zero)) != 0 ||
+            !CanFoldAcrossUnreferencedIlLabels(compare.Offset, use.Offset + use.Length) ||
+            _assembler.HasReturnAddressInRange(compare.Offset + 1, use.Offset + use.Length)) return false;
+        if (use.Kind == M68kInstructionKind.ConditionalBranch)
+        {
+            if ((use.Opcode & 0xF000) != 0x6000 || !TryGetBranch(use.Offset, out _)) return false;
+        }
+        else if (use.Kind != M68kInstructionKind.Normal || (use.Opcode & 0xF0F8) != 0x50C0) return false;
+        replacement = (use.Opcode & 0xF0FF) | reversed << 8;
+        return true;
+    }
+
+    private bool TryReverseMemoryComparison(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow, int temp, int size)
+    {
+        var load = code[i];
+        var compare = code[i + 1];
+        int other = compare.Opcode & 7;
+        if (i + 2 >= code.Count || other == temp ||
+            compare.Opcode != (0xB000 | temp << 9 | size << 6 | other) ||
+            !CanFoldOperands(load, compare) || !flow.TryGetFacts(compare.Offset, out var facts) ||
+            (facts.LiveDataAfter & (1 << temp)) != 0 ||
+            !TryReverseConsumer(compare, code[i + 2], flow, out int replacement) ||
+            !CanFoldAcrossUnreferencedIlLabels(load.Offset, code[i + 2].Offset + code[i + 2].Length)) return false;
+
+        // Only the opcode changes at the read. Keep its displacement and
+        // predecrement/postincrement, and the original branch fixup.
+        _buffer.WriteWord(load.Offset, 0xB000 | other << 9 | size << 6 | (load.Opcode & 63));
+        _buffer.WriteWord(code[i + 2].Offset, replacement);
+        MoveLabelsToOffset(compare.Offset, code[i + 2].Offset, load.Offset);
+        _buffer.RemoveBytes(compare.Offset, compare.Length);
+        return true;
+    }
+
     // A branch can use one relation and leave the same comparison available
     // for a different relation in a successor. Check every incoming path.
     private bool TryReuseComparisonFlags(M68kInstructionDataflow dataflow)
@@ -24,7 +75,19 @@ internal sealed partial class M68kPeepholeOptimizer
             var needed = facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend;
             if (needed == M68kConditionCodeSet.None) continue;
             int budget = 16;
-            if (!AvailableAt(i)) continue;
+            bool reverse = false, sawSwapped = false;
+            if (!AvailableAt(i))
+            {
+                if (!sawSwapped || !TryReverseConsumer(test, code[i + 1], dataflow, out int replacement))
+                    continue;
+                // Require the same orientation along every edge. The new
+                // predicate can also read Z where the original used only C.
+                budget = 16;
+                reverse = true;
+                needed = M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend;
+                if (!AvailableAt(i)) continue;
+                _buffer.WriteWord(code[i + 1].Offset, replacement);
+            }
             MoveLabelsToOffset(test.Offset, test.Offset + test.Length, test.Offset + test.Length);
             _buffer.RemoveBytes(test.Offset, test.Length);
             return true;
@@ -63,13 +126,17 @@ internal sealed partial class M68kPeepholeOptimizer
                     var op = code[previous];
                     if (!op.IsDecoded || HasAddressFixup(op) || HasInternalLabel(op) ||
                         _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
-                    if (op.Opcode == test.Opcode && op.Length == test.Length &&
+                    if (!reverse && op.Opcode == test.Opcode && op.Length == test.Length &&
                         (registers || (test.Length == 6 ? op.ExtensionLong == test.ExtensionLong :
                             op.ExtensionWord == test.ExtensionWord))) continue;
-                    if (MatchesDifference(previous, op)) continue;
-                    // Swapping the two operands preserves equality alone.
-                    if (registers && needed == M68kConditionCodeSet.Zero &&
-                        op.Opcode == ((test.Opcode & 0xF1F8) | (test.Opcode & 7) << 9 | (test.Opcode >> 9 & 7))) continue;
+                    if (!reverse && MatchesDifference(previous, op)) continue;
+                    if (registers &&
+                        op.Opcode == ((test.Opcode & 0xF1F8) | (test.Opcode & 7) << 9 | (test.Opcode >> 9 & 7)))
+                    {
+                        if (reverse || needed == M68kConditionCodeSet.Zero) continue;
+                        sawSwapped = true;
+                        return false;
+                    }
                     if (op.Kind is M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch)
                     {
                         if ((op.Opcode & 0xF000) != 0x6000 || !TryGetBranch(op.Offset, out _)) return false;
