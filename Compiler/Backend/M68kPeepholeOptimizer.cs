@@ -279,6 +279,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				TryForwardMemoryLoadToFinalDataRegister(dataflow) ||
 				TryForwardMemoryLoadIntoArithmetic(dataflow) ||
 				TryForwardMemoryLoadThroughStackToAddressRegister() ||
+				TryFoldShiftPairs(dataflow) ||
 				TryUseSwapClearForLongShiftBySixteen(dataflow) ||
 				TryCompactCanonicalBooleanMaterialization(dataflow) ||
 				TryFoldCarryAndSelect(dataflow) ||

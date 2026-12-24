@@ -63,8 +63,8 @@ internal sealed partial class M68kPeepholeOptimizer
     {
         var first = code[i];
         if (!Decode(first, out int kind, out uint left)) return false;
-        int reg = first.Opcode & 7, size = first.Opcode >> 6 & 3;
-        uint mask = size switch { 0 => 255, 1 => 65535, _ => uint.MaxValue };
+        int reg = first.Opcode & 7, firstSize = first.Opcode >> 6 & 3;
+        uint firstMask = firstSize switch { 0 => 255, 1 => 65535, _ => uint.MaxValue };
         for (int j = i + 1; j < code.Count && j <= i + 3; j++)
         {
             var last = code[j];
@@ -73,29 +73,56 @@ internal sealed partial class M68kPeepholeOptimizer
             if ((last.Opcode & 0xF1F0) is 0x2000 or 0x2040 &&
                 (last.Opcode & 15) != reg && ((last.Opcode & 64) != 0 || (last.Opcode >> 9 & 7) != reg))
                 continue;
-            if ((first.Opcode & 0xC7) != (last.Opcode & 0xC7) ||
-                !Decode(last, out int other, out uint right) || kind != other ||
+            int size = firstSize;
+            uint mask = firstMask;
+            int finalSize = last.Opcode >> 6 & 3;
+            if (reg != (last.Opcode & 7) || !Decode(last, out int other, out uint right) ||
                 !flow.TryGetFacts(last.Offset, out var facts)) break;
+            if (size != finalSize)
+            {
+                // Earlier narrowing can leave a word operation before a
+                // long one. Extend the first mask with identity bits.
+                if (size != 1 || finalSize != 2 || kind == 0x600 || other == 0x600) break;
+                left = kind == 0x200 ? left | 0xFFFF0000u : left & 0xFFFF;
+                mask = uint.MaxValue;
+                size = finalSize;
+            }
 
             var live = facts.LiveConditionsAfter;
             // The final sign and zero agree even when the intermediate wraps.
             if (kind == 0x600 && (live & (M68kConditionCodeSet.Carry |
                 M68kConditionCodeSet.Overflow | M68kConditionCodeSet.Extend)) != 0) break;
-            uint value = (kind switch
+            uint value;
+            int resultKind = kind;
+            if (kind == 0x600 || other == 0x600)
             {
-                0 => left | right,
-                0x200 => left & right,
-                0xA00 => left ^ right,
-                _ => unchecked(left + right)
-            }) & mask;
+                if (kind != other) break;
+                value = unchecked(left + right) & mask;
+            }
+            else
+            {
+                // Evaluate the bitwise function for each possible input bit.
+                // Only collapse it if a single instruction matches every bit.
+                uint zero = Apply(other, Apply(kind, 0, left), right) & mask;
+                uint ones = Apply(other, Apply(kind, mask, left), right) & mask;
+                if (zero == 0) (resultKind, value) = (0x200, ones);
+                else if (ones == mask) (resultKind, value) = (0, zero);
+                else if ((ones ^ zero) == mask) (resultKind, value) = (0xA00, zero);
+                else break;
+            }
             int length = size == 2 ? 6 : 4;
-            int opcode = kind | size << 6 | reg;
+            int opcode = resultKind | size << 6 | reg;
             uint negative = unchecked(0u - value) & mask;
-            if (value == (kind == 0x200 ? mask : 0) &&
+            if (value == (resultKind == 0x200 ? mask : 0) &&
                 (live & (kind == 0x600 ? M68kConditionCodeSet.All :
                     M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend)) == 0)
                 length = 0;
-            else if (size == 2 && ((kind == 0x200 && value == 0) || (kind == 0 && value == mask)))
+            else if (resultKind == 0xA00 && value == mask)
+            {
+                length = 2;
+                opcode = 0x4600 | size << 6 | reg;
+            }
+            else if (size == 2 && ((resultKind == 0x200 && value == 0) || (resultKind == 0 && value == mask)))
             {
                 // A constant long result has the same NZVC and preserves X.
                 length = 2;
@@ -118,7 +145,21 @@ internal sealed partial class M68kPeepholeOptimizer
             _buffer.RemoveBytes(first.Offset, first.Length);
             return true;
         }
+        if (kind == 0xA00 && (left & firstMask) == firstMask && first.Length > 2 && PlainOperand(first) &&
+            CanFoldAcrossUnreferencedIlLabels(first.Offset, first.Offset + first.Length))
+        {
+            _buffer.WriteWord(first.Offset, 0x4600 | firstSize << 6 | reg);
+            _buffer.RemoveBytes(first.Offset + 2, first.Length - 2);
+            return true;
+        }
         return false;
+
+        static uint Apply(int operation, uint input, uint operand) => operation switch
+        {
+            0 => input | operand,
+            0x200 => input & operand,
+            _ => input ^ operand
+        };
 
         static bool Decode(M68kEmittedInstruction op, out int kind, out uint value)
         {
@@ -126,6 +167,12 @@ internal sealed partial class M68kPeepholeOptimizer
             value = 0;
             int size = op.Opcode >> 6 & 3;
             if ((op.Opcode & 0x38) != 0 || size == 3) return false;
+            if (kind == 0x4600 && op.Length == 2)
+            {
+                kind = 0xA00;
+                value = uint.MaxValue;
+                return true;
+            }
             if ((op.Opcode >> 12) == 5 && op.Length == 2)
             {
                 value = (uint)(op.Opcode >> 9 & 7);

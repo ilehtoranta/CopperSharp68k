@@ -1056,6 +1056,41 @@ and compares each input against the original sequence on the same model.
 | BranchDifference | 12/46 → 10/40 | 12/10 → 10/9 | 12/6 → 10/5 | 12/6 → 10/5 |
 | DirectByte | 8/32 → 6/28 | 8/9 → 6/8 | 8/3 → 6/2 | 8/3 → 6/2 |
 
+### Immediate shifts, mixed masks and shifted-bit predicates
+
+Combine same-direction immediate long shifts or rotates when the sum fits
+one instruction. For a masked half swap or two equal opposite shifts,
+fold the discarded bits into the final ANDI. Ordinary rotates preserve X.
+Removing shifts requires dead X when the replacement no longer supplies it.
+
+For mixed AND, OR, XOR and NOT operations, evaluate each result bit for
+both possible input bits. Keep a single operation only if its truth table
+matches across the full width. A preceding word operation leaves the high
+word unchanged. An all-ones XOR can use NOT.
+
+When a bit test inspects the last bit shifted out of a saved input, use
+CC for EQ and CS for NE. Keep the saved input if live. Preserve the test
+when Z is needed beyond the branch or condition byte. These changes operate
+on allocated registers and add no stack accesses or register saves.
+
+Each cell shows bytes/peak modeled cycles before and after, including RTS.
+The tests compare each input on the same CPU and enforce independent budgets.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| ShiftEight | 6/48 → 4/40 | 6/10 → 4/7 | 6/3 → 4/2 | 6/3 → 4/2 |
+| RotateFive | 6/42 → 4/34 | 6/12 → 4/8 | 6/3 → 4/2 | 6/3 → 4/2 |
+| ShiftMask | 12/80 → 10/36 | 12/13 → 10/9 | 12/4 → 10/3 | 12/4 → 10/3 |
+| ReverseMask | 12/64 → 8/32 | 12/14 → 8/7 | 12/4 → 8/2 | 12/4 → 8/2 |
+| RotateMask | 12/80 → 10/36 | 12/15 → 10/9 | 12/4 → 10/3 | 12/4 → 10/3 |
+| OrAnd | 14/48 → 8/32 | 14/10 → 8/7 | 14/3 → 8/2 | 14/3 → 8/2 |
+| XorOr | 14/48 → 8/32 | 14/10 → 8/7 | 14/3 → 8/2 | 14/3 → 8/2 |
+| NotXor | 10/38 → 8/32 | 10/8 → 8/7 | 10/3 → 8/2 | 10/3 → 8/2 |
+| AllOnes | 8/32 → 4/22 | 8/7 → 4/5 | 8/2 → 4/2 | 8/2 → 4/2 |
+| ShiftBranch | 14/52 → 8/38 | 14/13 → 8/10 | 14/6 → 8/4 | 14/6 → 8/4 |
+| LeftSet | 12/50 → 6/36 | 12/13 → 6/10 | 12/5 → 6/3 | 12/5 → 6/3 |
+| RotateSetLive | 12/52 → 8/42 | 12/13 → 8/11 | 12/5 → 8/4 | 12/5 → 8/4 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

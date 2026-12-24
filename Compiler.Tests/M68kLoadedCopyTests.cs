@@ -898,6 +898,18 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
     [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "Difference")]
     [CpuBudget(8, 28, 8, 7, 8, 3, 8, 3, "ImmediateDifference")]
     [CpuBudget(10, 40, 10, 9, 10, 5, 10, 5, "BranchDifference")]
+    [CpuBudget(4, 40, 4, 7, 4, 2, 4, 2, "ShiftEight")]
+    [CpuBudget(4, 34, 4, 8, 4, 2, 4, 2, "RotateFive")]
+    [CpuBudget(10, 36, 10, 9, 10, 3, 10, 3, "ShiftMask")]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "ReverseMask")]
+    [CpuBudget(10, 36, 10, 9, 10, 3, 10, 3, "RotateMask")]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "OrAnd")]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "XorOr")]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "NotXor")]
+    [CpuBudget(4, 22, 4, 5, 4, 2, 4, 2, "AllOnes")]
+    [CpuBudget(8, 38, 8, 10, 8, 4, 8, 4, "ShiftBranch")]
+    [CpuBudget(6, 36, 6, 10, 6, 3, 6, 3, "LeftSet")]
+    [CpuBudget(8, 42, 8, 11, 8, 4, 8, 4, "RotateSetLive")]
     public void ImmediateOperands(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
     {
         var a = new M68kAssembler();
@@ -910,6 +922,37 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         }
         switch (shape)
         {
+            case "ShiftEight": Words(0xE688, 0xEA88); break; // LSR.L #3 then #5
+            case "RotateFive": Words(0xE598, 0xE798); break;
+            case "ShiftMask":
+            case "ReverseMask":
+                live &= ~M68kConditionCodeSet.Extend;
+                mask = 15;
+                if (shape == "ShiftMask") Words(0xE088, 0xE088, 0x0280, 0, 255);
+                else Words(0xE988, 0xE888, 0x0280, 0xFFFF, 0xABCD);
+                break;
+            case "RotateMask": Words(0xE098, 0xE098, 0x0280, 0xF000, 0x1010); break;
+            case "OrAnd": Words(0x0080, 0xFF00, 0, 0x0280, 0x00FF, 0xFFFF); break;
+            case "XorOr": Words(0x0A80, 0, 0xF000, 0x0080, 0x1010, 0xFFFF); break;
+            case "NotXor": Words(0x4680, 0x0A80, 0x1234, 0x5678); break;
+            case "AllOnes": Words(0x0A80, 0xFFFF, 0xFFFF); break;
+            case "ShiftBranch":
+            case "LeftSet":
+            case "RotateSetLive":
+                live &= ~M68kConditionCodeSet.Zero;
+                mask = 27;
+                scratch = shape != "RotateSetLive";
+                Words(0x2200);
+                if (shape == "ShiftBranch")
+                {
+                    Words(0xE288, 0x0801, 0); // LSR.L #1,D0 / BTST #0,D1
+                    a.EmitBranch(M68kCondition.NotEqual, "method:odd:BB2");
+                    Words(0x264A);
+                    a.Mark("method:odd:BB2");
+                }
+                else if (shape == "LeftSet") Words(0xE788, 0x0801, 29, 0x57C2);
+                else Words(0xE898, 0x0801, 3, 0x56C2);
+                break;
             case "QuickPair":
             case "QuickGap":
             case "ImmediatePair":
@@ -984,6 +1027,13 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData("liveShiftX")]
+    [InlineData("differentShift")]
+    [InlineData("shiftEntry")]
+    [InlineData("mixedMask")]
+    [InlineData("liveTestZ")]
+    [InlineData("wrongBit")]
+    [InlineData("testEntry")]
     [InlineData("liveCarry")]
     [InlineData("differentWidth")]
     [InlineData("dependentCopy")]
@@ -1003,6 +1053,12 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             var a = new M68kAssembler();
             ushort[] words = shape switch
             {
+                "liveShiftX" => [0xE088, 0xE088, 0x0280, 0, 255],
+                "differentShift" => [0xE288, 0xE480],
+                "shiftEntry" => [0xE288, 0xE488],
+                "mixedMask" => [0x0280, 0x00FF, 0x00FF, 0x0080, 0x1000, 0x0010],
+                "liveTestZ" or "testEntry" => [0x2200, 0xE288, 0x0801, 0, 0x56C2],
+                "wrongBit" => [0x2200, 0xE288, 0x0801, 1, 0x56C2],
                 "liveCarry" => [0x5A80, 0x5580],
                 "differentWidth" => [0x5A40, 0x5580],
                 "dependentCopy" => [0x5A80, 0x2600, 0x5580],
@@ -1018,12 +1074,14 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             };
             for (int i = 0; i < words.Length; i++)
             {
-                if (shape == "alternateEntry" && i == 1) a.Mark("external_entry");
+                if ((shape is "alternateEntry" or "shiftEntry" && i == 1) ||
+                    (shape == "testEntry" && i == 2)) a.Mark("external_entry");
                 a.EmitWord(words[i]);
             }
             var live = shape switch
             {
                 "wouldGrow" or "dependentCopy" or "differentWidth" => M68kConditionCodeSet.Zero,
+                "wrongBit" or "testEntry" => M68kConditionCodeSet.All & ~M68kConditionCodeSet.Zero,
                 "outOfRange" => M68kConditionCodeSet.Carry,
                 _ => M68kConditionCodeSet.All
             };
