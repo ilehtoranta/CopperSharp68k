@@ -3915,7 +3915,7 @@ public sealed class M68kInstructionDataflowTests
 	}
 
 	[Fact]
-	public void KeepsNonRedundantAndImmediateMasks()
+	public void CombinesComplementaryAndImmediateMasks()
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x0280); // ANDI.L #$000000F0,D0
@@ -3930,8 +3930,8 @@ public sealed class M68kInstructionDataflowTests
 		assembler.OptimizeForM68000();
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
-		Assert.Equal(1, assembly.Split("andi.l\t#$000000F0,d0", StringSplitOptions.None).Length - 1);
-		Assert.Equal(1, assembly.Split("andi.l\t#$0000000F,d0", StringSplitOptions.None).Length - 1);
+		Assert.Contains("moveq\t#0,d0", assembly);
+		Assert.DoesNotContain("andi.l", assembly);
 	}
 
 	[Fact]
@@ -4404,7 +4404,7 @@ public sealed class M68kInstructionDataflowTests
 	}
 
 	[Fact]
-	public void KeepsNonRedundantOriImmediateMasks()
+	public void CombinesComplementaryOriImmediateMasks()
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x0080); // ORI.L #$F0F0F0F0,D0
@@ -4419,8 +4419,8 @@ public sealed class M68kInstructionDataflowTests
 		assembler.OptimizeForM68000();
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
-		Assert.Equal(1, assembly.Split("ori.l\t#$F0F0F0F0,d0", StringSplitOptions.None).Length - 1);
-		Assert.Equal(1, assembly.Split("ori.l\t#$0F0F0F0F,d0", StringSplitOptions.None).Length - 1);
+		Assert.Contains("moveq\t#-1,d0", assembly);
+		Assert.DoesNotContain("ori.l", assembly);
 	}
 
 	[Fact]

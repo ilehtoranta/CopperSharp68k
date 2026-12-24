@@ -29,6 +29,30 @@ internal sealed partial class M68kPeepholeOptimizer
             _buffer.RemoveBytes(test.Offset, test.Length);
             return true;
 
+            // MOVE.x original,tmp / SUB.x rhs,tmp sets the same NZVC as
+            // CMP.x rhs,original. CMP leaves X intact. Both inputs must
+            // still be available, including along every incoming edge.
+            bool MatchesDifference(int previous, M68kEmittedInstruction sub)
+            {
+                if (previous == 0 || (sub.Opcode & 0xC0) != (test.Opcode & 0xC0)) return false;
+                int original = registers ? test.Opcode >> 9 & 7 : test.Opcode & 7;
+                int temp = registers ? sub.Opcode >> 9 & 7 : sub.Opcode & 7;
+                if (temp == original) return false;
+                if (registers)
+                {
+                    if ((sub.Opcode & 0xF13F) != (0x9000 | (test.Opcode & 7)) ||
+                        temp == (test.Opcode & 7)) return false;
+                }
+                else if ((sub.Opcode & 0xFF38) != 0x0400 || sub.Length != test.Length ||
+                    (sub.Length == 6 ? sub.ExtensionLong != test.ExtensionLong :
+                        sub.ExtensionWord != test.ExtensionWord)) return false;
+                var copy = code[previous - 1];
+                int move = (test.Opcode & 0xC0) switch { 0 => 0x1000, 64 => 0x3000, _ => 0x2000 };
+                return copy.Opcode == (move | temp << 9 | original) &&
+                    dataflow.PredecessorsOf(previous) is [var pred] && pred == previous - 1 &&
+                    CanFoldOperands(copy, sub);
+            }
+
             bool AvailableAt(int index)
             {
                 var incoming = dataflow.PredecessorsOf(index);
@@ -42,6 +66,7 @@ internal sealed partial class M68kPeepholeOptimizer
                     if (op.Opcode == test.Opcode && op.Length == test.Length &&
                         (registers || (test.Length == 6 ? op.ExtensionLong == test.ExtensionLong :
                             op.ExtensionWord == test.ExtensionWord))) continue;
+                    if (MatchesDifference(previous, op)) continue;
                     // Swapping the two operands preserves equality alone.
                     if (registers && needed == M68kConditionCodeSet.Zero &&
                         op.Opcode == ((test.Opcode & 0xF1F8) | (test.Opcode & 7) << 9 | (test.Opcode >> 9 & 7))) continue;

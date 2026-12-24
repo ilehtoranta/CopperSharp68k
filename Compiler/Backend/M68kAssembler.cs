@@ -323,6 +323,14 @@ internal sealed partial class M68kAssembler
 			"eori.l\t#$" + value.ToString("X8") + ",d" + (opcode & 7)),
 		new(0xFFF8, 0x0A40, 2, static (opcode, value) =>
 			"eori.w\t#$" + value.ToString("X4") + ",d" + (opcode & 7)),
+		new(0xFFF8, 0x0480, 4, static (opcode, value) =>
+			"subi.l\t#$" + value.ToString("X8") + ",d" + (opcode & 7)),
+		new(0xFFF8, 0x0440, 2, static (opcode, value) =>
+			"subi.w\t#$" + value.ToString("X4") + ",d" + (opcode & 7)),
+		new(0xFFF8, 0x0400, 2, static (opcode, value) =>
+			"subi.b\t#$" + (value & 0xFF).ToString("X2") + ",d" + (opcode & 7)),
+		new(0xFFF8, 0x0600, 2, static (opcode, value) =>
+			"addi.b\t#$" + (value & 0xFF).ToString("X2") + ",d" + (opcode & 7)),
 		new(0xFFF8, 0x0680, 4, static (opcode, value) =>
 			"addi.l\t#$" + value.ToString("X8") + ",d" + (opcode & 7)),
 		new(0xFFF8, 0x0640, 2, static (opcode, value) =>
@@ -339,6 +347,8 @@ internal sealed partial class M68kAssembler
 			"cmpa.w\t#" + unchecked((short)(ushort)value) + ",a" + ((opcode >> 9) & 7)),
 		new(0xF1FF, 0xB1FC, 4, static (opcode, value) =>
 			"cmpa.l\t#$" + value.ToString("X8") + ",a" + ((opcode >> 9) & 7)),
+		new(0xFFF8, 0x0C00, 2, static (opcode, value) =>
+			"cmpi.b\t#$" + (value & 0xFF).ToString("X2") + ",d" + (opcode & 7)),
 		new(0xFFF8, 0x0C80, 4, static (opcode, value) =>
 			"cmpi.l\t#$" + value.ToString("X8") + ",d" + (opcode & 7)),
 		new(0xFFF8, 0x0C40, 2, static (opcode, value) =>

@@ -1019,6 +1019,43 @@ memory accesses. The phi swap uses no temporary slot or saved register.
 | AcrossAlu | 10/52 → 8/46 | 10/10 → 8/9 | 10/5 → 8/4 | 10/5 → 8/4 |
 | AcrossBranch | 10/46 → 8/30 | 10/11 → 8/7 | 10/4 → 8/2 | 10/4 → 8/2 |
 
+### Immediate operands and subtraction flags
+
+After allocation, combine same-width additions and subtractions or pairs
+of AND, OR or XOR immediates across up to two independent register moves.
+Arithmetic requires dead X, C and V. Drop identities only when their flag
+writes are dead. Keep quick pairs if the replacement would need a larger
+final instruction.
+
+A dead load temporary can feed TST or CMPI directly from memory. Keep the
+original read width and address update. A preceding zero extension can go
+when the literal fits and only unsigned ordering or equality is needed.
+A copy followed by subtraction can supply the flags for a comparison of
+the original inputs if all paths preserve those inputs and the needed flags.
+These rewrites shorten existing sequences without requesting registers or
+adding stack accesses.
+
+Each cell shows bytes/peak modeled cycles before and after, including RTS.
+`M68kLoadedCopyTests.ImmediateOperands` checks the four ceilings separately
+and compares each input against the original sequence on the same model.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| QuickPair | 6/32 → 4/24 | 6/6 → 4/5 | 6/3 → 4/2 | 6/3 → 4/2 |
+| QuickGap | 8/36 → 6/28 | 8/7 → 6/6 | 8/4 → 6/3 | 8/4 → 6/3 |
+| AndPair | 14/48 → 8/32 | 14/10 → 8/7 | 14/3 → 8/2 | 14/3 → 8/2 |
+| OrPair | 10/32 → 6/24 | 10/8 → 6/6 | 10/3 → 6/2 | 10/3 → 6/2 |
+| XorCancel | 14/48 → 2/16 | 14/10 → 2/4 | 14/3 → 2/1 | 14/3 → 2/1 |
+| ImmediatePair | 14/48 → 4/24 | 14/10 → 4/5 | 14/3 → 4/2 | 14/3 → 4/2 |
+| BytePredicate | 12/42 → 6/28 | 12/11 → 6/8 | 12/4 → 6/2 | 12/4 → 6/2 |
+| WordPredicate | 10/36 → 8/32 | 10/9 → 8/8 | 10/3 → 8/2 | 10/3 → 8/2 |
+| LongPredicate | 10/44 → 8/38 | 10/11 → 8/8 | 10/3 → 8/2 | 10/3 → 8/2 |
+| MemoryTest | 8/32 → 4/24 | 8/9 → 4/7 | 8/4 → 4/2 | 8/4 → 4/2 |
+| Difference | 8/34 → 6/28 | 8/7 → 6/6 | 8/4 → 6/3 | 8/4 → 6/3 |
+| ImmediateDifference | 12/36 → 8/28 | 12/9 → 8/7 | 12/4 → 8/3 | 12/4 → 8/3 |
+| BranchDifference | 12/46 → 10/40 | 12/10 → 10/9 | 12/6 → 10/5 | 12/6 → 10/5 |
+| DirectByte | 8/32 → 6/28 | 8/9 → 6/8 | 8/3 → 6/2 | 8/3 → 6/2 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

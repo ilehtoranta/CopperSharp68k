@@ -883,8 +883,161 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         return a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
     }
 
+    [Theory]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "QuickPair")]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "QuickGap")]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "AndPair")]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "OrPair")]
+    [CpuBudget(2, 16, 2, 4, 2, 1, 2, 1, "XorCancel")]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "ImmediatePair")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "BytePredicate")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectByte")]
+    [CpuBudget(8, 32, 8, 8, 8, 2, 8, 2, "WordPredicate")]
+    [CpuBudget(8, 38, 8, 8, 8, 2, 8, 2, "LongPredicate")]
+    [CpuBudget(4, 24, 4, 7, 4, 2, 4, 2, "MemoryTest")]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "Difference")]
+    [CpuBudget(8, 28, 8, 7, 8, 3, 8, 3, "ImmediateDifference")]
+    [CpuBudget(10, 40, 10, 9, 10, 5, 10, 5, "BranchDifference")]
+    public void ImmediateOperands(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        var live = M68kConditionCodeSet.All;
+        int mask = 31;
+        bool scratch = false;
+        void Words(params ushort[] words)
+        {
+            foreach (var word in words) a.EmitWord(word);
+        }
+        switch (shape)
+        {
+            case "QuickPair":
+            case "QuickGap":
+            case "ImmediatePair":
+                live = M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero;
+                mask = 12;
+                if (shape == "ImmediatePair") Words(0x0680, 1, 200, 0x0480, 1, 195);
+                else
+                {
+                    Words(0x5A80);
+                    if (shape == "QuickGap") Words(0x2602);
+                    Words(0x5580);
+                }
+                break;
+            case "AndPair": Words(0x0280, 0xF0FF, 0x77FF, 0x0280, 0xF7FF, 0x7F07); break;
+            case "OrPair": Words(0x0040, 0x8001, 0x0040, 0x1010); break;
+            case "XorCancel":
+                live = M68kConditionCodeSet.Extend;
+                mask = 16;
+                Words(0x0A80, 123, 456, 0x0A80, 123, 456);
+                break;
+            case "BytePredicate":
+                scratch = true;
+                live = M68kConditionCodeSet.Carry | M68kConditionCodeSet.Zero | M68kConditionCodeSet.Extend;
+                mask = 21;
+                Words(0x7200, 0x1218, 0x0C81, 0, 200);
+                break;
+            case "DirectByte": scratch = true; Words(0x1218, 0x0C01, 200); break;
+            case "WordPredicate": scratch = true; Words(0x3228, 6, 0x0C41, 0xA020); break;
+            case "LongPredicate": scratch = true; Words(0x2220, 0x0C81, 0x1234, 0x5678); break;
+            case "MemoryTest":
+                scratch = true;
+                live = M68kConditionCodeSet.Zero;
+                mask = 4;
+                Words(0x7200, 0x1218, 0x4A81);
+                break;
+            case "Difference": Words(0x2400, 0x9481, 0xB081); break;
+            case "ImmediateDifference": Words(0x3400, 0x0442, 0x4010, 0x0C40, 0x4010); break;
+            case "BranchDifference":
+                Words(0x2400, 0x9481);
+                a.EmitBranch(M68kCondition.Equal, "method:diff:BB2");
+                Words(0x264A);
+                a.Mark("method:diff:BB2");
+                Words(0xB081);
+                break;
+            default: throw new ArgumentException(shape);
+        }
+        a.SetInstructionEffects(a.Offset, new((ushort)(scratch ? 253 : 255), 0, 127, 128, live,
+            M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+        Words(0x4E75);
+        var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        a.OptimizeForCpu(target);
+        var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        long peak = 0, prior = 0;
+        foreach (uint value in new uint[] { 0, 127, 199, 200, 201, 255, 0x7FFFFFFF, 0x80000000, 0xA5550001, 0xFFFFFFFD, uint.MaxValue })
+        {
+            ushort flags = (ushort)(value & 31);
+            var original = Execute(before, model, 128, flags, value);
+            var result = Execute(code, model, 128, flags, value);
+            for (int i = 0; i < original.Registers.Length; i++)
+                if (!scratch || i != 1) Assert.Equal(original.Registers[i], result.Registers[i]);
+            Assert.Equal(original.Flags & mask, result.Flags & mask);
+            Assert.Equal(original.Accesses, result.Accesses);
+            Assert.Equal(original.Memory, result.Memory);
+            Assert.True(result.Cycles <= original.Cycles);
+            prior = Math.Max(prior, original.Cycles);
+            peak = Math.Max(peak, result.Cycles);
+        }
+        output.WriteLine($"BENCH {target} {shape} {code.Length} {peak} {before.Length} {prior} {Convert.ToHexString(code)}");
+        Assert.True(code.Length < before.Length);
+        Assert.InRange(code.Length, 1, bytes);
+        Assert.InRange(peak, 1, cycles);
+    }
+
+    [Theory]
+    [InlineData("liveCarry")]
+    [InlineData("differentWidth")]
+    [InlineData("dependentCopy")]
+    [InlineData("wouldGrow")]
+    [InlineData("signed")]
+    [InlineData("outOfRange")]
+    [InlineData("liveTemp")]
+    [InlineData("changedFlags")]
+    [InlineData("alias")]
+    [InlineData("wrongWidth")]
+    [InlineData("alternateEntry")]
+    public void ImmediateOperandGuards(string shape)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = new M68kAssembler();
+            ushort[] words = shape switch
+            {
+                "liveCarry" => [0x5A80, 0x5580],
+                "differentWidth" => [0x5A40, 0x5580],
+                "dependentCopy" => [0x5A80, 0x2600, 0x5580],
+                "wouldGrow" => [0x5080, 0x5080],
+                "signed" => [0x7200, 0x1218, 0x0C81, 0, 200],
+                "outOfRange" => [0x7200, 0x1218, 0x0C81, 0, 300],
+                "liveTemp" => [0x3228, 6, 0x0C41, 0xA020],
+                "changedFlags" => [0x2400, 0x9481, 0x2604, 0xB081],
+                "alias" => [0x2400, 0x9482, 0xB082],
+                "wrongWidth" => [0x2400, 0x9441, 0xB081],
+                "alternateEntry" => [0x2400, 0x9481, 0xB081],
+                _ => throw new ArgumentException(shape)
+            };
+            for (int i = 0; i < words.Length; i++)
+            {
+                if (shape == "alternateEntry" && i == 1) a.Mark("external_entry");
+                a.EmitWord(words[i]);
+            }
+            var live = shape switch
+            {
+                "wouldGrow" or "dependentCopy" or "differentWidth" => M68kConditionCodeSet.Zero,
+                "outOfRange" => M68kConditionCodeSet.Carry,
+                _ => M68kConditionCodeSet.All
+            };
+            a.SetInstructionEffects(a.Offset, new((ushort)(shape is "signed" or "outOfRange" ? 253 : 255),
+                0, 127, 128, live, M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            a.OptimizeForCpu(target);
+            Assert.Equal(before, a.Link(0x10000, new Dictionary<string, uint>()).Bytes);
+        }
+    }
+
     private sealed record Result(byte[] Memory, uint[] Registers, ushort Flags, (uint, int, bool)[] Accesses, long Cycles);
-    private static Result Execute(byte[] code, M68kCpuModel model, int distance, ushort flags)
+    private static Result Execute(byte[] code, M68kCpuModel model, int distance, ushort flags, uint? input = null)
     {
         var bus = new TraceBus(); code.CopyTo(bus.Inner.Memory, 0x10000);
         for (var n = 0; n < 512; n++) bus.Inner.Memory[0x3000 + n] = (byte)(n * 31 + 7);
@@ -893,6 +1046,11 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         cpu.Reset(0x10000, 0x80000); cpu.State.StatusRegister = (ushort)(0x2700 | flags);
         for (var n = 0; n < 8; n++) cpu.State.D[n] = 0xA5550000u + (uint)n;
         for (var n = 0; n < 7; n++) cpu.State.A[n] = 0xA7770000u + (uint)n;
+        if (input is uint sample)
+        {
+            cpu.State.D[0] = sample;
+            bus.Inner.Memory[0x3040] = (byte)sample;
+        }
         cpu.State.A[0] = 0x3040; cpu.State.A[1] = (uint)(0x3040 + distance);
         for (var n = 0; n < 1000 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
         Assert.Equal(0x1000u, cpu.State.ProgramCounter);

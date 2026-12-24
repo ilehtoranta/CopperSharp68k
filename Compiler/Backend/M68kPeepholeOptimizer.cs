@@ -209,7 +209,6 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				TrySynthesizeSizeFirstDataRegisterConstant(dataflow) ||
 				TryUseDestructiveQuickImmediate(dataflow) ||
 				TryFuseRangePredicates(dataflow) ||
-				TryReuseComparisonFlags(dataflow) ||
 				TryReplaceCompareZeroWithTest() ||
 				TryUseRegisterCompareForSmallImmediate(dataflow) ||
 				TryDistributeMoveQuickAcrossConditionalBranch(dataflow) ||
@@ -283,6 +282,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				TryUseSwapClearForLongShiftBySixteen(dataflow) ||
 				TryCompactCanonicalBooleanMaterialization(dataflow) ||
 				TryFoldCarryAndSelect(dataflow) ||
+				// Keep the comparison available for multiword carry/borrow idioms.
+				TryReuseComparisonFlags(dataflow) ||
 				TryFoldZeroExtendedWordAdd(dataflow) ||
 				TryNarrowAddition(dataflow) ||
 				TryNarrowCompareAddressImmediate() ||

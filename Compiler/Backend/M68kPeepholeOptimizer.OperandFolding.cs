@@ -15,7 +15,8 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             var first = code[i];
             var use = code[i + 1];
-            if (TryFoldBaseDisplacement(first, use, flow) ||
+            if (TryFoldImmediateChain(code, i, flow) ||
+                TryFoldBaseDisplacement(first, use, flow) ||
                 TryRemoveNormalization(code, i, flow)) return true;
             int temp = first.Opcode >> 9 & 7;
             int mode = first.Opcode >> 3 & 7;
@@ -23,6 +24,8 @@ internal sealed partial class M68kPeepholeOptimizer
             if (size < 0 || (first.Opcode & 0x01C0) != 0 || mode is < 2 or > 5 ||
                 (first.Opcode & 7) == 7 || first.Length != (mode == 5 ? 4 : 2) ||
                 !PlainOperand(first)) continue;
+
+            if (TryFoldMemoryPredicate(code, i, flow, temp, size)) return true;
 
             // Keep the memory read and its address update at the load.
             // Move only the register operation, across a short unique path.
