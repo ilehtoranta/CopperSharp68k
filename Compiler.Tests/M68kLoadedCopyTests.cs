@@ -322,6 +322,66 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             Assert.Equal(PointerAdvance(false, false, lea, guard, width), PointerAdvance(true, false, lea, guard, width));
     }
 
+    [Theory]
+    [CpuBudget(8, 44, 8, 9, 8, 4, 8, 4, false)]
+    [CpuBudget(8, 46, 8, 10, 8, 4, 8, 4, true)]
+    public void SeparatedPointerUpdates(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, bool reverse)
+    {
+        long peak = 0;
+        foreach (bool store in new[] { false, true })
+        foreach (int width in new[] { 1, 2, 4 })
+        foreach (bool lea in new[] { false, true })
+        {
+            var a = new M68kAssembler();
+            int address = store ? 1 : 0;
+            void Update()
+            {
+                a.EmitWord((ushort)(lea ? 0x41E8 | address << 9 | address :
+                    (reverse ? 0x5188 : 0x5088) | width << 9 | address));
+                if (lea) a.EmitWord(unchecked((ushort)(reverse ? -width : width)));
+            }
+            if (reverse) Update();
+            else Transfer();
+            a.EmitWord(0xD280); // ADD.L D0,D1
+            a.EmitWord(0xB382); // EOR.L D1,D2
+            if (reverse) Transfer();
+            else Update();
+            a.SetInstructionEffects(a.Offset, new(255, 0, 127, 128, M68kConditionCodeSet.All,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            a.OptimizeForCpu(target);
+            var after = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            bool keep = reverse && store && width == 4 && target == M68kCpuTarget.M68000;
+            // LEA may independently shorten to SUBQ. The store must
+            // still use (A1) and preserve the original bus transactions.
+            if (keep)
+            {
+                Assert.True(after.Length <= before.Length);
+                Assert.Equal(0x82, after[^3]);
+            }
+            else Assert.InRange(after.Length, 1, Math.Min(bytes, before.Length - 2));
+            foreach (ushort flags in new ushort[] { 0, 15, 16, 31 })
+            {
+                var original = Execute(before, model, 128, flags);
+                var optimized = Execute(after, model, 128, flags);
+                Assert.Equal(original.Memory, optimized.Memory);
+                Assert.Equal(original.Registers, optimized.Registers);
+                Assert.Equal(original.Flags, optimized.Flags);
+                Assert.Equal(original.Accesses, optimized.Accesses);
+                Assert.True(optimized.Cycles <= original.Cycles);
+                if (!keep) peak = Math.Max(peak, optimized.Cycles);
+            }
+
+            void Transfer()
+            {
+                int size = width switch { 1 => 0x1000, 2 => 0x3000, _ => 0x2000 };
+                a.EmitWord((ushort)(size | (store ? 0x282 : 0x010)));
+            }
+        }
+        Assert.InRange(peak, 1, cycles);
+    }
+
     private static byte[] PointerAdvance(bool enabled, bool store, bool lea, string guard = "", int width = 4)
     {
         var a = new M68kAssembler();
@@ -461,7 +521,7 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         return a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
     }
 
-    private sealed record Result(byte[] Memory, uint[] Registers, ushort Flags, (uint, int, bool)[] Accesses);
+    private sealed record Result(byte[] Memory, uint[] Registers, ushort Flags, (uint, int, bool)[] Accesses, long Cycles);
     private static Result Execute(byte[] code, M68kCpuModel model, int distance, ushort flags)
     {
         var bus = new TraceBus(); code.CopyTo(bus.Inner.Memory, 0x10000);
@@ -475,7 +535,7 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         for (var n = 0; n < 1000 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
         Assert.Equal(0x1000u, cpu.State.ProgramCounter);
         return new(bus.Inner.Memory.AsSpan(0x3000, 512).ToArray(), cpu.State.D.ToArray().Concat(cpu.State.A.ToArray()).ToArray(),
-            cpu.State.StatusRegister, bus.Accesses.ToArray());
+            cpu.State.StatusRegister, bus.Accesses.ToArray(), (long)cpu.State.Cycles);
     }
 
     private sealed class TraceBus : IM68kBus

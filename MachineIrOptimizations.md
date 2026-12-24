@@ -893,6 +893,43 @@ and cover a changed address, a different stride and inclusive comparisons.
 | CarryFlag | 30/148 → 28/142 | 30/34 → 28/33 | 30/13 → 28/12 | 30/13 → 28/12 |
 | BorrowFlag | 34/156 → 32/150 | 34/36 → 32/35 | 34/15 → 32/14 | 34/15 → 32/14 |
 
+## Pointer updates, unsigned intervals and bit updates
+
+All three transformations operate on allocated instructions and shorten
+the matched sequence without allocating a register or adding a stack access.
+
+* Fold a matching address increment after a transfer or a decrement before
+  it into the memory operand. Up to three non-faulting register instructions
+  can intervene if they leave the base untouched. The pass also handles
+  longword arithmetic memory sources. It excludes A7, base aliases and
+  68000 pre-decrement longword stores. In the latter case the emulator
+  observes two word writes in reverse address order.
+* Combine an unsigned lower-bound failure and a compatible upper-bound
+  branch into an unsigned comparison of the biased value. The upper bound
+  may cross the signed 32-bit boundary. Reuse only dead operands, require
+  dead flags on both exits and reject mixed signed and unsigned ordering.
+* Use register BSET or BCLR for conditional updates of the same bit.
+  When the original bit selects between an update and a quick adjustment,
+  the update's Z flag selects the return path. BCHG also replaces a toggle
+  and a separate test of the original bit when the mask and original
+  register are dead. Memory updates are excluded.
+
+The following entries show emitted bytes and peak modeled cycles before
+and after optimization. The interval tests include values on both sides
+of each bound. Separate cases retain a live input and a mismatched bit.
+Each compiled case has independent CPU ceilings and requires zero spills
+and zero saved bytes. The pointer instruction tests also compare memory
+transactions, registers and flags against the unfused sequence.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| PrevPtr | 18/86 → 14/74 | 18/18 → 14/18 | 18/8 → 14/6 | 18/8 → 14/6 |
+| Window | 32/116 → 26/106 | 32/27 → 26/24 | 32/12 → 26/10 | 32/12 → 26/10 |
+| WideWindow | 32/118 → 26/106 | 34/28 → 26/24 | 32/11 → 26/10 | 34/12 → 26/10 |
+| SetOld | 28/102 → 20/92 | 28/23 → 20/20 | 28/9 → 20/7 | 28/9 → 20/7 |
+| ClearOld | 28/102 → 20/94 | 28/23 → 20/20 | 28/9 → 20/7 | 28/9 → 20/7 |
+| FlipOld | 30/116 → 26/102 | 30/25 → 26/23 | 30/12 → 26/9 | 30/12 → 26/9 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

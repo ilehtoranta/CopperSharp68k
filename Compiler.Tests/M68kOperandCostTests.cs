@@ -13,6 +13,41 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class M68kOperandCostTests(ITestOutputHelper output)
 {
+    [Theory]
+    [CpuBudget(6, 30, 6, 6, 6, 2, 6, 2)]
+    public void ConditionalBitUpdate(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles)
+    {
+        long peak = 0;
+        foreach (bool set in new[] { false, true })
+        foreach (ushort bit in new ushort[] { 0, 7, 16, 31 })
+        {
+            var a = new M68kAssembler();
+            a.EmitWord(0x0800); a.EmitWord(bit); // BTST #bit,D0
+            a.EmitBranch(set ? M68kCondition.NotEqual : M68kCondition.Equal, "done");
+            a.EmitWord(set ? (ushort)0x08C0 : (ushort)0x0880); a.EmitWord(bit);
+            a.Mark("done");
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            Assert.InRange(code.Length, 1, bytes);
+            foreach (uint value in new[] { 0u, uint.MaxValue })
+            {
+                var bus = new TestBus();
+                code.CopyTo(bus.Memory, 0x10000);
+                bus.WriteLong(0x200000, 0x1000);
+                using var cpu = M68kCoreFactory.Default.Create(model, bus);
+                cpu.Reset(0x10000, 0x200000);
+                cpu.State.D[0] = value;
+                for (int n = 0; n < 8 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
+                Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+                Assert.Equal(set ? value | (1u << bit) : value & ~(1u << bit), cpu.State.D[0]);
+                Assert.Equal(value == 0, (cpu.State.StatusRegister & 4) != 0);
+                peak = Math.Max(peak, (long)cpu.State.Cycles);
+            }
+        }
+        Assert.InRange(peak, 1, cycles);
+    }
+
     private static uint Walk(uint x, uint y, uint step)
     {
         uint sum = 0;
@@ -72,6 +107,16 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [CpuBudget(26, 106, 26, 24, 26, 10, 26, 10, nameof(OperandFixture.Window))]
+    [CpuBudget(40, 164, 38, 36, 40, 14, 40, 14, nameof(OperandFixture.SignedWindow))]
+    [CpuBudget(20, 92, 20, 20, 20, 7, 20, 7, nameof(OperandFixture.SetOld))]
+    [CpuBudget(20, 94, 20, 20, 20, 7, 20, 7, nameof(OperandFixture.ClearOld))]
+    [CpuBudget(26, 102, 26, 23, 26, 9, 26, 9, nameof(OperandFixture.FlipOld))]
+    [CpuBudget(28, 106, 28, 23, 28, 12, 28, 12, nameof(OperandFixture.NextPtr))]
+    [CpuBudget(14, 74, 14, 18, 14, 6, 14, 6, nameof(OperandFixture.PrevPtr))]
+    [CpuBudget(26, 106, 26, 24, 26, 10, 26, 10, nameof(OperandFixture.WideWindow))]
+    [CpuBudget(32, 116, 32, 27, 32, 12, 32, 12, nameof(OperandFixture.LiveWindow))]
+    [CpuBudget(28, 102, 28, 23, 28, 9, 28, 9, nameof(OperandFixture.OtherBit))]
     [CpuBudget(46, 180, 46, 39, 46, 19, 46, 19, nameof(OperandFixture.AddressClobber))]
     [CpuBudget(58, 2896, 64, 598, 58, 389, 58, 389, nameof(OperandFixture.AffineMismatch))]
     [CpuBudget(30, 148, 38, 40, 38, 17, 38, 17, nameof(OperandFixture.CarryEqual))]
@@ -192,7 +237,11 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
             nameof(OperandFixture.AddressJoin) or nameof(OperandFixture.AddressSplit) or nameof(OperandFixture.AddressClobber) or
             nameof(OperandFixture.AffineStride) or nameof(OperandFixture.AffineOffset) or nameof(OperandFixture.AffineMismatch) or
             nameof(OperandFixture.CarryStep) or nameof(OperandFixture.CarryFlag) or nameof(OperandFixture.CarryEqual) or
-            nameof(OperandFixture.BorrowStep) or nameof(OperandFixture.BorrowFlag) or nameof(OperandFixture.BorrowEqual))
+            nameof(OperandFixture.BorrowStep) or nameof(OperandFixture.BorrowFlag) or nameof(OperandFixture.BorrowEqual) or
+            nameof(OperandFixture.PrevPtr) or nameof(OperandFixture.NextPtr) or nameof(OperandFixture.Window) or
+            nameof(OperandFixture.SignedWindow) or nameof(OperandFixture.LiveWindow) or nameof(OperandFixture.WideWindow) or
+            nameof(OperandFixture.SetOld) or nameof(OperandFixture.ClearOld) or nameof(OperandFixture.FlipOld) or
+            nameof(OperandFixture.OtherBit))
         {
             Assert.NotEmpty(image.AllocationStatistics);
             Assert.All(image.AllocationStatistics, method =>
@@ -224,7 +273,12 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
         }
         long peak = 0;
         uint[] values = [0, 1, 0x7fff, 0x8000, 0xffff, 0x7fffffff, 0x80000000, uint.MaxValue];
-        foreach (uint x in values)
+        uint[] inputs = name is nameof(OperandFixture.Window) or nameof(OperandFixture.SignedWindow) or
+            nameof(OperandFixture.LiveWindow) or nameof(OperandFixture.WideWindow) or nameof(OperandFixture.OtherBit) or
+            nameof(OperandFixture.SetOld) or nameof(OperandFixture.ClearOld) or nameof(OperandFixture.FlipOld)
+            ? [.. values, 3, 4, 5, 7, 8, 9, 10, 11, 16, 24, 25, 26, 499, 500, 501, 0x80000004, 0x80000005, 0x80000006]
+            : values;
+        foreach (uint x in inputs)
         foreach (uint y in values)
         {
             uint expected = name switch
@@ -298,6 +352,16 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
                 nameof(OperandFixture.BorrowStep) => x - y - (x - y > x ? 1u : 0u),
                 nameof(OperandFixture.CarryFlag) => x + y < y ? 1u : 0u,
                 nameof(OperandFixture.BorrowFlag) => x - y > x ? 1u : 0u,
+                nameof(OperandFixture.Window) => x >= 4 && x <= 500 ? 1u : 0u,
+                nameof(OperandFixture.SignedWindow) => (int)x >= 10 && (int)x <= 25 ? y : 0u,
+                nameof(OperandFixture.SetOld) => (x & 8) != 0 ? x + 1 : x | 8,
+                nameof(OperandFixture.ClearOld) => (x & 8) == 0 ? x + 1 : x & ~8u,
+                nameof(OperandFixture.FlipOld) => (x & 8) == 0 ? (x ^ 8) + 1 : x ^ 8,
+                nameof(OperandFixture.NextPtr) => (x + y) ^ 13,
+                nameof(OperandFixture.PrevPtr) => (y + 13) ^ x,
+                nameof(OperandFixture.WideWindow) => x >= 8 && x < 0x80000005u ? 1u : 0u,
+                nameof(OperandFixture.LiveWindow) => x >= 4 && x <= 500 ? x : 0u,
+                nameof(OperandFixture.OtherBit) => (x & 8) != 0 ? x + 1 : x | 16,
                 nameof(OperandFixture.Dual) => Accumulate(x, y, 0),
                 nameof(OperandFixture.Triple) => Accumulate(x, y, 1),
                 nameof(OperandFixture.Fold) => Accumulate(x, y, 2),
@@ -616,6 +680,79 @@ public static unsafe class OperandFixture
     {
         uint x = X(), y = Y(), z = x - y;
         return z > x ? 1u : 0u;
+    }
+
+    public static uint Window()
+    {
+        uint x = X();
+        if (x < 4 || x > 500) return 0;
+        return 1;
+    }
+
+    public static uint SignedWindow()
+    {
+        int x = (int)X();
+        uint y = Y();
+        if (x < 10 || x > 25) return 0;
+        return y;
+    }
+
+    public static uint SetOld()
+    {
+        uint x = X();
+        if ((x & 8) != 0) return x + 1;
+        return x | 8;
+    }
+
+    public static uint ClearOld()
+    {
+        uint x = X();
+        if ((x & 8) == 0) return x + 1;
+        return x & ~8u;
+    }
+
+    public static uint FlipOld()
+    {
+        uint x = X(), z = x ^ 8;
+        if ((x & 8) != 0) return z;
+        return z + 1;
+    }
+
+    public static uint NextPtr()
+    {
+        uint* p = (uint*)0x4000;
+        uint a = *p++;
+        a += *p++;
+        return a ^ *p;
+    }
+
+    public static uint PrevPtr()
+    {
+        uint* p = (uint*)0x400c;
+        uint a = *--p;
+        a += *--p;
+        return a ^ *--p;
+    }
+
+    public static uint WideWindow()
+    {
+        uint x = X();
+        if (x < 8 || x >= 0x80000005u) return 0;
+        return 1;
+    }
+
+    public static uint LiveWindow()
+    {
+        uint x = X();
+        if (x < 4 || x > 500) return 0;
+        return x;
+    }
+
+    public static uint OtherBit()
+    {
+        uint x = X();
+        if ((x & 8) != 0) return x + 1;
+        return x | 16;
     }
 
     public static uint SetFlag()

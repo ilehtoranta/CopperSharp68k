@@ -290,6 +290,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				TryFoldWordConstantRegisterUse(dataflow) ||
 				TryRemoveRedundantLogicalImmediate() ||
 				TryRemoveRepeatedMaskAcrossUntouchedRegister(dataflow) ||
+				TryCombineBitUpdate(dataflow) ||
 				TryUseSingleBitLogicalImmediate(dataflow) ||
 				TryNarrowDeadMaskTest(dataflow) ||
 				TryFoldDeadWordOperands(dataflow) ||

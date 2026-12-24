@@ -36,49 +36,70 @@ internal sealed partial class M68kPeepholeOptimizer
 
     private bool TryFoldMemoryPointerAdvance(M68kInstructionDataflow dataflow)
     {
-        var instructions = ExecutableCandidates(dataflow);
-        for (var n = 0; n + 1 < instructions.Count; n++)
+        var code = ExecutableCandidates(dataflow);
+        for (int n = 0; n < code.Count; n++)
         {
-            var move = instructions[n]; var advance = instructions[n + 1];
-            var width = (move.Opcode >> 12) switch { 1 => 1, 2 => 4, 3 => 2, _ => 0 };
-            if (width == 0) continue;
-            // Byte MOVE cannot use an address register as the data operand.
-            var maxRegisterMode = width == 1 ? 0 : 1;
-            var load = (move.Opcode >> 3 & 7) == 2 && (move.Opcode >> 6 & 7) <= maxRegisterMode;
-            var store = (move.Opcode >> 6 & 7) == 2 && (move.Opcode >> 3 & 7) <= maxRegisterMode;
-            var address = load ? move.Opcode & 7 : move.Opcode >> 9 & 7;
-            // A register-only consumer often separates a load from its pointer
-            // update. It cannot observe An or fault between the two operations.
-            int afterMove = move.Offset + 2;
-            if (_cpu == M68kCpuTarget.M68000 && load && n + 2 < instructions.Count &&
-                (advance.Opcode & 0xF1F8) is 0xB180 or 0xD080 or 0x9080 or 0xC080 or 0x8080 &&
-                advance.Offset == afterMove && advance.Length == 2 && advance.IsDecoded &&
-                !HasInternalLabel(advance) && !HasAddressFixup(advance) &&
-                !_assembler.TryGetInstructionEffects(advance.Offset, out _))
+            var move = code[n];
+            // A long ALU memory source has the same effective-address
+            // field as MOVE. Keep the operation and its flag effects intact.
+            bool arithmetic = (move.Opcode & 0xF1F8) is 0x8090 or 0x9090 or 0xB090 or 0xC090 or 0xD090;
+            int width = arithmetic ? 4 : (move.Opcode >> 12) switch { 1 => 1, 2 => 4, 3 => 2, _ => 0 };
+            if (width == 0 || move.Length != 2) continue;
+            int source = move.Opcode >> 3 & 7, destination = move.Opcode >> 6 & 7;
+            int registerMode = width == 1 ? 0 : 1;
+            bool load = arithmetic || source == 2 && destination <= registerMode;
+            bool store = destination == 2 && source <= registerMode;
+            int address = load ? move.Opcode & 7 : move.Opcode >> 9 & 7;
+            if (!(load || store) || address == 7 ||
+                load && destination == 1 && (move.Opcode >> 9 & 7) == address ||
+                store && source == 1 && (move.Opcode & 7) == address || !Plain(move)) continue;
+
+            if (Fold(1) || Fold(-1)) return true;
+
+            bool Fold(int direction)
             {
-                advance = instructions[n + 2];
-                afterMove += 2;
+                bool reverse = direction < 0;
+                // MOVE.L Dn,-(An) writes the low word first on 68000.
+                // Keep the original bus transactions even for unmarked memory.
+                if (reverse && store && width == 4 && _cpu == M68kCpuTarget.M68000) return false;
+                for (int distance = 1; distance <= 4; distance++)
+                {
+                    int j = n + direction * distance;
+                    if ((uint)j >= (uint)code.Count) break;
+                    var op = code[j];
+                    if (!Plain(op)) break;
+                    if (op.Length == 2 && op.Opcode == ((reverse ? 0x5188 : 0x5088) | width << 9 | address) ||
+                        op.Length == 4 && op.Opcode == (0x41E8 | address << 9 | address) &&
+                        unchecked((short)op.ExtensionWord) == direction * width)
+                    {
+                        int start = Math.Min(move.Offset, op.Offset);
+                        int end = Math.Max(move.Offset + 2, op.Offset + op.Length);
+                        if (_assembler.HasReturnAddressInRange(start + 1, end) ||
+                            !CanFoldAcrossUnreferencedIlLabels(start, end)) break;
+                        // Mode 2 becomes 3 (postincrement) or 4 (predecrement).
+                        // ADDQ/SUBQ on An and LEA leave the flags unchanged.
+                        int delta = (reverse ? 2 : 1) << (load ? 3 : 6);
+                        _buffer.WriteWord(move.Offset, move.Opcode + delta);
+                        MoveLabelsToOffset(op.Offset, op.Offset + op.Length, reverse ? op.Offset + op.Length : move.Offset);
+                        _buffer.RemoveBytes(op.Offset, op.Length);
+                        return true;
+                    }
+                    // Only cross non-faulting register operations. In particular,
+                    // a second memory access could observe a different An on a fault.
+                    if (op.Length != 2 || !dataflow.TryGetFacts(op.Offset, out var facts) ||
+                        facts.Effects.IsBarrier || facts.Effects.ReadsMemory != M68kMemorySet.None ||
+                        facts.Effects.WritesMemory != M68kMemorySet.None ||
+                        ((facts.Effects.UsesAddress | facts.Effects.DefinesAddress) & (1 << address)) != 0 ||
+                        (op.Opcode & 0xF1F8) is not (0x2000 or 0xB180 or 0xD080 or 0x9080 or 0xC080 or
+                            0x8080 or 0xB080 or 0x5080 or 0x5180 or 0x5088 or 0x5188)) break;
+                }
+                return false;
             }
-            if (!move.IsDecoded || !advance.IsDecoded ||
-                move.Length != 2 || !(load || store) || address == 7 ||
-                load && (move.Opcode >> 6 & 7) == 1 && (move.Opcode >> 9 & 7) == address ||
-                store && (move.Opcode >> 3 & 7) == 1 && (move.Opcode & 7) == address ||
-                advance.Offset != afterMove ||
-                !(advance.Opcode == (0x5088 | width << 9 | address) && advance.Length == 2 ||
-                  advance.Opcode == (0x41E8 | address << 9 | address) && advance.Length == 4 && advance.ExtensionWord == width) ||
-                _assembler.HasReturnAddressInRange(move.Offset + 1, advance.Offset + advance.Length) ||
-                !CanFoldAcrossUnreferencedIlLabels(move.Offset, advance.Offset + advance.Length) ||
-                HasInternalLabel(move) || HasInternalLabel(advance) || HasAddressFixup(move) || HasAddressFixup(advance) ||
-                _assembler.TryGetInstructionEffects(move.Offset, out _) || _assembler.TryGetInstructionEffects(advance.Offset, out _)) continue;
-            // MOVE's ordinary postincrement performs the same access
-            // and address update. ADDQ/LEA on An do not change CCR, so every
-            // flag and all register values remain identical.
-            MoveLabelsToOffset(advance.Offset, advance.Offset + advance.Length, move.Offset);
-            _buffer.WriteWord(move.Offset, (ushort)(move.Opcode | (load ? 8 : 64)));
-            _buffer.RemoveBytes(advance.Offset, advance.Length);
-            return true;
         }
         return false;
+
+        bool Plain(M68kEmittedInstruction op) => op.IsDecoded && op.Kind == M68kInstructionKind.Normal &&
+            !HasInternalLabel(op) && !HasAddressFixup(op) && !_assembler.TryGetInstructionEffects(op.Offset, out _);
     }
 
     private bool TryGroupLoadedLongMemoryCopy(M68kInstructionDataflow dataflow)
