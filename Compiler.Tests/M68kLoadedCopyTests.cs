@@ -382,6 +382,187 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         Assert.InRange(peak, 1, cycles);
     }
 
+    [Theory]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "AddField")]
+    [CpuBudget(4, 28, 4, 6, 4, 2, 4, 2, "StoreAdjust")]
+    [CpuBudget(14, 50, 14, 12, 14, 6, 14, 6, "ByteAdd")]
+    [CpuBudget(14, 50, 14, 12, 14, 6, 14, 6, "WordAdd")]
+    [CpuBudget(4, 30, 4, 7, 4, 2, 4, 2, "Indirect")]
+    [CpuBudget(4, 30, 4, 7, 4, 2, 4, 2, "Post")]
+    [CpuBudget(4, 32, 4, 8, 4, 2, 4, 2, "Pre")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "Offset")]
+    [CpuBudget(6, 32, 6, 7, 6, 2, 6, 2, "ReadField")]
+    [CpuBudget(4, 28, 4, 6, 4, 2, 4, 2, "WriteField")]
+    [CpuBudget(6, 32, 6, 7, 6, 2, 6, 2, "Adjust")]
+    [CpuBudget(12, 54, 12, 12, 12, 5, 12, 5, "SharedBase")]
+    [CpuBudget(14, 54, 14, 14, 14, 6, 14, 6, "ByteJoin")]
+    [CpuBudget(14, 54, 14, 14, 14, 6, 14, 6, "WordJoin")]
+    [CpuBudget(14, 54, 14, 15, 14, 6, 14, 6, "SignJoin")]
+    public void AllocatedOperands(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        int maxBytes = 0;
+        long peak = 0;
+        bool alu = shape is "Indirect" or "Post" or "Pre" or "Offset";
+        foreach (int operation in alu ? new[] { 0xD000, 0x9000, 0xB000, 0xC000, 0x8000 } : new[] { 0 })
+        foreach (int size in alu ? new[] { 0, 1, 2 } : new[] { 2 })
+        {
+            var a = new M68kAssembler();
+            int dead = -1;
+            const string other = "method:operand:BB1", join = "method:operand:BB2";
+            if (alu)
+            {
+                dead = 1;
+                int ea = shape switch { "Post" => 0x18, "Pre" => 0x20, "Offset" => 0x28, _ => 0x10 };
+                int family = size switch { 0 => 0x1000, 1 => 0x3000, _ => 0x2000 };
+                a.EmitWord((ushort)(family | 0x200 | ea)); // MOVE memory,D1
+                if (shape == "Offset") a.EmitWord(12);
+                a.EmitWord((ushort)(operation | size << 6 | 1)); // op D1,D0
+            }
+            else if (shape == "StoreAdjust")
+            {
+                dead = 8;
+                a.EmitWord(0xD0FC); a.EmitWord(12); // ADDA.W #12,A0
+                a.EmitWord(0x2140); a.EmitWord(0xFFF4); // MOVE.L D0,-12(A0)
+            }
+            else if (shape is "ReadField" or "WriteField" or "Adjust" or "AddField")
+            {
+                dead = 10;
+                if (shape == "Adjust") { a.EmitWord(0x2448); a.EmitWord(0x588A); } // ADDQ.L #4,A2
+                else { a.EmitWord(0x45E8); a.EmitWord(12); } // LEA 12(A0),A2
+                a.EmitWord(shape switch { "WriteField" => 0x2540, "AddField" => 0xD0AA, _ => 0x202A });
+                a.EmitWord(shape == "WriteField" ? (ushort)0xFFF4 : (ushort)8);
+            }
+            else if (shape == "SharedBase")
+            {
+                a.EmitWord(0x45E8); a.EmitWord(12);
+                a.EmitBranch(M68kCondition.CarrySet, join);
+                a.EmitWord(0x5280);
+                a.Mark(join);
+                a.EmitWord(0x45E8); a.EmitWord(12);
+                a.EmitWord(0xD092);
+            }
+            else
+            {
+                bool sign = shape == "SignJoin", word = shape is "WordJoin" or "WordAdd";
+                a.EmitBranch(M68kCondition.CarrySet, other);
+                if (shape is "ByteAdd" or "WordAdd")
+                {
+                    a.EmitWord(0x727F);
+                    a.EmitWord(word ? (ushort)0xD242 : (ushort)0xD202); // ADD.W/B D2,D1
+                }
+                else
+                {
+                    a.EmitWord(sign ? (ushort)0x3210 : (ushort)0x7200);
+                    if (sign) a.EmitWord(0x48C1);
+                    else a.EmitWord(word ? (ushort)0x3210 : (ushort)0x1210);
+                }
+                a.EmitBranch(M68kCondition.True, join);
+                a.Mark(other);
+                a.EmitWord(sign ? (ushort)0x72FF : (ushort)0x7207);
+                a.Mark(join);
+                if (sign) a.EmitWord(0x48C1);
+                else { a.EmitWord(0x0281); a.EmitLong(word ? 65535u : 255u); }
+                a.EmitWord(0xD081); // ADD.L D1,D0 replaces all flags
+            }
+            a.SetInstructionEffects(a.Offset, new((ushort)(dead == 1 ? 253 : 255), 0,
+                (ushort)(dead >= 8 ? 127 & ~(1 << (dead - 8)) : 127), 128, M68kConditionCodeSet.All,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            a.OptimizeForCpu(target);
+            var after = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            maxBytes = Math.Max(maxBytes, after.Length);
+            Assert.True(after.Length < before.Length);
+            foreach (ushort flags in new ushort[] { 0, 1, 16, 31 })
+            {
+                var old = Execute(before, model, 128, flags);
+                var actual = Execute(after, model, 128, flags);
+                Assert.Equal(old.Accesses, actual.Accesses);
+                Assert.Equal(old.Memory, actual.Memory);
+                Assert.Equal(old.Flags, actual.Flags);
+                for (int r = 0; r < old.Registers.Length; r++)
+                    if (r != dead) Assert.Equal(old.Registers[r], actual.Registers[r]);
+                peak = Math.Max(peak, actual.Cycles);
+                Assert.True(actual.Cycles <= old.Cycles);
+            }
+        }
+        output.WriteLine($"BENCH {target} {shape} {maxBytes} {peak}");
+        Assert.InRange(maxBytes, 1, bytes);
+        Assert.InRange(peak, 1, cycles);
+    }
+
+    [Theory]
+    [InlineData("live-temp")]
+    [InlineData("same-register")]
+    [InlineData("other-entry")]
+    [InlineData("live-address")]
+    [InlineData("changed-base")]
+    [InlineData("different-offset")]
+    [InlineData("wide-write")]
+    [InlineData("negative-path")]
+    [InlineData("live-flags")]
+    [InlineData("partial-sign")]
+    public void OperandFoldsPreserveObservableInputs(string shape)
+    {
+        var a = new M68kAssembler();
+        const string join = "method:guard:BB2";
+        switch (shape)
+        {
+            case "live-temp":
+            case "same-register":
+            case "other-entry":
+                if (shape == "other-entry") a.EmitBranch(M68kCondition.CarrySet, join);
+                a.EmitWord(0x2218); // MOVE.L (A0)+,D1
+                if (shape == "other-entry") a.Mark(join);
+                a.EmitWord(shape == "same-register" ? (ushort)0xD281 : (ushort)0xD081);
+                if (shape == "other-entry") a.EmitWord(0x7200);
+                break;
+            case "live-address":
+                a.EmitWord(0x45E8); a.EmitWord(12);
+                a.EmitWord(0xD0AA); a.EmitWord(8);
+                break;
+            case "changed-base":
+            case "different-offset":
+                a.EmitWord(0x45E8); a.EmitWord(12);
+                a.EmitBranch(M68kCondition.CarrySet, join);
+                a.EmitWord(shape == "changed-base" ? (ushort)0x5888 : (ushort)0x5280);
+                a.Mark(join);
+                a.EmitWord(0x45E8); a.EmitWord(shape == "different-offset" ? (ushort)16 : (ushort)12);
+                a.EmitWord(0xD092);
+                break;
+            case "partial-sign":
+                a.EmitWord(0x72FF);
+                a.EmitWord(0x1202); // replacing the low byte invalidates its sign extension
+                a.EmitWord(0x4881);
+                a.EmitWord(0xD081);
+                break;
+            default:
+                if (shape == "negative-path") a.EmitBranch(M68kCondition.CarrySet, join);
+                a.EmitWord(0x7200);
+                a.EmitWord(shape == "wide-write" ? (ushort)0x3210 : (ushort)0x1210);
+                if (shape == "live-flags") a.EmitWord(0x7400);
+                a.Mark(join);
+                a.EmitWord(0x0281); a.EmitLong(255);
+                if (shape != "live-flags") a.EmitWord(0xD081);
+                break;
+        }
+        a.SetInstructionEffects(a.Offset, new(255, 0, 127, 128, M68kConditionCodeSet.All,
+            M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+        a.EmitWord(0x4E75);
+        var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        a.OptimizeForCpu(M68kCpuTarget.M68000);
+        var after = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        foreach (ushort flags in new ushort[] { 0, 1, 16, 31 })
+        {
+            var old = Execute(before, M68kCpuModel.M68000, 128, flags);
+            var actual = Execute(after, M68kCpuModel.M68000, 128, flags);
+            Assert.Equal(old.Accesses, actual.Accesses);
+            Assert.Equal(old.Memory, actual.Memory);
+            Assert.Equal(old.Flags, actual.Flags);
+            Assert.Equal(old.Registers, actual.Registers);
+        }
+    }
+
     private static byte[] PointerAdvance(bool enabled, bool store, bool lea, string guard = "", int width = 4)
     {
         var a = new M68kAssembler();

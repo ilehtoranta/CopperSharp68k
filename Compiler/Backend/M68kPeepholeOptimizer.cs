@@ -334,7 +334,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 						TryRotateIndexLoop(dataflow) ||
 						// Keep the full index expression until stream and loop
 						// recognition have exhausted their opportunities.
-						TryFoldIndexExpressions(dataflow);
+						TryFoldIndexExpressions(dataflow) ||
+						TryFoldAllocatedOperands(dataflow);
 				}
 			}
 			finally
@@ -891,17 +892,18 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		for (int i = 1; i + 1 < code.Count; i++)
 		{
 			var reload = code[i];
-			if ((reload.Opcode & 0xF1F0) != 0x2040 || reload.Length != 2 ||
+			bool lea = (reload.Opcode & 0xF1F8) == 0x41E8 && reload.Length == 4;
+			if (!lea && ((reload.Opcode & 0xF1F0) != 0x2040 || reload.Length != 2) ||
 				!Plain(reload) || !flow.TryGetFacts(reload.Offset, out var facts)) continue;
 			int destination = reload.Opcode >> 9 & 7;
-			if (destination == 7 || (reload.Opcode & 15) == 15) continue;
+			if (destination == 7 || (reload.Opcode & 15) == 15 || lea && (reload.Opcode & 7) == destination) continue;
 			int budget = 32;
 			if (!Available(i)) continue;
-			MoveLabelsToOffset(reload.Offset, reload.Offset + 2, reload.Offset + 2);
-			_buffer.RemoveBytes(reload.Offset, 2);
+			MoveLabelsToOffset(reload.Offset, reload.Offset + reload.Length, reload.Offset + reload.Length);
+			_buffer.RemoveBytes(reload.Offset, reload.Length);
 			return true;
 
-			// Prove the same MOVEA.L reaches every incoming edge. Neither
+			// Prove the same MOVEA.L or LEA reaches every incoming edge. Neither
 			// register may have changed, including via auto-increment.
 			bool Available(int index)
 			{
@@ -913,7 +915,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 					if (--budget < 0 || p >= index) return false;
 					var op = code[p];
 					if (!Plain(op)) return false;
-					if (op.Opcode == reload.Opcode && op.Length == 2) continue;
+					if (op.Opcode == reload.Opcode && op.Length == reload.Length &&
+						(!lea || op.ExtensionWord == reload.ExtensionWord)) continue;
 					if (op.Kind is M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch)
 					{
 						if ((op.Opcode & 0xF000) != 0x6000 || !TryGetBranch(op.Offset, out _)) return false;

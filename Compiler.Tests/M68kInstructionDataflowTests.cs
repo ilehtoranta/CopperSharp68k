@@ -583,7 +583,7 @@ public sealed class M68kInstructionDataflowTests
 	}
 
 	[Fact]
-	public void KeepsMoveQuickThatFeedsExtLong()
+	public void KeepsMoveQuickAndRemovesRedundantExtLong()
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x709C); // MOVEQ #-100,D0
@@ -594,7 +594,24 @@ public sealed class M68kInstructionDataflowTests
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
 		Assert.Contains("moveq\t#-100,d0", assembly, StringComparison.Ordinal);
-		Assert.Contains("ext.l\td0", assembly, StringComparison.Ordinal);
+		Assert.DoesNotContain("ext.l\td0", assembly, StringComparison.Ordinal);
+	}
+
+	[Fact]
+	public void KeepsExtLongThatRestoresLiveFlags()
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitWord(0x709C); // MOVEQ #-100,D0
+		assembler.EmitWord(0x7200); // MOVEQ #0,D1 sets Z and clears N
+		assembler.EmitWord(0x48C0); // EXT.L D0 restores N and clears Z
+		assembler.SetInstructionEffects(assembler.Offset, new(3, 0, 128, 128,
+			M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero, M68kConditionCodeSet.None,
+			M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+		assembler.EmitWord(0x4E75);
+
+		assembler.OptimizeForM68000();
+
+		Assert.Contains(assembler.GetInstructionStream(), instruction => instruction.Opcode == 0x48C0);
 	}
 
 	[Fact]

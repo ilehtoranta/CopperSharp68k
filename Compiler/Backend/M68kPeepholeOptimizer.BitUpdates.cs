@@ -56,7 +56,7 @@ internal sealed partial class M68kPeepholeOptimizer
             !CanFoldAcrossUnreferencedIlLabels(code[i].Offset, branch.Offset) ||
             _assembler.HasReturnAddressInRange(code[i].Offset + 1, branch.Offset)) return false;
         for (int j = i; j < i + 4; j++)
-            if (!PlainBitOperand(code[j])) return false;
+            if (!PlainOperand(code[j])) return false;
         return ReplaceRegisterSequence(code[i].Offset, branch.Offset,
             [copy, 0x0840 | dst, System.Numerics.BitOperations.TrailingZeroCount((uint)mask)], null);
     }
@@ -81,7 +81,7 @@ internal sealed partial class M68kPeepholeOptimizer
             !DeadAtReturn(i + 4) || !DeadAtReturn(i + 7)) return false;
         for (int j = i - 1; j <= i + 6; j++)
         {
-            if (j != i + 4 && j != i + 1 && !PlainBitOperand(code[j])) return false;
+            if (j != i + 4 && j != i + 1 && !PlainOperand(code[j])) return false;
             if (j == i - 1) continue;
             var incoming = flow.PredecessorsOf(j);
             if (incoming is not [var prior] || prior != (j == i + 5 ? i + 1 : j - 1) ||
@@ -105,8 +105,4 @@ internal sealed partial class M68kPeepholeOptimizer
             flow.TryGetFacts(code[index].Offset, out var facts) &&
             (facts.LiveDataBefore & (1 << temp)) == 0 && facts.LiveConditionsBefore == M68kConditionCodeSet.None;
     }
-
-    private bool PlainBitOperand(M68kEmittedInstruction op) =>
-        op.IsDecoded && op.Kind == M68kInstructionKind.Normal && !HasAddressFixup(op) &&
-        !HasInternalLabel(op) && !_assembler.TryGetInstructionEffects(op.Offset, out _);
 }

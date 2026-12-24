@@ -930,6 +930,50 @@ transactions, registers and flags against the unfused sequence.
 | ClearOld | 28/102 → 20/94 | 28/23 → 20/20 | 28/9 → 20/7 | 28/9 → 20/7 |
 | FlipOld | 30/116 → 26/102 | 30/25 → 26/23 | 30/12 → 26/9 | 30/12 → 26/9 |
 
+## Arithmetic memory operands, displacements and partial registers
+
+After loop recognition, the backend uses three kinds of evidence to remove
+instructions without allocating registers or adding saves.
+
+* A byte, word or longword MOVE into a dead temporary can feed ADD, SUB,
+  CMP, AND or OR directly from memory. The consumer must immediately
+  follow the load and use the same width. Indirect, post-increment,
+  pre-decrement and signed displacement forms keep the original access
+  and address update. Stack operands are excluded from this rule.
+* A constant address adjustment can become part of a load, store or
+  arithmetic operand if the adjusted register dies and the combined
+  displacement fits a signed word. An offset of zero needs no extension
+  word. Repeated LEA across a join requires the same source, destination
+  and displacement on all paths and no intervening register changes.
+* The optimizer follows data-register copies and predecessor edges to
+  prove byte and word normalization. Narrow arithmetic preserves higher
+  bits even when the low part wraps. A mask or sign extension can be
+  removed only when all paths agree and NZVC are dead. Unknown entries,
+  backedges and calls stop the proof.
+
+Each cell reports bytes and peak modeled cycles from the baseline and
+updated compiler. The first ten rows are instruction tests. The four
+arithmetic addressing rows take maxima over five operations and three
+widths. Tests check each original and optimized sequence for identical
+memory transactions, live registers and flags, and reject cycle increases
+on individual inputs. The last row is compiled C# with zero spills and
+saved bytes. Compiled AddFromPointer and FieldOffset retained their
+baseline sizes and peak modeled cycles on every CPU.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| Indirect | 6/36 → 4/30 | 6/8 → 4/7 | 6/3 → 4/2 | 6/3 → 4/2 |
+| Post | 6/36 → 4/30 | 6/8 → 4/7 | 6/3 → 4/2 | 6/3 → 4/2 |
+| Pre | 6/38 → 4/32 | 6/9 → 4/8 | 6/3 → 4/2 | 6/3 → 4/2 |
+| Offset | 8/40 → 6/34 | 8/8 → 6/8 | 8/3 → 6/2 | 8/3 → 6/2 |
+| AddField | 10/42 → 6/34 | 10/10 → 6/8 | 10/3 → 6/2 | 10/3 → 6/2 |
+| Adjust | 10/44 → 6/32 | 10/9 → 6/7 | 10/4 → 6/2 | 10/4 → 6/2 |
+| StoreAdjust | 10/44 → 4/28 | 10/9 → 4/6 | 10/3 → 4/2 | 10/3 → 4/2 |
+| SharedBase | 16/62 → 12/54 | 16/14 → 12/12 | 16/6 → 12/5 | 16/6 → 12/5 |
+| ByteAdd | 20/66 → 14/50 | 20/15 → 14/12 | 20/7 → 14/6 | 20/7 → 14/6 |
+| SignJoin | 16/58 → 14/54 | 16/17 → 14/15 | 16/7 → 14/6 | 16/7 → 14/6 |
+| JoinByteSum | 46/184 → 40/168 | 46/41 → 40/38 | 46/19 → 40/18 | 46/19 → 40/18 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

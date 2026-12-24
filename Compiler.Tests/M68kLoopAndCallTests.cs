@@ -339,8 +339,39 @@ public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
         var code = M68kInstructionDataflow.Analyze(a).Instructions;
         var back = Assert.Single(code, i => i.Kind == M68kInstructionKind.Dbcc);
         var setups = code.Where(i => i.Opcode == setup).ToArray();
-        Assert.Equal(scenario == "stable" ? 1 : 2, setups.Length);
-        Assert.Equal(setups[0].Offset + (scenario == "stable" ? 4 : 0), back.TargetOffset);
+        if (scenario is "changed-base" or "different-offset")
+        {
+            // The first LEA can fold into the read, but the live second
+            // address must still be recomputed inside each iteration.
+            var read = Assert.Single(code, i => i.Opcode == 0xD6A9 && i.ExtensionWord == 12);
+            Assert.Equal(read.Offset, back.TargetOffset);
+            var second = Assert.Single(setups);
+            Assert.True(second.Offset > read.Offset && second.Offset < back.Offset);
+            Assert.Equal(scenario == "different-offset" ? 16 : 12, second.ExtensionWord);
+            if (scenario == "changed-base")
+                Assert.Contains(code, i => i.Opcode == 0xD3C4 && read.Offset < i.Offset && i.Offset < second.Offset);
+            Assert.Contains(code, i => i.Opcode == 0xD690 && second.Offset < i.Offset && i.Offset < back.Offset);
+
+            var bus = new TestBus(0x81000);
+            a.Link(0x10000, new Dictionary<string, uint>()).Bytes.CopyTo(bus.Memory, 0x10000);
+            bus.WriteLong(0x80000, 0x1000);
+            for (uint n = 0; n <= 64; n++) bus.WriteLong(0x300C + 4 * n, n + 1);
+            using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+            cpu.Reset(0x10000, 0x80000);
+            cpu.State.A[1] = 0x3000;
+            cpu.State.D[3] = 0;
+            cpu.State.D[4] = 4;
+            for (int n = 0; n < 1000 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
+            Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+            Assert.Equal(64u, cpu.State.D[2]);
+            Assert.Equal(scenario == "changed-base" ? 4224u : 192u, cpu.State.D[3]);
+            Assert.Equal(scenario == "changed-base" ? 0x310Cu : 0x3010u, cpu.State.A[0]);
+        }
+        else
+        {
+            Assert.Equal(scenario == "stable" ? 1 : 2, setups.Length);
+            Assert.Equal(setups[0].Offset + (scenario == "stable" ? 4 : 0), back.TargetOffset);
+        }
         Assert.Contains(code, i => i.Opcode == 0x7440); // Restore the live final index after DBRA.
     }
 

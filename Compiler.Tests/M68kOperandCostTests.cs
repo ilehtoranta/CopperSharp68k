@@ -107,6 +107,9 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [CpuBudget(30, 122, 30, 27, 30, 12, 30, 12, nameof(OperandFixture.AddFromPointer))]
+    [CpuBudget(32, 130, 32, 28, 32, 13, 32, 13, nameof(OperandFixture.FieldOffset))]
+    [CpuBudget(40, 168, 40, 38, 40, 18, 40, 18, nameof(OperandFixture.JoinByteSum))]
     [CpuBudget(26, 106, 26, 24, 26, 10, 26, 10, nameof(OperandFixture.Window))]
     [CpuBudget(40, 164, 38, 36, 40, 14, 40, 14, nameof(OperandFixture.SignedWindow))]
     [CpuBudget(20, 92, 20, 20, 20, 7, 20, 7, nameof(OperandFixture.SetOld))]
@@ -241,7 +244,8 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
             nameof(OperandFixture.PrevPtr) or nameof(OperandFixture.NextPtr) or nameof(OperandFixture.Window) or
             nameof(OperandFixture.SignedWindow) or nameof(OperandFixture.LiveWindow) or nameof(OperandFixture.WideWindow) or
             nameof(OperandFixture.SetOld) or nameof(OperandFixture.ClearOld) or nameof(OperandFixture.FlipOld) or
-            nameof(OperandFixture.OtherBit))
+            nameof(OperandFixture.OtherBit) or nameof(OperandFixture.AddFromPointer) or
+            nameof(OperandFixture.FieldOffset) or nameof(OperandFixture.JoinByteSum))
         {
             Assert.NotEmpty(image.AllocationStatistics);
             Assert.All(image.AllocationStatistics, method =>
@@ -352,6 +356,9 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
                 nameof(OperandFixture.BorrowStep) => x - y - (x - y > x ? 1u : 0u),
                 nameof(OperandFixture.CarryFlag) => x + y < y ? 1u : 0u,
                 nameof(OperandFixture.BorrowFlag) => x - y > x ? 1u : 0u,
+                nameof(OperandFixture.AddFromPointer) => x + ((x & 4) == 0 ? x : y),
+                nameof(OperandFixture.FieldOffset) => x + ((x & 4) == 0 ? 13u : 19u),
+                nameof(OperandFixture.JoinByteSum) => (y == 0 ? (byte)x : (byte)(x + y)) + x,
                 nameof(OperandFixture.Window) => x >= 4 && x <= 500 ? 1u : 0u,
                 nameof(OperandFixture.SignedWindow) => (int)x >= 10 && (int)x <= 25 ? y : 0u,
                 nameof(OperandFixture.SetOld) => (x & 8) != 0 ? x + 1 : x | 8,
@@ -680,6 +687,29 @@ public static unsafe class OperandFixture
     {
         uint x = X(), y = Y(), z = x - y;
         return z > x ? 1u : 0u;
+    }
+
+    public static uint AddFromPointer()
+    {
+        uint x = X();
+        uint* p = (uint*)(0x4000 + (x & 4));
+        return x + *p;
+    }
+
+    public static uint FieldOffset()
+    {
+        uint x = X();
+        uint* p = (uint*)(0x4000 + (x & 4));
+        p++;
+        return x + p[1];
+    }
+
+    public static uint JoinByteSum()
+    {
+        uint x = X(), y = Y();
+        byte value = (byte)x;
+        if (y != 0) value += (byte)y;
+        return (uint)(byte)value + x;
     }
 
     public static uint Window()
