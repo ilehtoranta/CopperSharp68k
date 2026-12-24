@@ -16,23 +16,28 @@ internal sealed partial class M68kPeepholeOptimizer
     // Swapping CMP operands preserves X and Z. Rewrite one relational
     // consumer only when no other user observes the changed N, V or C.
     private bool TryReverseConsumer(M68kEmittedInstruction compare, M68kEmittedInstruction use,
-        M68kInstructionDataflow flow, out int replacement)
+        M68kInstructionDataflow flow, out int replacement) =>
+        TryChangeCondition(compare, use, flow, ReverseComparisonCondition(use.Opcode >> 8 & 15),
+            M68kConditionCodeSet.Negative | M68kConditionCodeSet.Overflow | M68kConditionCodeSet.Carry,
+            out replacement);
+
+    private bool TryChangeCondition(M68kEmittedInstruction test, M68kEmittedInstruction use,
+        M68kInstructionDataflow flow, int condition, M68kConditionCodeSet changed, out int replacement)
     {
         replacement = 0;
-        int reversed = ReverseComparisonCondition(use.Opcode >> 8 & 15);
-        if (reversed < 0 || use.Offset != compare.Offset + compare.Length ||
+        if (condition < 0 || use.Offset != test.Offset + test.Length ||
             !use.IsDecoded || HasInternalLabel(use) || HasAddressFixup(use) ||
             _assembler.TryGetInstructionEffects(use.Offset, out _) ||
             !flow.TryGetFacts(use.Offset, out var facts) ||
-            (facts.LiveConditionsAfter & ~(M68kConditionCodeSet.Extend | M68kConditionCodeSet.Zero)) != 0 ||
-            !CanFoldAcrossUnreferencedIlLabels(compare.Offset, use.Offset + use.Length) ||
-            _assembler.HasReturnAddressInRange(compare.Offset + 1, use.Offset + use.Length)) return false;
+            (facts.LiveConditionsAfter & changed) != 0 ||
+            !CanFoldAcrossUnreferencedIlLabels(test.Offset, use.Offset + use.Length) ||
+            _assembler.HasReturnAddressInRange(test.Offset + 1, use.Offset + use.Length)) return false;
         if (use.Kind == M68kInstructionKind.ConditionalBranch)
         {
             if ((use.Opcode & 0xF000) != 0x6000 || !TryGetBranch(use.Offset, out _)) return false;
         }
         else if (use.Kind != M68kInstructionKind.Normal || (use.Opcode & 0xF0F8) != 0x50C0) return false;
-        replacement = (use.Opcode & 0xF0FF) | reversed << 8;
+        replacement = (use.Opcode & 0xF0FF) | condition << 8;
         return true;
     }
 

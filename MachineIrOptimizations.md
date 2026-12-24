@@ -1224,6 +1224,44 @@ input against the original sequence and enforces separate limits per CPU.
 | EqualChain | 18/60 → 16/56 | 18/13 → 16/12 | 18/9 → 16/8 | 18/9 → 16/8 |
 | EqualReverse | 16/56 → 14/52 | 16/12 → 14/11 | 16/8 → 14/7 | 16/8 → 14/7 |
 
+### Arithmetic signs, sign bits and common branch operations
+
+* After same-width data-register addition, subtraction or negation,
+  TST followed by GE or LT can use PL or MI directly. TST clears V,
+  so this checks the sign of the wrapped result even on overflow.
+  Keep TST if later code needs C or V.
+* For BTST of register bits 7, 15 and 31, a byte, word or long TST
+  supplies N for PL or MI. A matching MOVE or arithmetic producer
+  already supplies N. Only the latter case can retain live C and V.
+  Both rewrites support conditional branches and Scc to a data register.
+* Identical register operations at the start of both private successors
+  can execute before a register TST or CMP when they preserve its inputs
+  and neither arm needs their NZVC flags. Hoisting saves one encoded
+  instruction while each path still executes the operation once.
+
+The passes preserve the 68020 alignment guard and require no extra
+registers or stack slots. Each cell shows bytes/peak modeled cycles before
+and after including RTS. `M68kLoadedCopyTests.SignAndBranchPaths` checks
+each input against the original and applies independent limits per CPU.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| SignSub | 10/40 → 8/36 | 10/9 → 8/8 | 10/5 → 8/4 | 10/5 → 8/4 |
+| SignAdd | 10/40 → 8/36 | 10/9 → 8/8 | 10/5 → 8/4 | 10/5 → 8/4 |
+| SignNeg | 8/32 → 6/28 | 8/8 → 6/7 | 8/4 → 6/3 | 8/4 → 6/3 |
+| SignQuick | 8/34 → 6/30 | 8/8 → 6/7 | 8/4 → 6/3 | 8/4 → 6/3 |
+| SignSubQuick | 8/34 → 6/30 | 8/8 → 6/7 | 8/4 → 6/3 | 8/4 → 6/3 |
+| SignWord | 8/30 → 6/26 | 8/8 → 6/7 | 8/4 → 6/3 | 8/4 → 6/3 |
+| SignByte | 8/30 → 6/26 | 8/8 → 6/7 | 8/4 → 6/3 | 8/4 → 6/3 |
+| BitSeven | 8/32 → 6/26 | 8/8 → 6/7 | 8/3 → 6/3 | 8/3 → 6/3 |
+| BitFifteen | 8/32 → 6/26 | 8/8 → 6/7 | 8/3 → 6/3 | 8/3 → 6/3 |
+| BitThirtyOne | 10/38 → 8/32 | 10/9 → 8/8 | 10/4 → 8/4 | 10/4 → 8/4 |
+| BitLoadedWord | 12/46 → 8/36 | 12/12 → 8/10 | 12/5 → 8/4 | 12/5 → 8/4 |
+| BitArithmetic | 10/40 → 6/30 | 10/9 → 6/7 | 10/4 → 6/3 | 10/4 → 6/3 |
+| HoistQuick | 18/58 → 16/58 | 18/13 → 16/13 | 18/7 → 16/7 | 18/7 → 16/7 |
+| HoistXor | 18/58 → 16/58 | 18/13 → 16/13 | 18/7 → 16/7 | 18/7 → 16/7 |
+| HoistCompare | 18/60 → 16/60 | 18/13 → 16/13 | 18/7 → 16/7 | 18/7 → 16/7 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

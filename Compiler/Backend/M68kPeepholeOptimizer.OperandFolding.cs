@@ -15,7 +15,10 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             var first = code[i];
             var use = code[i + 1];
-            if (TryReassignCommutativeDestination(code, i, flow) ||
+            if (TryFuseArithmeticSign(code, i, flow) ||
+                TryFoldSignBit(code, i, flow) ||
+                TryHoistBranchOperation(code, i, flow) ||
+                TryReassignCommutativeDestination(code, i, flow) ||
                 TryPropagateUnaryOperand(code, i, flow) ||
                 TryCancelRegisterArithmetic(code, i, flow) ||
                 TryFoldImmediateChain(code, i, flow) ||

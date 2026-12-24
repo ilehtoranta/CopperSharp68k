@@ -1221,6 +1221,86 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31, indexed);
     }
 
+    [Theory]
+    [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "SignSub")]
+    [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "SignAdd")]
+    [CpuBudget(6, 28, 6, 7, 6, 3, 6, 3, "SignNeg")]
+    [CpuBudget(6, 30, 6, 7, 6, 3, 6, 3, "SignQuick")]
+    [CpuBudget(6, 30, 6, 7, 6, 3, 6, 3, "SignSubQuick")]
+    [CpuBudget(6, 26, 6, 7, 6, 3, 6, 3, "SignWord")]
+    [CpuBudget(6, 26, 6, 7, 6, 3, 6, 3, "SignByte")]
+    [CpuBudget(6, 26, 6, 7, 6, 3, 6, 3, "BitSeven")]
+    [CpuBudget(6, 26, 6, 7, 6, 3, 6, 3, "BitFifteen")]
+    [CpuBudget(8, 32, 8, 8, 8, 4, 8, 4, "BitThirtyOne")]
+    [CpuBudget(8, 36, 8, 10, 8, 4, 8, 4, "BitLoadedWord")]
+    [CpuBudget(6, 30, 6, 7, 6, 3, 6, 3, "BitArithmetic")]
+    [CpuBudget(16, 58, 16, 13, 16, 7, 16, 7, "HoistQuick")]
+    [CpuBudget(16, 58, 16, 13, 16, 7, 16, 7, "HoistXor")]
+    [CpuBudget(16, 60, 16, 13, 16, 7, 16, 7, "HoistCompare")]
+    public void SignAndBranchPaths(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        void Words(params ushort[] words)
+        {
+            foreach (var word in words) a.EmitWord(word);
+        }
+        void Branch(M68kCondition condition)
+        {
+            a.EmitBranch(condition, "method:sign:BB2");
+            Words(0x264A); // MOVEA.L A2,A3, preserving flags
+            a.Mark("method:sign:BB2");
+        }
+        var live = M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero | M68kConditionCodeSet.Extend;
+        int mask = 28;
+        switch (shape)
+        {
+            case "SignSub": Words(0x9081, 0x4A80); Branch(M68kCondition.LessThan); break;
+            case "SignAdd": Words(0xD081, 0x4A80); Branch(M68kCondition.GreaterOrEqual); break;
+            case "SignNeg": Words(0x4480, 0x4A80, 0x5DC2); break;
+            case "SignQuick": Words(0x5280, 0x4A80, 0x5CC2); break;
+            case "SignSubQuick": Words(0x5380, 0x4A80, 0x5DC2); break;
+            case "SignWord": Words(0xD041, 0x4A40, 0x5DC2); break;
+            case "SignByte": Words(0x9001, 0x4A00, 0x5CC2); break;
+            case "BitSeven":
+            case "BitFifteen":
+            case "BitThirtyOne":
+                live = M68kConditionCodeSet.Extend;
+                mask = 16;
+                Words(0x0800, (ushort)(shape == "BitSeven" ? 7 : shape == "BitFifteen" ? 15 : 31));
+                if (shape == "BitThirtyOne") Branch(M68kCondition.NotEqual);
+                else Words(0x57C2);
+                break;
+            case "BitLoadedWord":
+            case "BitArithmetic":
+                live = M68kConditionCodeSet.All & ~M68kConditionCodeSet.Zero;
+                mask = 27;
+                if (shape == "BitLoadedWord")
+                {
+                    Words(0x3218, 0x0801, 15);
+                    Branch(M68kCondition.Equal);
+                }
+                else Words(0xD081, 0x0800, 31, 0x56C2);
+                break;
+            case "HoistQuick":
+            case "HoistXor":
+            case "HoistCompare":
+                live = M68kConditionCodeSet.All;
+                mask = 31;
+                ushort common = (ushort)(shape == "HoistXor" ? 0xB781 : 0x5881);
+                Words((ushort)(shape == "HoistCompare" ? 0xB082 : 0x4A80));
+                a.EmitBranch(M68kCondition.Equal, "method:arms:BB2");
+                Words(common, 0xD282);
+                a.EmitBranch(M68kCondition.True, "method:arms:BB3");
+                a.Mark("method:arms:BB2");
+                Words(common, 0x9282);
+                a.Mark("method:arms:BB3");
+                Words(0x2A4C); // MOVEA.L A4,A5 preserves the flags from either arm
+                break;
+            default: throw new ArgumentException(shape);
+        }
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, live, mask);
+    }
+
     private void CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false)
     {
@@ -1231,7 +1311,7 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         a.OptimizeForCpu(target);
         var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
         long peak = 0, prior = 0;
-        foreach (uint value in new uint[] { 0, 1, 2, 3, 127, 128, 199, 200, 201, 255, 0x7FFFFFFF, 0x80000000, 0xA5550001, 0xFFFFFFFD, uint.MaxValue })
+        foreach (uint value in new uint[] { 0, 1, 2, 3, 127, 128, 199, 200, 201, 255, 0x7FFF, 0x8000, 0xA5550002, 0x7FFFFFFF, 0x80000000, 0xA5550001, 0xFFFFFFFD, uint.MaxValue })
         {
             ushort flags = (ushort)(value & 31);
             var original = Execute(before, model, 128, flags, value);
@@ -1339,6 +1419,43 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData("predicate")]
+    [InlineData("flags")]
+    [InlineData("entry")]
+    [InlineData("different")]
+    public void SignAndBranchPathsRejectUnsafeHoists(string guard)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = new M68kAssembler();
+            a.EmitWord((ushort)(guard == "predicate" ? 0x4A81 : 0x4A80));
+            a.EmitBranch(M68kCondition.Equal, "method:guard:BB2");
+            a.EmitWord(0x5881);
+            a.EmitWord((ushort)(guard == "flags" ? 0x57C3 : 0xD282));
+            a.EmitBranch(M68kCondition.True, "method:guard:BB3");
+            a.Mark("method:guard:BB2");
+            if (guard == "entry") a.Mark("external_entry");
+            a.EmitWord((ushort)(guard == "different" ? 0x5481 : 0x5881));
+            a.EmitWord(0x9282);
+            a.Mark("method:guard:BB3");
+            a.EmitWord(0x2A4C); // Keep a shared continuation before RTS
+            a.SetInstructionEffects(a.Offset, new(255, 0, 127, 128, M68kConditionCodeSet.All,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            var original = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            a.OptimizeForCpu(target);
+            Assert.Equal(original, a.Link(0x10000, new Dictionary<string, uint>()).Bytes);
+        }
+    }
+
+    [Theory]
+    [InlineData("signFlags")]
+    [InlineData("signWidth")]
+    [InlineData("signEntry")]
+    [InlineData("bitLive")]
+    [InlineData("bitOther")]
+    [InlineData("bitLiveZero")]
     [InlineData("literalPartial")]
     [InlineData("literalEntry")]
     [InlineData("indexHigh")]
@@ -1393,6 +1510,11 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             var a = new M68kAssembler();
             ushort[] words = shape switch
             {
+                "signFlags" or "signEntry" => [0x9081, 0x4A80, 0x5DC2],
+                "signWidth" => [0xD081, 0x4A40, 0x5CC2],
+                "bitLive" => [0x0800, 31, 0x56C2],
+                "bitOther" => [0x0800, 30, 0x56C2],
+                "bitLiveZero" => [0xD081, 0x0800, 31, 0x56C2],
                 "literalPartial" => [0x263C, 0x1234, 0x5678, 0x1600, 0x0A80, 0x1234, 0x5678],
                 "literalEntry" => [0x263C, 0x1234, 0x5678, 0x0A80, 0x1234, 0x5678],
                 "indexHigh" => [0x43E8, 120, 0x2231, 0x2008],
@@ -1437,7 +1559,7 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             };
             for (int i = 0; i < words.Length; i++)
             {
-                if ((shape is "alternateEntry" or "shiftEntry" or "cancelEntry" && i == 1) ||
+                if ((shape is "alternateEntry" or "shiftEntry" or "cancelEntry" or "signEntry" && i == 1) ||
                     (shape == "literalEntry" && i == 3) ||
                     (shape is "testEntry" or "reverseEntry" or "baseEntry" or "indexEntry" or "equalEntry" && i == 2))
                     a.Mark("external_entry");
@@ -1446,7 +1568,7 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             var live = shape switch
             {
                 "memoryValueLive" or "memoryMinus" or "reverseEntry" or "reverseClobber" or
-                "negExtend" => M68kConditionCodeSet.Extend,
+                "signWidth" or "signEntry" or "bitOther" or "negExtend" => M68kConditionCodeSet.Extend,
                 "cancelSelf" or "cancelSource" or "negLive" or
                 "wouldGrow" or "dependentCopy" or "differentWidth" => M68kConditionCodeSet.Zero,
                 "wrongBit" or "testEntry" => M68kConditionCodeSet.All & ~M68kConditionCodeSet.Zero,
