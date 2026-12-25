@@ -10,8 +10,10 @@ internal sealed partial class M68kPeepholeOptimizer
     private bool TryCombineBitUpdate(M68kInstructionDataflow flow)
     {
         var code = ExecutableCandidates(flow);
-        for (int i = 0; i + 3 < code.Count; i++)
+        for (int i = 0; i + 1 < code.Count; i++)
         {
+            if (TryFoldDynamicBit(code, i, flow)) return true;
+            if (i + 3 >= code.Count) continue;
             var test = code[i];
             if ((test.Opcode & 0xF100) == 0x7000 && i + 4 < code.Count &&
                 TryToggleAndTest(code, i, flow)) return true;
@@ -34,6 +36,50 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryFoldBitReturn(code, i, flow, reg, bit, cc == 0x67)) return true;
         }
         return false;
+    }
+
+    private bool TryFoldDynamicBit(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var first = code[i];
+        var next = code[i + 1];
+        // Dynamic register bit operations already use the low five index
+        // bits. They set Z from the original bit and preserve X, N, V and C.
+        if ((next.Opcode & 0xF138) == 0x0100 && next.Length == 2)
+        {
+            int index = next.Opcode >> 9 & 7;
+            bool repeated = first.Opcode == (next.Opcode & ~0xC0) && first.Length == 2;
+            if (!repeated)
+            {
+                if ((first.Opcode & 0xFF3F) != (0x0200 | index) || (first.Opcode & 0xC0) == 0xC0 ||
+                    (next.Opcode & 7) == index || (first.Length == 6 ? first.ExtensionLong : first.ExtensionWord) != 31 ||
+                    !flow.TryGetFacts(next.Offset, out var facts) || (facts.LiveDataAfter & (1 << index)) != 0 ||
+                    (facts.LiveConditionsAfter & ~(M68kConditionCodeSet.Zero | M68kConditionCodeSet.Extend)) != 0)
+                    return false;
+            }
+            if (!CanFoldOperands(first, next) || RisksLoopPadding(next.Offset, first.Length)) return false;
+            MoveLabelsToOffset(first.Offset, next.Offset, next.Offset);
+            _buffer.RemoveBytes(first.Offset, first.Length);
+            return true;
+        }
+
+        // BTST Dn,Dm / BNE skip / BSET Dn,Dm, or BEQ with BCLR.
+        // On the skipped path the update is an identity with identical Z.
+        if (i + 3 >= code.Count || (first.Opcode & 0xF1F8) != 0x0100 || first.Length != 2 ||
+            (next.Opcode & 0xFE00) != 0x6600 || next.Kind != M68kInstructionKind.ConditionalBranch ||
+            !next.IsDecoded || !TryGetBranch(next.Offset, out var branch) || HasInternalLabel(next) ||
+            _assembler.TryGetInstructionEffects(next.Offset, out _)) return false;
+        var change = code[i + 2];
+        int update = first.Opcode | ((next.Opcode & 256) == 0 ? 0xC0 : 0x80);
+        int end = code[i + 3].Offset;
+        if (change.Opcode != update || change.Length != 2 || !PlainOperand(first) || !PlainOperand(change) ||
+            next.TargetOffset != end || first.Offset + 2 != next.Offset ||
+            next.Offset + next.Length != change.Offset || change.Offset + 2 != end ||
+            !CanFoldAcrossUnreferencedIlLabels(first.Offset, end) ||
+            _assembler.HasReturnAddressInRange(first.Offset + 1, end) ||
+            _assembler.HasRequestedAlignmentInRange(first.Offset + 1, end) ||
+            RisksLoopPadding(end, next.Length + 2)) return false;
+        return ReplaceRegisterSequence(first.Offset, end, [update], branch);
     }
 
     // MOVEQ mask,M / MOVE.L S,D / EOR.L M,D / AND.L M,S / BEQ or BNE.

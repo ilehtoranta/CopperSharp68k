@@ -94,13 +94,117 @@ internal sealed partial class M68kPeepholeOptimizer
         int reg = op.Opcode & 7, end = op.Offset + op.Length;
         bool test = (facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0;
         int saving = op.Length - (test ? 2 : 0);
-        if (RisksLoopPadding(end, saving) ||
-            !ProvesBits(code, flow, i, reg, bits, kind == 0 ? bits : 0)) return false;
+        if (RisksLoopPadding(end, saving)) return false;
+        if (!ProvesBits(code, flow, i, reg, bits, kind == 0 ? bits : 0) &&
+            (kind != 0x0200 || size != 2 || (literal & unchecked(literal + 1)) != 0 ||
+             BoundsBefore(code, i, flow, reg).High > literal)) return false;
         // TST of the same width reproduces NZVC and preserves X.
         if (test) _buffer.WriteWord(op.Offset, 0x4A00 | size << 6 | reg);
         else MoveLabelsToOffset(op.Offset, end, end);
         _buffer.RemoveBytes(end - saving, saving);
         return true;
+    }
+
+    // Bounds are unsigned. MustSet and MustClear retain holes in a range,
+    // such as values excluded by a non-contiguous mask.
+    private readonly record struct RegisterBounds(uint Low, uint High, uint MustSet, uint MustClear)
+    {
+        public static RegisterBounds Unknown => new(0, uint.MaxValue, 0, 0);
+        public static RegisterBounds Exact(uint n) => new(n, n, n, ~n);
+        public RegisterBounds Union(RegisterBounds b) =>
+            new(Math.Min(Low, b.Low), Math.Max(High, b.High), MustSet & b.MustSet, MustClear & b.MustClear);
+    }
+
+    private RegisterBounds BoundsBefore(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow, int register)
+    {
+        int budget = 24;
+        return Before(i, register);
+
+        RegisterBounds Before(int at, int reg)
+        {
+            if (at == 0 || budget <= 0) return RegisterBounds.Unknown;
+            var incoming = flow.PredecessorsOf(at);
+            if (incoming.Count == 0 || !HasOnlyLocalEntries(code[at], code, incoming)) return RegisterBounds.Unknown;
+            RegisterBounds? result = null;
+            foreach (int p in incoming)
+            {
+                if (--budget < 0 || p >= at) return RegisterBounds.Unknown;
+                var op = code[p];
+                if (!op.IsDecoded || HasInternalLabel(op) || HasAddressFixup(op) ||
+                    _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                    !flow.TryGetFacts(op.Offset, out var f) || f.Effects.IsBarrier) return RegisterBounds.Unknown;
+                if (op.Kind != M68kInstructionKind.Normal &&
+                    (op.Kind is not (M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch) ||
+                     (op.Opcode & 0xF000) != 0x6000 || !TryGetBranch(op.Offset, out _))) return RegisterBounds.Unknown;
+                var edge = (f.Effects.DefinesData & (1 << reg)) == 0 ? Before(p, reg) : Written(p, reg);
+                result = result?.Union(edge) ?? edge;
+                if (result == RegisterBounds.Unknown) break;
+            }
+            return result ?? RegisterBounds.Unknown;
+        }
+
+        RegisterBounds Written(int p, int reg)
+        {
+            var op = code[p];
+            int word = op.Opcode, kind = word & 0xFFF8;
+            if ((word & 0xF100) == 0x7000) return RegisterBounds.Exact(unchecked((uint)(sbyte)word));
+            int width = DataMoveWidth(word);
+            if (width != 0)
+            {
+                if (width == 4 && (word & 0x38) == 0) return Before(p, word & 7);
+                uint mask = WidthMask(width);
+                var upper = width == 4 ? RegisterBounds.Unknown : Before(p, reg);
+                uint ones = upper.MustSet & ~mask, zeros = upper.MustClear & ~mask;
+                if ((word & 63) == 0x3C)
+                {
+                    uint n = width == 4 ? op.ExtensionLong : op.ExtensionWord;
+                    ones |= n & mask;
+                    zeros |= ~n & mask;
+                }
+                return new(ones, ~zeros, ones, zeros);
+            }
+            if (kind is 0x0280 or 0x0080 && op.Length == 6)
+            {
+                uint n = op.ExtensionLong;
+                return kind == 0x0280 ? new(0, n, 0, ~n) : new(n, uint.MaxValue, n, 0);
+            }
+            if ((word & 0xF1F8) == 0xE088)
+            {
+                uint max = uint.MaxValue >> ImmediateShiftCount(word);
+                return new(0, max, 0, ~max);
+            }
+            long delta;
+            if ((word & 0xF0F8) == 0x5080)
+                delta = ((word & 256) == 0 ? 1 : -1) * ImmediateShiftCount(word);
+            else if (kind is 0x0680 or 0x0480 && op.Length == 6)
+                delta = (kind == 0x0680 ? 1L : -1L) * unchecked((int)op.ExtensionLong);
+            else return RegisterBounds.Unknown;
+            var input = Before(p, reg);
+            long low = input.Low + delta, high = input.High + delta;
+            return low < 0 || high > uint.MaxValue ? RegisterBounds.Unknown : new((uint)low, (uint)high, 0, 0);
+        }
+    }
+
+    private bool? RangeOutcome(IReadOnlyList<M68kEmittedInstruction> code, int i, M68kInstructionDataflow flow)
+    {
+        var op = code[i];
+        bool test = (op.Opcode & 0xFFF8) == 0x4A80;
+        if (!test && (op.Opcode & 0xFFF8) != 0x0C80) return null;
+        int cc = code[i + 1].Opcode >> 8 & 15;
+        if (test && cc is 10 or 11) cc += 2; // TST clears V, so PL/MI equal GE/LT
+        int wanted = Relations(cc);
+        if (wanted == 0) return null;
+        var bounds = BoundsBefore(code, i, flow, op.Opcode & 7);
+        uint value = test ? 0 : op.ExtensionLong;
+        bool excluded = (value & bounds.MustClear) != 0 || (~value & bounds.MustSet) != 0;
+        uint bias = cc >= 12 ? 0x80000000u : 0;
+        uint low = bounds.Low ^ bias, high = bounds.High ^ bias;
+        if (low > high) return null;
+        value ^= bias;
+        int possible = (low < value ? 1 : 0) | (high > value ? 4 : 0) |
+            (!excluded && low <= value && value <= high ? 2 : 0);
+        return (possible & wanted) == 0 ? false : (possible & ~wanted) == 0 ? true : null;
     }
 
     // A taken forward branch can disappear with its private fall-through
@@ -110,7 +214,8 @@ internal sealed partial class M68kPeepholeOptimizer
     {
         var test = code[i];
         bool bitTest = (test.Opcode & 0xFFF8) == 0x0800 && test.Length == 4;
-        if (!bitTest && !IsPathCompare(test) || !PlainOperand(test)) return false;
+        bool signTest = (test.Opcode & 0xFFF8) == 0x4A80;
+        if ((!bitTest && !signTest && !IsPathCompare(test)) || !PlainOperand(test)) return false;
         var jump = code[i + 1];
         if ((jump.Opcode & 0xF000) != 0x6000 || jump.Kind != M68kInstructionKind.ConditionalBranch ||
             !jump.IsDecoded || test.Offset + test.Length != jump.Offset || HasInternalLabel(jump) ||
@@ -132,7 +237,8 @@ internal sealed partial class M68kPeepholeOptimizer
         }
         else
         {
-            bool? outcome = ComparisonOutcome(code, flow, i);
+            bool? outcome = RangeOutcome(code, i, flow);
+            if (!signTest) outcome ??= ComparisonOutcome(code, flow, i);
             if (!outcome.HasValue) return false;
             taken = outcome.Value;
         }

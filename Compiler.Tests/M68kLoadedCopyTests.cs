@@ -1978,6 +1978,199 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         }
     }
 
+    [Theory]
+    [CpuBudget(14, 52, 14, 13, 14, 6, 14, 6, "JoinLoad")]
+    [CpuBudget(14, 48, 14, 12, 14, 6, 14, 6, "JoinStore")]
+    [CpuBudget(20, 58, 20, 15, 20, 6, 20, 6, "JoinPaths")]
+    [CpuBudget(14, 56, 14, 15, 14, 6, 14, 6, "JoinIndex")]
+    [CpuBudget(16, 64, 16, 16, 16, 7, 16, 7, "JoinPost")]
+    [CpuBudget(16, 66, 16, 17, 16, 7, 16, 7, "JoinPre")]
+    [CpuBudget(12, 46, 12, 9, 12, 4, 12, 4, "RangeHole")]
+    [CpuBudget(14, 54, 14, 10, 14, 5, 14, 5, "RangeUpper")]
+    [CpuBudget(12, 46, 12, 9, 12, 4, 12, 4, "RangeLower")]
+    [CpuBudget(12, 48, 12, 9, 12, 4, 12, 4, "RangeSign")]
+    [CpuBudget(12, 48, 12, 9, 12, 4, 12, 4, "RangeMask")]
+    [CpuBudget(24, 68, 24, 15, 24, 7, 24, 7, "RangeJoin")]
+    [CpuBudget(4, 24, 4, 6, 4, 2, 4, 2, "DynamicSet")]
+    [CpuBudget(4, 26, 4, 6, 4, 2, 4, 2, "DynamicClear")]
+    [CpuBudget(4, 24, 4, 6, 4, 2, 4, 2, "DynamicToggle")]
+    [CpuBudget(4, 22, 4, 6, 4, 2, 4, 2, "DynamicRepeat")]
+    [CpuBudget(6, 28, 6, 7, 6, 3, 6, 3, "DynamicMask")]
+    public void AffineRangeBits(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        void Words(params ushort[] words)
+        {
+            foreach (ushort word in words) a.EmitWord(word);
+        }
+        const string join = "method:affine:BB2", other = "method:affine:BB1", end = "method:affine:BB3";
+        bool scratch = shape == "DynamicMask";
+        if (shape.StartsWith("Join", StringComparison.Ordinal))
+        {
+            if (shape == "JoinPaths")
+            {
+                Words(0x4A80);
+                a.EmitBranch(M68kCondition.Equal, other);
+                Words(0x45E8, 12); // LEA 12(A0),A2
+                a.EmitBranch(M68kCondition.True, join);
+                a.Mark(other);
+                Words(0x2448, 0xD4FC, 12); // MOVEA.L A0,A2 / ADDA.W #12,A2
+            }
+            else
+            {
+                if (shape == "JoinIndex") Words(0x45F0, 0x100F);
+                else Words(0x45E8, 12);
+                if (shape == "JoinPost") Words(0x261A);
+                if (shape == "JoinPre") Words(0x2622);
+                Words(0x4A80);
+                a.EmitBranch(M68kCondition.Equal, join);
+                Words(0x284B);
+            }
+            a.Mark(join);
+            switch (shape)
+            {
+                case "JoinIndex": Words(0x2430, 0x100F); break;
+                case "JoinStore": Words(0x3140, 12); break;
+                case "JoinPost": Words(0x2428, 16); break;
+                case "JoinPre": Words(0x2428, 8); break;
+                default: Words(0x2428, 12); break;
+            }
+        }
+        else if (shape.StartsWith("Range", StringComparison.Ordinal))
+        {
+            if (shape == "RangeMask") Words(0x0280, 0, 127, 0x5680, 0x0280, 0, 255);
+            else
+            {
+                switch (shape)
+                {
+                    case "RangeHole": Words(0x0280, 0x7FFF, 0xFF0F, 0x0C80, 0, 0x1234); break;
+                    case "RangeUpper": Words(0x0280, 0, 255, 0x5080, 0x0C80, 0, 300); break;
+                    case "RangeLower": Words(0x0080, 0xC000, 0x1000, 0x0C80, 0x8000, 0); break;
+                    case "RangeSign": Words(0x0280, 0x3FFF, 0xFFFF, 0xD880, 0x4A80); break;
+                    case "RangeJoin":
+                        Words(0x4A80);
+                        a.EmitBranch(M68kCondition.Equal, other);
+                        Words(0x0280, 0, 0x3FF);
+                        a.EmitBranch(M68kCondition.True, join);
+                        a.Mark(other);
+                        Words(0x0280, 0, 0x7FF);
+                        a.Mark(join);
+                        Words(0x0C80, 0, 3000);
+                        break;
+                    default: throw new ArgumentException(shape);
+                }
+                a.EmitBranch(shape switch
+                {
+                    "RangeHole" => M68kCondition.Equal,
+                    "RangeLower" => M68kCondition.CarrySet,
+                    "RangeSign" => M68kCondition.Plus,
+                    _ => M68kCondition.CarryClear
+                }, end);
+                Words(0x4480);
+                a.Mark(end);
+            }
+            Words(0xD880);
+        }
+        else
+        {
+            switch (shape)
+            {
+                case "DynamicSet": case "DynamicClear":
+                    Words(0x0101); // BTST D0,D1
+                    a.EmitBranch(shape == "DynamicSet" ? M68kCondition.NotEqual : M68kCondition.Equal, end);
+                    Words((ushort)(shape == "DynamicSet" ? 0x01C1 : 0x0181));
+                    a.Mark(end);
+                    break;
+                case "DynamicToggle": Words(0x0101, 0x0141); break;
+                case "DynamicRepeat": Words(0x0101, 0x0101); break;
+                case "DynamicMask": Words(0x2200, 0x0281, 0, 31, 0x03C2); break;
+                default: throw new ArgumentException(shape);
+            }
+        }
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, scratch,
+            scratch ? M68kConditionCodeSet.Zero | M68kConditionCodeSet.Extend : M68kConditionCodeSet.All,
+            scratch ? 20 : 31);
+    }
+
+    [Theory]
+    [InlineData("changedBase")]
+    [InlineData("changedHolder")]
+    [InlineData("changedIndex")]
+    [InlineData("disagree")]
+    [InlineData("external")]
+    [InlineData("wrap")]
+    [InlineData("possible")]
+    [InlineData("liveCompare")]
+    [InlineData("indexLive")]
+    [InlineData("alias")]
+    [InlineData("wrongBit")]
+    [InlineData("wrongCondition")]
+    [InlineData("updateEntry")]
+    public void AffineRangeBitsGuards(string shape)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = new M68kAssembler();
+            void Words(params ushort[] words)
+            {
+                foreach (ushort word in words) a.EmitWord(word);
+            }
+            const string join = "method:reject:BB2";
+            switch (shape)
+            {
+                case "changedBase": case "changedHolder": case "changedIndex": case "external":
+                    if (shape == "changedIndex") Words(0x45F0, 0x100F);
+                    else Words(0x45E8, 12);
+                    Words(0x4A80);
+                    a.EmitBranch(M68kCondition.Equal, join);
+                    switch (shape)
+                    {
+                        case "changedBase": Words(0x5888); break;
+                        case "changedHolder": Words(0x588A); break;
+                        case "changedIndex": Words(0xD280); break;
+                        default: Words(0x284B); break;
+                    }
+                    a.Mark(join);
+                    if (shape == "external") a.Mark("external_entry");
+                    if (shape == "changedIndex") Words(0x2430, 0x100F);
+                    else Words(0x2428, 12);
+                    break;
+                case "indexLive": Words(0x0281, 0, 31, 0x03C2); break;
+                case "alias": Words(0x0281, 0, 31, 0x0301); break;
+                case "wrongBit": case "wrongCondition": case "updateEntry":
+                    Words(0x0101);
+                    a.EmitBranch(shape == "wrongCondition" ? M68kCondition.Equal : M68kCondition.NotEqual, join);
+                    if (shape == "updateEntry") a.Mark("external_entry");
+                    Words((ushort)(shape == "wrongBit" ? 0x05C1 : 0x01C1));
+                    a.Mark(join);
+                    break;
+                default:
+                    if (shape == "wrap") Words(0x0080, 0xF000, 0x1000, 0x5080);
+                    else Words(0x0280, 0x7FFF, 0xFF0F);
+                    if (shape == "disagree")
+                    {
+                        a.EmitBranch(M68kCondition.Equal, "method:reject:BB1");
+                        Words(0x2001);
+                        a.Mark("method:reject:BB1");
+                    }
+                    Words(0x0C80, 0, (ushort)(shape == "possible" ? 0x1204 : 0x1234));
+                    a.EmitBranch(shape == "wrap" ? M68kCondition.CarrySet : M68kCondition.Equal, join);
+                    if (shape == "liveCompare") Words(0x55C1);
+                    Words(0x4480);
+                    a.Mark(join);
+                    Words(0xD880);
+                    break;
+            }
+            a.SetInstructionEffects(a.Offset, new(255, 0, 127, 128, M68kConditionCodeSet.All,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            a.OptimizeForCpu(target);
+            Assert.Equal(before, a.Link(0x10000, new Dictionary<string, uint>()).Bytes);
+        }
+    }
+
     private void CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false, bool sameSize = false,
         bool keepLiteral = false)

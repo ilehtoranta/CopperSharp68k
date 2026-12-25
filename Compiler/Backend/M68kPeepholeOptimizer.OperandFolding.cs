@@ -105,6 +105,95 @@ internal sealed partial class M68kPeepholeOptimizer
         return false;
     }
 
+    // Trace the effective address and all potential holders backwards in
+    // parallel. Different paths can compute the same address differently.
+    private readonly record struct AddressTerm(int Base, int Offset, bool Indexed);
+
+    private int AvailableAddress(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow, int address, bool indexed)
+    {
+        int ext = code[i].ExtensionWord, budget = 24;
+        Span<AddressTerm> terms = stackalloc AddressTerm[8];
+        for (int r = 0; r < 7; r++) terms[r] = new(r, 0, false);
+        terms[7] = new(address, indexed ? unchecked((sbyte)ext) : unchecked((short)ext), indexed);
+        return Before(i, terms);
+
+        int Before(int at, ReadOnlySpan<AddressTerm> state)
+        {
+            if (at == 0 || budget <= 0) return 0;
+            var incoming = flow.PredecessorsOf(at);
+            if (incoming.Count == 0 || !HasOnlyLocalEntries(code[at], code, incoming)) return 0;
+            int common = 127;
+            Span<AddressTerm> prior = stackalloc AddressTerm[8];
+            foreach (int p in incoming)
+            {
+                if (--budget < 0 || p >= at) return 0;
+                var op = code[p];
+                if (!op.IsDecoded || HasInternalLabel(op) || HasAddressFixup(op) ||
+                    _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                    !flow.TryGetFacts(op.Offset, out var f) || f.Effects.IsBarrier ||
+                    (indexed && (f.Effects.DefinesData & (1 << (ext >> 12 & 7))) != 0)) return 0;
+                if (op.Kind != M68kInstructionKind.Normal &&
+                    (op.Kind is not (M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch) ||
+                     (op.Opcode & 0xF000) != 0x6000 || !TryGetBranch(op.Offset, out _))) return 0;
+
+                state.CopyTo(prior);
+                if (f.Effects.DefinesAddress != 0)
+                {
+                    var definition = AddressDefinition(op, indexed ? ext >> 8 : -1, out int dest);
+                    for (int r = 0; r < prior.Length; r++)
+                    {
+                        var term = prior[r];
+                        if (term.Base < 0 || (f.Effects.DefinesAddress & (1 << term.Base)) == 0) continue;
+                        prior[r] = term.Base != dest || definition.Base is < 0 or 7 ||
+                            term.Indexed && definition.Indexed ? new(-1, 0, false) :
+                            new(definition.Base, unchecked(term.Offset + definition.Offset),
+                                term.Indexed || definition.Indexed);
+                    }
+                }
+                if (prior[7].Base < 0) return 0;
+                int matches = 0;
+                for (int r = 0; r < 7; r++)
+                    if (prior[r] == prior[7]) matches |= 1 << r;
+                common &= matches != 0 ? matches : Before(p, prior);
+                if (common == 0) return 0;
+            }
+            return common;
+        }
+    }
+
+    private static AddressTerm AddressDefinition(M68kEmittedInstruction op, int index, out int dest)
+    {
+        int w = op.Opcode, src = w & 7;
+        dest = w >> 9 & 7;
+        int displacement = unchecked((short)op.ExtensionWord);
+        if ((w & 0xF1F8) == 0x2048) return new(src, 0, false);
+        if ((w & 0xF1F8) == 0x41E8) return new(src, displacement, false);
+        if ((w & 0xF1F8) == 0x41F0 && (op.ExtensionWord >> 8) == index)
+            return new(src, unchecked((sbyte)op.ExtensionWord), true);
+        if ((w & 0xF1FF) is 0xD0FC or 0x90FC)
+            return new(dest, (w & 0xF000) == 0xD000 ? displacement : -displacement, false);
+        if ((w & 0xF0F8) is 0x5088 or 0x5048)
+        {
+            int amount = dest == 0 ? 8 : dest;
+            dest = src;
+            return new(dest, (w & 256) == 0 ? amount : -amount, false);
+        }
+        // Account for an existing update without changing the memory access.
+        int width = (w >> 12) switch { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
+        if (width != 0)
+        {
+            bool store = (w & 0x38) == 0;
+            int mode = store ? w >> 6 & 7 : w >> 3 & 7;
+            if (mode is 3 or 4 && (store || DataMoveWidth(w) != 0))
+            {
+                if (!store) dest = src;
+                return new(dest, mode == 3 ? width : -width, false);
+            }
+        }
+        return new(-1, 0, false);
+    }
+
     // Prefer exact matches. Brief indexes with a common base, index width
     // and scale also allow signed displacement differences.
     // The memory operation stays in place, at the same width and address.
@@ -153,16 +242,26 @@ internal sealed partial class M68kPeepholeOptimizer
                     changed |= facts.Effects.DefinesAddress;
                     continue;
                 }
-                if (RisksLoopPadding(use.Offset + 4, 2)) return false;
-                int replacement = lea ? 0x2048 | (word & 0xE00) | holder :
-                    store ? (word & 0xF03F) | holder << 9 | 0x80 : (word & 0xFFC0) | 0x10 | holder;
-                _buffer.WriteWord(use.Offset, replacement);
-                _buffer.RemoveBytes(use.Offset + 2, 2);
-                return true;
+                return UseHolder(holder);
             }
             changed |= facts.Effects.DefinesAddress;
         }
-        if (affineBase < 0) return false;
+        if (affineBase < 0)
+        {
+            int holders = AvailableAddress(code, i, flow, address, mode == 6);
+            return holders != 0 && UseHolder(System.Numerics.BitOperations.TrailingZeroCount((uint)holders));
+        }
+
+        bool UseHolder(int holder)
+        {
+            if (RisksLoopPadding(use.Offset + 4, 2)) return false;
+            int replacement = lea ? 0x2048 | (word & 0xE00) | holder :
+                store ? (word & 0xF03F) | holder << 9 | 0x80 : (word & 0xFFC0) | 0x10 | holder;
+            _buffer.WriteWord(use.Offset, replacement);
+            _buffer.RemoveBytes(use.Offset + 2, 2);
+            return true;
+        }
+
         if (lea)
         {
             // Fold a private indexed LEA and its following access together.

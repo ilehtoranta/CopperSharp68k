@@ -1432,6 +1432,36 @@ A conditional branch over a private forward BRA can invert its condition and use
 | FallUnsigned | 12/48 → 10/46 | 12/11 → 10/9 | 12/5 → 10/5 | 12/5 → 10/5 |
 | FallAligned | 24/86 → 20/82 | 24/19 → 20/15 | 24/10 → 20/10 | 24/10 → 20/10 |
 
+### Address propagation across joins, bounded comparisons and dynamic bit operations
+
+The address pass follows an effective address and candidate address registers backwards through up to 24 predecessor edges. It recognizes register copies, displacement and brief indexed LEAs, immediate word address arithmetic, quick adjustments and simple MOVE postincrements or predecrements. Each path must prove the same register holds the requested address. A changed index, unknown entry or unresolved back edge prevents reuse. The access keeps its position and width.
+
+After allocation, unsigned bounds and known set or clear bits can prove a longword comparison or sign test even after unrelated instructions overwrite the flags. Bounds join by taking the union of incoming ranges and retaining only common bit facts. Constant additions and subtractions require a proof that the interval does not wrap. A non-contiguous mask can disprove equality inside the numerical range. These facts also eliminate redundant low-bit masks and private unreachable correction paths.
+
+A register BTST followed by a conditional BSET or BCLR using the same registers can become one unconditional update. Both paths report the old bit in Z. A second dynamic test or update can also supply the original test result directly. An index mask of 31 can disappear when the index dies and the removed flags are unused. Memory destinations are excluded.
+
+`M68kLoadedCopyTests.AffineRangeBits` measures linked bytes and peak modeled cycles including RTS before and after optimization. Each target has independent size and cycle limits. Each sample checks live state, data accesses and memory contents and rejects increased modeled cycles.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| JoinLoad | 16/56 → 14/52 | 16/13 → 14/13 | 16/6 → 14/6 | 16/6 → 14/6 |
+| JoinStore | 16/52 → 14/48 | 16/13 → 14/12 | 16/6 → 14/6 | 16/6 → 14/6 |
+| JoinPaths | 22/62 → 20/58 | 22/15 → 20/15 | 22/6 → 20/6 | 22/6 → 20/6 |
+| JoinIndex | 16/62 → 14/56 | 16/16 → 14/15 | 16/6 → 14/6 | 16/6 → 14/6 |
+| JoinPost | 18/68 → 16/64 | 18/16 → 16/16 | 18/7 → 16/7 | 18/7 → 16/7 |
+| JoinPre | 18/70 → 16/66 | 18/17 → 16/17 | 18/7 → 16/7 | 18/7 → 16/7 |
+| RangeHole | 20/68 → 12/46 | 20/14 → 12/9 | 20/6 → 12/4 | 20/6 → 12/4 |
+| RangeUpper | 22/76 → 14/54 | 22/15 → 14/10 | 22/7 → 14/5 | 22/7 → 14/5 |
+| RangeLower | 20/68 → 12/46 | 20/14 → 12/9 | 20/6 → 12/4 | 20/6 → 12/4 |
+| RangeSign | 18/62 → 12/48 | 18/13 → 12/9 | 18/6 → 12/4 | 18/6 → 12/4 |
+| RangeMask | 18/64 → 12/48 | 18/12 → 12/9 | 18/5 → 12/4 | 18/5 → 12/4 |
+| RangeJoin | 32/90 → 24/68 | 32/20 → 24/15 | 32/9 → 24/7 | 32/9 → 24/7 |
+| DynamicSet | 8/36 → 4/24 | 8/10 → 4/6 | 8/4 → 4/2 | 8/4 → 4/2 |
+| DynamicClear | 8/40 → 4/26 | 8/10 → 4/6 | 8/4 → 4/2 | 8/4 → 4/2 |
+| DynamicToggle | 6/30 → 4/24 | 6/8 → 4/6 | 6/3 → 4/2 | 6/3 → 4/2 |
+| DynamicRepeat | 6/28 → 4/22 | 6/8 → 4/6 | 6/3 → 4/2 | 6/3 → 4/2 |
+| DynamicMask | 12/44 → 6/28 | 12/10 → 6/7 | 12/4 → 6/3 | 12/4 → 6/3 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in
