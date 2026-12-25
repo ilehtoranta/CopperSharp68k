@@ -11,9 +11,10 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class PackedHunkTargetExchangeTests
 {
 	[Theory]
-	[InlineData(false)]
-	[InlineData(true)]
-	public void MovesCallTargetWithoutDisplacingAnInterveningWordBranch(bool moveCallee)
+	[InlineData(false, 0)]
+	[InlineData(true, 0)]
+	[InlineData(false, 2)]
+	public void MovesCallTargetWithinRangeOfAnInterveningWordBranch(bool moveCallee, int extraBytes)
 	{
 		const string target = "method:target";
 		const string partner = "method:partner";
@@ -61,7 +62,7 @@ public sealed class PackedHunkTargetExchangeTests
 		CloseAt(0xA000, "method:partner-fence");
 		a.Mark(partner);
 		a.EmitWord(0x7007);
-		CloseAt(0xA008, partner);
+		CloseAt(0xA008 + extraBytes, partner);
 		Pad(0xCFFC);
 		a.Mark(pinned);
 		CloseAt(0xCFFE, pinned);

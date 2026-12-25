@@ -125,7 +125,7 @@ internal sealed partial class M68kAssembler
 		IReadOnlyDictionary<int, bool> widths, HunkMethodMove? move, PlatformBaseAccess? load,
 		int sizeLimit, IReadOnlyList<AddressFixup>? transfers = null, HunkMethodMove? callerMove = null,
 		bool allowShortRelocationSavings = false, HunkMethodMove? dependencyMove = null,
-		bool requireLongRelocationSavings = false)
+		bool requireLongRelocationSavings = false, IReadOnlyDictionary<int, string>? retargetedBranches = null)
 	{
 		transfers ??= [];
 		int Rotate(int offset)
@@ -183,9 +183,13 @@ internal sealed partial class M68kAssembler
 			PlacePacked(fixup.Offset) > ushort.MaxValue);
 		if (newLongs > oldLongs || (newLongs == oldLongs &&
 			(requireLongRelocationSavings || (!allowShortRelocationSavings && replaced.Count != 0))) ||
-			!RetainsFixupsAndAlignment(PlacePacked, LabelPacked, replaced, branchWidths: widths))
+			!RetainsFixupsAndAlignment(PlacePacked, LabelPacked, replaced, retargetedBranches, widths))
 			return null;
 
+		if (retargetedBranches is not null)
+			for (var i = 0; i < _branches.Count; i++)
+				if (retargetedBranches.TryGetValue(_branches[i].OpcodeOffset, out var target))
+					_branches[i] = _branches[i] with { Target = target };
 		if (dependencyMove is { } dependencyRange) ApplyMove(dependencyRange);
 		if (callerMove is { } callerRange) ApplyMove(callerRange);
 		if (move is { } range) ApplyMove(range);

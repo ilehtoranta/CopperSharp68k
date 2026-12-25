@@ -7,6 +7,8 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kAssembler
 {
+	private enum PackedTargetPass { Shared, Single, Forward }
+
 	private HunkFunctionTableLayout? RelaxPackedHunkTransfers(HunkFunctionTableLayout packed)
 	{
 		if (!CompactSameHunkAddresses || _longAlignmentLabels.Count != 0 ||
@@ -17,7 +19,7 @@ internal sealed partial class M68kAssembler
 		var movedTargets = new HashSet<string>(StringComparer.Ordinal);
 		HunkFunctionTableLayout? rewritten = null;
 		while (TryRelaxInRange(rewritten ?? packed) is { } relaxed) rewritten = relaxed;
-		while (TryMoveCallTarget(rewritten ?? packed) is { } moved)
+		while (TryMoveCallTarget(rewritten ?? packed, PackedTargetPass.Shared) is { } moved)
 		{
 			rewritten = moved;
 			while (TryRelaxInRange(rewritten) is { } relaxed) rewritten = relaxed;
@@ -82,7 +84,7 @@ internal sealed partial class M68kAssembler
 		}
 		// Once larger groups have settled, a lone long call can justify a
 		// move without changing the layout chosen for those groups first.
-		while (TryMoveCallTarget(rewritten ?? packed, singleTargetOnly: true) is { } singleTarget)
+		while (TryMoveCallTarget(rewritten ?? packed, PackedTargetPass.Single) is { } singleTarget)
 		{
 			rewritten = singleTarget;
 			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
@@ -93,6 +95,19 @@ internal sealed partial class M68kAssembler
 		while (TryMovePackedCallerEarlier(rewritten ?? packed, Offset, singleCallOnly: true) is { } singleCaller)
 		{
 			rewritten = singleCaller;
+			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
+				rewritten = compact;
+		}
+		// Forward calls can reach a late target by moving it toward its callers.
+		while (TryMoveCallTarget(rewritten ?? packed, PackedTargetPass.Forward) is { } earlierTarget)
+		{
+			rewritten = earlierTarget;
+			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
+				rewritten = compact;
+		}
+		while (TryExchangePackedCallTarget(rewritten ?? packed, allowNearbySizes: true) is { } nearby)
+		{
+			rewritten = nearby;
 			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
 				rewritten = compact;
 		}
@@ -118,25 +133,34 @@ internal sealed partial class M68kAssembler
 			return null;
 		}
 
-		HunkFunctionTableLayout? TryMoveCallTarget(HunkFunctionTableLayout layout, bool singleTargetOnly = false)
+		HunkFunctionTableLayout? TryMoveCallTarget(HunkFunctionTableLayout layout, PackedTargetPass pass)
 		{
+			var earlier = pass == PackedTargetPass.Forward;
+			var originals = earlier ? GetPackedLeafOriginals() : null;
 			var closed = SafeHunkCodeEnds(_buffer.DataStartOffset!.Value).ToHashSet();
 			var groups = GetPackedHunkTransfers(layout).Where(transfer => transfer.CanRelaxToPcRelative)
 				.GroupBy(transfer => transfer.Target, StringComparer.Ordinal)
-				.Where(group => (singleTargetOnly ? group.Count() == 1 : group.Count() > 1) &&
-					!movedTargets.Contains(group.Key))
+				.Where(group => !movedTargets.Contains(group.Key))
+				.Where(group => pass switch
+				{
+					PackedTargetPass.Shared => group.Count() > 1,
+					PackedTargetPass.Single => group.Count() == 1,
+					_ => group.Any(call => call.Offset < _labels[group.Key])
+				})
 				.OrderByDescending(group => group.Count()).ThenBy(group => _labels[group.Key]);
 			foreach (var group in groups)
 			{
 				var start = _labels[group.Key];
-				if (start <= layout.Slot || !closed.Contains(start) ||
+				if (start <= layout.Slot || start >= layout.Method || !closed.Contains(start) ||
 					!_labels.TryGetValue(group.Key + ":end", out var end) ||
-					end <= start || !closed.Contains(end))
+					end <= start || end >= layout.Method || !closed.Contains(end))
 					continue;
 
 				var incident = _branches.Where(branch => InMethod(branch.OpcodeOffset) ||
 					InMethod(_labels[branch.Target])).ToArray();
-				foreach (var (move, transfers) in closed.Where(slot => slot > end && slot < layout.Method)
+				var slots = closed.Where(slot => earlier ? slot > layout.Slot && slot < start :
+					slot > end && slot < layout.Method);
+				foreach (var (move, transfers) in slots
 					.Select(slot =>
 					{
 						var move = new HunkMethodMove(start, end, slot);
@@ -146,22 +170,33 @@ internal sealed partial class M68kAssembler
 					})
 					.Where(candidate => candidate.Transfers.Length != 0)
 					.OrderByDescending(candidate => candidate.Transfers.Length)
-					.ThenBy(candidate => candidate.Move.Slot))
+					.ThenBy(candidate => earlier ? -candidate.Move.Slot : candidate.Move.Slot))
 				{
 					// Reject unreachable incoming and outgoing edges before
 					// projecting the whole image. The final check uses exact widths.
 					var slack = 2 * (incident.Length + transfers.Length);
+					Dictionary<int, string>? retargeted = null;
 					if (incident.Any(branch =>
 					{
-						var displacement = layout.Place(move.Place(_labels[branch.Target])) -
-							layout.Place(move.Place(branch.OpcodeOffset)) - 2;
+						var source = layout.Place(move.Place(branch.OpcodeOffset)) + 2;
+						var displacement = layout.Place(move.Place(_labels[branch.Target])) - source;
+						// A forward move may put a copied leaf out of reach but
+						// bring its original within the same word branch's range.
+						if (!Word(displacement) && originals is not null && InMethod(branch.OpcodeOffset) &&
+							_buffer.ReadWord(branch.OpcodeOffset) is 0x6000 or 0x6100 &&
+							originals.TryGetValue(branch.Target, out var original))
+						{
+							displacement = layout.Place(move.Place(_labels[original])) - source;
+							retargeted ??= [];
+							retargeted[branch.OpcodeOffset] = original;
+						}
 						return displacement < short.MinValue - slack || displacement > short.MaxValue + slack;
 					}))
 						continue;
 
 					if (TryRewritePackedHunkLayout(layout, FindWidenedCalls(move, incident), move, null,
-						singleTargetOnly ? Offset : sizeLimit,
-						transfers) is { } placed)
+						pass == PackedTargetPass.Shared ? sizeLimit : Offset,
+						transfers, retargetedBranches: retargeted) is { } placed)
 					{
 						movedTargets.Add(group.Key);
 						return placed;
@@ -174,6 +209,26 @@ internal sealed partial class M68kAssembler
 		}
 
 		static bool Word(int displacement) => displacement is >= short.MinValue and <= short.MaxValue;
+	}
+
+	private Dictionary<string, string> GetPackedLeafOriginals()
+	{
+		var originals = new Dictionary<string, string>(StringComparer.Ordinal);
+		foreach (var endLabel in _labels.MethodEndLabelNames)
+		{
+			var method = endLabel[..^4];
+			var copy = LeafCloneLabel(method);
+			if (!_labels.ContainsKey(copy) || !_labels.TryGetValue(method, out var start)) continue;
+			var end = _labels[endLabel];
+			// Extended clones may have shortened outgoing transfers. Only
+			// substitute a leaf whose branches are entirely local.
+			bool Inside(int offset) => offset >= start && offset < end;
+			if (_addresses.Any(address => Inside(address.Offset)) ||
+				_branches.Any(branch => Inside(branch.OpcodeOffset) && !Inside(_labels[branch.Target])))
+				continue;
+			originals.Add(copy, method);
+		}
+		return originals;
 	}
 
 	private HunkFunctionTableLayout? TryCompactPackedUnconditionalBranches(HunkFunctionTableLayout layout)

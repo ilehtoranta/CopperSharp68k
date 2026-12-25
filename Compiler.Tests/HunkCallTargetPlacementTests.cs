@@ -10,11 +10,15 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class HunkCallTargetPlacementTests
 {
-	[Fact]
-	public void MovesTheTargetOfASingleLongHunkCall()
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void MovesTheTargetOfASingleLongHunkCall(bool forward)
 	{
 		const string target = "method:target";
 		const string caller = "caller";
+		const string leaf = "method:leaf";
+		const string copy = "generated:hunk-far-call-leaf:" + leaf;
 		var a = new M68kAssembler
 		{
 			GeneratedCodeSizeOptions = new() { PlaceHunkCallTargets = true },
@@ -22,17 +26,29 @@ public sealed class HunkCallTargetPlacementTests
 		};
 		a.EmitJmp(caller, external: false);
 		a.Mark(M68kAssembler.HunkTableInsertionLabel);
-		FenceAt(0x3000, "method:before-target");
-		a.Mark(target);
-		a.EmitWord(0x7001);
-		a.EmitWord(0x4E75);
-		a.Mark(target + ":end");
-		FenceAt(0xA000, "method:landing");
-		Pad(0x11E00);
+		if (forward)
+		{
+			Pad(0xF000);
+			EmitLeaf(leaf);
+			a.Mark(leaf + ":end");
+		}
+		else
+		{
+			EmitTargetAt(0x3000);
+			FenceAt(0xA000, "method:landing");
+		}
+		Pad(forward ? 0x10400 : 0x11E00);
 		a.Mark(caller);
 		a.EmitJsr(target, external: false);
 		a.EmitWord(0x4E75);
-		Pad(0x17000);
+		if (forward)
+		{
+			FenceAt(0x11000, "method:landing");
+			EmitTargetAt(0x19000);
+			Pad(0x1A000);
+			EmitLeaf(copy);
+		}
+		Pad(forward ? 0x1B000 : 0x17000);
 		a.Mark("lookup");
 		a.EmitWord(0x41FA);
 		a.EmitPcRelativeWord("table");
@@ -55,6 +71,29 @@ public sealed class HunkCallTargetPlacementTests
 		Assert.Equal(0x6100, BinaryPrimitives.ReadUInt16BigEndian(code));
 		Assert.Equal(image.Labels[target], source + 2 + BinaryPrimitives.ReadInt16BigEndian(code[2..]));
 		Assert.DoesNotContain(image.Relocations, relocation => relocation.Offset > ushort.MaxValue);
+		if (forward)
+		{
+			var operand = image.Labels[target] + 2;
+			Assert.Equal(0x6100, BinaryPrimitives.ReadUInt16BigEndian(image.Bytes.AsSpan(operand - 2)));
+			Assert.Equal(image.Labels[leaf], operand + BinaryPrimitives.ReadInt16BigEndian(image.Bytes.AsSpan(operand)));
+		}
+
+		void EmitLeaf(string label)
+		{
+			a.Mark(label);
+			a.EmitWord(0x7001);
+			a.EmitWord(0x4E75);
+		}
+
+		void EmitTargetAt(int offset)
+		{
+			FenceAt(offset, "method:before-target");
+			a.Mark(target);
+			if (forward) a.EmitBsr(copy);
+			a.EmitWord(0x7001);
+			a.EmitWord(0x4E75);
+			a.Mark(target + ":end");
+		}
 
 		void FenceAt(int end, string label)
 		{
