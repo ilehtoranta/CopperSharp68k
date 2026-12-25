@@ -7,18 +7,24 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kAssembler
 {
-	private HunkFunctionTableLayout? TryPlacePackedTailCopy(HunkFunctionTableLayout packed, int budget)
+	private int[] GetPackedCodeBoundaries(HunkFunctionTableLayout packed)
 	{
-		const int maximumCopyBytes = 128;
 		var codeEnd = _buffer.DataStartOffset!.Value;
 		// An existing copy has no method-end label. A method entry after its
 		// RTS is still a safe insertion point, with no fallthrough.
 		var methodStarts = _labels.MethodEndLabelNames.Select(label => label[..^4])
 			.Where(_labels.ContainsKey).Select(label => _labels[label]).ToHashSet();
-		var slots = SafeHunkCodeEnds(codeEnd).Concat(GetExecutableInstructionStream()
+		return SafeHunkCodeEnds(codeEnd).Concat(GetExecutableInstructionStream()
 			.Where(instruction => instruction.IsDecoded && instruction.Opcode == 0x4E75)
 			.Select(instruction => instruction.Offset + instruction.Length).Where(methodStarts.Contains))
 			.Where(slot => slot > packed.Slot && slot < packed.Method).Distinct().ToArray();
+	}
+
+	private HunkFunctionTableLayout? TryPlacePackedTailCopy(HunkFunctionTableLayout packed, int budget)
+	{
+		const int maximumCopyBytes = 128;
+		var codeEnd = _buffer.DataStartOffset!.Value;
+		var slots = GetPackedCodeBoundaries(packed);
 		var groups = GetPackedHunkTransfers(packed)
 			.Where(transfer => _buffer.ReadWord(transfer.Offset - 2) == 0x4EB9)
 			.GroupBy(transfer => transfer.Target, StringComparer.Ordinal)

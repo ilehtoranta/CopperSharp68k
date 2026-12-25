@@ -7,6 +7,74 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kAssembler
 {
+	private HunkFunctionTableLayout? TryExchangePackedCaller(HunkFunctionTableLayout layout)
+	{
+		const int tolerance = 128;
+		var slots = GetPackedCodeBoundaries(layout);
+		Array.Sort(slots);
+		int RangeIndex(int offset)
+		{
+			var index = Array.BinarySearch(slots, offset);
+			return index < 0 ? ~index : index + 1;
+		}
+
+		// Adjacent closed boundaries keep fallthrough methods together.
+		var callers = GetPackedHunkTransfers(layout)
+			.GroupBy(call => RangeIndex(call.Offset))
+			.Where(group => group.Key > 0 && group.Key < slots.Length)
+			.OrderByDescending(group => group.Count()).ThenByDescending(group => group.Key);
+		// Check crossing branches close to their limit before projecting the
+		// entire image. The rewriter validates exact widths after shortening.
+		var crossing = _branches.Select(branch => (Source: branch.OpcodeOffset, Target: _labels[branch.Target]))
+			.Where(edge => RangeIndex(edge.Source) != RangeIndex(edge.Target))
+			.OrderByDescending(edge => Math.Abs(edge.Target - edge.Source)).ToArray();
+		var byteBranches = crossing.Where(edge =>
+		{
+			var opcode = _buffer.ReadWord(edge.Source);
+			return (opcode & 0xFE00) == 0x6000 && IsShortBranchOpcode(opcode);
+		}).ToArray();
+		foreach (var calls in callers)
+		{
+			var start = slots[calls.Key - 1];
+			var end = slots[calls.Key];
+			var bytes = end - start;
+			bool Inside(int offset) => offset >= start && offset < end;
+			var incident = crossing.Where(edge => Inside(edge.Source) || Inside(edge.Target)).ToArray();
+
+			// A straight move shifts every intervening word branch. Exchanging
+			// similar-sized ranges limits the shift to their size difference.
+			foreach (var slot in slots)
+			{
+				if (slot >= start) break;
+				if (!calls.Any(call => Math.Abs(_labels[call.Target] - (slot + (call.Offset - start)))
+					<= 32768 + tolerance)) continue;
+				var first = Array.BinarySearch(slots, slot + Math.Max(2, bytes - tolerance));
+				if (first < 0) first = ~first;
+				for (var i = first; i < slots.Length && slots[i] < start && slots[i] <= slot + bytes + tolerance; i++)
+				{
+					var move = new HunkMethodMove(start, end, slot);
+					var exchange = new HunkMethodMove(slot + bytes, slots[i] + bytes, end);
+					int Place(int offset) => layout.Place(exchange.Place(move.Place(offset)));
+					var shortened = calls.Where(call => Place(_labels[call.Target]) - Place(call.Offset)
+						is >= short.MinValue and <= short.MaxValue).ToArray();
+					if (shortened.Length == 0) continue;
+					bool Unreachable((int Source, int Target) edge) =>
+						Math.Abs(Place(edge.Target) - Place(edge.Source) - 2) > 32768 + 2 * shortened.Length;
+					if (incident.Any(Unreachable) || crossing.Any(Unreachable)) continue;
+					// Only BRA and BSR have identical byte and word timings.
+					var widths = byteBranches.Where(branch =>
+						!FitsByte(Place(branch.Target) - Place(branch.Source) - 2))
+						.ToDictionary(branch => branch.Source, _ => false);
+					if (widths.Count > shortened.Length) continue;
+					if (TryRewritePackedHunkLayout(layout, widths, exchange, null, Offset, shortened,
+						callerMove: move) is { } placed)
+						return placed;
+				}
+			}
+		}
+		return null;
+	}
+
 	private HunkFunctionTableLayout? TryMovePackedCallerEarlier(HunkFunctionTableLayout layout, int sizeLimit,
 		bool singleCallOnly = false)
 	{
