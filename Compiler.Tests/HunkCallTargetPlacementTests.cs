@@ -110,9 +110,10 @@ public sealed class HunkCallTargetPlacementTests
 	}
 
 	[Theory]
-	[InlineData(false)]
-	[InlineData(true)]
-	public void ExchangesASingleFarTargetAcrossAPinnedWordBranch(bool forward)
+	[InlineData(false, false)]
+	[InlineData(true, false)]
+	[InlineData(true, true)]
+	public void ExchangesFarTargetsAcrossAPinnedWordBranch(bool forward, bool fundWidening)
 	{
 		const string target = "method:target";
 		const string partner = "method:partner";
@@ -123,6 +124,7 @@ public sealed class HunkCallTargetPlacementTests
 		};
 		a.EmitJmp("caller", external: false);
 		a.Mark(M68kAssembler.HunkTableInsertionLabel);
+		if (fundWidening) EmitBody(0x7000, "method:early");
 		if (!forward) EmitBody(0x8000, target);
 
 		// Inserting the target anywhere near the caller would put the
@@ -131,15 +133,34 @@ public sealed class HunkCallTargetPlacementTests
 		a.Mark("crossing");
 		a.EmitBsr("pinned");
 		a.EmitWord(0x4E75);
+		if (fundWidening)
+		{
+			Pad(0xFC00);
+			a.Mark("compact");
+			a.EmitJsr("method:early", external: false);
+			a.EmitWord(0x4E75);
+		}
 		Pad(0x10400);
 		a.Mark("caller");
 		a.EmitJsr(target, external: false);
 		a.EmitWord(0x4E75);
 		EmitBody(0x13000, partner);
+		if (fundWidening) EmitBody(0x14000, "method:second");
 		Pad(0x16FFC);
 		a.Mark("pinned");
 		a.EmitWord(0x4E75);
 		if (forward) EmitBody(0x19000, target);
+
+		if (fundWidening)
+		{
+			// Moving the target widens two byte calls. Shortening the
+			// long call pays for one and the compact call for the other.
+			a.Mark("near1");
+			a.EmitBsr(target);
+			a.Mark("near2");
+			a.EmitBsr(target);
+			a.EmitWord(0x4E75);
+		}
 
 		Pad(0x1B000);
 		a.Mark("lookup");
@@ -158,9 +179,19 @@ public sealed class HunkCallTargetPlacementTests
 
 		var image = a.Link(0, new Dictionary<string, uint>(), accountForRelocations: true);
 
-		Assert.Equal(originalBytes - 2, image.Bytes.Length);
-		Assert.Equal(image.Labels[partner + "-fence:end"], image.Labels[target]);
-		Assert.Equal(image.Labels[target + "-fence:end"], image.Labels[partner]);
+		Assert.Equal(originalBytes - (fundWidening ? 4 : 2), image.Bytes.Length);
+		if (fundWidening)
+		{
+			Assert.True(image.Labels["compact"] + 2 <= ushort.MaxValue);
+			AssertCall("compact", "method:early");
+			AssertCall("near1", target);
+			AssertCall("near2", target);
+		}
+		else
+		{
+			Assert.Equal(image.Labels[partner + "-fence:end"], image.Labels[target]);
+			Assert.Equal(image.Labels[target + "-fence:end"], image.Labels[partner]);
+		}
 		Assert.DoesNotContain(image.Relocations, relocation => relocation.Offset > ushort.MaxValue);
 		AssertCall("caller", target);
 		AssertCall("crossing", "pinned");
