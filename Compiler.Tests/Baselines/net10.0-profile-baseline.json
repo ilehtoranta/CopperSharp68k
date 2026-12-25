@@ -135,19 +135,19 @@
     "ReachableAssemblies": [
       {
         "Name": "ConsoleIO",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       {
         "Name": "CopperSharp.Runtime.AmigaPal",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       {
         "Name": "CopperSharp.Runtime.Managed",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       }
     ]
   },
@@ -184,11 +184,11 @@
     "ReachableAssemblies": [
       {
         "Name": "CopperBars",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       }
     ]
   },
@@ -225,11 +225,11 @@
     "ReachableAssemblies": [
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       {
         "Name": "DOS",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       }
     ]
   },
@@ -266,11 +266,11 @@
     "ReachableAssemblies": [
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       {
         "Name": "FileStats",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       }
     ]
   },
@@ -329,15 +329,15 @@
     "ReachableAssemblies": [
       {
         "Name": "CopperSharp.Runtime.Managed",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       {
         "Name": "IFFInspect",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       }
     ]
   },
@@ -376,11 +376,11 @@
     "ReachableAssemblies": [
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       {
         "Name": "MUISunflower",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       }
     ]
   },
@@ -420,11 +420,11 @@
     "ReachableAssemblies": [
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       {
         "Name": "MUITaskList",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       }
     ]
   },
@@ -463,11 +463,11 @@
     "ReachableAssemblies": [
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       {
         "Name": "Polymorphism",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       }
     ]
   },
@@ -521,19 +521,19 @@
     "ReachableAssemblies": [
       {
         "Name": "CopperSharp.Runtime.AmigaPal",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       {
         "Name": "CopperSharp.Runtime.Managed",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       {
         "Name": "CopperSharp.Sdk.Amiga",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       {
         "Name": "StopwatchBenchmark",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       }
     ]
   }

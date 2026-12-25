@@ -2,11 +2,11 @@
   "SchemaVersion": 1,
   "Compiler": {
     "Name": "CopperSharp.Compiler",
-    "Version": "1.0.0"
+    "Version": "1.1.0"
   },
   "Target": {
     "Name": "CopperSharp.Targets.Amiga",
-    "Version": "1.0.0"
+    "Version": "1.1.0"
   },
   "Contract": {
     "TargetFramework": "net10.0",
@@ -19,7 +19,7 @@
       "Id": "portable-strings",
       "ManagedAssembly": {
         "Name": "CopperSharp.Compiler.Tests",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       "EntryPoint": "CopperSharp.Compiler.Tests.CompilerFixtures::IntegerFormatStringEntry",
       "RuntimeIdentifier": "amiga-m68k",
@@ -146,7 +146,7 @@
       "Id": "spans-and-memory",
       "ManagedAssembly": {
         "Name": "CopperSharp.Compiler.Tests",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       "EntryPoint": "CopperSharp.Compiler.Tests.CompilerFixtures::MemoryCopyOperationsEntry",
       "RuntimeIdentifier": "amiga-m68k",
@@ -300,7 +300,7 @@
       "Id": "collections",
       "ManagedAssembly": {
         "Name": "CopperSharp.Compiler.Tests",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       "EntryPoint": "CopperSharp.Compiler.Tests.CompilerFixtures::DictionaryStringGcEntry",
       "RuntimeIdentifier": "amiga-m68k",
@@ -474,7 +474,7 @@
       "Id": "linq",
       "ManagedAssembly": {
         "Name": "CopperSharp.Compiler.Tests",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       "EntryPoint": "CopperSharp.Compiler.Tests.CompilerFixtures::LinqDictionaryValuesOrderByThenByEntry",
       "RuntimeIdentifier": "amiga-m68k",
@@ -764,7 +764,7 @@
       "Id": "delegates",
       "ManagedAssembly": {
         "Name": "CopperSharp.Compiler.Tests",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       "EntryPoint": "CopperSharp.Compiler.Tests.CompilerFixtures::MulticastDelegateRemoveEntry",
       "RuntimeIdentifier": "amiga-m68k",
@@ -872,7 +872,7 @@
       "Id": "exceptions",
       "ManagedAssembly": {
         "Name": "CopperSharp.Compiler.Tests",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       "EntryPoint": "CopperSharp.Compiler.Tests.CompilerFixtures::CustomExceptionCatchEntry",
       "RuntimeIdentifier": "amiga-m68k",
@@ -906,7 +906,7 @@
       "Id": "amiga-pal-iff",
       "ManagedAssembly": {
         "Name": "IFFInspect",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       "EntryPoint": "IFFInspect.Program::Main",
       "RuntimeIdentifier": "amiga-m68k",
@@ -996,7 +996,7 @@
       "Id": "excluded-string-overload",
       "ManagedAssembly": {
         "Name": "CopperSharp.Compiler.Tests",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       "EntryPoint": "CopperSharp.Compiler.Tests.CompilerFixtures::UnsupportedStringConcatRootEntry",
       "RuntimeIdentifier": "amiga-m68k",
@@ -1075,7 +1075,7 @@
       "Id": "excluded-memory-materialization",
       "ManagedAssembly": {
         "Name": "CopperSharp.Compiler.Tests",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       "EntryPoint": "CopperSharp.Compiler.Tests.CompilerFixtures::UnsupportedMemoryToArrayEntry",
       "RuntimeIdentifier": "amiga-m68k",
@@ -1142,7 +1142,7 @@
       "Id": "excluded-linq-provenance-merge",
       "ManagedAssembly": {
         "Name": "CopperSharp.Compiler.Tests",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       "EntryPoint": "CopperSharp.Compiler.Tests.CompilerFixtures::UnsupportedLinqMixedFactoryMergeEntry",
       "RuntimeIdentifier": "amiga-m68k",
@@ -1244,7 +1244,7 @@
       "Id": "missing-directory-create-pal",
       "ManagedAssembly": {
         "Name": "CopperSharp.Compiler.Tests",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       "EntryPoint": "CopperSharp.Compiler.Tests.CompilerFixtures::UnsupportedDirectoryCreateEntry",
       "RuntimeIdentifier": "amiga-m68k",
@@ -1287,7 +1287,7 @@
       "Id": "package-dependency-incompatible",
       "ManagedAssembly": {
         "Name": "CopperSharp.Compiler.Tests.PackageDependency",
-        "Version": "1.0.0.0"
+        "Version": "1.1.0.0"
       },
       "EntryPoint": "CopperSharp.Compiler.Tests.PackageDependency.PortableDependency::UnsupportedAnswer",
       "RuntimeIdentifier": "amiga-m68k",
