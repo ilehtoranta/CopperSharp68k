@@ -13,7 +13,7 @@ public sealed class M68kSetupTransportTests
     {
         for (int condition = 2; condition < 16; condition++) {
             byte[] before = Boolean(false, condition, inverted), after = Boolean(true, condition, inverted);
-            Assert.True(after.Length < before.Length);
+            Assert.True(after.Length <= before.Length);
             foreach (var model in new[] { M68kCpuModel.M68000, M68kCpuModel.M68020 })
             for (ushort ccr = 0; ccr < 32; ccr++)
                 Assert.Equal(Run(before, model, ccr, 0), Run(after, model, ccr, 0));

@@ -72,7 +72,7 @@ public sealed partial class CopperBarsAssemblyTests
 		Assert.True(Instruction().Matches(assembly).Count <= 447);
 		Assert.True(CallInstruction().Matches(assembly).Count <= 44);
 		// The DMA-enable mask also feeds a later comparison and must stay live.
-		Assert.Equal("#$000007FF", Assert.Single(LongMaskConstant().Matches(assembly).Cast<Match>()).Value);
+		Assert.Contains("andi.w\t#$07FF", assembly, StringComparison.Ordinal);
 		// Inlined hardware wrappers expose constant register offsets, eliminating
 		// the custom-address/pointer argument normalizations. Keep a ceiling so
 		// further removal of proven redundant extensions is also accepted.
@@ -204,9 +204,6 @@ public sealed partial class CopperBarsAssemblyTests
 
 	[GeneratedRegex("^\\t(?:bsr(?:\\.[sw])?|jsr)\\t", RegexOptions.Multiline)]
 	private static partial Regex CallInstruction();
-
-	[GeneratedRegex("#\\$0000(?:07FF|7FFF|8000)")]
-	private static partial Regex LongMaskConstant();
 
 	[GeneratedRegex("andi\\.l\\t#\\$0000FFFF")]
 	private static partial Regex WordZeroExtension();

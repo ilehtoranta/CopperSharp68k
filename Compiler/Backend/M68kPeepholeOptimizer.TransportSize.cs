@@ -216,9 +216,14 @@ internal sealed partial class M68kPeepholeOptimizer
 		{
 			var read = instructions[i]; var test = instructions[i + 1];
 			int mode = read.Opcode >> 3 & 7, ea = read.Opcode & 63, register = read.Opcode >> 9 & 7;
+			// The register form of BTST #7 can fold with a following Scc into
+			// DBcc. Keeping that form is smaller than materializing a memory BTST.
+			bool followsWithSet = i + 2 < instructions.Count &&
+				(instructions[i + 2].Opcode & 0xF0F8) == 0x50C0;
 			if (!read.IsDecoded || !test.IsDecoded || (read.Opcode & 0xF1C0) != 0x1000 ||
 				!(mode is 2 or 5 || mode == 7 && (ea & 7) <= 1) ||
 				test.Opcode != (0x0800 | register) || test.Length != 4 || test.ExtensionWord >= 8 ||
+				test.ExtensionWord == 7 && followsWithSet ||
 				test.Offset != read.Offset + read.Length || HasAddressFixup(read) || HasAddressFixup(test) ||
 				HasInternalLabel(read) || HasInternalLabel(test) || IsReferencedLabelAt(test.Offset) ||
 				!CanFoldAcrossUnreferencedIlLabels(test.Offset - 1, test.Offset + test.Length, allowUnreferencedMarkers: true) ||
