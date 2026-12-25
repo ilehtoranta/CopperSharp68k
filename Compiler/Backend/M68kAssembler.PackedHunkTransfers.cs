@@ -111,14 +111,28 @@ internal sealed partial class M68kAssembler
 			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
 				rewritten = compact;
 		}
-		while ((TryExchangePackedTransfer(rewritten ?? packed, moveTarget: false) ??
-			TryExchangePackedTransfer(rewritten ?? packed, moveTarget: true)) is { } exchangedTransfer)
-		{
-			rewritten = exchangedTransfer;
-			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
-				rewritten = compact;
-		}
+		ExchangeTransfers(includeShortRelocations: false);
+
+		// Eliminate compact records after settling long transfers. Their
+		// code savings can cover widening additional BRA/BSR instructions
+		// on a final pass that must reduce the long relocation count.
+		var exchangeLimit = Offset;
+		ExchangeTransfers(includeShortRelocations: true);
+		if (Offset < exchangeLimit)
+			ExchangeTransfers(includeShortRelocations: false, exchangeLimit);
 		return rewritten;
+
+		void ExchangeTransfers(bool includeShortRelocations, int? limit = null)
+		{
+			while ((TryExchangePackedTransfer(rewritten ?? packed, false, limit ?? Offset, includeShortRelocations) ??
+				TryExchangePackedTransfer(rewritten ?? packed, true, limit ?? Offset, includeShortRelocations))
+				is { } exchanged)
+			{
+				rewritten = exchanged;
+				while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
+					rewritten = compact;
+			}
+		}
 
 		HunkFunctionTableLayout? TryRelaxInRange(HunkFunctionTableLayout layout, bool includeShortRelocations = false)
 		{

@@ -7,7 +7,8 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kAssembler
 {
-	private HunkFunctionTableLayout? TryExchangePackedTransfer(HunkFunctionTableLayout layout, bool moveTarget)
+	private HunkFunctionTableLayout? TryExchangePackedTransfer(HunkFunctionTableLayout layout, bool moveTarget,
+		int sizeLimit, bool includeShortRelocations)
 	{
 		const int tolerance = 128;
 		var slots = GetPackedCodeBoundaries(layout);
@@ -19,7 +20,7 @@ internal sealed partial class M68kAssembler
 		}
 
 		// Adjacent closed boundaries keep fallthrough methods together.
-		var groups = GetPackedHunkTransfers(layout)
+		var groups = GetPackedHunkTransfers(layout, longOnly: !includeShortRelocations)
 			.GroupBy(call => RangeIndex(moveTarget ? _labels[call.Target] : call.Offset))
 			.Where(group => group.Key > 0 && group.Key < slots.Length)
 			.OrderByDescending(group => group.Count()).ThenByDescending(group => group.Key);
@@ -38,6 +39,7 @@ internal sealed partial class M68kAssembler
 			var start = slots[calls.Key - 1];
 			var end = slots[calls.Key];
 			var bytes = end - start;
+			var reach = 32768 + 2 * calls.Count();
 			bool Inside(int offset) => offset >= start && offset < end;
 			var incident = crossing.Where(edge => Inside(edge.Source) || Inside(edge.Target)).ToArray();
 
@@ -67,19 +69,18 @@ internal sealed partial class M68kAssembler
 					var shift = lateEnd - late;
 					var exchange = new HunkMethodMove(early + shift, earlyEnd + shift, lateEnd);
 					int Place(int offset) => layout.Place(exchange.Place(move.Place(offset)));
+					bool Unreachable((int Source, int Target) edge) =>
+						Math.Abs(Place(edge.Target) - Place(edge.Source) - 2) > reach;
+					if (incident.Any(Unreachable)) continue;
 					var shortened = calls.Where(call => Place(_labels[call.Target]) - Place(call.Offset)
 						is >= short.MinValue and <= short.MaxValue).ToArray();
-					if (shortened.Length == 0) continue;
-					bool Unreachable((int Source, int Target) edge) =>
-						Math.Abs(Place(edge.Target) - Place(edge.Source) - 2) > 32768 + 2 * shortened.Length;
-					if (incident.Any(Unreachable) || crossing.Any(Unreachable)) continue;
+					if (shortened.Length == 0 || crossing.Any(Unreachable)) continue;
 					// Only BRA and BSR have identical byte and word timings.
 					var widths = byteBranches.Where(branch =>
 						!FitsByte(Place(branch.Target) - Place(branch.Source) - 2))
 						.ToDictionary(branch => branch.Source, _ => false);
-					if (widths.Count > shortened.Length) continue;
-					if (TryRewritePackedHunkLayout(layout, widths, exchange, null, Offset, shortened,
-						callerMove: move) is { } placed)
+					if (TryRewritePackedHunkLayout(layout, widths, exchange, null, sizeLimit, shortened,
+						callerMove: move, allowShortRelocationSavings: includeShortRelocations) is { } placed)
 						return placed;
 				}
 			}
