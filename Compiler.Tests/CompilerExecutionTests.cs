@@ -16688,7 +16688,7 @@ public sealed partial class CompilerExecutionTests
 			M68kCpuTarget.M68040,
 			M68kOutputFormat.Assembly,
 			"CopperSharp.Compiler.Tests.CompilerFixtures::SpanFloatCopyToEntry");
-		Assert.Contains("\tmove.l\t(a2),(a1)", assembly.Text, StringComparison.Ordinal);
+		Assert.Contains("\tmove.l\t(a2)+,(a1)+", assembly.Text, StringComparison.Ordinal);
 		Assert.DoesNotContain("\tmove.l\t(a2),d0", assembly.Text, StringComparison.Ordinal);
 
 		var result = CompileWithAllocator(
