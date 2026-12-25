@@ -109,6 +109,89 @@ public sealed class HunkCallTargetPlacementTests
 		}
 	}
 
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void ExchangesASingleFarTargetAcrossAPinnedWordBranch(bool forward)
+	{
+		const string target = "method:target";
+		const string partner = "method:partner";
+		var a = new M68kAssembler
+		{
+			GeneratedCodeSizeOptions = new() { PlaceHunkCallTargets = true },
+			CompactHunkAddresses = true,
+		};
+		a.EmitJmp("caller", external: false);
+		a.Mark(M68kAssembler.HunkTableInsertionLabel);
+		if (!forward) EmitBody(0x8000, target);
+
+		// Inserting the target anywhere near the caller would put the
+		// crossing BSR.W out of range. The exchange preserves its span.
+		Pad(0xF000);
+		a.Mark("crossing");
+		a.EmitBsr("pinned");
+		a.EmitWord(0x4E75);
+		Pad(0x10400);
+		a.Mark("caller");
+		a.EmitJsr(target, external: false);
+		a.EmitWord(0x4E75);
+		EmitBody(0x13000, partner);
+		Pad(0x16FFC);
+		a.Mark("pinned");
+		a.EmitWord(0x4E75);
+		if (forward) EmitBody(0x19000, target);
+
+		Pad(0x1B000);
+		a.Mark("lookup");
+		a.EmitWord(0x41FA);
+		a.EmitPcRelativeWord("table");
+		a.EmitWord(0x7000);
+		a.EmitWord(0x4E75);
+		a.Mark("lookup:end");
+		a.MarkDataStart();
+		a.EmitLong(0);
+		a.Mark("table");
+		a.EmitAddress(target);
+		a.EmitAddress(partner);
+		a.TrackHunkFunctionAddressTable("lookup", "lookup:end", "table", 2);
+		var originalBytes = a.Offset;
+
+		var image = a.Link(0, new Dictionary<string, uint>(), accountForRelocations: true);
+
+		Assert.Equal(originalBytes - 2, image.Bytes.Length);
+		Assert.Equal(image.Labels[partner + "-fence:end"], image.Labels[target]);
+		Assert.Equal(image.Labels[target + "-fence:end"], image.Labels[partner]);
+		Assert.DoesNotContain(image.Relocations, relocation => relocation.Offset > ushort.MaxValue);
+		AssertCall("caller", target);
+		AssertCall("crossing", "pinned");
+
+		void AssertCall(string from, string to)
+		{
+			var source = image.Labels[from];
+			var bytes = image.Bytes.AsSpan(source);
+			Assert.Equal(0x6100, BinaryPrimitives.ReadUInt16BigEndian(bytes));
+			Assert.Equal(image.Labels[to], source + 2 + BinaryPrimitives.ReadInt16BigEndian(bytes[2..]));
+		}
+
+		void EmitBody(int start, string name)
+		{
+			Pad(start - 2);
+			a.Mark(name + "-fence");
+			a.EmitWord(0x4E75);
+			a.Mark(name + "-fence:end");
+			a.Mark(name);
+			a.EmitWord(name == target ? (ushort)0x7001 : (ushort)0x7002);
+			Pad(start + 14);
+			a.EmitWord(0x4E75);
+			a.Mark(name + ":end");
+		}
+
+		void Pad(int end)
+		{
+			while (a.Offset < end) a.EmitWord(0x4E71);
+		}
+	}
+
 	[Fact]
 	public void PackedLookupRelaxesACallBelowTheShortRelocationCeiling()
 	{
