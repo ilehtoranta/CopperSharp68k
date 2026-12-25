@@ -5,7 +5,15 @@ on:
     branches:
       - main
   pull_request:
+  schedule:
+    - cron: '17 3 * * *'
   workflow_dispatch:
+    inputs:
+      fullExecution:
+        description: Run all CPU target variants
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -100,10 +108,10 @@ jobs:
           retention-days: 14
 
   execution-tests:
-    name: Compiler execution tests (${{ matrix.shard }}/17)
+    name: Compiler execution tests (${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.fullExecution)) && 'full' || 'smoke' }}, ${{ matrix.shard }}/17)
     needs: execution-build
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.fullExecution)) && 90 || 60 }}
 
     strategy:
       fail-fast: false
@@ -138,6 +146,7 @@ jobs:
           -ShardCount 17
           -Workers 4
           -Configuration Release
+          -Scope ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.fullExecution)) && 'All' || 'Smoke' }}
           -ResultsDirectory TestResults
 
       - name: Upload test results

@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory = $true)][ValidateRange(1, 64)][int]$ShardCount,
     [ValidateRange(1, 8)][int]$Workers = 1,
     [string]$Configuration = 'Debug',
+    [ValidateSet('All', 'Smoke')][string]$Scope = 'All',
     [string]$ResultsDirectory = 'TestResults',
     [string]$TimingFile = (Join-Path $PSScriptRoot 'ci/execution-test-durations.json'),
     [string]$DiscoveryFile,
@@ -28,15 +29,22 @@ else {
     if ($LASTEXITCODE -ne 0) { throw "Test discovery failed: $($listedTests -join [Environment]::NewLine)" }
 }
 $cases = @(Get-ExecutionTestCases -Lines @($listedTests | ForEach-Object { $_.ToString() }))
+$discoveredCaseCount = $cases.Count
+if ($Scope -eq 'Smoke') {
+    # Keep CPU independent behavior and the baseline 68000 target in per-commit CI.
+    $cases = @($cases | Where-Object { -not $_.Cpu -or $_.Cpu -eq 'target: M68000' -or
+        $_.Cpu -eq 'cpu: M68000' -or $_.Cpu -eq 'cpuTarget: M68000' })
+}
+if ($cases.Count -eq 0) { throw "Execution-test scope '$Scope' selected no cases." }
 $timings = Get-Content -LiteralPath $TimingFile -Raw | ConvertFrom-Json -AsHashtable
 $plan = @(New-ExecutionTestPlan -Cases $cases -ShardCount $ShardCount -Workers $Workers -TimingProfile $timings)
 $selected = @($plan | Where-Object { $_.Shard -eq $ShardNumber -and $_.CaseCount -gt 0 })
 if ($selected.Count -eq 0) { throw "Execution-test shard $ShardNumber of $ShardCount is empty." }
 $caseCount = ($selected | Measure-Object CaseCount -Sum).Sum
-Write-Host "Execution-test shard $ShardNumber/$ShardCount : $caseCount of $($cases.Count) cases, $($selected.Count) isolated workers."
+Write-Host "Execution-test scope $Scope; shard $ShardNumber/$ShardCount : $caseCount of $($cases.Count) selected ($discoveredCaseCount discovered), $($selected.Count) isolated workers."
 if ($ListOnly) {
     [pscustomobject]@{
-        Shard = $ShardNumber; Cases = $caseCount; TotalCases = $cases.Count
+        Shard = $ShardNumber; Scope = $Scope; Cases = $caseCount; TotalCases = $cases.Count; DiscoveredCases = $discoveredCaseCount
         Workers = @($selected | ForEach-Object {
             [pscustomobject]@{ Worker = $_.Worker; Cases = $_.CaseCount
                 EstimatedSeconds = $_.EstimatedSeconds; Filters = @(Get-ExecutionTestFilters -Groups $_.Groups.ToArray()) }
@@ -129,7 +137,7 @@ finally {
         $child.OutputLog.Dispose(); $child.ErrorLog.Dispose(); $child.Process.Dispose()
     }
     [pscustomobject]@{
-        SchemaVersion = 1; Shard = $ShardNumber; Shards = $ShardCount; TotalCases = $cases.Count
+        SchemaVersion = 1; Shard = $ShardNumber; Shards = $ShardCount; Scope = $Scope; TotalCases = $cases.Count
         Cases = $caseCount; Workers = $records; ExitCode = $exitCode
     } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $run 'shard-plan.json')
 }
