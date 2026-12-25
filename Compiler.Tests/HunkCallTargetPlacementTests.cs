@@ -156,9 +156,10 @@ public sealed class HunkCallTargetPlacementTests
 	}
 
 	[Theory]
-	[InlineData(false)]
-	[InlineData(true)]
-	public void PackedHunkMovesALateCallerEarlierWithoutBreakingItsIncomingBranch(bool singleCall)
+	[InlineData(false, false)]
+	[InlineData(true, false)]
+	[InlineData(true, true)]
+	public void PackedHunkMovesALateCallerEarlierWithoutBreakingItsIncomingBranch(bool singleCall, bool exchange)
 	{
 		const string caller = "method:caller";
 		const string first = "first";
@@ -175,16 +176,40 @@ public sealed class HunkCallTargetPlacementTests
 		Pad(singleCall ? 0x9000 : 0x5000);
 		a.Mark(first);
 		a.EmitWord(0x4E75);
+		if (exchange)
+		{
+			Pad(0x9400);
+			a.Mark("crossing");
+			a.EmitBsr("pinned");
+			a.EmitWord(0x4E75);
+		}
 		Pad(singleCall ? 0x9800 : 0x8000);
 		a.Mark(second);
 		a.EmitWord(0x4E75);
 		CloseMethodAt((singleCall ? 0x10100 : 0xC000) - 2, "method:landing");
+		if (exchange)
+		{
+			// A straight insertion would overflow the crossing BSR.W.
+			a.Mark("method:partner");
+			Pad(0x10106);
+			a.EmitWord(0x4E75);
+			a.Mark("method:partner:end");
+			Pad(0x113FC);
+			a.Mark("pinned");
+			a.EmitWord(0x4E75);
+		}
 		CloseMethodAt(0x11800 - 2, "method:before-caller");
 		a.Mark(caller);
 		a.EmitJsr(first, external: false);
 		if (!singleCall) a.EmitJsr(second, external: false);
 		a.EmitWord(0x4E75);
 		a.Mark(caller + ":end");
+		if (exchange)
+		{
+			a.Mark("near");
+			a.EmitBsr(caller);
+			a.EmitWord(0x4E75);
+		}
 		Pad(0x13000);
 		a.Mark(observer);
 		a.EmitBsr(caller);
@@ -214,6 +239,12 @@ public sealed class HunkCallTargetPlacementTests
 		AssertCall(image.Labels[observer], caller);
 		AssertCall(image.Labels[caller], first);
 		if (!singleCall) AssertCall(image.Labels[caller] + 4, second);
+		if (exchange)
+		{
+			Assert.Equal(image.Labels["method:before-caller:end"], image.Labels["method:partner"]);
+			AssertCall(image.Labels["crossing"], "pinned");
+			AssertCall(image.Labels["near"], caller);
+		}
 
 		void AssertCall(int source, string destination)
 		{
