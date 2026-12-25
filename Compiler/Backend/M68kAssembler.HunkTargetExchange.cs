@@ -7,7 +7,8 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kAssembler
 {
-	private HunkFunctionTableLayout? TryExchangePackedCallTarget(HunkFunctionTableLayout layout)
+	private HunkFunctionTableLayout? TryExchangePackedCallTarget(HunkFunctionTableLayout layout,
+		bool allowNearbySizes = false)
 	{
 		var closed = SafeHunkCodeEnds(_buffer.DataStartOffset!.Value)
 			.Where(slot => slot > layout.Slot && slot < layout.Method).Order().ToArray();
@@ -25,20 +26,34 @@ internal sealed partial class M68kAssembler
 				continue;
 
 			var bytes = end - start;
-			// Exchange equal-sized closed ranges so near-limit displacements
-			// in the intervening code are unaffected by the move itself.
-			foreach (var slot in closed.Where(slot => slot > end && boundaries.Contains(slot + bytes)))
+			var incident = _branches.Where(branch => branch.OpcodeOffset >= start && branch.OpcodeOffset < end ||
+				_labels[branch.Target] >= start && _labels[branch.Target] < end).ToArray();
+			// Start with exact exchanges to preserve intervening displacements.
+			// Once long calls settle, allow a small shift to remove short records too.
+			var tolerance = allowNearbySizes ? 64 : 0;
+			foreach (var slot in closed.Where(slot => slot > end))
 			{
-				var exchange = new HunkMethodMove(slot, slot + bytes, start);
-				var destination = new HunkMethodMove(start + bytes, end + bytes, slot + bytes);
-				var entry = layout.Place(slot);
-				var shortened = transfers.Where(transfer => entry -
-					layout.Place(destination.Place(exchange.Place(transfer.Offset)))
-					is >= short.MinValue and <= short.MaxValue).ToArray();
-				if (!shortened.Any(IsLong)) continue;
-				if (TryRewritePackedHunkLayout(layout, widths, destination, null, Offset, shortened,
-					exchange) is { } placed)
-					return placed;
+				if (!allowNearbySizes && !boundaries.Contains(slot + bytes)) continue;
+				var first = Array.BinarySearch(closed, slot + Math.Max(2, bytes - tolerance));
+				if (first < 0) first = ~first;
+				for (var i = first; i < closed.Length && closed[i] <= slot + bytes + tolerance; i++)
+				{
+					var slotEnd = closed[i];
+					var otherBytes = slotEnd - slot;
+					var exchange = new HunkMethodMove(slot, slotEnd, start);
+					var destination = new HunkMethodMove(start + otherBytes, end + otherBytes, slotEnd);
+					int Place(int offset) => layout.Place(destination.Place(exchange.Place(offset)));
+					var entry = layout.Place(slotEnd - bytes);
+					var shortened = transfers.Where(transfer => entry - Place(transfer.Offset)
+						is >= short.MinValue and <= short.MaxValue).ToArray();
+					if (shortened.Length == 0 || (!allowNearbySizes && !shortened.Any(IsLong))) continue;
+					var slack = 2 * shortened.Length;
+					if (incident.Any(branch => Math.Abs(Place(_labels[branch.Target]) -
+						Place(branch.OpcodeOffset) - 2) > 32768 + slack)) continue;
+					if (TryRewritePackedHunkLayout(layout, widths, destination, null, Offset, shortened,
+						exchange, allowShortRelocationSavings: allowNearbySizes) is { } placed)
+						return placed;
+				}
 			}
 		}
 		return null;
