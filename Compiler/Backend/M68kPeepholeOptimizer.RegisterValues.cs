@@ -20,7 +20,7 @@ internal sealed partial class M68kPeepholeOptimizer
         // For a register query the source always equals itself, even at
         // an unknown entry. No other equivalence crosses that boundary.
         int seed = source < 0 ? 0 : 1 << source;
-        uint mask = width switch { 1 => 255, 2 => 65535, _ => uint.MaxValue };
+        uint mask = WidthMask(width);
         int budget = 24;
         return Before(index);
 
@@ -129,7 +129,20 @@ internal sealed partial class M68kPeepholeOptimizer
             !CanFoldAcrossUnreferencedIlLabels(op.Offset, op.Offset + op.Length) ||
             _assembler.HasReturnAddressInRange(op.Offset + 1, op.Offset + op.Length)) return false;
         uint literal = size == 2 ? op.ExtensionLong : op.ExtensionWord;
-        int holders = KnownDataRegisters(code, i, flow, 1 << size, literal);
+        int width = 1 << size;
+        int holders = KnownDataRegisters(code, i, flow, width, literal);
+        // ADD x,-k and SUB x,k agree modulo the operand width, including
+        // N and Z. Carry, extend and signed overflow can differ.
+        if (holders == 0 && kind is 0x9000 or 0xD000 &&
+            flow.TryGetFacts(op.Offset, out var arithmetic) &&
+            (arithmetic.LiveConditionsAfter & ArithmeticSideFlags) == 0)
+        {
+            uint opposite = unchecked(0u - literal) & WidthMask(width);
+            if (opposite is >= 1 and <= 8 || (literal & WidthMask(width)) is >= 1 and <= 8)
+                return false;
+            holders = KnownDataRegisters(code, i, flow, width, opposite);
+            kind ^= 0x4000;
+        }
         if (holders == 0) return false;
         int source = System.Numerics.BitOperations.TrailingZeroCount((uint)holders);
         int target = op.Opcode & 7;

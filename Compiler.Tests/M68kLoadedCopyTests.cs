@@ -1385,6 +1385,124 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             boolean ? 12 : 31);
     }
 
+    [Theory]
+    [CpuBudget(12, 44, 12, 9, 12, 4, 12, 4, "SetAcross")]
+    [CpuBudget(12, 48, 12, 9, 12, 4, 12, 4, "ClearAcross")]
+    [CpuBudget(10, 40, 10, 8, 10, 4, 10, 4, "ClearByte")]
+    [CpuBudget(10, 36, 10, 8, 10, 4, 10, 4, "ClearWord")]
+    [CpuBudget(8, 46, 8, 10, 8, 4, 8, 4, "ShiftLow")]
+    [CpuBudget(8, 42, 8, 9, 8, 4, 8, 4, "ShiftHigh")]
+    [CpuBudget(22, 62, 22, 14, 22, 6, 22, 6, "KnownJoin")]
+    [CpuBudget(10, 36, 10, 8, 10, 3, 10, 3, "NegAddLong")]
+    [CpuBudget(10, 36, 10, 8, 10, 3, 10, 3, "NegSubLong")]
+    [CpuBudget(8, 28, 8, 7, 8, 3, 8, 3, "NegAddWord")]
+    [CpuBudget(6, 24, 6, 6, 6, 3, 6, 3, "NegSubByte")]
+    [CpuBudget(16, 66, 16, 15, 16, 7, 16, 7, "TailOne")]
+    [CpuBudget(18, 74, 18, 16, 18, 8, 18, 8, "TailPair")]
+    [CpuBudget(20, 82, 20, 17, 20, 9, 20, 9, "TailThree")]
+    public void MaskAndSuffix(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        void Words(params ushort[] words)
+        {
+            foreach (ushort word in words) a.EmitWord(word);
+        }
+        const string other = "method:tails:BB2", join = "method:tails:BB3";
+        bool negated = shape.StartsWith("Neg", StringComparison.Ordinal);
+        if (shape.StartsWith("Tail", StringComparison.Ordinal) || shape == "KnownJoin")
+        {
+            void Tail()
+            {
+                if (shape == "TailThree") Words(0xB780);
+                if (shape != "TailOne") Words(0xC084);
+                Words(0xE488);
+            }
+            Words(0x4A80);
+            a.EmitBranch(M68kCondition.Equal, other);
+            if (shape == "KnownJoin") Words(0x0080, 0x3000, 0);
+            else { Words(0xD081); Tail(); }
+            a.EmitBranch(M68kCondition.True, join);
+            a.Mark(other);
+            if (shape == "KnownJoin") Words(0x0080, 0x5000, 0);
+            else { Words(0x9082); Tail(); }
+            a.Mark(join);
+            if (shape == "KnownJoin") Words(0x0080, 0x1000, 0);
+            Words(0xD880);
+        }
+        else
+        {
+            switch (shape)
+            {
+                case "SetAcross": Words(0x0080, 0x1234, 0x5678, 0xD880, 0x0080, 0x1000, 0x0070); break;
+                case "ClearAcross": Words(0x0280, 0x1234, 0x5678, 0xD880, 0x0280, 0xF2FF, 0xFFFF, 0xD880); break;
+                case "ClearByte": Words(0x0240, 0x120F, 0xD880, 0x0200, 0x5F, 0xD880); break;
+                case "ClearWord": Words(0x0240, 0x1234, 0xD880, 0x0240, 0xF2FF); break;
+                case "ShiftLow": Words(0xE788, 0xD880, 0x0280, 0xFFFF, 0xFFFA, 0xD880); break;
+                case "ShiftHigh": Words(0xE688, 0xD880, 0x0280, 0x5FFF, 0xFFFF); break;
+                case "NegAddLong": Words(0x263C, 0, 1000, 0x0680, 0xFFFF, 0xFC18); break;
+                case "NegSubLong": Words(0x263C, 0xFFFF, 0xFC18, 0x0480, 0, 1000); break;
+                case "NegAddWord": Words(0x363C, 1000, 0x0640, 0xFC18); break;
+                case "NegSubByte": Words(0x7619, 0x0400, 0xE7); break;
+                default: throw new ArgumentException(shape);
+            }
+        }
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            negated ? M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero : M68kConditionCodeSet.All,
+            negated ? 12 : 31);
+    }
+
+    [Theory]
+    [InlineData("branchEntry")]
+    [InlineData("memoryTail")]
+    [InlineData("differentTail")]
+    [InlineData("differentMask")]
+    public void MaskAndSuffixGuards(string shape)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = new M68kAssembler();
+            void Arm(bool first)
+            {
+                if (shape == "differentMask")
+                {
+                    a.EmitWord(0x0080);
+                    a.EmitWord(first ? (ushort)0x3000 : (ushort)0x4000);
+                    a.EmitWord(0);
+                    return;
+                }
+                a.EmitWord(first ? (ushort)0xD081 : (ushort)0x9082);
+                a.EmitWord(shape switch
+                {
+                    "memoryTail" => 0xD098,
+                    "differentTail" when first => 0xE688,
+                    _ => 0xE488
+                });
+            }
+            a.EmitWord(0x4A80);
+            a.EmitBranch(M68kCondition.Equal, "method:reject:BB2");
+            Arm(true);
+            if (shape == "branchEntry") a.Mark("external_entry");
+            a.EmitBranch(M68kCondition.True, "method:reject:BB3");
+            a.Mark("method:reject:BB2");
+            Arm(false);
+            a.Mark("method:reject:BB3");
+            if (shape == "differentMask")
+            {
+                a.EmitWord(0x0080);
+                a.EmitWord(0x1000);
+                a.EmitWord(0);
+            }
+            a.EmitWord(0xD880);
+            a.SetInstructionEffects(a.Offset, new(255, 0, 127, 128, M68kConditionCodeSet.All,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            a.OptimizeForCpu(target);
+            Assert.Equal(before, a.Link(0x10000, new Dictionary<string, uint>()).Bytes);
+        }
+    }
+
     private void CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false)
     {
@@ -1613,6 +1731,10 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
     [InlineData("alias")]
     [InlineData("wrongWidth")]
     [InlineData("alternateEntry")]
+    [InlineData("setChanged")]
+    [InlineData("clearChanged")]
+    [InlineData("negFlags")]
+    [InlineData("negClobber")]
     public void ImmediateOperandGuards(string shape)
     {
         foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
@@ -1621,6 +1743,10 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             var a = new M68kAssembler();
             ushort[] words = shape switch
             {
+                "setChanged" => [0x0080, 0x1234, 0x5678, 0x1001, 0x0080, 0, 0x70],
+                "clearChanged" => [0xE788, 0xD081, 0x0280, 0xFFFF, 0xFFFA],
+                "negFlags" => [0x263C, 0, 1000, 0x0680, 0xFFFF, 0xFC18],
+                "negClobber" => [0x263C, 0, 1000, 0x1601, 0x0680, 0xFFFF, 0xFC18],
                 "signFlags" or "signEntry" => [0x9081, 0x4A80, 0x5DC2],
                 "signWidth" => [0xD081, 0x4A40, 0x5CC2],
                 "bitLive" => [0x0800, 31, 0x56C2],
@@ -1688,7 +1814,7 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
                 "signWidth" or "signEntry" or "bitOther" or "negExtend" => M68kConditionCodeSet.Extend,
                 "booleanLive" or "booleanEntry" or "booleanAlias" or
                 "cancelSelf" or "cancelSource" or "negLive" or
-                "wouldGrow" or "dependentCopy" or "differentWidth" => M68kConditionCodeSet.Zero,
+                "negClobber" or "wouldGrow" or "dependentCopy" or "differentWidth" => M68kConditionCodeSet.Zero,
                 "wrongBit" or "testEntry" => M68kConditionCodeSet.All & ~M68kConditionCodeSet.Zero,
                 "outOfRange" => M68kConditionCodeSet.Carry,
                 _ => M68kConditionCodeSet.All

@@ -18,13 +18,16 @@ internal sealed partial class M68kPeepholeOptimizer
             if (TryFuseArithmeticSign(code, i, flow) ||
                 TryFoldSignBit(code, i, flow) ||
                 TryHoistBranchOperation(code, i, flow) ||
+                TryMergeBranchSuffix(code, i) ||
                 TryReassignCommutativeDestination(code, i, flow) ||
                 TryPropagateUnaryOperand(code, i, flow) ||
                 TryCancelRegisterArithmetic(code, i, flow) ||
                 TryFoldImmediateChain(code, i, flow) ||
                 TryReuseRegisterValue(code, i, flow) ||
                 TryFoldBaseDisplacement(code, i, flow) ||
-                TryRemoveNormalization(code, i, flow)) return true;
+                // Normalization can reuse matching flags without a TST.
+                TryRemoveNormalization(code, i, flow) ||
+                TryFoldKnownMask(code, i, flow)) return true;
             int temp = first.Opcode >> 9 & 7;
             int mode = first.Opcode >> 3 & 7;
             int size = (first.Opcode >> 12) switch { 1 => 0, 3 => 1, 2 => 2, _ => -1 };

@@ -1,0 +1,96 @@
+/*
+- Copyright (C) 2026 Ilkka Lehtoranta
+- SPDX-License-Identifier: MIT
+ */
+
+namespace CopperSharp.Compiler.Backend;
+
+internal sealed partial class M68kPeepholeOptimizer
+{
+    private static uint WidthMask(int width) => width switch { 1 => 255, 2 => 65535, _ => uint.MaxValue };
+
+    // Ask only about the bits that ANDI would clear or ORI would set.
+    // Stop at unknown entries and back edges rather than assuming a loop invariant.
+    private bool TryFoldKnownMask(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var op = code[i];
+        int kind = op.Opcode & 0xFF38, size = op.Opcode >> 6 & 3;
+        if (kind is not (0 or 0x0200) || size == 3 || op.Length != (size == 2 ? 6 : 4) ||
+            !PlainOperand(op) || !flow.TryGetFacts(op.Offset, out var facts)) return false;
+        uint literal = size == 2 ? op.ExtensionLong : op.ExtensionWord;
+        uint bits = (kind == 0 ? literal : ~literal) & WidthMask(1 << size);
+        int reg = op.Opcode & 7, end = op.Offset + op.Length;
+        bool test = (facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0;
+        int saving = op.Length - (test ? 2 : 0);
+        int budget = 24;
+        if (RisksLoopPadding(end, saving) || !Before(i, reg, bits, kind == 0 ? bits : 0)) return false;
+        // TST of the same width reproduces NZVC and preserves X.
+        if (test) _buffer.WriteWord(op.Offset, 0x4A00 | size << 6 | reg);
+        else MoveLabelsToOffset(op.Offset, end, end);
+        _buffer.RemoveBytes(end - saving, saving);
+        return true;
+
+        bool Before(int at, int register, uint mask, uint expected)
+        {
+            if (at == 0 || budget <= 0) return false;
+            var incoming = flow.PredecessorsOf(at);
+            if (incoming.Count == 0 || !HasOnlyLocalEntries(code[at], code, incoming)) return false;
+            if (mask == 0) return true;
+            foreach (int p in incoming)
+            {
+                if (--budget < 0 || p >= at || !After(p, register, mask, expected)) return false;
+            }
+            return true;
+        }
+
+        bool After(int p, int register, uint mask, uint expected)
+        {
+            var prior = code[p];
+            int word = prior.Opcode;
+            if (!prior.IsDecoded || HasInternalLabel(prior) || HasAddressFixup(prior) ||
+                _assembler.TryGetInstructionEffects(prior.Offset, out _) ||
+                !flow.TryGetFacts(prior.Offset, out var f) || f.Effects.IsBarrier) return false;
+            if (prior.Kind != M68kInstructionKind.Normal &&
+                (prior.Kind is not (M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch) ||
+                 (word & 0xF000) != 0x6000 || !TryGetBranch(prior.Offset, out _))) return false;
+            if ((f.Effects.DefinesData & (1 << register)) == 0)
+                return Before(p, register, mask, expected);
+            if ((word & 0xF100) == 0x7000) return (unchecked((uint)(sbyte)word) & mask) == expected;
+            int width = DataMoveWidth(word);
+            if (width != 0)
+            {
+                uint low = mask & WidthMask(width);
+                if (low != 0)
+                {
+                    if ((word & 0x38) == 0)
+                    {
+                        if (!Before(p, word & 7, low, expected & low)) return false;
+                    }
+                    else if ((word & 63) != 0x3C ||
+                        ((width == 4 ? prior.ExtensionLong : prior.ExtensionWord) & low) != (expected & low))
+                        return false;
+                }
+                return mask == low || Before(p, register, mask & ~low, expected & ~low);
+            }
+            if ((word & 0xF0F8) == 0xE088) // immediate LSL.L / LSR.L
+            {
+                int count = (word >> 9) & 7;
+                if (count == 0) count = 8;
+                bool left = (word & 0x100) != 0;
+                uint source = left ? expected >> count : expected << count;
+                uint needed = left ? mask >> count : mask << count;
+                return (left ? source << count : source >> count) == expected &&
+                    (needed == 0 || Before(p, register, needed, source));
+            }
+            int operation = word & 0xFF38, s = word >> 6 & 3;
+            if (operation is not (0 or 0x0200 or 0x0A00) || s == 3 ||
+                prior.Length != (s == 2 ? 6 : 4)) return false;
+            uint value = s == 2 ? prior.ExtensionLong : prior.ExtensionWord;
+            uint changed = (operation == 0x0200 ? ~value : value) & mask & WidthMask(1 << s);
+            if (operation == 0x0A00) return Before(p, register, mask, expected ^ changed);
+            if ((expected & changed) != (operation == 0 ? changed : 0)) return false;
+            return changed == mask || Before(p, register, mask & ~changed, expected & ~changed);
+        }
+    }
+}

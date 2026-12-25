@@ -1290,6 +1290,33 @@ Before a requested 68020 alignment, the optimizer looks up to eight instructions
 | AlignedMasks | 18/52 → 14/44 | 18/12 → 14/10 | 18/5 → 14/5 | 18/5 → 14/5 |
 | AlignedMixed | 18/48 → 14/40 | 18/12 → 14/10 | 18/6 → 14/5 | 18/6 → 14/5 |
 
+### Redundant masks, opposite constants and common branch suffixes
+
+The allocated operand pass checks the bits an immediate AND would clear or an immediate OR would set. It follows at most 24 predecessor edges through register copies, partial writes, immediate logical operations and constant logical longword shifts. Every incoming path must agree. Unknown entries, barriers and back edges stop the proof. A redundant operation with live NZVC becomes a same-width TST, which also preserves X.
+
+After looking for an exact literal match, ADDI and SUBI can use the opposite value already in a register by swapping ADD and SUB. This requires dead X, C and V and excludes quick-immediate magnitudes. Byte and word matches use only the bits consumed.
+
+At a forward BRA, up to eight identical register instructions immediately before the branch and its destination can share the second copy. The existing branch targets that copy. The pass protects alternate entries, return addresses, branch reach and requested alignments. Neither path adds a branch or changes the order of its arithmetic. The three rewrites run after allocation and require no new registers or stack operations.
+
+`M68kLoadedCopyTests.MaskAndSuffix` compares linked bytes and peak modeled cycles including RTS. Each CPU has separate limits. Each input must also execute in no more modeled cycles than its original sequence.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| SetAcross | 16/56 → 12/44 | 16/11 → 12/9 | 16/4 → 12/4 | 16/4 → 12/4 |
+| ClearAcross | 18/64 → 12/48 | 18/12 → 12/9 | 18/5 → 12/4 | 18/5 → 12/4 |
+| ClearByte | 14/48 → 10/40 | 14/10 → 10/8 | 14/5 → 10/4 | 14/5 → 10/4 |
+| ClearWord | 12/40 → 10/36 | 12/9 → 10/8 | 12/4 → 10/4 | 12/4 → 10/4 |
+| ShiftLow | 14/62 → 8/46 | 14/13 → 8/10 | 14/5 → 8/4 | 14/5 → 8/4 |
+| ShiftHigh | 12/54 → 8/42 | 12/11 → 8/9 | 12/4 → 8/4 | 12/4 → 8/4 |
+| KnownJoin | 28/78 → 22/62 | 28/17 → 22/14 | 28/7 → 22/6 | 28/7 → 22/6 |
+| NegAddLong | 14/44 → 10/36 | 14/10 → 10/8 | 14/3 → 10/3 | 14/3 → 10/3 |
+| NegSubLong | 14/44 → 10/36 | 14/10 → 10/8 | 14/3 → 10/3 | 14/3 → 10/3 |
+| NegAddWord | 10/32 → 8/28 | 10/8 → 8/7 | 10/3 → 8/3 | 10/3 → 8/3 |
+| NegSubByte | 8/28 → 6/24 | 8/7 → 6/6 | 8/3 → 6/3 | 8/3 → 6/3 |
+| TailOne | 18/66 → 16/66 | 18/15 → 16/15 | 18/7 → 16/7 | 18/7 → 16/7 |
+| TailPair | 22/74 → 18/74 | 22/16 → 18/16 | 22/8 → 18/8 | 22/8 → 18/8 |
+| TailThree | 26/82 → 20/82 | 26/17 → 20/17 | 26/9 → 20/9 | 26/9 → 20/9 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

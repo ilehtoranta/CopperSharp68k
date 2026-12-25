@@ -7,6 +7,53 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // A forward BRA skips the other arm. Redirect it to that arm's
+    // identical suffix and delete the copy immediately before the BRA.
+    // The branch preserves flags and neither path gains an instruction.
+    private bool TryMergeBranchSuffix(IReadOnlyList<M68kEmittedInstruction> code, int i)
+    {
+        var jump = code[i];
+        if (i == 0 || (jump.Opcode & 0xFF00) != 0x6000 ||
+            jump.Kind != M68kInstructionKind.UnconditionalBranch || !jump.IsDecoded ||
+            jump.TargetOffset is not int target || target <= jump.Offset + jump.Length ||
+            !TryGetBranch(jump.Offset, out var branch) || HasInternalLabel(jump) ||
+            _assembler.TryGetInstructionEffects(jump.Offset, out _) ||
+            !TryGetInstructionIndex(code, target, out int join) || join <= i + 2 ||
+            code[i - 1].Offset + 2 != jump.Offset || code[join - 1].Offset + 2 != target)
+            return false;
+
+        int count = 0;
+        while (count < 8 && count < i && join - count > i + 2)
+        {
+            var left = code[i - 1 - count];
+            var right = code[join - 1 - count];
+            int op = left.Opcode;
+            if (op != right.Opcode || left.Length != 2 || right.Length != 2 ||
+                left.Offset + 2 != code[i - count].Offset || right.Offset + 2 != code[join - count].Offset ||
+                !PlainOperand(left) || !PlainOperand(right) ||
+                ((op & 0xF1F8) is not (0xD080 or 0x9080 or 0x8080 or 0xC080 or 0xB180 or 0x2000) &&
+                 (op & 0xF0F8) is not (0x5080 or 0xE088) &&
+                 (op & 0xFFF8) is not (0x4480 or 0x4680 or 0x4880 or 0x48C0))) break;
+            count++;
+        }
+        if (count == 0) return false;
+        int saved = count * 2, start = jump.Offset - saved, shared = target - saved;
+        if (!CanFoldAcrossUnreferencedIlLabels(start - 1, jump.Offset + jump.Length) ||
+            _assembler.HasReturnAddressInRange(start, jump.Offset + jump.Length) ||
+            _assembler.HasRequestedAlignmentInRange(start, target) || RisksLoopPadding(target, saved) ||
+            !CanReachControlFlowTarget(jump.Offset, shared)) return false;
+
+        string label = $"generated:common-suffix:{shared:X}";
+        if (_buffer.Labels.ContainsKey(label)) return false;
+        _assembler.AddGeneratedBranchLabel(label, shared);
+        _buffer.Branches[_buffer.Branches.IndexOf(branch)] = branch with { Target = label };
+        _referencedLabelNames.Add(label);
+        _unrelocatableLabelNames.Add(label);
+        MoveLabelsToOffset(start, jump.Offset, jump.Offset);
+        _buffer.RemoveBytes(start, saved);
+        return true;
+    }
+
     // Move one identical, non-trapping register operation from both
     // successors to just before a register test. Revisit on the next
     // round if the successors still have a common prefix.
