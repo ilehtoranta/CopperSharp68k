@@ -7,14 +7,20 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    private static int DataMoveWidth(int opcode) => (opcode & 0xF1C0) switch
+    {
+        0x1000 => 1, 0x3000 => 2, 0x2000 => 4, _ => 0
+    };
+
     // Intersect physical registers carrying the requested value on every
     // incoming path. A bound on edges keeps the search local even at joins.
     private int KnownDataRegisters(IReadOnlyList<M68kEmittedInstruction> code, int index,
-        M68kInstructionDataflow flow, uint? constant, int source = -1)
+        M68kInstructionDataflow flow, int width, uint? constant, int source = -1)
     {
         // For a register query the source always equals itself, even at
         // an unknown entry. No other equivalence crosses that boundary.
         int seed = source < 0 ? 0 : 1 << source;
+        uint mask = width switch { 1 => 255, 2 => 65535, _ => uint.MaxValue };
         int budget = 24;
         return Before(index);
 
@@ -37,7 +43,10 @@ internal sealed partial class M68kPeepholeOptimizer
                 }
                 else if (op.Kind != M68kInstructionKind.Normal) return seed;
 
-                bool copy = (op.Opcode & 0xF1F8) == 0x2000;
+                // A wider transfer proves equality of all narrower parts.
+                // A byte transfer alone cannot establish word equality.
+                int moved = DataMoveWidth(op.Opcode);
+                bool copy = moved >= width && (op.Opcode & 0x38) == 0;
                 int input = 1 << (op.Opcode & 7), dest = 1 << (op.Opcode >> 9 & 7);
                 int writes = facts.Effects.DefinesData;
                 if ((writes & seed) != 0)
@@ -46,8 +55,10 @@ internal sealed partial class M68kPeepholeOptimizer
                     common &= copy ? seed | input : seed;
                 }
                 else if (constant is uint value &&
-                    ((op.Opcode & 0xF1FF) == 0x203C && op.Length == 6 && op.ExtensionLong == value ||
-                     (op.Opcode & 0xF100) == 0x7000 && unchecked((uint)(sbyte)op.Opcode) == value))
+                    ((moved >= width && (op.Opcode & 63) == 0x3C && op.Length == (moved == 4 ? 6 : 4) &&
+                      ((moved == 4 ? op.ExtensionLong : op.ExtensionWord) & mask) == (value & mask)) ||
+                     ((op.Opcode & 0xF100) == 0x7000 &&
+                      (unchecked((uint)(sbyte)op.Opcode) & mask) == (value & mask))))
                 {
                     // Stop at a proof so a long unrelated prefix does not
                     // exhaust the search budget for the other incoming edge.
@@ -76,47 +87,91 @@ internal sealed partial class M68kPeepholeOptimizer
         _cpu == M68kCpuTarget.M68020 && (saved & 2) != 0 &&
         _assembler.HasRequestedAlignmentInRange(end, _assembler.GetAnalysisRange().End);
 
-    private bool TryRemoveEqualDataCopy(IReadOnlyList<M68kEmittedInstruction> code, int i,
-        M68kInstructionDataflow flow)
+    // A zero replacement deletes an equal copy. Otherwise the register
+    // opcode replaces the immediate instruction and its extension words.
+    private readonly record struct ValueEdit(int Offset, int Length, int Replacement)
     {
-        var op = code[i];
-        if (i == 0 || (op.Opcode & 0xF1F8) != 0x2000 || !PlainOperand(op) ||
-            !flow.TryGetFacts(op.Offset, out var facts) ||
-            (facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0) return false;
-        int source = op.Opcode & 7, target = op.Opcode >> 9 & 7;
-        if (source == target || (KnownDataRegisters(code, i, flow, null, source) & (1 << target)) == 0 ||
-            RisksLoopPadding(op.Offset + op.Length, op.Length))
-            return false;
-        MoveLabelsToOffset(op.Offset, op.Offset + op.Length, op.Offset + op.Length);
-        _buffer.RemoveBytes(op.Offset, op.Length);
-        return true;
+        public int Saving => Replacement == 0 ? Length : Length - 2;
     }
 
-    private bool TryReuseConstantRegister(IReadOnlyList<M68kEmittedInstruction> code, int i,
-        M68kInstructionDataflow flow)
+    private bool TryPlanValueEdit(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow, out ValueEdit edit)
     {
+        edit = default;
+        if (i == 0) return false;
         var op = code[i];
-        if (i == 0 || op.Length != 6) return false;
-        int kind = (op.Opcode & 0xFFF8) switch
+        if (op.Length == 2)
         {
-            0x0080 => 0x8080, // OR
-            0x0280 => 0xC080, // AND
-            0x0480 => 0x9080, // SUB
-            0x0680 => 0xD080, // ADD
-            0x0A80 => 0xB180, // EOR
-            0x0C80 => 0xB080, // CMP
+            int moved = DataMoveWidth(op.Opcode);
+            if (moved == 0 || (op.Opcode & 0x38) != 0 || !PlainOperand(op) ||
+                !flow.TryGetFacts(op.Offset, out var facts) ||
+                (facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0) return false;
+            int input = op.Opcode & 7, dest = op.Opcode >> 9 & 7;
+            if (input == dest || (KnownDataRegisters(code, i, flow, moved, null, input) & (1 << dest)) == 0)
+                return false;
+            edit = new(op.Offset, 2, 0);
+            return true;
+        }
+
+        int size = op.Opcode >> 6 & 3;
+        if (size == 3 || op.Length != (size == 2 ? 6 : 4)) return false;
+        int kind = (op.Opcode & 0xFF38) switch
+        {
+            0x0000 => 0x8000, // OR
+            0x0200 => 0xC000, // AND
+            0x0400 => 0x9000, // SUB
+            0x0600 => 0xD000, // ADD
+            0x0A00 => 0xB100, // EOR
+            0x0C00 => 0xB000, // CMP
             _ => 0
         };
         if (kind == 0 || !PlainOperand(op) ||
             !CanFoldAcrossUnreferencedIlLabels(op.Offset, op.Offset + op.Length) ||
             _assembler.HasReturnAddressInRange(op.Offset + 1, op.Offset + op.Length)) return false;
-        int holders = KnownDataRegisters(code, i, flow, op.ExtensionLong);
+        uint literal = size == 2 ? op.ExtensionLong : op.ExtensionWord;
+        int holders = KnownDataRegisters(code, i, flow, 1 << size, literal);
         if (holders == 0) return false;
         int source = System.Numerics.BitOperations.TrailingZeroCount((uint)holders);
         int target = op.Opcode & 7;
-        int fields = kind == 0xB180 ? source << 9 | target : target << 9 | source;
-        _buffer.WriteWord(op.Offset, kind | fields);
-        _buffer.RemoveBytes(op.Offset + 2, 4);
+        int fields = kind == 0xB100 ? source << 9 | target : target << 9 | source;
+        edit = new(op.Offset, op.Length, kind | size << 6 | fields);
         return true;
+    }
+
+    private void ApplyValueEdit(ValueEdit edit)
+    {
+        if (edit.Replacement == 0)
+            MoveLabelsToOffset(edit.Offset, edit.Offset + edit.Length, edit.Offset + edit.Length);
+        else _buffer.WriteWord(edit.Offset, edit.Replacement);
+        _buffer.RemoveBytes(edit.Offset + edit.Length - edit.Saving, edit.Saving);
+    }
+
+    private bool TryReuseRegisterValue(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (!TryPlanValueEdit(code, i, flow, out var edit)) return false;
+        if (!RisksLoopPadding(edit.Offset + edit.Length, edit.Saving))
+        {
+            ApplyValueEdit(edit);
+            return true;
+        }
+
+        // Two one-word reductions in the same straight-line region leave
+        // every subsequent loop header at its original offset modulo four.
+        // Plan both on the unchanged dataflow. Neither changes register
+        // values, and deleted moves have dead flags. Commit from the end.
+        for (int j = i + 1; j <= i + 8 && j + 1 < code.Count; j++)
+        {
+            var next = code[j];
+            if (!CanFoldOperands(code[j - 1], next) ||
+                _assembler.HasRequestedAlignmentInRange(next.Offset, next.Offset + next.Length) ||
+                !flow.TryGetFacts(next.Offset, out var facts) || facts.Effects.IsBarrier) break;
+            if (!TryPlanValueEdit(code, j, flow, out var partner) || partner.Saving != 2) continue;
+            if (!CanFoldAcrossUnreferencedIlLabels(edit.Offset, next.Offset + next.Length)) break;
+            ApplyValueEdit(partner);
+            ApplyValueEdit(edit);
+            return true;
+        }
+        return false;
     }
 }

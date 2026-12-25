@@ -1262,6 +1262,34 @@ each input against the original and applies independent limits per CPU.
 | HoistXor | 18/58 → 16/58 | 18/13 → 16/13 | 18/7 → 16/7 | 18/7 → 16/7 |
 | HoistCompare | 18/60 → 16/60 | 18/13 → 16/13 | 18/7 → 16/7 | 18/7 → 16/7 |
 
+### Partial registers, Boolean arithmetic and aligned headers
+
+The physical register analysis intersects known values at forward joins for the width read by the consumer. A word transfer proves byte equality too. It takes a full-width proof to remove a longword copy. The optimizer preserves moves with live condition codes and can replace immediate ADD, SUB, AND, OR, EOR and CMP operands with matching low bits already in a register.
+
+A sign-extended Scc byte represents zero or minus one. When the temporary dies and X, C and V are dead, exchanging ADD.L and SUB.L consumes this mask directly and removes NEG.L. The 68000 retains EXT.W and EXT.L. Later targets use EXTB.L.
+
+Before a requested 68020 alignment, the optimizer looks up to eight instructions ahead for a second two-byte register value saving in the same straight-line region. Both edits must be safe before either is applied. Saving four bytes keeps the header alignment unchanged. These post-allocation edits introduce no stack traffic or new register saves.
+
+`M68kLoadedCopyTests.NarrowAndAligned` checks linked bytes and peak modeled cycles separately for each CPU. Cells show bytes/cycles before and after peephole optimization of each fixture, including RTS.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| WordToByte | 16/52 → 14/48 | 16/12 → 14/11 | 16/8 → 14/7 | 16/8 → 14/7 |
+| LongToWord | 16/52 → 14/48 | 16/12 → 14/11 | 16/8 → 14/7 | 16/8 → 14/7 |
+| ByteChain | 20/60 → 18/56 | 20/14 → 18/13 | 20/10 → 18/9 | 20/10 → 18/9 |
+| WordMask | 18/52 → 16/48 | 18/13 → 16/12 | 18/6 → 16/6 | 18/6 → 16/6 |
+| ByteMask | 18/52 → 16/48 | 18/13 → 16/12 | 18/6 → 16/6 | 18/6 → 16/6 |
+| WordXor | 18/52 → 16/48 | 18/13 → 16/12 | 18/6 → 16/6 | 18/6 → 16/6 |
+| ByteCompare | 18/52 → 16/48 | 18/13 → 16/12 | 18/6 → 16/6 | 18/6 → 16/6 |
+| WordAdd | 18/52 → 16/48 | 18/13 → 16/12 | 18/6 → 16/6 | 18/6 → 16/6 |
+| WordLiteral | 16/48 → 14/44 | 16/12 → 14/11 | 16/6 → 14/6 | 16/6 → 14/6 |
+| BoolAdd | 14/48 → 12/42 | 14/12 → 10/10 | 14/7 → 10/5 | 14/7 → 10/5 |
+| BoolSubtract | 14/48 → 12/42 | 14/12 → 10/10 | 14/7 → 10/5 | 14/7 → 10/5 |
+| BoolExtended | 14/48 → 12/42 | 12/11 → 10/10 | 12/6 → 10/5 | 12/6 → 10/5 |
+| AlignedCopies | 14/44 → 10/36 | 14/10 → 10/8 | 14/7 → 10/5 | 14/7 → 10/5 |
+| AlignedMasks | 18/52 → 14/44 | 18/12 → 14/10 | 18/5 → 14/5 | 18/5 → 14/5 |
+| AlignedMixed | 18/48 → 14/40 | 18/12 → 14/10 | 18/6 → 14/5 | 18/6 → 14/5 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

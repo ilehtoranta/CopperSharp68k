@@ -15,11 +15,42 @@ internal sealed partial class M68kPeepholeOptimizer
             var op = code[i];
             if ((op.Opcode & 0xF1F8) is 0xD080 or 0x9080 &&
                 (TryFoldCarry(code, i, flow) || TryReuseCarry(code, i, flow))) return true;
-            if ((op.Opcode & 0xF0F8) == 0x50C0 && TryFoldBooleanSelect(code, i, flow)) return true;
+            if ((op.Opcode & 0xF0F8) == 0x50C0 &&
+                (TryFuseBooleanArithmetic(code, i, flow) || TryFoldBooleanSelect(code, i, flow))) return true;
             if (op.Kind == M68kInstructionKind.ConditionalBranch && op.TargetOffset == code[i + 3].Offset &&
                 TryFoldReturnSelect(code, i, flow)) return true;
         }
         return false;
+    }
+
+    // The sign-extended Scc result is 0 or -1. Consume it directly by
+    // switching ADD to SUB (or vice versa) instead of negating the mask.
+    private bool TryFuseBooleanArithmetic(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        int temp = code[i].Opcode & 7;
+        bool extb = code[i + 1].Opcode == (0x49C0 | temp);
+        if (extb ? _cpu == M68kCpuTarget.M68000 :
+            code[i + 1].Opcode != (0x4880 | temp) || code[i + 2].Opcode != (0x48C0 | temp))
+            return false;
+        int last = i + (extb ? 3 : 4);
+        var arithmetic = code[last];
+        if (code[last - 1].Opcode != (0x4480 | temp) ||
+            (arithmetic.Opcode & 0xF1F8) is not (0xD080 or 0x9080) ||
+            (arithmetic.Opcode & 7) != temp || (arithmetic.Opcode >> 9 & 7) == temp ||
+            !CanFoldRegisterRange(code, i, last) ||
+            !flow.TryGetFacts(arithmetic.Offset, out var facts) ||
+            (facts.LiveDataAfter & (1 << temp)) != 0 ||
+            (facts.LiveConditionsAfter & ArithmeticSideFlags) != 0) return false;
+
+        bool shorten = !extb && _cpu != M68kCpuTarget.M68000;
+        int removed = shorten ? 4 : 2;
+        if (RisksLoopPadding(arithmetic.Offset + 2, removed)) return false;
+        if (shorten) _buffer.WriteWord(code[i + 1].Offset, 0x49C0 | temp);
+        _buffer.WriteWord(arithmetic.Offset, arithmetic.Opcode ^ 0x4000);
+        MoveLabelsToOffset(arithmetic.Offset - removed, arithmetic.Offset, arithmetic.Offset);
+        _buffer.RemoveBytes(arithmetic.Offset - removed, removed);
+        return true;
     }
 
     // Scc / EXT.W / EXT.L / NEG.L makes a 0/1 boolean. Mask a clean

@@ -22,9 +22,8 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryPropagateUnaryOperand(code, i, flow) ||
                 TryCancelRegisterArithmetic(code, i, flow) ||
                 TryFoldImmediateChain(code, i, flow) ||
-                TryReuseConstantRegister(code, i, flow) ||
+                TryReuseRegisterValue(code, i, flow) ||
                 TryFoldBaseDisplacement(code, i, flow) ||
-                TryRemoveEqualDataCopy(code, i, flow) ||
                 TryRemoveNormalization(code, i, flow)) return true;
             int temp = first.Opcode >> 9 & 7;
             int mode = first.Opcode >> 3 & 7;

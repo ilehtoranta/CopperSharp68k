@@ -1301,6 +1301,90 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, live, mask);
     }
 
+    [Theory]
+    [CpuBudget(14, 48, 14, 11, 14, 7, 14, 7, "WordToByte")]
+    [CpuBudget(14, 48, 14, 11, 14, 7, 14, 7, "LongToWord")]
+    [CpuBudget(18, 56, 18, 13, 18, 9, 18, 9, "ByteChain")]
+    [CpuBudget(16, 48, 16, 12, 16, 6, 16, 6, "WordMask")]
+    [CpuBudget(16, 48, 16, 12, 16, 6, 16, 6, "ByteMask")]
+    [CpuBudget(16, 48, 16, 12, 16, 6, 16, 6, "WordXor")]
+    [CpuBudget(16, 48, 16, 12, 16, 6, 16, 6, "ByteCompare")]
+    [CpuBudget(16, 48, 16, 12, 16, 6, 16, 6, "WordAdd")]
+    [CpuBudget(14, 44, 14, 11, 14, 6, 14, 6, "WordLiteral")]
+    [CpuBudget(12, 42, 10, 10, 10, 5, 10, 5, "BoolAdd")]
+    [CpuBudget(12, 42, 10, 10, 10, 5, 10, 5, "BoolSubtract")]
+    [CpuBudget(12, 42, 10, 10, 10, 5, 10, 5, "BoolExtended")]
+    [CpuBudget(10, 36, 10, 8, 10, 5, 10, 5, "AlignedCopies")]
+    [CpuBudget(14, 44, 14, 10, 14, 5, 14, 5, "AlignedMasks")]
+    [CpuBudget(14, 40, 14, 10, 14, 5, 14, 5, "AlignedMixed")]
+    public void NarrowAndAligned(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        void Words(params ushort[] words)
+        {
+            foreach (var word in words) a.EmitWord(word);
+        }
+        void Join()
+        {
+            Words(0x4A80);
+            a.EmitBranch(M68kCondition.Equal, "method:narrow:BB2");
+            Words(0x264A);
+            a.Mark("method:narrow:BB2");
+        }
+        bool boolean = shape.StartsWith("Bool", StringComparison.Ordinal);
+        if (boolean)
+        {
+            Words(0x4A80, (ushort)(shape == "BoolSubtract" ? 0x5DC1 : 0x5CC1));
+            if (shape == "BoolExtended" && target != M68kCpuTarget.M68000) Words(0x49C1);
+            else Words(0x4881, 0x48C1);
+            Words(0x4481, (ushort)(shape == "BoolSubtract" ? 0x9081 : 0xD081));
+        }
+        else if (shape.StartsWith("Aligned", StringComparison.Ordinal))
+        {
+            switch (shape)
+            {
+                case "AlignedCopies":
+                    Words(0x2400, 0x9882, 0x3400, 0x9842, 0x1400, 0xD802);
+                    break;
+                case "AlignedMasks":
+                    Words(0x263C, 0x1234, 0x5678, 0x0240, 0x5678, 0x0A42, 0x5678, 0xD482);
+                    break;
+                case "AlignedMixed":
+                    Words(0x263C, 0x1234, 0x5678, 0x3403, 0x9842, 0x1403, 0x0240, 0x5678);
+                    break;
+            }
+            const string header = "method:combined:BB1";
+            if (target == M68kCpuTarget.M68020) a.RequestLongAlignment(header);
+            a.Mark(header);
+        }
+        else if (shape is "WordToByte" or "LongToWord" or "ByteChain")
+        {
+            Words((ushort)(shape == "LongToWord" ? 0x2400 : 0x3400), 0x9842);
+            if (shape == "ByteChain") Words(0x1602, 0x9803);
+            Join();
+            Words((ushort)(shape == "LongToWord" ? 0x3400 : shape == "ByteChain" ? 0x1600 : 0x1400), 0xD880);
+        }
+        else
+        {
+            if (shape == "WordLiteral") Words(0x363C, 0x5678);
+            else Words(0x263C, 0x1234, 0x5678);
+            Join();
+            switch (shape)
+            {
+                case "WordMask": Words(0x0240, 0x5678); break;
+                case "ByteMask": Words(0x0200, 0x78); break;
+                case "WordXor": Words(0x0A40, 0x5678); break;
+                case "ByteCompare": Words(0x0C00, 0x78); break;
+                case "WordAdd": Words(0x0640, 0x5678); break;
+                case "WordLiteral": Words(0x0400, 0x78); break;
+                default: throw new ArgumentException(shape);
+            }
+        }
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, boolean,
+            boolean ? M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero : M68kConditionCodeSet.All,
+            boolean ? 12 : 31);
+    }
+
     private void CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false)
     {
@@ -1359,6 +1443,25 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
             Assert.EndsWith("B28055C24E75", Convert.ToHexString(code));
         }
+    }
+
+    [Fact]
+    public void ValueEditsCannotPairAcrossAlignedHeaders()
+    {
+        var a = new M68kAssembler();
+        foreach (ushort word in new ushort[] { 0x2400, 0x9882, 0x3400, 0x9842 }) a.EmitWord(word);
+        a.RequestLongAlignment("method:split:BB1");
+        a.Mark("method:split:BB1");
+        a.EmitWord(0x1400);
+        a.EmitWord(0xD802);
+        a.RequestLongAlignment("method:split:BB2");
+        a.Mark("method:split:BB2");
+        a.SetInstructionEffects(a.Offset, new(255, 0, 127, 128, M68kConditionCodeSet.All,
+            M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+        a.EmitWord(0x4E75);
+        a.OptimizeForCpu(M68kCpuTarget.M68020);
+        var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        Assert.Equal("24009882340098421400D8024E75", Convert.ToHexString(code));
     }
 
     [Fact]
@@ -1456,6 +1559,14 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
     [InlineData("bitLive")]
     [InlineData("bitOther")]
     [InlineData("bitLiveZero")]
+    [InlineData("byteNotWord")]
+    [InlineData("wordNotLong")]
+    [InlineData("byteFlags")]
+    [InlineData("partialLiteral")]
+    [InlineData("booleanCarry")]
+    [InlineData("booleanLive")]
+    [InlineData("booleanEntry")]
+    [InlineData("booleanAlias")]
     [InlineData("literalPartial")]
     [InlineData("literalEntry")]
     [InlineData("indexHigh")]
@@ -1515,6 +1626,12 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
                 "bitLive" => [0x0800, 31, 0x56C2],
                 "bitOther" => [0x0800, 30, 0x56C2],
                 "bitLiveZero" => [0xD081, 0x0800, 31, 0x56C2],
+                "byteNotWord" => [0x1400, 0x9802, 0x3400, 0xD880],
+                "wordNotLong" => [0x3400, 0x9842, 0x2400, 0xD880],
+                "byteFlags" => [0x3400, 0x9842, 0x1400],
+                "partialLiteral" => [0x263C, 0x1234, 0x5678, 0x1600, 0x0240, 0x5678],
+                "booleanCarry" or "booleanLive" or "booleanEntry" => [0x5DC1, 0x4881, 0x48C1, 0x4481, 0xD081],
+                "booleanAlias" => [0x5DC1, 0x4881, 0x48C1, 0x4481, 0xD281],
                 "literalPartial" => [0x263C, 0x1234, 0x5678, 0x1600, 0x0A80, 0x1234, 0x5678],
                 "literalEntry" => [0x263C, 0x1234, 0x5678, 0x0A80, 0x1234, 0x5678],
                 "indexHigh" => [0x43E8, 120, 0x2231, 0x2008],
@@ -1561,7 +1678,7 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             {
                 if ((shape is "alternateEntry" or "shiftEntry" or "cancelEntry" or "signEntry" && i == 1) ||
                     (shape == "literalEntry" && i == 3) ||
-                    (shape is "testEntry" or "reverseEntry" or "baseEntry" or "indexEntry" or "equalEntry" && i == 2))
+                    (shape is "testEntry" or "reverseEntry" or "baseEntry" or "indexEntry" or "equalEntry" or "booleanEntry" && i == 2))
                     a.Mark("external_entry");
                 a.EmitWord(words[i]);
             }
@@ -1569,6 +1686,7 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             {
                 "memoryValueLive" or "memoryMinus" or "reverseEntry" or "reverseClobber" or
                 "signWidth" or "signEntry" or "bitOther" or "negExtend" => M68kConditionCodeSet.Extend,
+                "booleanLive" or "booleanEntry" or "booleanAlias" or
                 "cancelSelf" or "cancelSource" or "negLive" or
                 "wouldGrow" or "dependentCopy" or "differentWidth" => M68kConditionCodeSet.Zero,
                 "wrongBit" or "testEntry" => M68kConditionCodeSet.All & ~M68kConditionCodeSet.Zero,
@@ -1576,7 +1694,7 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
                 _ => M68kConditionCodeSet.All
             };
             bool deadData = shape is "signed" or "outOfRange" or "sourceChanged" or "resultCarry" or
-                "negExtend" or "memoryFlagsLive" or "memoryMinus";
+                "negExtend" or "memoryFlagsLive" or "memoryMinus" or "booleanCarry" or "booleanEntry";
             bool deadBase = shape is "baseEntry" or "offsetOverflow" or "indexHigh" or "indexLow" or "indexEntry";
             a.SetInstructionEffects(a.Offset, new((ushort)(deadData ? 253 : 255),
                 0, (ushort)(deadBase ? 125 : 127), 128, live, M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
