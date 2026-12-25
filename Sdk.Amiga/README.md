@@ -27,7 +27,7 @@ Install the [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0),
 then install the CopperSharp stable templates:
 
 ```text
-dotnet new install CopperSharp.Templates::1.0.0
+dotnet new install CopperSharp.Templates::1.1.0
 ```
 
 Create and publish a minimal Amiga program:
@@ -47,7 +47,7 @@ required.
 `HelloAmiga.csproj`:
 
 ```xml
-<Project Sdk="Microsoft.NET.Sdk;CopperSharp.Sdk/1.0.0">
+<Project Sdk="Microsoft.NET.Sdk;CopperSharp.Sdk/1.1.0">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net11.0</TargetFramework>
@@ -59,7 +59,7 @@ required.
     <CopperSharpOutputFormat>hunk</CopperSharpOutputFormat>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="CopperSharp.Sdk.Amiga" Version="1.0.0" />
+    <PackageReference Include="CopperSharp.Sdk.Amiga" Version="1.1.0" />
   </ItemGroup>
 </Project>
 ```

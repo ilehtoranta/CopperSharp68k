@@ -20,7 +20,7 @@ compatibility/provenance report from your own build.
 | Contract schema | 1 |
 | Implementation-manifest schema | 1 |
 | Implementation profile | `corelib-common-il-v1` |
-| SDK package line | `1.0.0` |
+| SDK package line | `1.1.0` |
 | Runtime identifier | `amiga-m68k` |
 | CPU targets | MC68000, MC68020, MC68040, MC68060 |
 | Primary outputs | Amiga HUNK application, assembler text, 256/512 KiB ROM image |

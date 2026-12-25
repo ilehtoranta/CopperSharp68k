@@ -27,7 +27,7 @@ Related runtime specifications remain separate because they are useful beyond th
 
 ## Current source scope
 
-These pages describe the current `main` source build, reviewed for the 1.0.0
+These pages describe the current `main` source build, reviewed for the 1.1.0
 release on 7 December 2026. The
 [profile's manifest inventory](Net10Profile.md#manifest-inventory) records the
 current counts, and [numeric support](Net10Profile.md#numeric-support) describes

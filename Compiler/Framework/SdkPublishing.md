@@ -47,7 +47,7 @@ The public packages are released together as the stable toolchain while their ve
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="CopperSharp68k.Sdk" Version="1.0.0" />
+    <PackageReference Include="CopperSharp68k.Sdk" Version="1.1.0" />
   </ItemGroup>
 </Project>
 ```
