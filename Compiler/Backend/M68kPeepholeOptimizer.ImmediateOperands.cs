@@ -58,6 +58,66 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // Only the low byte/word survives the mask or store. Arithmetic in
+    // that width has the same residue, but may produce a different X.
+    private bool TryFoldModularImmediate(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var op = code[i];
+        int kind = op.Opcode & 0xFFF8, reg = op.Opcode & 7;
+        if (op.Length != 6 || kind is not (0x0680 or 0x0480 or 0x0080 or 0x0280 or 0x0A80) ||
+            !CanFoldOperands(op, code[i + 1]) || !flow.TryGetFacts(op.Offset, out var facts)) return false;
+        bool arithmetic = kind is 0x0680 or 0x0480;
+        if (arithmetic && (facts.LiveConditionsAfter & M68kConditionCodeSet.Extend) != 0) return false;
+
+        var next = code[i + 1];
+        bool masked = next.Opcode == (0x0280 | reg) && next.Length == 6 &&
+            next.ExtensionLong is 255 or 65535;
+        int storeIndex = i + (masked ? 2 : 1);
+        int width = masked ? (next.ExtensionLong == 255 ? 1 : 2) : 0;
+        int end = next.Offset;
+        if (storeIndex < code.Count)
+        {
+            var store = code[storeIndex];
+            int storeWidth = (store.Opcode >> 12) switch { 1 => 1, 3 => 2, _ => 0 };
+            if (storeWidth != 0 && (!masked || storeWidth <= width) &&
+                (store.Opcode & 63) == reg && (store.Opcode >> 6 & 7) is >= 2 and <= 5 &&
+                (store.Opcode >> 9 & 7) != 7 && (!masked || CanFoldOperands(next, store)) &&
+                flow.TryGetFacts(store.Offset, out var output) &&
+                (output.LiveDataAfter & (1 << reg)) == 0)
+            {
+                width = storeWidth;
+                end = store.Offset;
+            }
+        }
+        if (width == 0 || !CanFoldAcrossUnreferencedIlLabels(op.Offset, end)) return false;
+        uint mask = WidthMask(width);
+        uint value = op.ExtensionLong & mask;
+        int size = width == 1 ? 0 : 0x40;
+        int opcode = (kind & 0xFF00) | size | reg;
+        int length = 4;
+        if (value == (kind == 0x0280 ? mask : 0)) length = 0;
+        else if (arithmetic)
+        {
+            uint add = kind == 0x0680 ? value : unchecked(0u - value) & mask;
+            uint sub = unchecked(0u - add) & mask;
+            if (Math.Min(add, sub) <= 8)
+            {
+                opcode = (add <= 8 ? 0x5000 : 0x5100) | (int)(Math.Min(add, sub) & 7) << 9 | size | reg;
+                length = 2;
+            }
+        }
+        else if (width == 1 && kind != 0x0280) return false; // no byte ORI/EORI decoder
+
+        int saved = end - op.Offset - length;
+        if (RisksLoopPadding(end, saved)) return false;
+        MoveLabelsToOffset(op.Offset, end, length == 0 ? end : op.Offset);
+        if (length != 0) _buffer.WriteWord(op.Offset, opcode);
+        if (length == 4) _buffer.WriteWord(op.Offset + 2, (int)value);
+        _buffer.RemoveBytes(op.Offset + length, saved);
+        return true;
+    }
+
     private bool TryFoldImmediateChain(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow)
     {

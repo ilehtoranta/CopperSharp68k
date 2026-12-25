@@ -17,13 +17,14 @@ internal sealed partial class M68kPeepholeOptimizer
             var use = code[i + 1];
             if (TryReuseResultFlags(code, i, flow) ||
                 TryFuseArithmeticSign(code, i, flow) ||
-                TryFoldKnownBitBranch(code, i, flow) ||
+                TryFoldProvenBranch(code, i, flow) ||
                 TryFoldSignBit(code, i, flow) ||
                 TryHoistBranchOperation(code, i, flow) ||
                 TryMergeBranchSuffix(code, i) ||
                 TryReassignCommutativeDestination(code, i, flow) ||
                 TryPropagateUnaryOperand(code, i, flow) ||
                 TryCancelRegisterArithmetic(code, i, flow) ||
+                TryFoldModularImmediate(code, i, flow) ||
                 TryFoldImmediateChain(code, i, flow) ||
                 TryReuseRegisterValue(code, i, flow) ||
                 TryNarrowCommonPrefix(code, i, flow) ||

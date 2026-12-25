@@ -1373,6 +1373,36 @@ Brief indexed addresses with the same unchanged base, index, width and scale dif
 | AffineDirect | 12/50 → 12/48 | 12/13 → 12/12 | 12/4 → 12/4 | 12/4 → 12/4 |
 | AffineWrite | 12/46 → 12/44 | 12/13 → 12/12 | 12/4 → 12/4 | 12/4 → 12/4 |
 
+### Modular arithmetic, comparison outcomes and rotation composition
+
+Before an unsigned byte or word mask, a longword immediate operation can use only the retained bits. The optimizer drops identity operations, selects ADDQ or SUBQ for small residues and narrows other eligible immediates. A following byte or word store can also make the mask redundant if the register dies there. The store keeps its width and addressing mode. Live X prevents arithmetic narrowing.
+
+For a conditional branch after CMP or CMPI, the optimizer follows up to 24 predecessor edges. It uses the relation established on each edge even when a later instruction overwrites the flags, provided the compared operands survive. Signed and unsigned ordering stay separate. Equality works in either order. The pass handles reversed register comparisons and maps immediate bounds to the possible relations at the new comparison. Every incoming path must agree, and NZVC must be dead after the branch. Removing an always-taken branch also requires a short private fall-through arm.
+
+Longword rotations and SWAP compose modulo 32. The pass can cross independent register moves and accept logical shifts when the original bits that would wrap are known zero and X is dead. Live carry blocks this rewrite. A zero net rotation with live NZV becomes TST.L. The pass accepts only smaller encodings and checks requested loop alignment.
+
+`M68kLoadedCopyTests.ModularPathRotation` measures linked bytes and peak modeled cycles including RTS before and after optimization. It checks each CPU independently, compares live state and data accesses and rejects slower samples.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| ModWord | 14/48 → 10/36 | 14/10 → 10/8 | 14/3 → 10/3 | 14/3 → 10/3 |
+| ModByte | 14/48 → 10/36 | 14/10 → 10/8 | 14/3 → 10/3 | 14/3 → 10/3 |
+| ModZero | 14/48 → 8/32 | 14/10 → 8/7 | 14/3 → 8/2 | 14/3 → 8/2 |
+| ModStore | 14/52 → 12/44 | 14/11 → 12/10 | 14/5 → 12/5 | 14/5 → 12/5 |
+| ModStoreMask | 20/68 → 10/40 | 20/14 → 10/9 | 20/6 → 10/5 | 20/6 → 10/5 |
+| ModLogic | 14/52 → 6/32 | 14/11 → 6/7 | 14/5 → 6/3 | 14/5 → 6/3 |
+| PathUnsigned | 24/84 → 16/62 | 24/17 → 16/12 | 24/8 → 16/6 | 24/8 → 16/6 |
+| PathSigned | 24/84 → 16/62 | 24/17 → 16/12 | 24/8 → 16/6 | 24/8 → 16/6 |
+| PathEqual | 24/84 → 16/62 | 24/17 → 16/12 | 24/8 → 16/6 | 24/8 → 16/6 |
+| PathReverse | 16/68 → 12/54 | 16/13 → 12/10 | 16/8 → 12/6 | 16/8 → 12/6 |
+| PathTaken | 24/78 → 14/54 | 24/17 → 14/11 | 24/7 → 14/5 | 24/7 → 14/5 |
+| RotateHalf | 8/72 → 6/28 | 8/13 → 6/7 | 8/4 → 6/3 | 8/4 → 6/3 |
+| RotateCancel | 8/52 → 4/24 | 8/13 → 4/5 | 8/4 → 4/2 | 8/4 → 4/2 |
+| RotateGap | 10/76 → 8/32 | 10/14 → 8/8 | 10/5 → 8/4 | 10/5 → 8/4 |
+| RotateSwap | 8/52 → 6/48 | 8/11 → 6/9 | 8/4 → 6/3 | 8/4 → 6/3 |
+| RotateShift | 12/80 → 10/36 | 12/15 → 10/9 | 12/6 → 10/5 | 12/6 → 10/5 |
+| RotateTest | 6/44 → 4/20 | 6/12 → 4/5 | 6/3 → 4/2 | 6/3 → 4/2 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

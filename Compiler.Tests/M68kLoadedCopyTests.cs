@@ -1699,6 +1699,127 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             shape is "AffineDirect" or "AffineWrite");
     }
 
+    [Theory]
+    [CpuBudget(10, 36, 10, 8, 10, 3, 10, 3, "ModWord")]
+    [CpuBudget(10, 36, 10, 8, 10, 3, 10, 3, "ModByte")]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "ModZero")]
+    [CpuBudget(12, 44, 12, 10, 12, 5, 12, 5, "ModStore")]
+    [CpuBudget(10, 40, 10, 9, 10, 5, 10, 5, "ModStoreMask")]
+    [CpuBudget(6, 32, 6, 7, 6, 3, 6, 3, "ModLogic")]
+    [CpuBudget(16, 62, 16, 12, 16, 6, 16, 6, "PathUnsigned")]
+    [CpuBudget(16, 62, 16, 12, 16, 6, 16, 6, "PathSigned")]
+    [CpuBudget(16, 62, 16, 12, 16, 6, 16, 6, "PathEqual")]
+    [CpuBudget(12, 54, 12, 10, 12, 6, 12, 6, "PathReverse")]
+    [CpuBudget(14, 54, 14, 11, 14, 5, 14, 5, "PathTaken")]
+    [CpuBudget(6, 28, 6, 7, 6, 3, 6, 3, "RotateHalf")]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "RotateCancel")]
+    [CpuBudget(8, 32, 8, 8, 8, 4, 8, 4, "RotateGap")]
+    [CpuBudget(6, 48, 6, 9, 6, 3, 6, 3, "RotateSwap")]
+    [CpuBudget(10, 36, 10, 9, 10, 5, 10, 5, "RotateShift")]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "RotateTest")]
+    public void ModularPathRotation(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        void Words(params ushort[] words)
+        {
+            foreach (ushort word in words) a.EmitWord(word);
+        }
+        var live = M68kConditionCodeSet.All;
+        int mask = 31;
+        bool scratch = shape is "ModStore" or "ModStoreMask" or "ModLogic";
+        if (shape.StartsWith("Path", StringComparison.Ordinal))
+        {
+            const string done = "method:path:BB2";
+            bool registers = shape == "PathReverse";
+            if (registers) Words(0xB081);
+            else Words(0x0C80, 0, 200);
+            a.EmitBranch(shape switch
+            {
+                "PathSigned" => M68kCondition.GreaterOrEqual,
+                "PathEqual" => M68kCondition.NotEqual,
+                _ => M68kCondition.CarryClear
+            }, done);
+            Words(0xD682); // Clobber flags while preserving the compared operands.
+            if (registers) Words(0xB280);
+            else Words(0x0C80, 0, 300);
+            a.EmitBranch(shape switch
+            {
+                "PathSigned" => M68kCondition.GreaterThan,
+                "PathReverse" => M68kCondition.LowerOrSame,
+                "PathTaken" => M68kCondition.CarrySet,
+                _ => M68kCondition.CarryClear
+            }, done);
+            Words(0x9882);
+            a.Mark(done);
+            Words(0xD880);
+        }
+        else
+        {
+            switch (shape)
+            {
+                case "ModWord": Words(0x0680, 1, 3, 0x0280, 0, 65535); break;
+                case "ModByte": Words(0x0480, 0x1234, 0x5605, 0x0280, 0, 255); break;
+                case "ModZero": Words(0x0680, 0x1234, 0, 0x0280, 0, 65535); break;
+                case "ModStore": Words(0x2200, 0x0681, 0x1234, 0x5678, 0x10C1, 0xD880); break;
+                case "ModStoreMask": Words(0x2200, 0x0681, 1, 3, 0x0281, 0, 65535, 0x30C1, 0xD880); break;
+                case "ModLogic": Words(0x2200, 0x0A81, 0x1234, 0, 0x30C1, 0xD880); break;
+                case "RotateHalf": Words(0xE198, 0xE198, 0xD880); break;
+                case "RotateCancel": Words(0xE798, 0xE698, 0xD880); break;
+                case "RotateGap": Words(0xE198, 0x2602, 0xE198, 0xD880); break;
+                case "RotateSwap": Words(0x4840, 0xE098, 0xD880); break;
+                case "RotateShift": Words(0x7400, 0x3400, 0xE18A, 0xE19A, 0xD882); break;
+                case "RotateTest":
+                    Words(0xE798, 0xE698);
+                    live &= ~M68kConditionCodeSet.Carry;
+                    mask = 30;
+                    break;
+                default: throw new ArgumentException(shape);
+            }
+            if (!scratch && shape.StartsWith("Mod", StringComparison.Ordinal))
+            {
+                live &= ~M68kConditionCodeSet.Extend;
+                mask = 15;
+            }
+        }
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, scratch, live, mask);
+    }
+
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("differentOrder")]
+    [InlineData("overlap")]
+    [InlineData("liveFlags")]
+    [InlineData("alternateEntry")]
+    [InlineData("bothEdges")]
+    public void ModularPathRotationGuards(string shape)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = new M68kAssembler();
+            const string done = "method:pathGuard:BB2";
+            a.EmitWord(0x0C80);
+            a.EmitLong(shape == "differentOrder" ? 0xF0000000u : 200u);
+            a.EmitBranch(M68kCondition.CarryClear, shape == "bothEdges" ? "method:pathGuard:BB1" : done);
+            a.EmitWord((ushort)(shape == "changed" ? 0xD082 : 0xD682));
+            if (shape == "bothEdges") a.Mark("method:pathGuard:BB1");
+            if (shape == "alternateEntry") a.Mark("external_entry");
+            a.EmitWord(0x0C80);
+            a.EmitLong((uint)(shape == "overlap" ? 150 : 300));
+            a.EmitBranch(shape == "differentOrder" ? M68kCondition.LessThan : M68kCondition.CarryClear, done);
+            if (shape == "liveFlags") a.EmitWord(0x57C3);
+            a.EmitWord(0x9882);
+            a.Mark(done);
+            a.EmitWord(0xD880);
+            a.SetInstructionEffects(a.Offset, new(255, 0, 127, 128, M68kConditionCodeSet.All,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            a.OptimizeForCpu(target);
+            Assert.Equal(before, a.Link(0x10000, new Dictionary<string, uint>()).Bytes);
+        }
+    }
+
     private void CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false, bool sameSize = false)
     {
@@ -1953,6 +2074,15 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
     [InlineData("affineWidth")]
     [InlineData("affineOverflow")]
     [InlineData("affineLive")]
+    [InlineData("modX")]
+    [InlineData("modLive")]
+    [InlineData("modIndex")]
+    [InlineData("modWide")]
+    [InlineData("rotateCarry")]
+    [InlineData("rotateRead")]
+    [InlineData("rotateLoss")]
+    [InlineData("rotateX")]
+    [InlineData("rotateEntry")]
     public void ImmediateOperandGuards(string shape)
     {
         foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
@@ -1961,6 +2091,15 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             var a = new M68kAssembler();
             ushort[] words = shape switch
             {
+                "modX" => [0x0680, 1, 3, 0x0280, 0, 65535],
+                "modLive" => [0x0680, 1, 3, 0x30C0, 0xD882],
+                "modIndex" => [0x0680, 1, 3, 0x3180, 0x0800, 0xD882],
+                "modWide" => [0x0680, 1, 3, 0x0280, 1, 65535, 0xD882],
+                "rotateCarry" => [0xE198, 0xE198],
+                "rotateRead" => [0xE198, 0x2600, 0xE198, 0xD880],
+                "rotateLoss" => [0xE188, 0xE198, 0xD880],
+                "rotateX" => [0x7400, 0x3400, 0xE18A, 0xE19A, 0x4A82],
+                "rotateEntry" => [0xE198, 0xE198, 0xD880],
                 "prefixSigned" => [0x243C, 0x1234, 0, 0x3400, 0x0C82, 0x1234, 0x8000],
                 "prefixMismatch" => [0x243C, 0x1234, 0, 0x3400, 0x0C82, 0x1235, 0x8000],
                 "shiftExtend" => [0x7400, 0x3400, 0xE98A, 0xE88A],
@@ -2036,7 +2175,7 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             };
             for (int i = 0; i < words.Length; i++)
             {
-                if ((shape is "alternateEntry" or "shiftEntry" or "cancelEntry" or "signEntry" && i == 1) ||
+                if ((shape is "alternateEntry" or "rotateEntry" or "shiftEntry" or "cancelEntry" or "signEntry" && i == 1) ||
                     (shape == "literalEntry" && i == 3) ||
                     (shape is "testEntry" or "reverseEntry" or "baseEntry" or "indexEntry" or "equalEntry" or "booleanEntry" && i == 2))
                     a.Mark("external_entry");

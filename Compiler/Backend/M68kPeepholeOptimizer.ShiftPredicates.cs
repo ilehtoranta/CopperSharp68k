@@ -46,6 +46,72 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // Compose longword rotations modulo 32. SWAP is a half turn. A
+    // logical shift acts as a rotation only if every wrapped bit is zero.
+    private bool TryComposeRotations(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        int reg = code[i].Opcode & 7, angle = 0, operations = 0;
+        uint zeros = 0;
+        bool rotate = false;
+        for (int j = i; j < code.Count && j <= i + 4; j++)
+        {
+            var op = code[j];
+            int word = op.Opcode, kind = word & 0xF0F8;
+            bool swap = (word & 0xFFF8) == 0x4840;
+            if (op.Length != 2 || !PlainOperand(op) ||
+                (j != i && !CanFoldOperands(code[j - 1], op))) break;
+            if (!swap && kind is not (0xE098 or 0xE088))
+            {
+                // A plain register move cannot observe the intermediate CCR
+                // or change X. Keep the final flag producer after the move.
+                if (j != i && ((word & 0xF1F8) == 0x2048 ||
+                    (word & 0xF1F8) == 0x2000 && (word & 7) != reg && (word >> 9 & 7) != reg))
+                    continue;
+                break;
+            }
+            if ((word & 7) != reg) break;
+            int count = swap ? 16 : ImmediateShiftCount(word);
+            bool left = (word & 256) != 0;
+            if (!swap && kind == 0xE088)
+            {
+                uint lost = left ? uint.MaxValue << (32 - count) : (1u << count) - 1;
+                zeros |= System.Numerics.BitOperations.RotateRight(lost, angle);
+            }
+            else rotate = true;
+            angle = (angle + (left ? count : -count)) & 31;
+            operations++;
+            if (!rotate || operations < 2 || (angle is > 8 and < 24 && angle != 16) ||
+                !flow.TryGetFacts(op.Offset, out var facts)) continue;
+            var live = facts.LiveConditionsAfter;
+            if ((live & M68kConditionCodeSet.Carry) != 0 ||
+                (zeros != 0 && ((live & M68kConditionCodeSet.Extend) != 0 ||
+                    !ProvesBits(code, flow, i, reg, zeros, 0)))) continue;
+
+            bool removeLast = angle == 0 && (live & ~M68kConditionCodeSet.Extend) == 0;
+            int saved = 2 * (operations - (removeLast ? 0 : 1));
+            if (RisksLoopPadding(op.Offset + 2, saved) ||
+                !CanFoldAcrossUnreferencedIlLabels(code[i].Offset, op.Offset + 2)) continue;
+            int replacement = angle switch
+            {
+                0 => 0x4A80,
+                16 => 0x4840,
+                <= 8 => 0xE198 | (angle & 7) << 9,
+                _ => 0xE098 | ((32 - angle) & 7) << 9
+            };
+            if (!removeLast) _buffer.WriteWord(op.Offset, replacement | reg);
+            for (int k = removeLast ? j : j - 1; k >= i; k--)
+            {
+                var old = code[k];
+                if ((old.Opcode & 0xF1F8) is 0x2000 or 0x2048) continue;
+                MoveLabelsToOffset(old.Offset, old.Offset + 2, old.Offset + 2);
+                _buffer.RemoveBytes(old.Offset, 2);
+            }
+            return true;
+        }
+        return false;
+    }
+
     private bool TryFoldShiftPairs(M68kInstructionDataflow flow)
     {
         var code = ExecutableCandidates(flow);
@@ -54,6 +120,8 @@ internal sealed partial class M68kPeepholeOptimizer
             var first = code[i];
             var second = code[i + 1];
             int op = first.Opcode, kind = op & 0xF1F8;
+            if (((op & 0xFFF8) == 0x4840 || kind is 0xE088 or 0xE188 or 0xE098 or 0xE198) &&
+                TryComposeRotations(code, i, flow)) return true;
             if (kind is not (0xE080 or 0xE088 or 0xE188 or 0xE098 or 0xE198)) continue;
             if (TryReuseShiftCarry(code, i, flow)) return true;
             if (((op ^ second.Opcode) & 0xF0FF) != 0 || !CanFoldOperands(first, second)) continue;

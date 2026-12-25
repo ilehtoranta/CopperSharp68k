@@ -103,28 +103,44 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
-    // BTST changes only Z. A taken forward branch can disappear with its
-    // private fall-through arm. Never remove another entry or a relocation.
-    private bool TryFoldKnownBitBranch(IReadOnlyList<M68kEmittedInstruction> code, int i,
+    // A taken forward branch can disappear with its private fall-through
+    // arm. Never remove another entry or a relocation.
+    private bool TryFoldProvenBranch(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow)
     {
         var test = code[i];
-        if ((test.Opcode & 0xFFF8) != 0x0800 || test.Length != 4 || !PlainOperand(test)) return false;
+        bool bitTest = (test.Opcode & 0xFFF8) == 0x0800 && test.Length == 4;
+        if (!bitTest && !IsPathCompare(test) || !PlainOperand(test)) return false;
         var jump = code[i + 1];
-        if ((jump.Opcode & 0xFE00) != 0x6600 || jump.Kind != M68kInstructionKind.ConditionalBranch ||
-            !jump.IsDecoded || test.Offset + 4 != jump.Offset || HasInternalLabel(jump) ||
+        if ((jump.Opcode & 0xF000) != 0x6000 || jump.Kind != M68kInstructionKind.ConditionalBranch ||
+            !jump.IsDecoded || test.Offset + test.Length != jump.Offset || HasInternalLabel(jump) ||
             _assembler.TryGetInstructionEffects(jump.Offset, out _) ||
             !TryGetBranch(jump.Offset, out var branch) || jump.TargetOffset is not int target ||
             target <= jump.Offset + jump.Length || !TryGetInstructionIndex(code, target, out int join) ||
             !flow.TryGetFacts(jump.Offset, out var facts) ||
-            (facts.LiveConditionsAfter & M68kConditionCodeSet.Zero) != 0) return false;
+            (facts.LiveConditionsAfter & (bitTest ? M68kConditionCodeSet.Zero :
+                M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend)) != 0) return false;
 
-        uint bit = 1u << (test.ExtensionWord & 31);
-        uint taken = (jump.Opcode & 0x100) == 0 ? bit : 0;
-        int end = jump.Offset + jump.Length;
-        if (!ProvesBits(code, flow, i, test.Opcode & 7, bit, bit ^ taken))
+        bool taken;
+        if (bitTest)
         {
-            if (join > i + 10 || !ProvesBits(code, flow, i, test.Opcode & 7, bit, taken)) return false;
+            if ((jump.Opcode & 0xFE00) != 0x6600) return false;
+            uint bit = 1u << (test.ExtensionWord & 31);
+            uint value = (jump.Opcode & 0x100) == 0 ? bit : 0;
+            taken = !ProvesBits(code, flow, i, test.Opcode & 7, bit, bit ^ value);
+            if (taken && !ProvesBits(code, flow, i, test.Opcode & 7, bit, value)) return false;
+        }
+        else
+        {
+            bool? outcome = ComparisonOutcome(code, flow, i);
+            if (!outcome.HasValue) return false;
+            taken = outcome.Value;
+        }
+
+        int end = jump.Offset + jump.Length;
+        if (taken)
+        {
+            if (join > i + 10) return false;
             for (int j = i + 2; j < join; j++)
             {
                 var arm = code[j];
@@ -142,6 +158,107 @@ internal sealed partial class M68kPeepholeOptimizer
         MoveLabelsToOffset(test.Offset, end, end);
         _buffer.RemoveBytes(test.Offset, saved);
         return true;
+    }
+
+    private static bool IsPathCompare(M68kEmittedInstruction op) =>
+        (op.Opcode & 0xC0) != 0xC0 && ((op.Opcode & 0xF138) == 0xB000 ||
+            (op.Opcode & 0xFF38) == 0x0C00);
+
+    // Represent possible relations with one bit each for less, equal and
+    // greater. A conditional edge selects either the predicate or its inverse.
+    private static int Relations(int condition) => condition switch
+    {
+        2 or 14 => 4, 3 or 15 => 3, 4 or 12 => 6, 5 or 13 => 1,
+        6 => 5, 7 => 2, _ => 0
+    };
+
+    private bool? ComparisonOutcome(IReadOnlyList<M68kEmittedInstruction> code,
+        M68kInstructionDataflow flow, int i)
+    {
+        var test = code[i];
+        int condition = code[i + 1].Opcode >> 8 & 15, wanted = Relations(condition);
+        if (wanted == 0) return null;
+        bool immediate = (test.Opcode & 0xF000) == 0;
+        int inputs = 1 << (test.Opcode & 7);
+        if (!immediate) inputs |= 1 << (test.Opcode >> 9 & 7);
+        int budget = 24;
+        return Before(i);
+
+        bool? Before(int at)
+        {
+            if (at == 0 || budget <= 0) return null;
+            var incoming = flow.PredecessorsOf(at);
+            if (incoming.Count == 0 || !HasOnlyLocalEntries(code[at], code, incoming)) return null;
+            bool? common = null;
+            foreach (int p in incoming)
+            {
+                if (--budget < 0 || p >= at) return null;
+                var op = code[p];
+                if (!op.IsDecoded || HasInternalLabel(op) || HasAddressFixup(op) ||
+                    _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                    !flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier ||
+                    (facts.Effects.DefinesData & inputs) != 0) return null;
+                bool? result = null;
+                if (op.Kind != M68kInstructionKind.Normal)
+                {
+                    if (op.Kind is not (M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch) ||
+                        (op.Opcode & 0xF000) != 0x6000 || !TryGetBranch(op.Offset, out _)) return null;
+                    if (op.Kind == M68kInstructionKind.ConditionalBranch && p > 0 &&
+                        op.TargetOffset is int target && target != op.Offset + op.Length &&
+                        flow.PredecessorsOf(p) is [var pred] && pred == p - 1 &&
+                        HasOnlyLocalEntries(op, code, flow.PredecessorsOf(p)))
+                    {
+                        int prior = op.Opcode >> 8 & 15;
+                        if (target != code[at].Offset) prior ^= 1;
+                        result = Implied(code[p - 1], prior);
+                    }
+                }
+                result ??= Before(p);
+                if (!result.HasValue || common.HasValue && common != result) return null;
+                common = result;
+            }
+            return common;
+        }
+
+        bool? Implied(M68kEmittedInstruction cmp, int prior)
+        {
+            int possible = Relations(prior);
+            if (possible == 0 || !IsPathCompare(cmp) || !PlainOperand(cmp) ||
+                (cmp.Opcode & 0xC0) != (test.Opcode & 0xC0)) return null;
+            // Equality is independent of signedness. Do not mix the two orders.
+            if (prior is not (6 or 7) && condition is not (6 or 7) &&
+                (prior >= 12) != (condition >= 12)) return null;
+            if (immediate)
+            {
+                if (cmp.Opcode != test.Opcode) return null;
+                int width = 1 << (test.Opcode >> 6 & 3);
+                uint mask = WidthMask(width);
+                uint bias = prior >= 12 || condition >= 12 ? (mask >> 1) + 1 : 0;
+                uint Rank(M68kEmittedInstruction op) =>
+                    ((width == 4 ? op.ExtensionLong : op.ExtensionWord) & mask) ^ bias;
+                uint first = Rank(cmp), second = Rank(test);
+                // Map each allowed interval onto its relations to the new bound.
+                int mapped = 0;
+                void Include(uint low, uint high)
+                {
+                    if (low < second) mapped |= 1;
+                    if (low <= second && second <= high) mapped |= 2;
+                    if (high > second) mapped |= 4;
+                }
+                if ((possible & 1) != 0 && first != 0) Include(0, first - 1);
+                if ((possible & 2) != 0) Include(first, first);
+                if ((possible & 4) != 0 && first != mask) Include(first + 1, mask);
+                possible = mapped;
+            }
+            else if (cmp.Opcode != test.Opcode)
+            {
+                if (cmp.Opcode != ((test.Opcode & 0xF1F8) | (test.Opcode & 7) << 9 |
+                    (test.Opcode >> 9 & 7))) return null;
+                possible = (possible & 1) << 2 | (possible & 2) | (possible & 4) >> 2;
+            }
+            if (possible == 0) return null;
+            return (possible & wanted) == 0 ? false : (possible & ~wanted) == 0 ? true : null;
+        }
     }
 
     private bool ProvesBits(IReadOnlyList<M68kEmittedInstruction> code, M68kInstructionDataflow flow,
