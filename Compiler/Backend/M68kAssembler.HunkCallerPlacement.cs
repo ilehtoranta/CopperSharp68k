@@ -7,7 +7,7 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kAssembler
 {
-	private HunkFunctionTableLayout? TryExchangePackedCaller(HunkFunctionTableLayout layout)
+	private HunkFunctionTableLayout? TryExchangePackedTransfer(HunkFunctionTableLayout layout, bool moveTarget)
 	{
 		const int tolerance = 128;
 		var slots = GetPackedCodeBoundaries(layout);
@@ -19,8 +19,8 @@ internal sealed partial class M68kAssembler
 		}
 
 		// Adjacent closed boundaries keep fallthrough methods together.
-		var callers = GetPackedHunkTransfers(layout)
-			.GroupBy(call => RangeIndex(call.Offset))
+		var groups = GetPackedHunkTransfers(layout)
+			.GroupBy(call => RangeIndex(moveTarget ? _labels[call.Target] : call.Offset))
 			.Where(group => group.Key > 0 && group.Key < slots.Length)
 			.OrderByDescending(group => group.Count()).ThenByDescending(group => group.Key);
 		// Check crossing branches close to their limit before projecting the
@@ -33,7 +33,7 @@ internal sealed partial class M68kAssembler
 			var opcode = _buffer.ReadWord(edge.Source);
 			return (opcode & 0xFE00) == 0x6000 && IsShortBranchOpcode(opcode);
 		}).ToArray();
-		foreach (var calls in callers)
+		foreach (var calls in groups)
 		{
 			var start = slots[calls.Key - 1];
 			var end = slots[calls.Key];
@@ -45,15 +45,27 @@ internal sealed partial class M68kAssembler
 			// similar-sized ranges limits the shift to their size difference.
 			foreach (var slot in slots)
 			{
-				if (slot >= start) break;
-				if (!calls.Any(call => Math.Abs(_labels[call.Target] - (slot + (call.Offset - start)))
-					<= 32768 + tolerance)) continue;
+				if (slot >= start && slot <= end) continue;
+				// For forward calls the target can move earlier. For backward
+				// calls it can move later, even when the caller must stay put.
+				if (!calls.Any(call =>
+				{
+					var target = _labels[call.Target];
+					var distance = moveTarget ? call.Offset - target : target - call.Offset;
+					return Math.Abs(distance - (slot - start)) <= 32768 + tolerance;
+				})) continue;
 				var first = Array.BinarySearch(slots, slot + Math.Max(2, bytes - tolerance));
 				if (first < 0) first = ~first;
-				for (var i = first; i < slots.Length && slots[i] < start && slots[i] <= slot + bytes + tolerance; i++)
+				for (var i = first; i < slots.Length && slots[i] <= slot + bytes + tolerance; i++)
 				{
-					var move = new HunkMethodMove(start, end, slot);
-					var exchange = new HunkMethodMove(slot + bytes, slots[i] + bytes, end);
+					if (slot < start && slots[i] >= start) break;
+					// Rotate the later range to the front, then move the displaced
+					// earlier range past the intervening code.
+					var (early, earlyEnd, late, lateEnd) = slot < start
+						? (slot, slots[i], start, end) : (start, end, slot, slots[i]);
+					var move = new HunkMethodMove(late, lateEnd, early);
+					var shift = lateEnd - late;
+					var exchange = new HunkMethodMove(early + shift, earlyEnd + shift, lateEnd);
 					int Place(int offset) => layout.Place(exchange.Place(move.Place(offset)));
 					var shortened = calls.Where(call => Place(_labels[call.Target]) - Place(call.Offset)
 						is >= short.MinValue and <= short.MaxValue).ToArray();

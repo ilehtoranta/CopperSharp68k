@@ -111,9 +111,10 @@ internal sealed partial class M68kAssembler
 			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
 				rewritten = compact;
 		}
-		while (TryExchangePackedCaller(rewritten ?? packed) is { } swappedCaller)
+		while ((TryExchangePackedTransfer(rewritten ?? packed, moveTarget: false) ??
+			TryExchangePackedTransfer(rewritten ?? packed, moveTarget: true)) is { } exchangedTransfer)
 		{
-			rewritten = swappedCaller;
+			rewritten = exchangedTransfer;
 			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
 				rewritten = compact;
 		}
