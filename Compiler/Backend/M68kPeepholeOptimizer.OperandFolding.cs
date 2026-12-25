@@ -15,7 +15,9 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             var first = code[i];
             var use = code[i + 1];
-            if (TryFuseArithmeticSign(code, i, flow) ||
+            if (TryReuseResultFlags(code, i, flow) ||
+                TryFuseArithmeticSign(code, i, flow) ||
+                TryFoldKnownBitBranch(code, i, flow) ||
                 TryFoldSignBit(code, i, flow) ||
                 TryHoistBranchOperation(code, i, flow) ||
                 TryMergeBranchSuffix(code, i) ||
@@ -24,6 +26,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryCancelRegisterArithmetic(code, i, flow) ||
                 TryFoldImmediateChain(code, i, flow) ||
                 TryReuseRegisterValue(code, i, flow) ||
+                TryReuseEffectiveAddress(code, i, flow) ||
                 TryFoldBaseDisplacement(code, i, flow) ||
                 // Normalization can reuse matching flags without a TST.
                 TryRemoveNormalization(code, i, flow) ||
@@ -91,6 +94,55 @@ internal sealed partial class M68kPeepholeOptimizer
                 written |= effects.WritesConditions;
                 prior = next;
             }
+        }
+        return false;
+    }
+
+    // Reuse a computed address only when it eliminates an extension word.
+    // The memory operation stays in place, at the same width and address.
+    private bool TryReuseEffectiveAddress(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var use = code[i];
+        if (i == 0 || use.Length != 4) return false;
+        int word = use.Opcode;
+        bool store = (word >> 12) is 1 or 2 or 3 && (word & 0x38) == 0;
+        bool lea = (word & 0xF1C0) == 0x41C0;
+        bool alu = (word >> 12) is 8 or 9 or 11 or 12 or 13 && (word >> 6 & 7) <= 2;
+        if (!store && !lea && !alu && DataMoveWidth(word) == 0) return false;
+        int mode = store ? word >> 6 & 7 : word >> 3 & 7;
+        int address = store ? word >> 9 & 7 : word & 7;
+        if (mode is not (5 or 6) || address == 7 || (lea && (word >> 9 & 7) == 7) ||
+            !PlainOperand(use) || RisksLoopPadding(use.Offset + 4, 2)) return false;
+        int index = 0;
+        if (mode == 6)
+        {
+            int ext = use.ExtensionWord;
+            if ((ext & 0x8100) != 0 || (_cpu == M68kCpuTarget.M68000 && (ext & 0x600) != 0)) return false;
+            index = 1 << (ext >> 12 & 7);
+        }
+
+        int changed = 0;
+        for (int p = i - 1; p >= 0 && p >= i - 12; p--)
+        {
+            var prior = code[p];
+            if (!CanFoldOperands(prior, code[p + 1]) ||
+                !flow.TryGetFacts(prior.Offset, out var facts) || facts.Effects.IsBarrier ||
+                (facts.Effects.DefinesAddress & (1 << address)) != 0 ||
+                (facts.Effects.DefinesData & index) != 0) break;
+            int holder = prior.Opcode >> 9 & 7;
+            if ((prior.Opcode & 0xF1FF) == (0x41C0 | mode << 3 | address) &&
+                prior.Length == 4 && prior.ExtensionWord == use.ExtensionWord &&
+                holder != 7 && (changed & (1 << holder)) == 0)
+            {
+                if (!CanFoldAcrossUnreferencedIlLabels(prior.Offset, use.Offset + 4)) return false;
+                int replacement = lea ? 0x2048 | (word & 0xE00) | holder :
+                    store ? (word & 0xF03F) | holder << 9 | 0x80 : (word & 0xFFC0) | 0x10 | holder;
+                _buffer.WriteWord(use.Offset, replacement);
+                _buffer.RemoveBytes(use.Offset + 2, 2);
+                return true;
+            }
+            changed |= facts.Effects.DefinesAddress;
         }
         return false;
     }

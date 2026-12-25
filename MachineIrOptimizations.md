@@ -1317,6 +1317,34 @@ At a forward BRA, up to eight identical register instructions immediately before
 | TailPair | 22/74 → 18/74 | 22/16 → 18/16 | 22/8 → 18/8 | 22/8 → 18/8 |
 | TailThree | 26/82 → 20/82 | 26/17 → 20/17 | 26/9 → 20/9 | 26/9 → 20/9 |
 
+### Predictable bit branches, result flags and effective addresses
+
+A register BTST followed by a forward BEQ or BNE can disappear when all incoming paths prove the tested bit and Z is dead after the branch. The proof follows immediate BCHG, BCLR and BSET as well as shifts and masks. For a taken branch, at most eight straight-line fall-through instructions are removed with it. Alternate entries, barriers and alignment boundaries block deletion.
+
+A register TST can reuse flags across forward joins when every predecessor supplies the live flags for the same register and width. Arithmetic results supply N and Z. The pass keeps TST if it must clear C or V after arithmetic. The search stops after 24 predecessor edges.
+
+The address pass looks back up to 12 straight-line instructions for a matching LEA with an unchanged base, result and optional data index. It replaces a displacement or brief indexed operand with register indirect addressing, or a duplicate LEA with MOVEA.L. It requires an extension word saving and keeps memory operations in their original order and width. All three passes operate on physical registers without allocating stack slots or adding register saves.
+
+`M68kLoadedCopyTests.BitsFlagsAndAddresses` checks linked bytes and peak modeled cycles including RTS before and after optimization. Each test also compares live registers, live condition codes, memory and data accesses and rejects slower samples.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| BitClearSkip | 18/66 → 10/40 | 18/13 → 10/8 | 18/6 → 10/4 | 18/6 → 10/4 |
+| BitSetSkip | 18/66 → 10/40 | 18/13 → 10/8 | 18/6 → 10/4 | 18/6 → 10/4 |
+| BitTaken | 18/60 → 8/32 | 18/13 → 8/7 | 18/5 → 8/3 | 18/5 → 8/3 |
+| BitShift | 14/64 → 8/46 | 14/14 → 8/10 | 14/6 → 8/4 | 14/6 → 8/4 |
+| BitPartial | 20/70 → 12/44 | 20/14 → 12/9 | 20/7 → 12/5 | 20/7 → 12/5 |
+| FlagsAdd | 10/36 → 8/32 | 10/9 → 8/8 | 10/5 → 8/4 | 10/5 → 8/4 |
+| FlagsWord | 10/34 → 8/30 | 10/9 → 8/8 | 10/5 → 8/4 | 10/5 → 8/4 |
+| FlagsByte | 10/34 → 8/30 | 10/9 → 8/8 | 10/5 → 8/4 | 10/5 → 8/4 |
+| FlagsJoin | 16/54 → 14/50 | 16/14 → 14/13 | 16/7 → 14/6 | 16/7 → 14/6 |
+| FlagsLogical | 14/44 → 12/40 | 14/11 → 12/10 | 14/5 → 12/4 | 14/5 → 12/4 |
+| AddressLoad | 12/44 → 10/40 | 12/10 → 10/10 | 12/4 → 10/4 | 12/4 → 10/4 |
+| AddressStore | 12/40 → 10/36 | 12/10 → 10/9 | 12/4 → 10/4 | 12/4 → 10/4 |
+| AddressAdd | 12/46 → 10/42 | 12/11 → 10/10 | 12/4 → 10/4 | 12/4 → 10/4 |
+| AddressLea | 12/36 → 10/32 | 12/9 → 10/8 | 12/4 → 10/4 | 12/4 → 10/4 |
+| AddressIndex | 12/50 → 10/44 | 12/13 → 10/12 | 12/4 → 10/4 | 12/4 → 10/4 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

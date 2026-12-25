@@ -23,13 +23,61 @@ internal sealed partial class M68kPeepholeOptimizer
         int reg = op.Opcode & 7, end = op.Offset + op.Length;
         bool test = (facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0;
         int saving = op.Length - (test ? 2 : 0);
-        int budget = 24;
-        if (RisksLoopPadding(end, saving) || !Before(i, reg, bits, kind == 0 ? bits : 0)) return false;
+        if (RisksLoopPadding(end, saving) ||
+            !ProvesBits(code, flow, i, reg, bits, kind == 0 ? bits : 0)) return false;
         // TST of the same width reproduces NZVC and preserves X.
         if (test) _buffer.WriteWord(op.Offset, 0x4A00 | size << 6 | reg);
         else MoveLabelsToOffset(op.Offset, end, end);
         _buffer.RemoveBytes(end - saving, saving);
         return true;
+    }
+
+    // BTST changes only Z. A taken forward branch can disappear with its
+    // private fall-through arm. Never remove another entry or a relocation.
+    private bool TryFoldKnownBitBranch(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var test = code[i];
+        if ((test.Opcode & 0xFFF8) != 0x0800 || test.Length != 4 || !PlainOperand(test)) return false;
+        var jump = code[i + 1];
+        if ((jump.Opcode & 0xFE00) != 0x6600 || jump.Kind != M68kInstructionKind.ConditionalBranch ||
+            !jump.IsDecoded || test.Offset + 4 != jump.Offset || HasInternalLabel(jump) ||
+            _assembler.TryGetInstructionEffects(jump.Offset, out _) ||
+            !TryGetBranch(jump.Offset, out var branch) || jump.TargetOffset is not int target ||
+            target <= jump.Offset + jump.Length || !TryGetInstructionIndex(code, target, out int join) ||
+            !flow.TryGetFacts(jump.Offset, out var facts) ||
+            (facts.LiveConditionsAfter & M68kConditionCodeSet.Zero) != 0) return false;
+
+        uint bit = 1u << (test.ExtensionWord & 31);
+        uint taken = (jump.Opcode & 0x100) == 0 ? bit : 0;
+        int end = jump.Offset + jump.Length;
+        if (!ProvesBits(code, flow, i, test.Opcode & 7, bit, bit ^ taken))
+        {
+            if (join > i + 10 || !ProvesBits(code, flow, i, test.Opcode & 7, bit, taken)) return false;
+            for (int j = i + 2; j < join; j++)
+            {
+                var arm = code[j];
+                if (arm.Offset != end || !PlainOperand(arm) || !flow.TryGetFacts(arm.Offset, out var f) ||
+                    f.Effects.IsBarrier) return false;
+                end += arm.Length;
+            }
+            if (end != target) return false;
+        }
+        int saved = end - test.Offset;
+        if (RisksLoopPadding(end, saved) || _assembler.HasRequestedAlignmentInRange(test.Offset + 1, end) ||
+            _assembler.HasReturnAddressInRange(test.Offset + 1, end) ||
+            !CanFoldAcrossUnreferencedIlLabels(test.Offset, end)) return false;
+        _buffer.Branches.Remove(branch);
+        MoveLabelsToOffset(test.Offset, end, end);
+        _buffer.RemoveBytes(test.Offset, saved);
+        return true;
+    }
+
+    private bool ProvesBits(IReadOnlyList<M68kEmittedInstruction> code, M68kInstructionDataflow flow,
+        int index, int reg, uint bits, uint valueToMatch)
+    {
+        int budget = 24;
+        return Before(index, reg, bits, valueToMatch);
 
         bool Before(int at, int register, uint mask, uint expected)
         {
@@ -72,6 +120,14 @@ internal sealed partial class M68kPeepholeOptimizer
                         return false;
                 }
                 return mask == low || Before(p, register, mask & ~low, expected & ~low);
+            }
+            // Single-bit masks may already have become BCHG/BCLR/BSET.
+            if ((word & 0xFF38) == 0x0800 && prior.Length == 4 && (word & 0xC0) != 0)
+            {
+                uint bit = (1u << (prior.ExtensionWord & 31)) & mask;
+                if ((word & 0xC0) == 0x40) return Before(p, register, mask, expected ^ bit);
+                if ((expected & bit) != ((word & 0x40) != 0 ? bit : 0)) return false;
+                return bit == mask || Before(p, register, mask & ~bit, expected & ~bit);
             }
             if ((word & 0xF0F8) == 0xE088) // immediate LSL.L / LSR.L
             {

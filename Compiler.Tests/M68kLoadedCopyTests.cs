@@ -1503,6 +1503,136 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         }
     }
 
+    [Theory]
+    [CpuBudget(10, 40, 10, 8, 10, 4, 10, 4, "BitClearSkip")]
+    [CpuBudget(10, 40, 10, 8, 10, 4, 10, 4, "BitSetSkip")]
+    [CpuBudget(8, 32, 8, 7, 8, 3, 8, 3, "BitTaken")]
+    [CpuBudget(8, 46, 8, 10, 8, 4, 8, 4, "BitShift")]
+    [CpuBudget(12, 44, 12, 9, 12, 5, 12, 5, "BitPartial")]
+    [CpuBudget(8, 32, 8, 8, 8, 4, 8, 4, "FlagsAdd")]
+    [CpuBudget(8, 30, 8, 8, 8, 4, 8, 4, "FlagsWord")]
+    [CpuBudget(8, 30, 8, 8, 8, 4, 8, 4, "FlagsByte")]
+    [CpuBudget(14, 50, 14, 13, 14, 6, 14, 6, "FlagsJoin")]
+    [CpuBudget(12, 40, 12, 10, 12, 4, 12, 4, "FlagsLogical")]
+    [CpuBudget(10, 40, 10, 10, 10, 4, 10, 4, "AddressLoad")]
+    [CpuBudget(10, 36, 10, 9, 10, 4, 10, 4, "AddressStore")]
+    [CpuBudget(10, 42, 10, 10, 10, 4, 10, 4, "AddressAdd")]
+    [CpuBudget(10, 32, 10, 8, 10, 4, 10, 4, "AddressLea")]
+    [CpuBudget(10, 44, 10, 12, 10, 4, 10, 4, "AddressIndex")]
+    public void BitsFlagsAndAddresses(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        void Words(params ushort[] words)
+        {
+            foreach (ushort word in words) a.EmitWord(word);
+        }
+        const string join = "method:reuse:BB2";
+        var live = M68kConditionCodeSet.All;
+        int mask = 31;
+        if (shape.StartsWith("Bit", StringComparison.Ordinal))
+        {
+            switch (shape)
+            {
+                case "BitClearSkip": Words(0x0280, 0xFFFF, 0xEFFF); break;
+                case "BitSetSkip": case "BitTaken": Words(0x0080, 0, 0x1000); break;
+                case "BitShift": Words(0xE788); break;
+                case "BitPartial": Words(0x0080, 0, 0x1000, 0x1001); break;
+            }
+            Words(0x0800, (ushort)(shape == "BitShift" ? 2 : 12));
+            a.EmitBranch(shape is "BitSetSkip" or "BitPartial" ? M68kCondition.Equal : M68kCondition.NotEqual, join);
+            Words(0x9882);
+            a.Mark(join);
+            Words(0xD880);
+        }
+        else if (shape.StartsWith("Flags", StringComparison.Ordinal))
+        {
+            if (shape != "FlagsLogical")
+            {
+                live = M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero | M68kConditionCodeSet.Extend;
+                mask = 28;
+            }
+            switch (shape)
+            {
+                case "FlagsAdd": Words(0xD081, 0x264A, 0x4A80); break;
+                case "FlagsWord": Words(0x9041, 0x264A, 0x4A40); break;
+                case "FlagsByte": Words(0xD001, 0x264A, 0x4A00); break;
+                case "FlagsLogical": Words(0x0080, 0, 0x1234, 0x264A, 0x4A80); break;
+                case "FlagsJoin":
+                    Words(0x4A80);
+                    a.EmitBranch(M68kCondition.Equal, "method:reuse:BB1");
+                    Words(0xD081);
+                    a.EmitBranch(M68kCondition.True, join);
+                    a.Mark("method:reuse:BB1");
+                    Words(0x9082);
+                    a.Mark(join);
+                    Words(0x4A80);
+                    break;
+            }
+            Words(0x57C4);
+        }
+        else
+        {
+            if (shape == "AddressIndex") Words(0x45F0, 0x100F, 0x264A, 0x2430, 0x100F);
+            else
+            {
+                Words(0x45E8, 64, 0x264A);
+                switch (shape)
+                {
+                    case "AddressLoad": Words(0x2428, 64); break;
+                    case "AddressStore": Words(0x3140, 64); break;
+                    case "AddressAdd": Words(0xD0A8, 64); break;
+                    case "AddressLea": Words(0x49E8, 64); break;
+                    default: throw new ArgumentException(shape);
+                }
+            }
+        }
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, live, mask);
+    }
+
+    [Theory]
+    [InlineData("unknownBit")]
+    [InlineData("liveZero")]
+    [InlineData("armEntry")]
+    [InlineData("flagJoin")]
+    public void BitsFlagsAndAddressesGuards(string shape)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = new M68kAssembler();
+            const string join = "method:reject:BB2";
+            if (shape == "flagJoin")
+            {
+                a.EmitWord(0xD081);
+                a.EmitBranch(M68kCondition.Equal, join);
+                a.EmitWord(0xD482); // flags describe D2 on this path
+                a.Mark(join);
+                a.EmitWord(0x4A80);
+                a.EmitWord(0x57C4);
+                a.EmitWord(0xD880);
+            }
+            else
+            {
+                a.EmitWord(0x0040);
+                a.EmitWord(0x3000);
+                a.EmitWord(0x0800);
+                a.EmitWord((ushort)(shape == "unknownBit" ? 11 : 12));
+                a.EmitBranch(M68kCondition.NotEqual, join);
+                if (shape == "armEntry") a.Mark("external_entry");
+                a.EmitWord(0x9882);
+                a.Mark(join);
+                if (shape == "liveZero") a.EmitWord(0x57C4);
+                a.EmitWord(0xD880);
+            }
+            a.SetInstructionEffects(a.Offset, new(255, 0, 127, 128, M68kConditionCodeSet.All,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            a.OptimizeForCpu(target);
+            Assert.Equal(before, a.Link(0x10000, new Dictionary<string, uint>()).Bytes);
+        }
+    }
+
     private void CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false)
     {
@@ -1735,6 +1865,12 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
     [InlineData("clearChanged")]
     [InlineData("negFlags")]
     [InlineData("negClobber")]
+    [InlineData("resultOverflow")]
+    [InlineData("resultWrongWidth")]
+    [InlineData("addressBaseChanged")]
+    [InlineData("addressHolderChanged")]
+    [InlineData("addressIndexChanged")]
+    [InlineData("addressOffsetChanged")]
     public void ImmediateOperandGuards(string shape)
     {
         foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
@@ -1743,6 +1879,12 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             var a = new M68kAssembler();
             ushort[] words = shape switch
             {
+                "resultOverflow" => [0xD081, 0x264A, 0x4A80],
+                "resultWrongWidth" => [0xD041, 0x264A, 0x4A80],
+                "addressBaseChanged" => [0x45E8, 64, 0x2018, 0x2428, 64],
+                "addressHolderChanged" => [0x45E8, 64, 0x201A, 0x2428, 64],
+                "addressIndexChanged" => [0x45F0, 0x100F, 0xD280, 0x2430, 0x100F],
+                "addressOffsetChanged" => [0x45E8, 64, 0x264A, 0x2428, 68],
                 "setChanged" => [0x0080, 0x1234, 0x5678, 0x1001, 0x0080, 0, 0x70],
                 "clearChanged" => [0xE788, 0xD081, 0x0280, 0xFFFF, 0xFFFA],
                 "negFlags" => [0x263C, 0, 1000, 0x0680, 0xFFFF, 0xFC18],
@@ -1814,7 +1956,7 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
                 "signWidth" or "signEntry" or "bitOther" or "negExtend" => M68kConditionCodeSet.Extend,
                 "booleanLive" or "booleanEntry" or "booleanAlias" or
                 "cancelSelf" or "cancelSource" or "negLive" or
-                "negClobber" or "wouldGrow" or "dependentCopy" or "differentWidth" => M68kConditionCodeSet.Zero,
+                "resultWrongWidth" or "negClobber" or "wouldGrow" or "dependentCopy" or "differentWidth" => M68kConditionCodeSet.Zero,
                 "wrongBit" or "testEntry" => M68kConditionCodeSet.All & ~M68kConditionCodeSet.Zero,
                 "outOfRange" => M68kConditionCodeSet.Carry,
                 _ => M68kConditionCodeSet.All
