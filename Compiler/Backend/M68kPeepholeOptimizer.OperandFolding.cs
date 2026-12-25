@@ -26,10 +26,13 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryCancelRegisterArithmetic(code, i, flow) ||
                 TryFoldImmediateChain(code, i, flow) ||
                 TryReuseRegisterValue(code, i, flow) ||
+                TryNarrowCommonPrefix(code, i, flow) ||
                 TryReuseEffectiveAddress(code, i, flow) ||
                 TryFoldBaseDisplacement(code, i, flow) ||
                 // Normalization can reuse matching flags without a TST.
                 TryRemoveNormalization(code, i, flow) ||
+                TryRemoveKnownExtension(code, i, flow) ||
+                TryCancelKnownShifts(code, i, flow) ||
                 TryFoldKnownMask(code, i, flow)) return true;
             int temp = first.Opcode >> 9 & 7;
             int mode = first.Opcode >> 3 & 7;
@@ -98,7 +101,8 @@ internal sealed partial class M68kPeepholeOptimizer
         return false;
     }
 
-    // Reuse a computed address only when it eliminates an extension word.
+    // Prefer exact matches. Brief indexes with a common base, index width
+    // and scale also allow signed displacement differences.
     // The memory operation stays in place, at the same width and address.
     private bool TryReuseEffectiveAddress(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow)
@@ -113,7 +117,7 @@ internal sealed partial class M68kPeepholeOptimizer
         int mode = store ? word >> 6 & 7 : word >> 3 & 7;
         int address = store ? word >> 9 & 7 : word & 7;
         if (mode is not (5 or 6) || address == 7 || (lea && (word >> 9 & 7) == 7) ||
-            !PlainOperand(use) || RisksLoopPadding(use.Offset + 4, 2)) return false;
+            !PlainOperand(use)) return false;
         int index = 0;
         if (mode == 6)
         {
@@ -122,7 +126,7 @@ internal sealed partial class M68kPeepholeOptimizer
             index = 1 << (ext >> 12 & 7);
         }
 
-        int changed = 0;
+        int changed = 0, affineBase = -1, delta = 0;
         for (int p = i - 1; p >= 0 && p >= i - 12; p--)
         {
             var prior = code[p];
@@ -132,10 +136,20 @@ internal sealed partial class M68kPeepholeOptimizer
                 (facts.Effects.DefinesData & index) != 0) break;
             int holder = prior.Opcode >> 9 & 7;
             if ((prior.Opcode & 0xF1FF) == (0x41C0 | mode << 3 | address) &&
-                prior.Length == 4 && prior.ExtensionWord == use.ExtensionWord &&
-                holder != 7 && (changed & (1 << holder)) == 0)
+                prior.Length == 4 && holder != 7 && (changed & (1 << holder)) == 0)
             {
                 if (!CanFoldAcrossUnreferencedIlLabels(prior.Offset, use.Offset + 4)) return false;
+                if (prior.ExtensionWord != use.ExtensionWord)
+                {
+                    if (mode == 6 && affineBase < 0 && (prior.ExtensionWord >> 8) == (use.ExtensionWord >> 8))
+                    {
+                        affineBase = holder;
+                        delta = unchecked((sbyte)use.ExtensionWord) - unchecked((sbyte)prior.ExtensionWord);
+                    }
+                    changed |= facts.Effects.DefinesAddress;
+                    continue;
+                }
+                if (RisksLoopPadding(use.Offset + 4, 2)) return false;
                 int replacement = lea ? 0x2048 | (word & 0xE00) | holder :
                     store ? (word & 0xF03F) | holder << 9 | 0x80 : (word & 0xFFC0) | 0x10 | holder;
                 _buffer.WriteWord(use.Offset, replacement);
@@ -144,7 +158,36 @@ internal sealed partial class M68kPeepholeOptimizer
             }
             changed |= facts.Effects.DefinesAddress;
         }
-        return false;
+        if (affineBase < 0) return false;
+        if (lea)
+        {
+            // Fold a private indexed LEA and its following access together.
+            // A signed brief displacement difference may exceed eight bits.
+            int temp = word >> 9 & 7;
+            var access = code[i + 1];
+            int op = access.Opcode;
+            bool write = (op >> 12) is 1 or 2 or 3 && (op & 0x38) == 0;
+            int m = write ? op >> 6 & 7 : op >> 3 & 7;
+            if ((!write && DataMoveWidth(op) == 0) || m is not (2 or 5) ||
+                (write ? op >> 9 & 7 : op & 7) != temp || access.Length != (m == 2 ? 2 : 4) ||
+                !CanFoldOperands(use, access) || !flow.TryGetFacts(access.Offset, out var after) ||
+                (after.LiveAddressAfter & (1 << temp)) != 0) return false;
+            if (m == 5) delta += unchecked((short)access.ExtensionWord);
+            if (delta is < short.MinValue or > short.MaxValue ||
+                RisksLoopPadding(access.Offset + access.Length, access.Length)) return false;
+            MoveLabelsToOffset(access.Offset, access.Offset + access.Length, use.Offset);
+            _buffer.RemoveBytes(access.Offset, access.Length);
+            word = op;
+            store = write;
+        }
+        // At equal size only MOVE loads and stores on 000/020 showed a
+        // cycle saving. On 040/060 require the LEA removal above.
+        else if (alu || _cpu is not (M68kCpuTarget.M68000 or M68kCpuTarget.M68020)) return false;
+
+        _buffer.WriteWord(use.Offset, store ? (word & 0xF03F) | affineBase << 9 | 0x140 :
+            (word & 0xFFC0) | 0x28 | affineBase);
+        _buffer.WriteWord(use.Offset + 2, unchecked((ushort)delta));
+        return true;
     }
 
     // LEA d(An),Am or an immediate adjustment followed by an access

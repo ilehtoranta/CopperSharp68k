@@ -1633,8 +1633,74 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         }
     }
 
+    [Theory]
+    [CpuBudget(14, 40, 14, 10, 14, 4, 14, 4, "PrefixByte")]
+    [CpuBudget(14, 40, 14, 10, 14, 4, 14, 4, "PrefixWord")]
+    [CpuBudget(14, 40, 14, 10, 14, 4, 14, 4, "PrefixNegative")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "ShiftUpper")]
+    [CpuBudget(8, 32, 8, 7, 8, 3, 8, 3, "ShiftLower")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "ShiftFlags")]
+    [CpuBudget(10, 40, 10, 8, 10, 4, 10, 4, "KnownExtWord")]
+    [CpuBudget(12, 48, 12, 9, 12, 4, 12, 4, "KnownExtLong")]
+    [CpuBudget(12, 48, 12, 9, 12, 4, 12, 4, "KnownExtNegative")]
+    [CpuBudget(12, 48, 12, 12, 12, 4, 12, 4, "AffineLoad")]
+    [CpuBudget(12, 44, 12, 12, 12, 4, 12, 4, "AffineStore")]
+    [CpuBudget(12, 48, 12, 12, 12, 4, 12, 4, "AffineNegative")]
+    [CpuBudget(12, 48, 12, 12, 12, 4, 12, 4, "AffineWide")]
+    [CpuBudget(12, 48, 12, 12, 12, 4, 12, 4, "AffineDirect")]
+    [CpuBudget(12, 44, 12, 12, 12, 4, 12, 4, "AffineWrite")]
+    public void PrefixShiftAffine(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        void Words(params ushort[] words)
+        {
+            foreach (ushort word in words) a.EmitWord(word);
+        }
+        var live = M68kConditionCodeSet.All;
+        int mask = 31;
+        bool deadBase = false;
+        if (shape.StartsWith("Prefix", StringComparison.Ordinal))
+        {
+            ushort upper = shape == "PrefixNegative" ? (ushort)0xFEDC : (ushort)0x1234;
+            bool small = shape == "PrefixByte";
+            Words(0x243C, upper, 0x5600, (ushort)(small ? 0x1400 : 0x3400),
+                0x0C82, upper, (ushort)(small ? 0x5680 : 0x8000));
+            live = M68kConditionCodeSet.Extend | M68kConditionCodeSet.Carry | M68kConditionCodeSet.Zero;
+            mask = 21;
+        }
+        else switch (shape)
+        {
+            case "ShiftUpper": Words(0x7400, 0x3400, 0xE98A, 0xE88A, 0xD882); break;
+            case "ShiftLower": Words(0x0280, 0xFFFF, 0xFF00, 0xE088, 0xE188, 0xD880); break;
+            case "ShiftFlags":
+                Words(0x7400, 0x3400, 0xE98A, 0xE88A);
+                live &= ~M68kConditionCodeSet.Extend;
+                mask = 15;
+                break;
+            case "KnownExtWord": Words(0x0240, 0x007F, 0xD880, 0x4880, 0xD880); break;
+            case "KnownExtLong": Words(0x0280, 0, 0x7FFF, 0xD880, 0x48C0, 0xD880); break;
+            case "KnownExtNegative": Words(0x0080, 0xFFFF, 0x8000, 0xD880, 0x48C0, 0xD880); break;
+            case "AffineDirect": Words(0x45F0, 0x100F, 0x264A, 0x2430, 0x1013); break;
+            case "AffineWrite": Words(0x45F0, 0x100F, 0x264A, 0x3180, 0x1013); break;
+            default:
+                deadBase = true;
+                Words(0x45F0, (ushort)(shape == "AffineWide" ? 0x1081 : 0x100F), 0x264A, 0x43F0);
+                switch (shape)
+                {
+                    case "AffineLoad": Words(0x1013, 0x2411); break;
+                    case "AffineStore": Words(0x1013, 0x3280); break;
+                    case "AffineNegative": Words(0x10F7, 0x2429, 4); break;
+                    case "AffineWide": Words(0x107F, 0x2411); break;
+                    default: throw new ArgumentException(shape);
+                }
+                break;
+        }
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, live, mask, deadBase,
+            shape is "AffineDirect" or "AffineWrite");
+    }
+
     private void CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
-        int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false)
+        int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false, bool sameSize = false)
     {
         a.SetInstructionEffects(a.Offset, new((ushort)(scratch ? 253 : 255), 0, (ushort)(deadBase ? 125 : 127), 128, live,
             M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
@@ -1658,7 +1724,13 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             peak = Math.Max(peak, result.Cycles);
         }
         output.WriteLine($"BENCH {target} {shape} {code.Length} {peak} {before.Length} {prior} {Convert.ToHexString(code)}");
-        Assert.True(code.Length < before.Length);
+        if (sameSize)
+        {
+            Assert.Equal(before.Length, code.Length);
+            if (target is M68kCpuTarget.M68000 or M68kCpuTarget.M68020) Assert.True(peak < prior);
+            else Assert.Equal(before, code);
+        }
+        else Assert.True(code.Length < before.Length);
         Assert.InRange(code.Length, 1, bytes);
         Assert.InRange(peak, 1, cycles);
     }
@@ -1871,6 +1943,16 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
     [InlineData("addressHolderChanged")]
     [InlineData("addressIndexChanged")]
     [InlineData("addressOffsetChanged")]
+    [InlineData("prefixSigned")]
+    [InlineData("prefixMismatch")]
+    [InlineData("shiftExtend")]
+    [InlineData("shiftLoss")]
+    [InlineData("extensionSign")]
+    [InlineData("extensionFlags")]
+    [InlineData("affineIndex")]
+    [InlineData("affineWidth")]
+    [InlineData("affineOverflow")]
+    [InlineData("affineLive")]
     public void ImmediateOperandGuards(string shape)
     {
         foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
@@ -1879,6 +1961,16 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             var a = new M68kAssembler();
             ushort[] words = shape switch
             {
+                "prefixSigned" => [0x243C, 0x1234, 0, 0x3400, 0x0C82, 0x1234, 0x8000],
+                "prefixMismatch" => [0x243C, 0x1234, 0, 0x3400, 0x0C82, 0x1235, 0x8000],
+                "shiftExtend" => [0x7400, 0x3400, 0xE98A, 0xE88A],
+                "shiftLoss" => [0xE988, 0xE888, 0xD880],
+                "extensionSign" => [0x0240, 255, 0xD880, 0x4880, 0xD880],
+                "extensionFlags" => [0x0240, 127, 0xD880, 0x4880],
+                "affineIndex" => [0x45F0, 0x100F, 0x264A, 0x2430, 0x2013],
+                "affineWidth" => [0x45F0, 0x100F, 0x264A, 0x2430, 0x1813],
+                "affineOverflow" => [0x45F0, 0x100F, 0x264A, 0x43F0, 0x1013, 0x2429, 0x7FFE],
+                "affineLive" => [0x45F0, 0x100F, 0x264A, 0x43F0, 0x1013, 0x2411],
                 "resultOverflow" => [0xD081, 0x264A, 0x4A80],
                 "resultWrongWidth" => [0xD041, 0x264A, 0x4A80],
                 "addressBaseChanged" => [0x45E8, 64, 0x2018, 0x2428, 64],
@@ -1956,14 +2048,14 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
                 "signWidth" or "signEntry" or "bitOther" or "negExtend" => M68kConditionCodeSet.Extend,
                 "booleanLive" or "booleanEntry" or "booleanAlias" or
                 "cancelSelf" or "cancelSource" or "negLive" or
-                "resultWrongWidth" or "negClobber" or "wouldGrow" or "dependentCopy" or "differentWidth" => M68kConditionCodeSet.Zero,
+                "prefixMismatch" or "resultWrongWidth" or "negClobber" or "wouldGrow" or "dependentCopy" or "differentWidth" => M68kConditionCodeSet.Zero,
                 "wrongBit" or "testEntry" => M68kConditionCodeSet.All & ~M68kConditionCodeSet.Zero,
                 "outOfRange" => M68kConditionCodeSet.Carry,
                 _ => M68kConditionCodeSet.All
             };
             bool deadData = shape is "signed" or "outOfRange" or "sourceChanged" or "resultCarry" or
                 "negExtend" or "memoryFlagsLive" or "memoryMinus" or "booleanCarry" or "booleanEntry";
-            bool deadBase = shape is "baseEntry" or "offsetOverflow" or "indexHigh" or "indexLow" or "indexEntry";
+            bool deadBase = shape is "affineOverflow" or "baseEntry" or "offsetOverflow" or "indexHigh" or "indexLow" or "indexEntry";
             a.SetInstructionEffects(a.Offset, new((ushort)(deadData ? 253 : 255),
                 0, (ushort)(deadBase ? 125 : 127), 128, live, M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
             a.EmitWord(0x4E75);

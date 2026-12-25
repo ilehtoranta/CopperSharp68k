@@ -1345,6 +1345,34 @@ The address pass looks back up to 12 straight-line instructions for a matching L
 | AddressLea | 12/36 → 10/32 | 12/9 → 10/8 | 12/4 → 10/4 | 12/4 → 10/4 |
 | AddressIndex | 12/50 → 10/44 | 12/13 → 10/12 | 12/4 → 10/4 | 12/4 → 10/4 |
 
+### Common upper bits, inverse shifts and indexed address differences
+
+A longword immediate comparison can use a byte or word when every incoming path proves the register and literal have identical nonzero upper bits. This preserves equality, unsigned borrow and X. Live N or V blocks narrowing. Existing range passes handle zero extension.
+
+Equal-count opposite logical longword shifts cancel when the first shift discards only known zeros and X is dead after the second. If other flags are live, a longword TST reproduces NZVC. A sign extension can disappear when the source sign bit and all the replaced bits are uniformly clear or uniformly set and the written flags are dead.
+
+Brief indexed addresses with the same unchanged base, index, width and scale differ by the signed displacement difference. All four CPUs can reuse a previous LEA when doing so eliminates a temporary LEA and the combined displacement fits a signed word. At equal size, replacing an indexed MOVE with a displacement MOVE is enabled only on the 68000 and 68020. The 68040 and 68060 tests require byte-for-byte unchanged code for these two cases.
+
+`M68kLoadedCopyTests.PrefixShiftAffine` checks linked bytes and peak modeled cycles including RTS before and after optimization. The fixtures also check live registers, live flags, memory contents and data accesses. The budgets are independent per CPU.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| PrefixByte | 16/46 → 14/40 | 16/11 → 14/10 | 16/4 → 14/4 | 16/4 → 14/4 |
+| PrefixWord | 16/46 → 14/40 | 16/11 → 14/10 | 16/4 → 14/4 | 16/4 → 14/4 |
+| PrefixNegative | 16/46 → 14/40 | 16/11 → 14/10 | 16/4 → 14/4 | 16/4 → 14/4 |
+| ShiftUpper | 12/64 → 8/32 | 12/14 → 8/7 | 12/6 → 8/4 | 12/6 → 8/4 |
+| ShiftLower | 14/88 → 8/32 | 14/15 → 8/7 | 14/5 → 8/3 | 14/5 → 8/3 |
+| ShiftFlags | 10/56 → 8/28 | 10/13 → 8/7 | 10/5 → 8/4 | 10/5 → 8/4 |
+| KnownExtWord | 12/44 → 10/40 | 12/9 → 10/8 | 12/5 → 10/4 | 12/5 → 10/4 |
+| KnownExtLong | 14/52 → 12/48 | 14/11 → 12/9 | 14/5 → 12/4 | 14/5 → 12/4 |
+| KnownExtNegative | 14/52 → 12/48 | 14/11 → 12/9 | 14/5 → 12/4 | 14/5 → 12/4 |
+| AffineLoad | 14/56 → 12/48 | 14/16 → 12/12 | 14/5 → 12/4 | 14/5 → 12/4 |
+| AffineStore | 14/52 → 12/44 | 14/15 → 12/12 | 14/5 → 12/4 | 14/5 → 12/4 |
+| AffineNegative | 16/60 → 12/48 | 16/16 → 12/12 | 16/5 → 12/4 | 16/5 → 12/4 |
+| AffineWide | 14/56 → 12/48 | 14/16 → 12/12 | 14/5 → 12/4 | 14/5 → 12/4 |
+| AffineDirect | 12/50 → 12/48 | 12/13 → 12/12 | 12/4 → 12/4 | 12/4 → 12/4 |
+| AffineWrite | 12/46 → 12/44 | 12/13 → 12/12 | 12/4 → 12/4 | 12/4 → 12/4 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

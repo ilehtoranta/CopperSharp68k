@@ -9,6 +9,77 @@ internal sealed partial class M68kPeepholeOptimizer
 {
     private static uint WidthMask(int width) => width switch { 1 => 255, 2 => 65535, _ => uint.MaxValue };
 
+    // Subtracting equal high parts preserves equality and unsigned borrow.
+    // N and V can differ at the narrower sign boundary. CMP never changes X.
+    private bool TryNarrowCommonPrefix(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var cmp = code[i];
+        if ((cmp.Opcode & 0xFFF8) != 0x0C80 || cmp.Length != 6 || !PlainOperand(cmp) ||
+            !flow.TryGetFacts(cmp.Offset, out var facts) ||
+            (facts.LiveConditionsAfter & (M68kConditionCodeSet.Negative | M68kConditionCodeSet.Overflow)) != 0 ||
+            RisksLoopPadding(cmp.Offset + 6, 2)) return false;
+
+        int reg = cmp.Opcode & 7;
+        uint value = cmp.ExtensionLong;
+        // Leave zero-extended comparisons to the existing range passes.
+        bool narrowByte = value > byte.MaxValue &&
+            ProvesBits(code, flow, i, reg, 0xFFFFFF00, value & 0xFFFFFF00);
+        if (!narrowByte && (value <= ushort.MaxValue ||
+            !ProvesBits(code, flow, i, reg, 0xFFFF0000, value & 0xFFFF0000))) return false;
+        _buffer.WriteWord(cmp.Offset, (narrowByte ? 0x0C00 : 0x0C40) | reg);
+        _buffer.WriteWord(cmp.Offset + 2, (int)(value & (narrowByte ? 255u : 65535u)));
+        _buffer.RemoveBytes(cmp.Offset + 4, 2);
+        return true;
+    }
+
+    // EXT is an identity when the sign bit and every bit it replaces
+    // are already equal. EXT.W leaves the high word untouched.
+    private bool TryRemoveKnownExtension(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var op = code[i];
+        uint sign = (op.Opcode & 0xFFF8) switch
+        {
+            0x4880 => 0x0000FF80u,
+            0x48C0 => 0xFFFF8000u,
+            0x49C0 when _cpu != M68kCpuTarget.M68000 => 0xFFFFFF80u,
+            _ => 0u
+        };
+        if (sign == 0 || op.Length != 2 || !PlainOperand(op) || RisksLoopPadding(op.Offset + 2, 2) ||
+            !flow.TryGetFacts(op.Offset, out var facts) ||
+            (facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0) return false;
+        int reg = op.Opcode & 7;
+        if (!ProvesBits(code, flow, i, reg, sign, 0) && !ProvesBits(code, flow, i, reg, sign, sign))
+            return false;
+        MoveLabelsToOffset(op.Offset, op.Offset + 2, op.Offset + 2);
+        _buffer.RemoveBytes(op.Offset, 2);
+        return true;
+    }
+
+    private bool TryCancelKnownShifts(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var first = code[i];
+        var last = code[i + 1];
+        if ((first.Opcode & 0xF0F8) != 0xE088 || (last.Opcode ^ first.Opcode) != 0x0100 ||
+            !CanFoldRegisterRange(code, i, i + 1) || !flow.TryGetFacts(last.Offset, out var facts) ||
+            (facts.LiveConditionsAfter & M68kConditionCodeSet.Extend) != 0) return false;
+        int count = ImmediateShiftCount(first.Opcode), reg = first.Opcode & 7;
+        uint discarded = (first.Opcode & 0x100) != 0 ? uint.MaxValue << (32 - count) : (1u << count) - 1;
+        if (!ProvesBits(code, flow, i, reg, discarded, 0)) return false;
+
+        // The second shift discards only zero fill, so C and V are clear.
+        // TST supplies those flags and NZ, but would preserve the old X.
+        bool test = facts.LiveConditionsAfter != M68kConditionCodeSet.None;
+        int saved = test ? 2 : 4, end = last.Offset + 2;
+        if (RisksLoopPadding(end, saved)) return false;
+        if (test) _buffer.WriteWord(first.Offset, 0x4A80 | reg);
+        MoveLabelsToOffset(end - saved, end, end);
+        _buffer.RemoveBytes(end - saved, saved);
+        return true;
+    }
+
     // Ask only about the bits that ANDI would clear or ORI would set.
     // Stop at unknown entries and back edges rather than assuming a loop invariant.
     private bool TryFoldKnownMask(IReadOnlyList<M68kEmittedInstruction> code, int i,
