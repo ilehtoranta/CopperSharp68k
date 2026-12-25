@@ -1820,8 +1820,167 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         }
     }
 
+    [Theory]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "DeadByte")]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "DeadWord")]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "DeadAdd")]
+    [CpuBudget(12, 48, 12, 10, 12, 6, 12, 6, "DeadAcross")]
+    [CpuBudget(14, 50, 14, 12, 14, 6, 14, 6, "DeadBoth")]
+    [CpuBudget(12, 36, 12, 9, 12, 4, 12, 4, "LiteralReuse")]
+    [CpuBudget(18, 52, 18, 13, 18, 7, 18, 7, "LiteralJoin")]
+    [CpuBudget(14, 44, 14, 11, 14, 5, 14, 5, "LiteralSwap")]
+    [CpuBudget(14, 46, 14, 10, 14, 5, 14, 5, "LiteralNot")]
+    [CpuBudget(16, 52, 16, 11, 16, 6, 16, 6, "LiteralQuick")]
+    [CpuBudget(14, 40, 14, 11, 16, 4, 16, 4, "CopySwap")]
+    [CpuBudget(14, 42, 14, 10, 16, 4, 16, 4, "CopyNot")]
+    [CpuBudget(16, 52, 16, 11, 18, 5, 18, 5, "CopyQuick")]
+    [CpuBudget(10, 46, 10, 9, 10, 5, 10, 5, "FallEqual")]
+    [CpuBudget(10, 46, 10, 9, 10, 5, 10, 5, "FallUnsigned")]
+    [CpuBudget(20, 82, 20, 15, 20, 10, 20, 10, "FallAligned")]
+    public void PartialConstantLayout(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        void Words(params ushort[] words)
+        {
+            foreach (ushort word in words) a.EmitWord(word);
+        }
+        const string join = "method:layout:BB2";
+        if (shape.StartsWith("Dead", StringComparison.Ordinal))
+        {
+            Words((ushort)(shape == "DeadByte" ? 0x1401 : shape == "DeadAdd" ? 0xD441 : 0x3401));
+            if (shape is "DeadAcross" or "DeadBoth")
+            {
+                Words(0x4A80);
+                a.EmitBranch(M68kCondition.Equal, join);
+                if (shape == "DeadBoth")
+                {
+                    Words(0x3403);
+                    a.EmitBranch(M68kCondition.True, "method:layout:BB3");
+                }
+                else Words(0xD883);
+                a.Mark(join);
+            }
+            else Words(0xD880);
+            Words((ushort)(shape == "DeadByte" ? 0x1400 : 0x3400));
+            if (shape == "DeadBoth") a.Mark("method:layout:BB3");
+            Words(0xD882);
+        }
+        else if (shape.StartsWith("Fall", StringComparison.Ordinal))
+        {
+            void Pair(string suffix, M68kCondition condition)
+            {
+                a.EmitBranch(condition, "method:layout:BBa" + suffix);
+                a.EmitBranch(M68kCondition.True, "method:layout:BBb" + suffix);
+                a.Mark("method:layout:BBa" + suffix);
+                Words(0xD882);
+                a.Mark("method:layout:BBb" + suffix);
+            }
+            Words(0xB081);
+            Pair("1", shape == "FallUnsigned" ? M68kCondition.CarrySet : M68kCondition.Equal);
+            if (shape == "FallAligned")
+            {
+                Words(0x4A80);
+                Pair("2", M68kCondition.NotEqual);
+                Words(0xD880, 0xD881);
+                a.RequestLongAlignment(join);
+                a.Mark(join);
+            }
+            Words(0xD880);
+        }
+        else
+        {
+            Words(0x243C, 0x1234, 0x5678, 0x2442);
+            // Keep the first literal in D2 until both consumers have read it.
+            if (shape is "LiteralSwap" or "LiteralNot" or "LiteralQuick") Words(0xD882);
+            if (shape == "LiteralJoin")
+            {
+                Words(0x4A80);
+                a.EmitBranch(M68kCondition.Equal, join);
+                Words(0x264A);
+                a.Mark(join);
+            }
+            bool copy = shape.StartsWith("Copy", StringComparison.Ordinal) || shape is "LiteralJoin" or "LiteralReuse";
+            Words((ushort)(copy ? 0x263C : 0x243C));
+            switch (shape)
+            {
+                case "LiteralReuse": case "LiteralJoin": Words(0x1234, 0x5678); break;
+                case "LiteralSwap": case "CopySwap": Words(0x5678, 0x1234); break;
+                case "LiteralNot": case "CopyNot": Words(0xEDCB, 0xA987); break;
+                case "LiteralQuick": case "CopyQuick":
+                    Words(0x1234, 0x567B, (ushort)(copy ? 0xD883 : 0xD882));
+                    break;
+                default: throw new ArgumentException(shape);
+            }
+        }
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31,
+            keepLiteral: shape.StartsWith("Copy", StringComparison.Ordinal) &&
+                target is M68kCpuTarget.M68040 or M68kCpuTarget.M68060);
+    }
+
+    [Theory]
+    [InlineData("partialRead")]
+    [InlineData("liveFlags")]
+    [InlineData("oneArm")]
+    [InlineData("literalClobber")]
+    [InlineData("quickExtend")]
+    [InlineData("branchEntry")]
+    [InlineData("singleAligned")]
+    public void PartialConstantLayoutGuards(string shape)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = new M68kAssembler();
+            void Words(params ushort[] words)
+            {
+                foreach (ushort word in words) a.EmitWord(word);
+            }
+            const string done = "method:reject:BB2";
+            switch (shape)
+            {
+                case "partialRead": Words(0x3401, 0xD882, 0x3400); break;
+                case "liveFlags": Words(0x1401, 0x57C4, 0x1400); break;
+                case "oneArm":
+                    Words(0x3401, 0x4A80);
+                    a.EmitBranch(M68kCondition.Equal, done);
+                    Words(0x3400);
+                    a.Mark(done);
+                    Words(0xD882);
+                    break;
+                case "literalClobber":
+                    Words(0x243C, 0x1234, 0x5678, 0x2442, 0x1400, 0x263C, 0x1234, 0x5678);
+                    break;
+                case "quickExtend":
+                    Words(0x243C, 0x1234, 0x5678, 0x2442, 0xD882, 0x243C, 0x1234, 0x567B);
+                    break;
+                default:
+                    Words(0xB081);
+                    a.EmitBranch(M68kCondition.Equal, "method:reject:BB1");
+                    if (shape == "branchEntry") a.Mark("external_entry");
+                    a.EmitBranch(M68kCondition.True, done);
+                    a.Mark("method:reject:BB1");
+                    Words(0xD882);
+                    a.Mark(done);
+                    Words(0xD880, 0xD881);
+                    if (shape == "singleAligned")
+                    {
+                        a.RequestLongAlignment("loop");
+                        a.Mark("loop");
+                    }
+                    break;
+            }
+            a.SetInstructionEffects(a.Offset, new(255, 0, 127, 128, M68kConditionCodeSet.All,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            a.OptimizeForCpu(target);
+            Assert.Equal(before, a.Link(0x10000, new Dictionary<string, uint>()).Bytes);
+        }
+    }
+
     private void CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
-        int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false, bool sameSize = false)
+        int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false, bool sameSize = false,
+        bool keepLiteral = false)
     {
         a.SetInstructionEffects(a.Offset, new((ushort)(scratch ? 253 : 255), 0, (ushort)(deadBase ? 125 : 127), 128, live,
             M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
@@ -1845,7 +2004,8 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             peak = Math.Max(peak, result.Cycles);
         }
         output.WriteLine($"BENCH {target} {shape} {code.Length} {peak} {before.Length} {prior} {Convert.ToHexString(code)}");
-        if (sameSize)
+        if (keepLiteral) Assert.Equal(before, code);
+        else if (sameSize)
         {
             Assert.Equal(before.Length, code.Length);
             if (target is M68kCpuTarget.M68000 or M68kCpuTarget.M68020) Assert.True(peak < prior);

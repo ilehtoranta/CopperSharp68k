@@ -20,12 +20,15 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryFoldProvenBranch(code, i, flow) ||
                 TryFoldSignBit(code, i, flow) ||
                 TryHoistBranchOperation(code, i, flow) ||
+                TryFoldBranchFallthrough(code, i) ||
                 TryMergeBranchSuffix(code, i) ||
                 TryReassignCommutativeDestination(code, i, flow) ||
                 TryPropagateUnaryOperand(code, i, flow) ||
                 TryCancelRegisterArithmetic(code, i, flow) ||
                 TryFoldModularImmediate(code, i, flow) ||
                 TryFoldImmediateChain(code, i, flow) ||
+                TryRemoveOverwrittenPart(code, i, flow) ||
+                TryDeriveRegisterConstant(code, i, flow) ||
                 TryReuseRegisterValue(code, i, flow) ||
                 TryNarrowCommonPrefix(code, i, flow) ||
                 TryReuseEffectiveAddress(code, i, flow) ||

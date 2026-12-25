@@ -54,6 +54,65 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // Bcc over BRA becomes the inverse condition with the BRA target.
+    // Require a short final displacement: widening the conditional can
+    // penalize the new fall-through path. Before an aligned header plan
+    // two such reductions together, counting both pairs at linked widths.
+    private bool TryFoldBranchFallthrough(IReadOnlyList<M68kEmittedInstruction> code, int i)
+    {
+        if (code[i].Kind != M68kInstructionKind.ConditionalBranch || !Candidate(i)) return false;
+        int end = code[i + 2].Offset;
+        if (_assembler.HasRequestedAlignmentInRange(end, _assembler.GetAnalysisRange().End))
+        {
+            int partner = -1;
+            for (int j = i + 2; j <= i + 16 && j + 2 < code.Count; j++)
+            {
+                if (_assembler.HasRequestedAlignmentInRange(end, code[j].Offset + 1)) break;
+                if (Candidate(j)) { partner = j; break; }
+            }
+            if (partner < 0) return false;
+            Apply(partner);
+        }
+        Apply(i);
+        return true;
+
+        bool Candidate(int at)
+        {
+            if (at + 2 >= code.Count) return false;
+            var test = code[at];
+            var skip = code[at + 1];
+            int after = code[at + 2].Offset;
+            return test.Kind == M68kInstructionKind.ConditionalBranch &&
+                (test.Opcode & 0xF000) == 0x6000 && (test.Opcode & 0x0E00) != 0 &&
+                skip.Kind == M68kInstructionKind.UnconditionalBranch && (skip.Opcode & 0xFF00) == 0x6000 &&
+                test.IsDecoded && skip.IsDecoded && test.Length is 2 or 4 && skip.Length is 2 or 4 &&
+                test.Offset + test.Length == skip.Offset && skip.Offset + skip.Length == after &&
+                test.TargetOffset == after && skip.TargetOffset is int target &&
+                target - after is >= 2 and <= 126 && TryGetInstructionIndex(code, target, out _) &&
+                TryGetBranch(test.Offset, out var first) && first.CanRelaxToShort && !first.PreferFastFallthrough &&
+                TryGetBranch(skip.Offset, out var second) && second.CanRelaxToShort &&
+                !HasInternalLabel(test) && !HasInternalLabel(skip) &&
+                !_assembler.TryGetInstructionEffects(test.Offset, out _) &&
+                !_assembler.TryGetInstructionEffects(skip.Offset, out _) &&
+                !_assembler.HasRequestedAlignmentInRange(test.Offset + 1, target + 1) &&
+                !_assembler.HasReturnAddressInRange(test.Offset + 1, after) &&
+                CanFoldAcrossUnreferencedIlLabels(test.Offset, after);
+        }
+
+        void Apply(int at)
+        {
+            var test = code[at];
+            var skip = code[at + 1];
+            TryGetBranch(test.Offset, out var first);
+            TryGetBranch(skip.Offset, out var second);
+            _buffer.Branches[_buffer.Branches.IndexOf(first)] = first with { Target = second.Target };
+            _buffer.Branches.Remove(second);
+            _buffer.WriteWord(test.Offset, test.Opcode ^ 0x0100);
+            MoveLabelsToOffset(skip.Offset, skip.Offset + skip.Length, test.Offset);
+            _buffer.RemoveBytes(skip.Offset, skip.Length);
+        }
+    }
+
     // Move one identical, non-trapping register operation from both
     // successors to just before a register test. Revisit on the next
     // round if the successors still have a common prefix.

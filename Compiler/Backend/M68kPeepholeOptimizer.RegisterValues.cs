@@ -12,6 +12,72 @@ internal sealed partial class M68kPeepholeOptimizer
         0x1000 => 1, 0x3000 => 2, 0x2000 => 4, _ => 0
     };
 
+    // The usual register liveness treats a partial MOVE as a use of the
+    // old destination. Follow only the bytes the candidate actually writes.
+    private bool TryRemoveOverwrittenPart(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var op = code[i];
+        int word = op.Opcode, reg = word >> 9 & 7, width = DataMoveWidth(word);
+        if (width is 1 or 2)
+        {
+            if ((word & 0x38) != 0 && (word & 63) != 0x3C) return false;
+        }
+        else
+        {
+            int size = word >> 6 & 3;
+            if (size > 1) return false;
+            width = 1 << size;
+            if ((word & 0xFF38) is 0x0000 or 0x0200 or 0x0400 or 0x0600 or 0x0A00 ||
+                (word & 0xF138) == 0xB100 || (word & 0xF038) == 0x5000) reg = word & 7;
+            else if ((word & 0xF138) is not (0xD000 or 0x9000 or 0x8000 or 0xC000)) return false;
+        }
+        int end = op.Offset + op.Length, bit = 1 << reg;
+        if (!PlainOperand(op) || !flow.TryGetFacts(op.Offset, out var facts) ||
+            !facts.Effects.CanRemoveWhenOutputsDead || (facts.Effects.DefinesData & bit) == 0 ||
+            (facts.LiveConditionsAfter & facts.Effects.WritesConditions) != 0 ||
+            RisksLoopPadding(end, op.Length) || !CanFoldAcrossUnreferencedIlLabels(op.Offset, end) ||
+            _assembler.HasReturnAddressInRange(op.Offset + 1, end)) return false;
+
+        int budget = 24;
+        if (code[i + 1].Offset != end || !Overwritten(i + 1, WidthMask(width))) return false;
+        MoveLabelsToOffset(op.Offset, end, end);
+        _buffer.RemoveBytes(op.Offset, op.Length);
+        return true;
+
+        bool Overwritten(int at, uint remaining)
+        {
+            if (--budget < 0 || at >= code.Count) return false;
+            var next = code[at];
+            if (!next.IsDecoded || HasInternalLabel(next) || HasAddressFixup(next) ||
+                _assembler.TryGetInstructionEffects(next.Offset, out _) ||
+                !flow.TryGetFacts(next.Offset, out var f) || f.Effects.IsBarrier) return false;
+            int w = next.Opcode;
+            if (next.Kind is M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch)
+            {
+                if ((w & 0xF000) != 0x6000 || !TryGetBranch(next.Offset, out _) ||
+                    next.TargetOffset is not int target || target <= next.Offset ||
+                    !TryGetInstructionIndex(code, target, out int other) || !Overwritten(other, remaining))
+                    return false;
+                if (next.Kind == M68kInstructionKind.UnconditionalBranch) return true;
+            }
+            else if (next.Kind != M68kInstructionKind.Normal) return false;
+            else if (DataMoveWidth(w) is > 0 && (w >> 9 & 7) == reg &&
+                ((w & 0x38) == 0 || (w & 63) == 0x3C))
+            {
+                uint written = WidthMask(DataMoveWidth(w));
+                if ((w & 63) == reg && (remaining & written) != 0) return false;
+                remaining &= ~written;
+                if (remaining == 0) return true;
+            }
+            else if ((f.Effects.UsesData & bit) != 0) return false;
+            else if ((f.Effects.DefinesData & bit) != 0)
+                return (w & 0xF100) == 0x7000 || DataMoveWidth(w) == 4;
+            return at + 1 < code.Count && code[at + 1].Offset == next.Offset + next.Length &&
+                Overwritten(at + 1, remaining);
+        }
+    }
+
     // Intersect physical registers carrying the requested value on every
     // incoming path. A bound on edges keeps the search local even at joins.
     private int KnownDataRegisters(IReadOnlyList<M68kEmittedInstruction> code, int index,
@@ -78,6 +144,67 @@ internal sealed partial class M68kPeepholeOptimizer
                 if (common == seed) break;
             }
             return common;
+        }
+    }
+
+    // Prefer a single register operation. A copy plus a transform is
+    // worthwhile only on targets where it beats or ties a long immediate.
+    private bool TryDeriveRegisterConstant(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var op = code[i];
+        if (i == 0 || (op.Opcode & 0xF1FF) != 0x203C || op.Length != 6 || !PlainOperand(op) ||
+            !CanFoldAcrossUnreferencedIlLabels(op.Offset, op.Offset + 6) ||
+            _assembler.HasReturnAddressInRange(op.Offset + 1, op.Offset + 6) ||
+            !flow.TryGetFacts(op.Offset, out var facts)) return false;
+        uint value = op.ExtensionLong;
+        if (unchecked((int)value) is >= -128 and <= 127) return false;
+        int dest = op.Opcode >> 9 & 7;
+        int exact = KnownDataRegisters(code, i, flow, 4, value);
+        if (exact != 0)
+        {
+            int source = System.Numerics.BitOperations.TrailingZeroCount((uint)exact);
+            _buffer.WriteWord(op.Offset, source == dest ? 0x4A80 | dest : 0x2000 | dest << 9 | source);
+            _buffer.RemoveBytes(op.Offset + 2, 4);
+            return true;
+        }
+
+        int copy = 0, transform = 0;
+        Consider(System.Numerics.BitOperations.RotateLeft(value, 16), 0x4840);
+        Consider(~value, 0x4680);
+        if ((facts.LiveConditionsAfter & ArithmeticSideFlags) == 0)
+        {
+            // Search nearby literal definitions instead of running sixteen
+            // predecessor walks. Verify the selected value on every path.
+            for (int j = i - 1; j >= 0 && j >= i - 8 && transform == 0; j--)
+            {
+                var prior = code[j];
+                if ((prior.Opcode & 0xF1FF) != 0x203C || prior.Length != 6) continue;
+                int delta = unchecked((int)(value - prior.ExtensionLong));
+                if (delta is >= -8 and <= 8 && delta != 0)
+                    Consider(prior.ExtensionLong, (delta > 0 ? 0x5080 : 0x5180) | (Math.Abs(delta) & 7) << 9);
+            }
+        }
+        if (transform == 0) return false;
+        if (copy != 0) _buffer.WriteWord(op.Offset, copy);
+        int last = op.Offset + (copy == 0 ? 0 : 2);
+        _buffer.WriteWord(last, transform);
+        _buffer.RemoveBytes(last + 2, op.Offset + 4 - last);
+        return true;
+
+        void Consider(uint input, int operation)
+        {
+            if (transform != 0 && copy == 0) return;
+            int holders = KnownDataRegisters(code, i, flow, 4, input);
+            if (holders == 0) return;
+            if ((holders & (1 << dest)) != 0) copy = 0;
+            else
+            {
+                if (transform != 0 || _cpu is not (M68kCpuTarget.M68000 or M68kCpuTarget.M68020) ||
+                    RisksLoopPadding(op.Offset + 6, 2)) return;
+                copy = 0x2000 | dest << 9 | System.Numerics.BitOperations.TrailingZeroCount((uint)holders);
+            }
+            transform = operation | dest;
         }
     }
 

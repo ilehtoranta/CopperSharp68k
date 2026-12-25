@@ -1403,6 +1403,35 @@ Longword rotations and SWAP compose modulo 32. The pass can cross independent re
 | RotateShift | 12/80 → 10/36 | 12/15 → 10/9 | 12/6 → 10/5 | 12/6 → 10/5 |
 | RotateTest | 6/44 → 4/20 | 6/12 → 4/5 | 6/3 → 4/2 | 6/3 → 4/2 |
 
+### Partial-register writes, constant reuse and conditional fall-through
+
+The allocated operand pass tracks the byte or word written by a register-only instruction. It can remove the instruction when every forward path overwrites those bits before a read and its written flags are dead. The proof stops at barriers, unknown entries into unanalysed code, back edges or a budget of 24 visited instructions. Memory loads remain in place.
+
+For a longword immediate MOVE, an existing register can supply the same value or produce it with SWAP, NOT.L or quick arithmetic. ADDQ and SUBQ require dead X, C and V. The 68000 and 68020 may copy another register before the transform. The 68040 and 68060 keep the literal when the transform would require a separate copy. These alternatives need no additional register or stack slot.
+
+A conditional branch over a private forward BRA can invert its condition and use the BRA target. The target must remain within short reach in the same alignment region. Before a requested alignment, the pass requires a second compatible pair within 16 instructions. Both changes are planned together so the linked savings total four bytes.
+
+`M68kLoadedCopyTests.PartialConstantLayout` records linked bytes and peak modeled cycles including RTS before and after optimization. It checks each CPU independently and rejects slower samples, changed live state and altered data accesses. The three two-instruction synthesis cases require unchanged bytes on the 68040 and 68060.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| DeadByte | 10/40 → 8/36 | 10/8 → 8/7 | 10/5 → 8/4 | 10/5 → 8/4 |
+| DeadWord | 10/40 → 8/36 | 10/8 → 8/7 | 10/5 → 8/4 | 10/5 → 8/4 |
+| DeadAdd | 10/40 → 8/36 | 10/8 → 8/7 | 10/5 → 8/4 | 10/5 → 8/4 |
+| DeadAcross | 14/52 → 12/48 | 14/11 → 12/10 | 14/7 → 12/6 | 14/7 → 12/6 |
+| DeadBoth | 16/54 → 14/50 | 16/13 → 14/12 | 16/7 → 14/6 | 16/7 → 14/6 |
+| LiteralReuse | 16/44 → 12/36 | 16/11 → 12/9 | 16/4 → 12/4 | 16/4 → 12/4 |
+| LiteralJoin | 22/60 → 18/52 | 22/15 → 18/13 | 22/7 → 18/7 | 22/7 → 18/7 |
+| LiteralSwap | 18/52 → 14/44 | 18/12 → 14/11 | 18/5 → 14/5 | 18/5 → 14/5 |
+| LiteralNot | 18/52 → 14/46 | 18/12 → 14/10 | 18/5 → 14/5 | 18/5 → 14/5 |
+| LiteralQuick | 20/60 → 16/52 | 20/13 → 16/11 | 20/6 → 16/6 | 20/6 → 16/6 |
+| CopySwap | 16/44 → 14/40 | 16/11 → 14/11 | 16/4 → 16/4 | 16/4 → 16/4 |
+| CopyNot | 16/44 → 14/42 | 16/11 → 14/10 | 16/4 → 16/4 | 16/4 → 16/4 |
+| CopyQuick | 18/52 → 16/52 | 18/12 → 16/11 | 18/5 → 18/5 | 18/5 → 18/5 |
+| FallEqual | 12/48 → 10/46 | 12/11 → 10/9 | 12/5 → 10/5 | 12/5 → 10/5 |
+| FallUnsigned | 12/48 → 10/46 | 12/11 → 10/9 | 12/5 → 10/5 | 12/5 → 10/5 |
+| FallAligned | 24/86 → 20/82 | 24/19 → 20/15 | 24/10 → 20/10 | 24/10 → 20/10 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in
