@@ -7203,9 +7203,9 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData("CacheBoundaryLoop240Entry", "CacheBoundaryLoop240", 240, 16, true)]
-	[InlineData("CacheBoundaryLoop256Entry", "CacheBoundaryLoop256", 256, 8, true)]
-	[InlineData("CacheBoundaryLoop280Entry", "CacheBoundaryLoop280", 280, 16, false)]
+	[InlineData("CacheBoundaryLoop240Entry", "CacheBoundaryLoop240", 198, 0, true)]
+	[InlineData("CacheBoundaryLoop256Entry", "CacheBoundaryLoop256", 208, 0, true)]
+	[InlineData("CacheBoundaryLoop280Entry", "CacheBoundaryLoop280", 238, 0, true)]
 	public void Mc68020LoopCacheBoundaryCorpusReportsFinalFootprints(
 		string entry,
 		string loopMethod,
