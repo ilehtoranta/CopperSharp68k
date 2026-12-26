@@ -26,6 +26,29 @@ public sealed class HunkCallTargetPlacementTests
 	[InlineData(0x2210, true, false)]
 	public void RemovesOnlyProvenRedundantAddressCopies(int middle, bool entry, bool removed)
 	{
+		Assert.Equal(removed ? 0x4E75 : 0x2040, LinkSequence(0x2040, middle, 0x2040, entry));
+	}
+
+	[Theory]
+	[InlineData(0xC081, 0x4A80, false, true)]  // AND.L D1,D0
+	[InlineData(0x8280, 0x4A81, false, true)]  // OR.L D0,D1
+	[InlineData(0x1200, 0x4A01, false, true)]  // MOVE.B D0,D1
+	[InlineData(0x3210, 0x4A41, false, true)]  // MOVE.W (A0),D1
+	[InlineData(0x7001, 0x4A80, false, true)]  // MOVEQ
+	[InlineData(0xC081, 0x4A80, true, false)]  // alternate entry
+	[InlineData(0xC081, 0x4A00, false, false)] // narrower test
+	[InlineData(0xC081, 0x4A81, false, false)] // other register
+	[InlineData(0x2041, 0x4A80, false, false)] // MOVEA preserves flags
+	[InlineData(0xD081, 0x4A80, false, false)] // ADD sets V/C
+	[InlineData(0xC081, 0x4A90, false, false)] // memory test
+	[InlineData(0xC081, 0x4AC0, false, false)] // TAS
+	public void RemovesOnlyTestsWithIdenticalFlags(int producer, int test, bool entry, bool removed)
+	{
+		Assert.Equal(removed ? 0x4E75 : test, LinkSequence(0x4E71, producer, test, entry));
+	}
+
+	private static int LinkSequence(int first, int middle, int last, bool entry)
+	{
 		var a = new M68kAssembler
 		{
 			GeneratedCodeSizeOptions = new() { PlaceHunkCallTargets = true },
@@ -35,10 +58,10 @@ public sealed class HunkCallTargetPlacementTests
 		a.Mark(M68kAssembler.HunkTableInsertionLabel);
 		while (a.Offset < 0x10000) a.EmitWord(0x4E71);
 		a.Mark("caller");
-		a.EmitWord(0x2040); // MOVEA.L D0,A0
+		a.EmitWord((ushort)first);
 		a.EmitWord((ushort)middle);
 		if (entry) a.Mark("alternate");
-		a.EmitWord(0x2040);
+		a.EmitWord((ushort)last);
 		a.EmitWord(0x4E75);
 		a.Mark("lookup");
 		a.EmitWord(0x41FA);
@@ -55,7 +78,7 @@ public sealed class HunkCallTargetPlacementTests
 
 		var image = a.Link(0, new Dictionary<string, uint>(), accountForRelocations: true);
 		var code = image.Bytes.AsSpan(image.Labels["caller"]);
-		Assert.Equal(removed ? 0x4E75 : 0x2040, BinaryPrimitives.ReadUInt16BigEndian(code[4..]));
+		return BinaryPrimitives.ReadUInt16BigEndian(code[4..]);
 	}
 
 	[Theory]

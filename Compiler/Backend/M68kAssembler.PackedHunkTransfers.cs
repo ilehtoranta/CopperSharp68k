@@ -141,6 +141,16 @@ internal sealed partial class M68kAssembler
 				rewritten = compact;
 			ExchangeTransfers(includeShortRelocations: false);
 		}
+		var testLimit = Offset;
+		if (FoldPackedRegisterTests(rewritten ?? packed) is { } tested)
+		{
+			rewritten = tested;
+			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
+				rewritten = compact;
+			// Keep at least one longword of the savings when widening branches.
+			for (var span = 1; span <= 3; span++)
+				ExchangeTransfers(includeShortRelocations: false, testLimit - 4, span);
+		}
 		return rewritten;
 
 		void ExchangeTransfers(bool includeShortRelocations, int? limit = null, int span = 1)

@@ -43,6 +43,40 @@ internal sealed partial class M68kAssembler
 		bool HasFixup(int source) => operands.Contains(source + 2) || operands.Contains(source + 4);
 	}
 
+	private HunkFunctionTableLayout? FoldPackedRegisterTests(HunkFunctionTableLayout packed)
+	{
+		var entries = GetInstructionRewriteDestinations();
+		entries.UnionWith(_labels.Where(label => !IsIlLabel(label.Key)).Select(label => label.Value));
+		var removals = new List<(int Offset, int Count)>();
+		var instructions = GetExecutableInstructionStream();
+		for (var i = 1; i < instructions.Count; i++)
+		{
+			var first = instructions[i - 1];
+			var test = instructions[i];
+			var offset = test.Offset;
+			if (!first.IsDecoded || !test.IsDecoded || test.Length != 2 ||
+				(test.Opcode & 0xFF38) != 0x4A00 || entries.Contains(offset) ||
+				first.Offset <= packed.Slot || offset >= packed.Method ||
+				first.Offset + first.Length != offset ||
+				TryGetInstructionEffects(first.Offset, out _) || TryGetInstructionEffects(offset, out _))
+				continue;
+
+			// MOVE and logical operations already set N/Z from the result,
+			// clear V/C and preserve X, exactly like a same-width TST Dn.
+			var size = (test.Opcode >> 6) & 3;
+			if (size == 3) continue; // TAS
+			var op = first.Opcode;
+			var reg = test.Opcode & 7;
+			var sameDestination = ((op >> 9) & 7) == reg;
+			if (sameDestination && ((op & 0xF100) is 0x8000 or 0xC000 && ((op >> 6) & 3) == size ||
+				(op & 0xF100) == 0x7000 && size == 2 ||
+				(op & 0xF1C0) == (size switch { 0 => 0x1000, 1 => 0x3000, _ => 0x2000 })))
+				removals.Add((offset, 2));
+		}
+		return removals.Count == 0 ? null : RemovePackedInstructions(packed, removals, 2,
+			nameof(M68kCodeSizeOptions.PlaceHunkCallTargets));
+	}
+
 	private HunkFunctionTableLayout? FoldPackedAddressCopies(HunkFunctionTableLayout packed)
 	{
 		var entries = GetInstructionRewriteDestinations();
