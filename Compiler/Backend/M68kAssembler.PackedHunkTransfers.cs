@@ -128,6 +128,12 @@ internal sealed partial class M68kAssembler
 		ExchangeTransfers(includeShortRelocations: true, span: 2);
 		ExchangeTransfers(includeShortRelocations: false, clusterLimit, span: 2);
 		ExchangeTransfers(includeShortRelocations: false, clusterLimit, span: 3);
+		// A three-range exchange can unlock compact calls and leave
+		// new single-range moves within the resulting size budget.
+		var finalLimit = Offset;
+		ExchangeTransfers(includeShortRelocations: true, span: 3);
+		ExchangeTransfers(includeShortRelocations: false, finalLimit);
+		ExchangeTransfers(includeShortRelocations: false, finalLimit, span: 4);
 		return rewritten;
 
 		void ExchangeTransfers(bool includeShortRelocations, int? limit = null, int span = 1)
