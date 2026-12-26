@@ -199,7 +199,7 @@ public sealed partial class M68kHotLoopTransportTests
 		Assert.Equal(M68kValueRange.Unknown, flow.GetDataValueBefore(use, 2));
 	}
 
-	private static readonly M68kCpuModel[] Models = [M68kCpuModel.M68000, M68kCpuModel.M68020, M68kCpuModel.M68040];
+	private static readonly M68kCpuModel[] Models = [M68kCpuModel.M68000, M68kCpuModel.M68020, M68kCpuModel.M68040, M68kCpuModel.M68060];
 	private static M68kAssembler NewAssembler(bool enabled) => new()
 	{
 		GeneratedCodeSizeOptions = enabled ? new() { RemoveRedundantTransport = true,
@@ -344,9 +344,14 @@ public sealed partial class M68kHotLoopTransportTests
 		return assembler.Link(0x10000, new Dictionary<string,uint>());
 	}
 	private sealed record Observation(uint[] Data, uint[] Address, ushort Flags, byte[] Guest, uint[] Accesses);
-	private static Observation Run(LinkedCode code, M68kCpuModel model, uint value, int flags, bool arithmeticInputs = false)
+	private readonly CountedBus _bus = new();
+
+	private Observation Run(LinkedCode code, M68kCpuModel model, uint value, int flags, bool arithmeticInputs = false)
 	{
-		var bus = new CountedBus(); code.Bytes.CopyTo(bus.Memory,0x10000);
+		var bus = _bus;
+		Array.Clear(bus.Memory);
+		bus.Accesses.Clear();
+		code.Bytes.CopyTo(bus.Memory,0x10000);
 		bus.Inner.WriteLong(0x80000,0x1000); bus.Memory.AsSpan(0x40000,32).Fill((byte)value);
 		using var cpu = M68kCoreFactory.Default.Create(model,bus); cpu.Reset(0x10000,0x80000);
 		cpu.State.StatusRegister = (ushort)(0x2700 | flags);

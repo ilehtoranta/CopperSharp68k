@@ -8350,20 +8350,23 @@ public sealed partial class CompilerExecutionTests
 		Assert.DoesNotContain("\tandi.l\t#$0000001F,d1", result.Text, StringComparison.Ordinal);
 	}
 
-	[Fact]
-	public void SplitsLargeConstantShiftCountsIntoImmediateChunks()
+	[Theory]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, true)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, true)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, false)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, false)]
+	public void SelectsLargeConstantShiftCountsByCpu(M68kCpuTarget target, M68kCpuModel model, bool registerCount)
 	{
 		var result = Compile(
-			M68kCpuTarget.M68000,
+			target,
 			M68kOutputFormat.Assembly,
 			"CopperSharp.Compiler.Tests.CompilerFixtures::ConstantUnsignedShiftNineEntry");
 
-		Assert.Equal(2u, ExecuteHunk(result, M68kCpuModel.M68000));
-		Assert.Contains(
-			"\tlsr.l\t#8,d0\r\n\tlsr.l\t#1,d0",
-			result.Text,
-			StringComparison.Ordinal);
-		Assert.DoesNotContain("\tmoveq\t#9,d1", result.Text, StringComparison.Ordinal);
+		Assert.Equal(2u, ExecuteHunk(result, model));
+		const string counted = "\tmoveq\t#9,d1\r\n\tlsr.l\td1,d0";
+		const string split = "\tlsr.l\t#8,d0\r\n\tlsr.l\t#1,d0";
+		Assert.Contains(registerCount ? counted : split, result.Text, StringComparison.Ordinal);
+		Assert.DoesNotContain(registerCount ? split : counted, result.Text, StringComparison.Ordinal);
 		Assert.DoesNotContain("\tandi.l\t#$0000001F,d1", result.Text, StringComparison.Ordinal);
 	}
 

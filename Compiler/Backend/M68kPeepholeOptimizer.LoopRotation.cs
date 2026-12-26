@@ -33,16 +33,29 @@ internal sealed partial class M68kPeepholeOptimizer
     // An indexed reduction can retain its ascending index and use the
     // private length copy for loop control. On empty input the original
     // length already has the accumulator's initial value (zero).
-    private bool TryUseIndexedLength(IReadOnlyList<M68kEmittedInstruction> code, int i,
+    private bool TryUseIndexedLength(IReadOnlyList<M68kEmittedInstruction> code, int seed,
         M68kInstructionDataflow flow)
     {
-        if (i + 8 >= code.Count || (code[i].Opcode & 0xF1F8) != 0x2000) return false;
+        if (seed + 6 >= code.Count || (code[seed].Opcode & 0xF1FF) != 0x7000) return false;
+        int index = code[seed].Opcode >> 9 & 7;
+        // Other accumulators may have independent seeds. They still
+        // need to be initialized when the loop executes zero times.
+        int i = seed - 2, touched = 0;
+        while ((code[i].Opcode & 0xF1F8) != 0x2000)
+        {
+            if (i == 0 || seed - i >= 8) return false;
+            var literal = code[i + 1];
+            int reg = literal.Opcode >> 9 & 7;
+            if ((literal.Opcode & 0xF100) == 0x7000 || (literal.Opcode & 0xF1FF) == 0x203C)
+                touched |= 1 << reg;
+            else if ((literal.Opcode & 0xF1FF) != 0x307C || reg == 7) return false;
+            i--;
+        }
         int length = code[i].Opcode >> 9 & 7, sum = code[i].Opcode & 7;
-        int index = code[i + 2].Opcode >> 9 & 7;
         if (!RunBody.Distinct(length, sum, index) ||
             code[i + 1].Opcode != (0x7000 | sum << 9) ||
-            code[i + 2].Opcode != (0x7000 | index << 9)) return false;
-        int test = i + 3;
+            (touched & (1 << length | 1 << sum | 1 << index)) != 0) return false;
+        int test = seed + 1;
         int dead = (1 << length) | (1 << index);
         if ((code[test].Opcode & 0xF1FF) == 0x203C && code[test].Length == 6)
         {
@@ -62,12 +75,13 @@ internal sealed partial class M68kPeepholeOptimizer
             if (op.Opcode == (0x5280 | index)) break;
             bool read = op.Length == 4 && (op.Opcode & 0xF1FF) == 0xD0B8;
             bool literal = op.Length == 6 && (op.Opcode & 0xF1FF) == 0x203C;
+            bool address = (op.Opcode & 0xF1F8) is 0xD1C0 or 0x91C0 or 0x2008;
             if (op.Kind != M68kInstructionKind.Normal ||
                 !(read || literal || op.Length == 2 && IsCountedLoopInstruction(op.Opcode)) ||
                 !flow.TryGetFacts(op.Offset, out var f) || f.Effects.IsBarrier ||
                 f.Effects.WritesMemory != M68kMemorySet.None ||
                 !read && f.Effects.ReadsMemory != M68kMemorySet.None ||
-                (f.Effects.UsesAddress | f.Effects.DefinesAddress) != 0 ||
+                ((f.Effects.UsesAddress | f.Effects.DefinesAddress) & (address ? 128 : 255)) != 0 ||
                 ((f.Effects.UsesData | f.Effects.DefinesData) & (1 << length)) != 0 ||
                 (f.Effects.DefinesData & (1 << index)) != 0 ||
                 f.Effects.ReadsConditions != M68kConditionCodeSet.None) return false;
@@ -78,7 +92,10 @@ internal sealed partial class M68kPeepholeOptimizer
 
         var plan = new ArithmeticStream();
         int start = code[i].Offset, end = code[step + 2].Offset;
-        for (int at = code[i + 1].Offset; at < code[test].Offset; at += 2)
+        for (int at = code[i + 2].Offset; at < code[seed].Offset; at += 2)
+            (plan.Prefix ??= []).Add(_buffer.ReadWord(at));
+        plan.Setup.Add(code[i + 1].Opcode);
+        for (int at = code[seed].Offset; at < code[test].Offset; at += 2)
             plan.Setup.Add(_buffer.ReadWord(at));
         for (int at = code[test + 2].Offset; at < code[step + 1].Offset; at += 2)
             plan.Body.Add(_buffer.ReadWord(at));
@@ -251,7 +268,7 @@ internal sealed partial class M68kPeepholeOptimizer
             // Avoid an unconditional entry jump even on zero-trip input.
             // A literal mask may separate the index seed from the test.
             int seed = (code[init].Opcode & 0xF1FF) == 0x203C ? init - 1 : init;
-            if (seed >= 2 && TryUseIndexedLength(code, seed - 2, dataflow)) return true;
+            if (seed >= 2 && TryUseIndexedLength(code, seed, dataflow)) return true;
             // A positive invariant limit can be either a MOVEQ or a
             // full long literal, for instance 256 in a byte-domain sum.
             bool hoisted = TryReadLoopLimit(code[init], out int limit, out int trips) && trips > 0 &&

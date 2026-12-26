@@ -19,6 +19,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryReverseIndexReduction(code, i, flow) ||
                 TryFoldRepeatedUpdate(code, i, flow) ||
                 TryFoldOneBasedReduction(code, i, flow) ||
+                TryFoldRotatedReduction(code, i, flow) ||
                 TryFoldLimitedCount(code, i, flow) ||
                 TryFoldTailCountdown(code, i, flow) ||
                 TryUseRemainingLength(code, i, flow) ||
@@ -77,6 +78,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryNarrowDeadImmediate(code, i, flow) ||
                 TryFoldAccumulatorTerms(code, i, flow) ||
                 TryFoldStoredStep(code, i, flow) ||
+                TryShareQuickStep(code, i, flow) ||
                 TryFoldRegisterExchange(code, i, flow) ||
                 TryBypassRegisterShuffle(code, i, flow) ||
                 TryKeepGuardedAccumulator(code, i, flow) ||

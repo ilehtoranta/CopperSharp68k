@@ -7,54 +7,6 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
-    // A saved register can hold an argument just for a guarded
-    // countdown. Keep it in the dead argument register instead. The
-    // enclosing leaf check rules out memory, calls and other entries.
-    private bool TryKeepSavedArgument(IReadOnlyList<M68kEmittedInstruction> code, int push, int pop,
-        int saved, M68kInstructionDataflow flow)
-    {
-        int touched = 0;
-        for (int n = push + 1; n < pop; n++)
-        {
-            var op = code[n];
-            if (!flow.TryGetFacts(op.Offset, out var step)) return false;
-            int dest = op.Opcode >> 9 & 7, source = op.Opcode & 7;
-            int bit = 1 << dest;
-            bool candidate = (op.Opcode & 0xF1FE) == 0x2000 && (saved & bit) != 0 &&
-                (touched & bit) == 0 && (step.LiveDataAfter & (1 << source)) == 0;
-            touched |= step.Effects.UsesData | step.Effects.DefinesData;
-            if (!candidate) continue;
-            // Earlier branches may skip the entire assignment and its
-            // uses. Later edges must stay after the assignment.
-            bool safe = true;
-            for (int j = push + 1; j < pop; j++)
-            {
-                if (code[j].TargetOffset is int at &&
-                    (j < n ? at > op.Offset && at < code[pop].Offset : at <= op.Offset))
-                { safe = false; break; }
-            }
-            if (!safe) continue;
-
-            var edits = new List<(int Offset, int Opcode)>();
-            for (int j = n + 1; j < pop; j++)
-            {
-                var use = code[j];
-                if (!flow.TryGetFacts(use.Offset, out var f)) { safe = false; break; }
-                int data = f.Effects.UsesData | f.Effects.DefinesData;
-                if ((data & (1 << source)) != 0) { safe = false; break; }
-                if ((data & bit) == 0) continue;
-                if (!TryExchangeDataFields(use, dest, out int word, out int ext, source) || ext >= 0)
-                { safe = false; break; }
-                edits.Add((use.Offset, word));
-            }
-            if (!safe || edits.Count == 0) continue;
-            _buffer.WriteWord(op.Offset, 0x4A80 | source); // Same NZVC as MOVE.L
-            foreach (var edit in edits) _buffer.WriteWord(edit.Offset, edit.Opcode);
-            return true;
-        }
-        return false;
-    }
-
     // Test a register argument directly if the other edge already
     // has the result. A guarded quick update can also write the original
     // register when the post-update MOVE's carry and overflow are dead.
@@ -112,100 +64,6 @@ internal sealed partial class M68kPeepholeOptimizer
         _buffer.Branches[slot] = jump with { OpcodeOffset = start + 2 };
         _buffer.RemoveBytes(end - 2, 2);
         return true;
-    }
-
-    // Late folds can leave an entire save pair around a register-only
-    // leaf, or remove the last write of one saved register. No calls, stack
-    // references, alternate entries or exceptional exits may cross it.
-    private bool TryPruneLeafSaves(IReadOnlyList<M68kEmittedInstruction> code, int i,
-        M68kInstructionDataflow flow)
-    {
-        var push = code[i];
-        bool single = (push.Opcode & 0xFFF8) == 0x2F00;
-        if ((!single && (push.Opcode != 0x48E7 || push.Length != 4)) || !PlainOperand(push)) return false;
-        int pop = single ? 0x201F | (push.Opcode & 7) << 9 : 0x4CDF;
-        int n = i + 1, written = 0, lastTarget = -1;
-        for (; n + 1 < code.Count && n <= i + 40; n++)
-        {
-            var op = code[n];
-            if (code[n - 1].Offset + code[n - 1].Length != op.Offset ||
-                !op.IsDecoded || HasInternalLabel(op) || HasAddressFixup(op) ||
-                _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
-            if (op.Opcode == pop) break;
-            if (op.Kind is M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch)
-            {
-                if ((op.Opcode & 0xF000) != 0x6000 || op.TargetOffset is not int target ||
-                    target <= push.Offset || !TryGetBranch(op.Offset, out _)) return false;
-                lastTarget = Math.Max(lastTarget, target);
-                continue;
-            }
-            if (op.Kind != M68kInstructionKind.Normal || !IsPureRegisterWord(op.Opcode) ||
-                !flow.TryGetFacts(op.Offset, out var facts)) return false;
-            var effects = facts.Effects;
-            if (effects.IsBarrier || (effects.UsesAddress & 128) != 0 || (effects.DefinesAddress & 128) != 0 ||
-                (effects.ReadsMemory | effects.WritesMemory) != M68kMemorySet.None) return false;
-            written |= effects.DefinesData | effects.DefinesAddress << 8;
-        }
-        if (n + 1 >= code.Count || n > i + 40 || code[n].Opcode != pop ||
-            code[n].Length != push.Length || code[n].Offset + push.Length != code[n + 1].Offset ||
-            lastTarget > code[n].Offset) return false;
-        // Two separate saves may end with a second pop before RTS.
-        if (code[n + 1].Opcode != 0x4E75 &&
-            (!single || (code[n + 1].Opcode & 0xF1FF) != 0x201F ||
-             n + 2 >= code.Count || code[n + 2].Opcode != 0x4E75)) return false;
-        for (int j = i + 1; j <= n; j++)
-            foreach (int pred in flow.PredecessorsOf(j))
-                if (pred < i || pred >= n) return false;
-        int saved = single ? 1 << (push.Opcode & 7) : code[n].ExtensionWord;
-        int used = saved & written;
-        int end = code[n + 1].Offset;
-        if ((saved & 0x8303) != 0 || !single && Reverse(saved) != push.ExtensionWord ||
-            HasNamedEntry(push.Offset, end) || _assembler.HasReturnAddressInRange(push.Offset + 1, end) ||
-            !CanFoldAcrossUnreferencedIlLabels(push.Offset, push.Offset + push.Length) ||
-            !CanFoldAcrossUnreferencedIlLabels(code[n].Offset, end) ||
-            (_addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer)).BlocksReplacement(push.Offset, end))
-            return false;
-        bool canChangeMove = flow.TryGetFacts(push.Offset, out var before) &&
-            flow.TryGetFacts(code[n].Offset, out var after) &&
-            ((before.LiveConditionsAfter | after.LiveConditionsAfter) & ~M68kConditionCodeSet.Extend) == 0 &&
-            // Push and pop each save a word. The first aligned loop
-            // can absorb one of them if no later alignment intervenes.
-            (!_assembler.HasRequestedAlignmentInRange(push.Offset + 1, end) || !RisksLoopPadding(end, 2));
-        if (single && !canChangeMove) return false;
-        if (saved == used) return TryKeepSavedArgument(code, i, n, saved, flow);
-        if (used != 0 && (used & (used - 1)) == 0 && canChangeMove)
-        {
-            int reg = System.Numerics.BitOperations.TrailingZeroCount((uint)used);
-            _buffer.WriteWord(code[n].Offset, (reg < 8 ? 0x201F : 0x205F) | (reg & 7) << 9);
-            _buffer.WriteWord(push.Offset, 0x2F00 | reg);
-            _buffer.RemoveBytes(code[n].Offset + 2, 2);
-            _buffer.RemoveBytes(push.Offset + 2, 2);
-        }
-        else if (used != 0)
-        {
-            _buffer.WriteWord(push.Offset + 2, Reverse(used));
-            _buffer.WriteWord(code[n].Offset + 2, used);
-        }
-        else
-        {
-            _buffer.RemoveBytes(code[n].Offset, push.Length);
-            _buffer.RemoveBytes(push.Offset, push.Length);
-        }
-        return true;
-
-        static int Reverse(int bits)
-        {
-            int mask = 0;
-            for (int j = 0; j < 16; j++) mask = (mask << 1) | ((bits >> j) & 1);
-            return mask;
-        }
-
-        static bool IsPureRegisterWord(ushort op) =>
-            (op & 0xF100) == 0x7000 ||
-            (op & 0xF1F0) is 0x2000 or 0x2040 ||
-            (op & 0xF1F8) is 0xD080 or 0x9080 or 0xC080 or 0x8080 or 0xB180 or 0xB080 or 0xC140 ||
-            (op & 0xF1F8) is 0xC148 or 0xC188 ||
-            (op & 0xF0F8) == 0x5080 || (op & 0xFFF8) is 0x4A80 or 0xE208 or 0x0800;
     }
 
     // A three-move exchange can have the loop step scheduled between
@@ -758,12 +616,10 @@ internal sealed partial class M68kPeepholeOptimizer
                 !TryExchangeDataFields(op, src, out word, out extension)) return false;
             words[i - n - 1] = (word, extension);
             if (n > earliest) continue;
-            // A register argument already occupies D0. Keep it there
-            // if the old entry copy only moved it out of the way, and
-            // no back edge can re-enter that copy with a different value.
+            // After a full argument copy the two registers agree. Either
+            // can hold the input and the other can become the result.
+            // Retain the entry copy if both values or its NZVC are used.
             if (n + 1 < i && op.Opcode == (0x2000 | src << 9) &&
-                (f.LiveDataAfter & 1) == 0 &&
-                (f.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) == 0 &&
                 !flow.PredecessorsOf(n).Any(p => p >= n && p < i) &&
                 CanFoldAcrossUnreferencedIlLabels(op.Offset, op.Offset + 2))
             {
@@ -771,7 +627,9 @@ internal sealed partial class M68kPeepholeOptimizer
                     ApplyDataExchange(code[p], words[i - p - 1]);
                 MoveLabelsToOffset(copy.Offset, end, end);
                 _buffer.RemoveBytes(copy.Offset, 2);
-                _buffer.RemoveBytes(op.Offset, 2);
+                if ((f.LiveDataAfter & 1) == 0 &&
+                    (f.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) == 0)
+                    _buffer.RemoveBytes(op.Offset, 2);
                 return true;
             }
             // A partial sample load may leave either input nominally

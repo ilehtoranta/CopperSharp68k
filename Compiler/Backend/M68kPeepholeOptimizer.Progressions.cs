@@ -178,6 +178,96 @@ internal sealed partial class M68kPeepholeOptimizer
             0x0800 | product << 12, (op & ~7) | product], repeat, allowEqualSize: true);
     }
 
+    // After rotation, a loop can have a separate entry block. If the
+    // body computes the next index twice, update it once and use that
+    // value directly in the reduction. Keep any live X from the step.
+    private bool TryShareQuickStep(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 3 >= code.Count || (code[i].Opcode & 0xF1F8) != 0x2000) return false;
+        int index = code[i].Opcode & 7, temp = code[i].Opcode >> 9 & 7;
+        int add = code[i + 1].Opcode, op = code[i + 2].Opcode, kind = op & 0xF138;
+        var last = code[i + 3];
+        bool copy = last.Opcode == (0x2000 | index << 9 | temp);
+        int step = copy ? (add & ~7) | index : last.Opcode;
+        int input = kind == 0xB100 ? op >> 9 & 7 : op & 7;
+        int sum = kind == 0xB100 ? op & 7 : op >> 9 & 7;
+        // A narrowed temporary still provides all the low bits consumed
+        // by a byte or word reduction. Retain the index's actual width.
+        if ((add & 0xF03F) != (0x5000 | temp) || (step & 0xFF3F) != ((add & 0xFF00) | index) ||
+            (add & 0xC0) == 0xC0 || (step & 0xC0) == 0xC0 ||
+            (op & 0xC0) > Math.Min(add & 0xC0, step & 0xC0) ||
+            kind is not (0xD000 or 0x9000 or 0x8000 or 0xC000 or 0xB100) ||
+            input != temp || !RunBody.Distinct(index, temp, sum) ||
+            !flow.TryGetFacts(last.Offset, out var output) || (output.LiveDataAfter & (1 << temp)) != 0 ||
+            (output.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
+            !copy && kind is 0xD000 or 0x9000 && output.LiveConditionsAfter != M68kConditionCodeSet.None)
+            return false;
+
+        int start = code[i].Offset, end = last.Offset + 2;
+        if (_assembler.HasRequestedAlignmentInRange(start + 1, end) || RisksLoopPadding(end, 4)) return false;
+        for (int n = i; n <= i + 3; n++)
+        {
+            if (code[n].Offset != start + 2 * (n - i) || !PlainOperand(code[n]) ||
+                n != i && (flow.PredecessorsOf(n) is not [var prior] || prior != n - 1 ||
+                    !HasOnlyLocalEntries(code[n], code, flow.PredecessorsOf(n)))) return false;
+        }
+        int reduce = kind == 0xB100 ? (op & 0xF1FF) | index << 9 : (op & ~7) | index;
+        return ReplaceRegisterSequence(start, end, [step, reduce], null);
+    }
+
+    // A rotated loop may have a separate entry block that jumps to
+    // the comparison. Copy the limit to the dead index in that block
+    // and test its flags at the latch. This also handles a zero count
+    // or a negative signed count without entering the body.
+    private bool TryFoldRotatedReduction(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 4 >= code.Count || (code[i].Opcode & 0xFFF8) != 0x5280) return false;
+        int index = code[i].Opcode & 7, op = code[i + 1].Opcode;
+        var (source, sum) = LongOperands(op);
+        var test = code[i + 2];
+        var back = code[i + 3];
+        int length = test.Opcode & 7, cc = back.Opcode & 0xFF00;
+        if (source != index || !RunBody.Distinct(index, sum, length) ||
+            (op & 0xF1F8) is not (0xD080 or 0x9080 or 0xC080 or 0x8080 or 0xB180) ||
+            test.Opcode != (0xB080 | index << 9 | length) ||
+            cc is not (0x6500 or 0x6D00) || back.TargetOffset != code[i].Offset || !TryGetBranch(back.Offset, out _) ||
+            flow.PredecessorsOf(i) is not [var repeat] || repeat != i + 3 ||
+            flow.PredecessorsOf(i + 1) is not [var body] || body != i ||
+            flow.PredecessorsOf(i + 3) is not [var prior] || prior != i + 2 ||
+            !flow.TryGetFacts(code[i + 4].Offset, out var output) || (output.LiveDataBefore & (1 << index)) != 0 ||
+            output.LiveConditionsBefore != M68kConditionCodeSet.None || RisksLoopPadding(back.Offset, 2)) return false;
+
+        var entries = flow.PredecessorsOf(i + 2);
+        if (entries.Count != 2 || !entries.Contains(i + 1)) return false;
+        int entry = entries[0] == i + 1 ? entries[1] : entries[0];
+        if (entry < 1 || entry >= i && entry < i + 5 ||
+            flow.PredecessorsOf(entry) is not [var seed] || seed != entry - 1 ||
+            code[seed].Opcode != (0x7000 | index << 9) || !PlainOperand(code[seed]) ||
+            code[seed].Offset + 2 != code[entry].Offset || (code[entry].Opcode & 0xFF00) != 0x6000 ||
+            code[entry].TargetOffset != test.Offset || !TryGetBranch(code[entry].Offset, out _) ||
+            !code[entry].IsDecoded || HasInternalLabel(code[entry]) || HasAddressFixup(code[entry]) ||
+            _assembler.TryGetInstructionEffects(code[entry].Offset, out _) ||
+            !HasOnlyLocalEntries(code[entry], code, flow.PredecessorsOf(entry))) return false;
+        for (int n = i; n <= i + 3; n++)
+        {
+            var word = code[n];
+            if (word.Offset + word.Length != code[n + 1].Offset || !word.IsDecoded || HasInternalLabel(word) ||
+                HasAddressFixup(word) || _assembler.TryGetInstructionEffects(word.Offset, out _) ||
+                !HasOnlyLocalEntries(word, code, flow.PredecessorsOf(n))) return false;
+        }
+
+        _buffer.WriteWord(code[seed].Offset, 0x2000 | index << 9 | length);
+        _buffer.WriteWord(code[i].Offset, op);
+        _buffer.WriteWord(code[i + 1].Offset, 0x5380 | index);
+        _buffer.WriteWord(back.Offset, (cc == 0x6500 ? 0x6600 : 0x6E00) | (back.Opcode & 255));
+        _assembler.RetireLoopAlignments(test.Offset - 1, back.Offset);
+        MoveLabelsToOffset(test.Offset, back.Offset, back.Offset);
+        _buffer.RemoveBytes(test.Offset, 2);
+        return true;
+    }
+
     // A one-based reduction over i + 1 can consume n, n-1, ..., 1
     // directly. Keep the optional invariant guard outside the countdown.
     private bool TryFoldOneBasedReduction(IReadOnlyList<M68kEmittedInstruction> code, int i,

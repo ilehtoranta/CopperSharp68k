@@ -68,7 +68,7 @@ public sealed class M68kEffectFlowTests(ITestOutputHelper output)
     [CpuBudget(76, 344, 76, 76, 76, 30, 76, 30, nameof(EffectFlowFixture.DifferentField))]
     [CpuBudget(40, 2644, 40, 499, 40, 264, 40, 264, nameof(EffectFlowFixture.LoopMask))]
     [CpuBudget(40, 2272, 40, 406, 40, 233, 40, 233, nameof(EffectFlowFixture.Twin))]
-    [CpuBudget(72, 4182, 76, 770, 72, 497, 72, 497, nameof(EffectFlowFixture.Pressure))]
+    [CpuBudget(72, 3980, 72, 701, 72, 464, 72, 464, nameof(EffectFlowFixture.Pressure))]
     [CpuBudget(50, 1024, 58, 204, 44, 16, 44, 16, nameof(EffectFlowFixture.PureLoop))]
     [CpuBudget(48, 2954, 56, 609, 48, 300, 48, 300, nameof(EffectFlowFixture.ChangingLoop))]
     [CpuBudget(32, 276, 36, 78, 32, 27, 32, 27, nameof(EffectFlowFixture.FixedPure))]

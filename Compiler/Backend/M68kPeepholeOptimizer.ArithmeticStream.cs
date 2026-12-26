@@ -14,6 +14,7 @@ internal sealed partial class M68kPeepholeOptimizer
     // both the back edge and the empty-input path.
     private sealed class ArithmeticStream
     {
+        public List<int>? Prefix; // Independent seeds needed on both paths
         public readonly List<int> Setup = [];
         public readonly List<int> Body = [];
         public readonly List<(int Site, int Target, string Label)> Branches = [];
@@ -207,6 +208,7 @@ internal sealed partial class M68kPeepholeOptimizer
             plan.Setup.Count + plan.Body.Count <= 58 &&
             plan.Finish == 0 && !plan.FinishExtension.HasValue;
         if (longCountdown || testLongLength) seed = shortEntry ? 4 : 6;
+        seed += 2 * (plan.Prefix?.Count ?? 0);
         if (bound >= 0 && origin >= 8) seed += 2;
         if (plan.Finish != 0) seed += 2;
         if (plan.FinishExtension.HasValue) seed += 2;
@@ -226,6 +228,8 @@ internal sealed partial class M68kPeepholeOptimizer
             _buffer.RemoveBytes(cold, coldEnd - cold);
         }
         int at = begin;
+        if (plan.Prefix is { } prefix)
+            foreach (int word in prefix) Write(word);
         if (longCountdown || testLongLength)
         {
             Write(testLongLength ? 0x4A80 | bound : 0x2000 | counter << 9 | bound);

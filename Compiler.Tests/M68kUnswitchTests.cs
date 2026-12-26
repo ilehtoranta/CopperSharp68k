@@ -18,11 +18,11 @@ public sealed class M68kUnswitchTests(ITestOutputHelper output)
     [CpuBudget(44, 996, 48, 200, 44, 112, 44, 112, nameof(UnswitchFixture.Guard))]
     [CpuBudget(34, 156, 34, 36, 34, 14, 34, 14, nameof(UnswitchFixture.Changing))]
     [CpuBudget(40, 180, 40, 41, 40, 16, 40, 16, nameof(UnswitchFixture.Join))]
-    [CpuBudget(46, 1470, 50, 269, 46, 177, 46, 177, nameof(UnswitchFixture.Chain))]
+    [CpuBudget(44, 1450, 48, 265, 44, 176, 44, 176, nameof(UnswitchFixture.Chain))]
     [CpuBudget(38, 176, 38, 41, 38, 16, 38, 16, nameof(UnswitchFixture.Select))]
-    [CpuBudget(46, 1200, 48, 266, 46, 144, 46, 144, nameof(UnswitchFixture.Rotate))]
+    [CpuBudget(44, 1180, 46, 262, 44, 142, 44, 142, nameof(UnswitchFixture.Rotate))]
     [CpuBudget(52, 216, 52, 49, 52, 20, 52, 20, nameof(UnswitchFixture.Mix))]
-    [CpuBudget(58, 1534, 64, 353, 58, 181, 58, 181, nameof(UnswitchFixture.Twin))]
+    [CpuBudget(48, 1466, 54, 268, 48, 178, 48, 178, nameof(UnswitchFixture.Twin))]
     [CpuBudget(34, 178, 34, 40, 34, 15, 34, 15, nameof(UnswitchFixture.ReadPair))]
     [CpuBudget(26, 122, 26, 27, 26, 11, 26, 11, nameof(UnswitchFixture.WritePair))]
     [CpuBudget(60, 314, 60, 79, 60, 34, 60, 34, nameof(UnswitchFixture.MixedOrigins))]
@@ -83,8 +83,16 @@ public sealed class M68kUnswitchTests(ITestOutputHelper output)
             using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x18000);
             for (int r = 0; r < 8; r++) cpu.State.D[r] = 0xCAFE0000u + (uint)r;
+            bool leaf = name is nameof(UnswitchFixture.Chain) or nameof(UnswitchFixture.Rotate) or
+                nameof(UnswitchFixture.Twin);
             for (int k = 0; k < 5000 && cpu.State.ProgramCounter != 0x1000; k++)
+            {
+                uint pc = cpu.State.ProgramCounter, sp = cpu.State.A[7];
                 cpu.ExecuteInstruction();
+                // Only a call to X or Y may push its return address.
+                if (leaf && cpu.State.A[7] < sp)
+                    Assert.Equal(0x6100, bus.ReadWord(pc) & 0xFF00);
+            }
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
             Assert.Equal(0x18004u, cpu.State.A[7]);
             Assert.Equal(expected, cpu.State.D[0]);

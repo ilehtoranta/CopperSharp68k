@@ -161,6 +161,7 @@ public sealed class M68kArithmeticLoopTests(ITestOutputHelper output)
     [CpuBudget(12, 54, 10, 12, 10, 4, 10, 4, nameof(ArithmeticLoopFixture.BottomTwelve), true)]
     [CpuBudget(14, 72, 10, 11, 10, 4, 10, 4, nameof(ArithmeticLoopFixture.SignFive), true)]
     [CpuBudget(12, 54, 10, 11, 10, 4, 10, 4, nameof(ArithmeticLoopFixture.SignTwelve), true)]
+    [CpuBudget(10, 62, 10, 11, 10, 4, 10, 4, nameof(ArithmeticLoopFixture.ShiftNine), true)]
     public void ReducedArithmeticMatchesReference(M68kCpuTarget cpuTarget, M68kCpuModel model, int byteBudget, long cycleBudget,
         string entry, bool allInputs = false)
     {
@@ -280,6 +281,7 @@ public sealed class M68kArithmeticLoopTests(ITestOutputHelper output)
                 nameof(ArithmeticLoopFixture.LargeResidue) => (uint)(signed % -1234567),
                 nameof(ArithmeticLoopFixture.UnitQuotient) => seed,
                 nameof(ArithmeticLoopFixture.UnitResidue) => 0 - seed,
+                nameof(ArithmeticLoopFixture.ShiftNine) => seed >> 9,
                 nameof(ArithmeticLoopFixture.TimesFive) => seed * 5,
                 nameof(ArithmeticLoopFixture.TimesNegative) => (uint)(signed * -7),
                 nameof(ArithmeticLoopFixture.TimesSixteen) => seed * 16,
@@ -549,6 +551,7 @@ public static class ArithmeticLoopFixture
     public static uint TimesRepeated() => APTR.ReadUInt32((APTR)0x2004, 0) * 0x55555555u;
     public static uint TimesOpposite() => 0xaaaa5555u * APTR.ReadUInt32((APTR)0x2004, 0);
     public static uint TimesNear() => APTR.ReadUInt32((APTR)0x2004, 0) * 0xeeee1111u;
+    public static uint ShiftNine() => APTR.ReadUInt32((APTR)0x2004, 0) >> 9;
     public static uint TimesLowShift() => APTR.ReadUInt32((APTR)0x2004, 0) * 0xabcd0101u;
     public static uint TimesLowNegative() => 0x5531ff81u * APTR.ReadUInt32((APTR)0x2004, 0);
     public static uint TimesLowEdge() => APTR.ReadUInt32((APTR)0x2004, 0) * 0x56318000u;

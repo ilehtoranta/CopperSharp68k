@@ -210,7 +210,7 @@ public sealed partial class M68kHotLoopTransportTests
 		GeneratedCodeSizeRanges = shape == "unowned" ? [] : [("start", "end")]
 	};
 
-	private static void CheckApplicationCleanup(LinkedCode before, LinkedCode after, bool smaller, M68kCpuModel[]? models = null)
+	private void CheckApplicationCleanup(LinkedCode before, LinkedCode after, bool smaller, M68kCpuModel[]? models = null)
 	{
 		Assert.True(smaller == (after.Bytes.Length < before.Bytes.Length),
 			$"Expected smaller={smaller}: {Convert.ToHexString(before.Bytes)} -> {Convert.ToHexString(after.Bytes)}");

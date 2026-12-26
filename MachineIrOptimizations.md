@@ -1530,6 +1530,8 @@ For a product sum starting at index zero the multiplier is the triangular number
 
 Internal register-only calls can use the argument list to determine which volatile registers are dead. Tail transfers also keep the caller's restored registers and reserved bases live. A branch replaced with a direct return inherits the return's register and flag requirements. Unknown conventions retain the full barrier. A short absolute read can go straight into an argument register. Within a basic block, repeated calculations of the same displaced address can share a register when all intermediate reads and writes keep their width and order.
 
+A rotated reduction can share one increment between the next index and an update of the sum. A narrow operation must see the same low bits, and a live X must come from the same arithmetic. Even when the entry block is separate, a one-based reduction can copy the bound to the index and branch on that copy's flags at the latch. A signed loop skips negative counts. For an ascending index with multiple accumulators, the independent seeds execute before the zero-length guard so the empty case still returns each initial value.
+
 A tail countdown that exchanges two registers once per step depends only on the low bit of its input. Testing that bit and executing EXG at most once handles the entire unsigned range, including zero and `0xFFFFFFFF`. A body that adds or subtracts the old counter value still executes in descending order. Both folds require a private loop, dead scratch registers and dead exit flags.
 
 Returning calls with known effects can stay in a counted loop when they leave the index, bound and stack position intact. The compiler keeps frame addresses and fixed stack reads in their original order relative to calls and stores. When only the argument uses `base + i`, the base can advance one step per call and a separate long count can run down to zero. Signed negative lengths still skip the loop. The 68020 retains the original control flow where rotation could require extra alignment.
@@ -1562,6 +1564,8 @@ For a straight-line reduction that spills on its first allocation, the compiler 
 
 An initial clear of a private stack longword can disappear when direct scalar field stores overwrite all four bytes before any observation. The proof stops at calls, safepoints and control transfers. For a small freestanding frame without collection or exception handling, a direct static call with no arguments can precede the overwrite if no local address has been formed and the call cannot observe the caller’s frame. It excludes exception handlers, garbage collector roots, unknown pointer uses and volatile stores, and leaves large runs of frame clears to their existing size comparison.
 
+For a private temporary in a register-only leaf, the compiler first looks for a call-clobbered register unused throughout the body. It respects both halves of a wide result and any promise to preserve D1. A sum can instead live in A0 or A1 if the flags set by the original addition or subtraction are dead. An index can take over a limit register when the limit only feeds comparisons and can move to a free address register. A zero seed can use SUBA, or MOVEA.W on the 68020 when the shorter instruction would put alignment padding inside the loop. A full input copy can also let the two registers exchange roles, removing the final return copy even when both inputs are needed.
+
 A register-only leaf with no calls, stack references or external entries can narrow a matched MOVEM pair to registers the body still writes. One remaining register can use ordinary stack moves when their condition codes are dead. When the last clobber disappears, both instructions can go. The stack update matcher requires an unchanged address and checks the live flags after the final store. A fixed stack displacement can retain a DBRA loop around an internal call, provided the frame stays balanced and the bound is independent of every access. When a saved data register holds a copied argument, its uses can stay in the original argument register if every path through the uses includes the assignment and no later instruction needs that argument register.
 
 ### Arithmetic and constant evaluation
@@ -1584,10 +1588,10 @@ The table compares the same 744 benchmark cases per CPU against the compiler at 
 
 | CPU | Cases improved | Total bytes | Total modeled cycles |
 | --- | ---: | ---: | ---: |
-| 68000 | 526 of 744 | 29,458 → 26,506 | 5,773,692 → 5,688,136 |
-| 68020 | 544 of 744 | 32,338 → 27,750 | 2,004,177 → 1,938,538 |
-| 68040 | 560 of 744 | 30,602 → 26,338 | 706,196 → 666,941 |
-| 68060 | 560 of 744 | 30,626 → 26,338 | 707,099 → 666,943 |
+| 68000 | 528 of 744 | 29,458 → 26,490 | 5,773,692 → 5,687,272 |
+| 68020 | 546 of 744 | 32,338 → 27,722 | 2,004,177 → 1,938,291 |
+| 68040 | 562 of 744 | 30,602 → 26,322 | 706,196 → 666,805 |
+| 68060 | 562 of 744 | 30,626 → 26,322 | 707,099 → 666,807 |
 
 Selected cases show bytes/cycles. Each row names the test suite and the fixture method.
 
@@ -1622,10 +1626,14 @@ Selected cases show bytes/cycles. Each row names the test suite and the fixture 
 | Sentinel.MaskedBins | 44/4068 → 38/4056 | 48/1241 → 36/979 | 44/331 → 36/264 | 44/331 → 36/264 |
 | CallFlow.Sum | 50/1656 → 40/984 | 50/363 → 40/195 | 50/241 → 40/110 | 50/241 → 40/110 |
 | CallFlow.Swap | 56/1404 → 46/232 | 56/346 → 48/54 | 56/184 → 46/22 | 56/184 → 46/22 |
-| Unswitch.Rotate | 60/1902 → 46/1200 | 60/413 → 48/266 | 60/275 → 46/144 | 60/275 → 46/144 |
+| Unswitch.Rotate | 60/1902 → 44/1180 | 60/413 → 46/262 | 60/275 → 44/142 | 60/275 → 44/142 |
 | Unswitch.Guard | 62/1914 → 44/996 | 66/387 → 48/200 | 62/245 → 44/112 | 62/245 → 44/112 |
 | EffectFlow.LoopMask | 42/2850 → 40/2644 | 46/569 → 40/499 | 42/298 → 40/264 | 42/298 → 40/264 |
 | EffectFlow.UpdateField | 90/1668 → 76/1438 | 92/340 → 82/300 | 86/192 → 76/157 | 86/192 → 76/157 |
+| Unswitch.Chain | 54/1502 → 44/1450 | 58/276 → 48/265 | 54/181 → 44/176 | 54/181 → 44/176 |
+| Unswitch.Twin | 54/1506 → 48/1466 | 58/276 → 54/268 | 54/181 → 48/178 | 54/181 → 48/178 |
+| EffectFlow.Pressure | 90/4718 → 72/3980 | 94/904 → 72/701 | 90/631 → 72/464 | 90/631 → 72/464 |
+| Factor.Guard | 50/1586 → 44/1004 | 62/363 → 46/201 | 50/209 → 44/112 | 50/209 → 44/112 |
 
 Allocation checks cover the entry point and the compiled callees. They bound spill counts, reloads, spill-frame space and saved register bytes. Stack-free kernels also check the emitted instructions. Instruction-sequence tests compare live registers, live condition codes, memory accesses and contents with the unoptimized sequence for each input. Additional arithmetic tests cover signed limits, variable division, high-word products and the cost of each 16-bit multiplier.
 

@@ -2380,11 +2380,12 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
         a.OptimizeForCpu(target);
         var code = a.Link(0x10000, symbols).Bytes;
         long peak = 0, prior = 0;
+        var bus = new TraceBus();
         foreach (uint value in new uint[] { 0, 1, 2, 3, 127, 128, 199, 200, 201, 255, 0x7FFF, 0x8000, 0xA5550002, 0x7FFFFFFF, 0x80000000, 0xA5550001, 0xFFFFFFFD, uint.MaxValue })
         {
             ushort flags = (ushort)(value & 31);
-            var original = Execute(before, model, 128, flags, value);
-            var result = Execute(code, model, 128, flags, value);
+            var original = Execute(before, model, 128, flags, value, bus);
+            var result = Execute(code, model, 128, flags, value, bus);
             for (int i = 0; i < original.Registers.Length; i++)
                 if ((i >= 8 || (deadData & (1 << i)) == 0) && (!deadBase || i != 9)) Assert.Equal(original.Registers[i], result.Registers[i]);
             Assert.Equal(original.Flags & mask, result.Flags & mask);
@@ -2775,9 +2776,18 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
     }
 
     private sealed record Result(byte[] Memory, uint[] Registers, ushort Flags, (uint, int, bool)[] Accesses, long Cycles);
-    private static Result Execute(byte[] code, M68kCpuModel model, int distance, ushort flags, uint? input = null)
+    private static Result Execute(byte[] code, M68kCpuModel model, int distance, ushort flags,
+        uint? input = null, TraceBus? bus = null)
     {
-        var bus = new TraceBus(); code.CopyTo(bus.Inner.Memory, 0x10000);
+        // Reuse the large backing array for each row, with the same
+        // initial memory and an independent trace on every execution.
+        if (bus is null) bus = new TraceBus();
+        else
+        {
+            Array.Clear(bus.Inner.Memory);
+            bus.Accesses.Clear();
+        }
+        code.CopyTo(bus.Inner.Memory, 0x10000);
         for (var n = 0; n < 512; n++) bus.Inner.Memory[0x3000 + n] = (byte)(n * 31 + 7);
         bus.Inner.WriteLong(0x80000, 0x1000);
         using var cpu = M68kCoreFactory.Default.Create(model, bus);
