@@ -47,7 +47,27 @@ public sealed class HunkCallTargetPlacementTests
 		Assert.Equal(removed ? 0x4E75 : test, LinkSequence(0x4E71, producer, test, entry));
 	}
 
-	private static int LinkSequence(int first, int middle, int last, bool entry)
+	[Theory]
+	[InlineData(true, 0x52C0, false, 0x4480, true)]
+	[InlineData(true, 0x57C0, true, 0x4480, false)]
+	[InlineData(false, 0x57C0, false, 0x4480, true)]
+	[InlineData(false, 0x56C0, false, 0x4480, true)]
+	[InlineData(false, 0x52C0, false, 0x4480, false)] // needs carry
+	[InlineData(false, 0x57C1, false, 0x4480, false)] // different output
+	[InlineData(false, 0x57C0, false, 0x4E71, false)] // X remains live
+	[InlineData(false, 0x57C0, true, 0x4480, false)]
+	public void FoldsOnlyOverwrittenBooleanInputs(bool mask, int set, bool entry, int end, bool removed)
+	{
+		ushort[] prefix = mask ? [0x4E71, 0x4E71, 0x0280, 0, 255, 0x4A00]
+			: [0x4E71, 0x4880, 0x48C0, 0x4480, 0x4A80];
+		var word = LinkSequence(prefix, [(ushort)set, 0x4880, 0x48C0, (ushort)end], entry);
+		Assert.Equal(removed ? (mask ? 0x4A00 : set) : (mask ? 0x0280 : 0x48C0), word);
+	}
+
+	private static int LinkSequence(int first, int middle, int last, bool entry) =>
+		LinkSequence([(ushort)first, (ushort)middle], [(ushort)last], entry);
+
+	private static int LinkSequence(ushort[] prefix, ushort[] suffix, bool entry)
 	{
 		var a = new M68kAssembler
 		{
@@ -58,10 +78,9 @@ public sealed class HunkCallTargetPlacementTests
 		a.Mark(M68kAssembler.HunkTableInsertionLabel);
 		while (a.Offset < 0x10000) a.EmitWord(0x4E71);
 		a.Mark("caller");
-		a.EmitWord((ushort)first);
-		a.EmitWord((ushort)middle);
+		foreach (var word in prefix) a.EmitWord(word);
 		if (entry) a.Mark("alternate");
-		a.EmitWord((ushort)last);
+		foreach (var word in suffix) a.EmitWord(word);
 		a.EmitWord(0x4E75);
 		a.Mark("lookup");
 		a.EmitWord(0x41FA);
