@@ -43,6 +43,63 @@ internal sealed partial class M68kAssembler
 		bool HasFixup(int source) => operands.Contains(source + 2) || operands.Contains(source + 4);
 	}
 
+	private HunkFunctionTableLayout? FoldPackedBooleanInputs(HunkFunctionTableLayout packed)
+	{
+		var entries = GetInstructionRewriteDestinations();
+		entries.UnionWith(_labels.Where(label => !IsIlLabel(label.Key)).Select(label => label.Value));
+		var operands = _addresses.Select(address => address.Offset)
+			.Concat(_pcRelative.Select(fixup => fixup.DisplacementOffset)).ToHashSet();
+		var removals = new List<(int Offset, int Count)>();
+		var code = GetExecutableInstructionStream();
+		for (var i = 2; i + 3 < code.Count; i++)
+		{
+			var set = code[i];
+			var reg = set.Opcode & 7;
+			if ((set.Opcode & 0xF0F8) != 0x50C0 || set.Offset + 8 > packed.Method ||
+				code[i + 1].Opcode != (0x4880 | reg) || code[i + 2].Opcode != (0x48C0 | reg) ||
+				code[i + 3].Opcode != (0x4480 | reg))
+				continue;
+
+			// Scc overwrites the byte, EXT.W/L replace all upper bits and
+			// NEG.L defines every flag including X. Only the predicate survives.
+			var start = i - 2;
+			var cut = code[start].Offset;
+			if (code[i - 1].Opcode == (0x4A00 | reg) && code[start].Opcode == (0x0280 | reg) &&
+				code[start].Length == 6 && _buffer.ReadLong(cut + 2) == 0xFF)
+			{
+				// ANDI.L #255 leaves the byte tested by TST.B unchanged.
+			}
+			else if (i >= 4 && (set.Opcode & 0xFEF8) == 0x56C0 &&
+				code[i - 4].Opcode == (0x4880 | reg) && code[i - 3].Opcode == (0x48C0 | reg) &&
+				code[i - 2].Opcode == (0x4480 | reg) && code[i - 1].Opcode == (0x4A80 | reg))
+			{
+				// EXT.W already sets Z for SEQ/SNE. Extending again and
+				// negating cannot change whether the signed byte was zero.
+				start = i - 4;
+				cut = code[start + 1].Offset;
+			}
+			else continue;
+
+			if (code[start].Offset <= packed.Slot || set.Offset != code[start].Offset + 8) continue;
+			var valid = true;
+			for (var j = start; j <= i + 3; j++)
+			{
+				var op = code[j];
+				if (!op.IsDecoded || TryGetInstructionEffects(op.Offset, out _) ||
+					(j > start && code[j - 1].Offset + code[j - 1].Length != op.Offset) ||
+					(j >= i && op.Length != 2))
+					valid = false;
+			}
+			for (var offset = code[start].Offset; offset < set.Offset + 8; offset += 2)
+				if (entries.Contains(offset) || operands.Contains(offset)) valid = false;
+			if (!valid) continue;
+			removals.Add((cut, 6));
+			i += 3;
+		}
+		return removals.Count == 0 ? null : RemovePackedInstructions(packed, removals, 6,
+			nameof(M68kCodeSizeOptions.PlaceHunkCallTargets));
+	}
+
 	private HunkFunctionTableLayout? FoldPackedRegisterTests(HunkFunctionTableLayout packed)
 	{
 		var entries = GetInstructionRewriteDestinations();

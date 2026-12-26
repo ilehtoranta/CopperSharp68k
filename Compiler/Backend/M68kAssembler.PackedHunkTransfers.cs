@@ -151,6 +151,15 @@ internal sealed partial class M68kAssembler
 			for (var span = 1; span <= 3; span++)
 				ExchangeTransfers(includeShortRelocations: false, testLimit - 4, span);
 		}
+		var booleanLimit = Offset;
+		if (FoldPackedBooleanInputs(rewritten ?? packed) is { } simplified)
+		{
+			rewritten = simplified;
+			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
+				rewritten = compact;
+			for (var span = 1; span <= 4; span++)
+				ExchangeTransfers(includeShortRelocations: false, booleanLimit - 4, span);
+		}
 		return rewritten;
 
 		void ExchangeTransfers(bool includeShortRelocations, int? limit = null, int span = 1)
