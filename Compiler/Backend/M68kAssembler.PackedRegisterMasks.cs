@@ -43,6 +43,50 @@ internal sealed partial class M68kAssembler
 		bool HasFixup(int source) => operands.Contains(source + 2) || operands.Contains(source + 4);
 	}
 
+	private HunkFunctionTableLayout? FoldPackedMaskedNegations(HunkFunctionTableLayout packed)
+	{
+		var entries = GetInstructionRewriteDestinations();
+		entries.UnionWith(_labels.Where(label => !IsIlLabel(label.Key)).Select(label => label.Value));
+		var operands = _addresses.Select(address => address.Offset)
+			.Concat(_pcRelative.Select(fixup => fixup.DisplacementOffset)).ToHashSet();
+		var code = GetExecutableInstructionStream();
+		var cuts = new List<(int Offset, int Count)>();
+		for (var i = 0; i + 3 < code.Count; i++)
+		{
+			var start = code[i].Offset;
+			var reg = code[i].Opcode & 7;
+			if (start <= packed.Slot || start + 12 > packed.Method ||
+				code[i].Opcode != (0x4880 | reg) || code[i + 1].Opcode != (0x48C0 | reg) ||
+				code[i + 2].Opcode != (0x4480 | reg) || code[i + 3].Opcode != (0x0280 | reg) ||
+				code[i + 3].Length != 6 || code[i + 3].Offset != start + 6 ||
+				_buffer.ReadLong(start + 8) != 255)
+				continue;
+
+			var valid = true;
+			for (var j = 0; j < 4; j++)
+			{
+				var op = code[i + j];
+				if (!op.IsDecoded || op.Offset != start + 2 * j || TryGetInstructionEffects(op.Offset, out _))
+					valid = false;
+			}
+			for (var offset = start; offset < start + 12; offset += 2)
+				if (entries.Contains(offset) || operands.Contains(offset)) valid = false;
+			if (valid) cuts.Add((start, 4));
+		}
+
+		if (cuts.Count == 0 || RemovePackedInstructions(packed, cuts, 4,
+			nameof(M68kCodeSizeOptions.PlaceHunkCallTargets)) is not { } adjusted) return null;
+
+		// NEG.B has the same low byte and X as NEG.L of the sign-extended
+		// byte. ANDI.L #255 clears the upper bits and replaces N/Z/V/C.
+		for (var i = 0; i < cuts.Count; i++)
+		{
+			var offset = cuts[i].Offset - 4 * i;
+			_buffer.WriteWord(offset, 0x4400 | (_buffer.ReadWord(offset) & 7));
+		}
+		return adjusted;
+	}
+
 	private HunkFunctionTableLayout? FoldPackedBooleanInputs(HunkFunctionTableLayout packed)
 	{
 		var entries = GetInstructionRewriteDestinations();
