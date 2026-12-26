@@ -38,39 +38,87 @@ internal sealed partial class M68kAssembler
 				masks.Add((source, instructionBytes));
 		}
 		if (masks.Count == 0) return null;
-		return TryRemoveMasks(masks);
+		return RemovePackedInstructions(packed, masks, instructionBytes, nameof(M68kCodeSizeOptions.FoldRepeatedRegisterMasks));
 
 		bool HasFixup(int source) => operands.Contains(source + 2) || operands.Contains(source + 4);
-		HunkFunctionTableLayout? TryRemoveMasks(IReadOnlyList<(int Offset, int Count)> removals)
+	}
+
+	private HunkFunctionTableLayout? FoldPackedAddressCopies(HunkFunctionTableLayout packed)
+	{
+		var entries = GetInstructionRewriteDestinations();
+		entries.UnionWith(_labels.Where(label => !IsIlLabel(label.Key)).Select(label => label.Value));
+		var removals = new List<(int Offset, int Count)>();
+		// Track register identity through ordinary moves only. A partial
+		// write invalidates the entire destination, as does auto-indexing.
+		var values = new int[16];
+		var next = 0;
+		void Reset()
 		{
-			int Translate(int offset) => offset - instructionBytes *
-				removals.Count(mask => mask.Offset + instructionBytes <= offset);
-			var adjusted = packed with
-			{
-				Slot = Translate(packed.Slot),
-				Method = Translate(packed.Method),
-				MethodEnd = Translate(packed.MethodEnd),
-				Table = Translate(packed.Table),
-				TableEnd = Translate(packed.TableEnd),
-			};
-			int Place(int offset) => adjusted.Place(Translate(offset));
-			int PlaceLabel(string label)
-			{
-				var offset = _labels[label];
-				var position = Translate(offset);
-				return label.EndsWith(":end", StringComparison.Ordinal) &&
-					_labels.TryGetValue(label[..^4], out var start) && start < offset ?
-					adjusted.Place(position - 1) + 1 : adjusted.Place(position);
-			}
-			if (!RetainsFixupsAndAlignment(Place, PlaceLabel)) return null;
-			// Unreferenced IL labels identify source positions only. Keep them
-			// at the cut boundary when their instruction disappears.
-			foreach (var (offset, count) in removals)
-				_labels.MoveOffsets(offset, offset + count, offset + count);
-			_buffer.RemoveByteRanges(removals);
-			RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.FoldRepeatedRegisterMasks),
-				instructionBytes * removals.Count);
-			return adjusted;
+			for (var i = 0; i < values.Length; i++) values[i] = next++;
 		}
+		var end = -1;
+		foreach (var instruction in GetExecutableInstructionStream())
+		{
+			var offset = instruction.Offset;
+			var op = instruction.Opcode;
+			if (!instruction.IsDecoded || offset <= packed.Slot || offset >= packed.Method ||
+				TryGetInstructionEffects(offset, out _) || (op >> 12) is not (1 or 2 or 3))
+			{
+				end = -1;
+				continue;
+			}
+			if (offset != end || entries.Contains(offset)) Reset();
+			end = offset + instruction.Length;
+			var source = op & 15;
+			var mode = (op >> 6) & 7;
+			var register = (op >> 9) & 7;
+			var destination = mode * 8 + register;
+			if ((op & 0xF1F0) == 0x2040 && instruction.Length == 2 &&
+				values[source] == values[destination])
+			{
+				// MOVEA leaves the condition codes unchanged.
+				removals.Add((offset, 2));
+				continue;
+			}
+			if (((op >> 3) & 7) is 3 or 4) values[8 + (op & 7)] = next++;
+			if (mode is 3 or 4) values[8 + register] = next++;
+			if (mode <= 1)
+				values[destination] = (op & 0xF030) == 0x2000 ? values[source] : next++;
+		}
+		return removals.Count == 0 ? null : RemovePackedInstructions(packed, removals, 2,
+			nameof(M68kCodeSizeOptions.PlaceHunkCallTargets));
+	}
+
+	private HunkFunctionTableLayout? RemovePackedInstructions(HunkFunctionTableLayout packed,
+		IReadOnlyList<(int Offset, int Count)> removals, int instructionBytes, string option)
+	{
+		int Translate(int offset) => offset - instructionBytes *
+			removals.Count(mask => mask.Offset + instructionBytes <= offset);
+		var adjusted = packed with
+		{
+			Slot = Translate(packed.Slot),
+			Method = Translate(packed.Method),
+			MethodEnd = Translate(packed.MethodEnd),
+			Table = Translate(packed.Table),
+			TableEnd = Translate(packed.TableEnd),
+		};
+		int Place(int offset) => adjusted.Place(Translate(offset));
+		int PlaceLabel(string label)
+		{
+			var offset = _labels[label];
+			var position = Translate(offset);
+			return label.EndsWith(":end", StringComparison.Ordinal) &&
+				_labels.TryGetValue(label[..^4], out var start) && start < offset ?
+				adjusted.Place(position - 1) + 1 : adjusted.Place(position);
+		}
+		if (!RetainsFixupsAndAlignment(Place, PlaceLabel)) return null;
+		// Unreferenced IL labels identify source positions only. Keep them
+		// at the cut boundary when their instruction disappears.
+		foreach (var (offset, count) in removals)
+			_labels.MoveOffsets(offset, offset + count, offset + count);
+		_buffer.RemoveByteRanges(removals);
+		RecordCodeSizeRewrite(option,
+			instructionBytes * removals.Count);
+		return adjusted;
 	}
 }
