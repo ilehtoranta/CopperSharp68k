@@ -120,12 +120,20 @@ internal sealed partial class M68kAssembler
 		ExchangeTransfers(includeShortRelocations: true);
 		if (Offset < exchangeLimit)
 			ExchangeTransfers(includeShortRelocations: false, exchangeLimit);
+		// Moving neighboring closed ranges together keeps their internal
+		// branches in reach. Only spend savings from this additional pass.
+		var clusterLimit = Offset;
+		while (TryCompactPackedUnconditionalBranches(rewritten ?? packed) is { } smaller)
+			rewritten = smaller;
+		ExchangeTransfers(includeShortRelocations: true, span: 2);
+		ExchangeTransfers(includeShortRelocations: false, clusterLimit, span: 2);
+		ExchangeTransfers(includeShortRelocations: false, clusterLimit, span: 3);
 		return rewritten;
 
-		void ExchangeTransfers(bool includeShortRelocations, int? limit = null)
+		void ExchangeTransfers(bool includeShortRelocations, int? limit = null, int span = 1)
 		{
-			while ((TryExchangePackedTransfer(rewritten ?? packed, false, limit ?? Offset, includeShortRelocations) ??
-				TryExchangePackedTransfer(rewritten ?? packed, true, limit ?? Offset, includeShortRelocations))
+			while ((TryExchangePackedTransfer(rewritten ?? packed, false, limit ?? Offset, includeShortRelocations, span) ??
+				TryExchangePackedTransfer(rewritten ?? packed, true, limit ?? Offset, includeShortRelocations, span))
 				is { } exchanged)
 			{
 				rewritten = exchanged;
