@@ -11,6 +11,15 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class HunkCallTargetPlacementTests
 {
 	[Theory]
+	[InlineData(0xB090, false, true)]  // CMP.L (A0),D0
+	[InlineData(0xB098, false, false)] // CMP.L (A0)+,D0
+	[InlineData(0x4A90, false, true)]  // TST.L (A0)
+	[InlineData(0x7200, false, true)]  // MOVEQ #0,D1
+	[InlineData(0x7000, false, false)] // MOVEQ #0,D0
+	[InlineData(0xD280, false, true)]  // ADD.L D0,D1
+	[InlineData(0xD001, false, false)] // ADD.B D1,D0
+	[InlineData(0xB380, false, false)] // EOR.L D1,D0
+	[InlineData(0xB090, true, false)]
 	[InlineData(0x2210, false, true)]  // MOVE.L (A0),D1
 	[InlineData(0x2218, false, false)] // MOVE.L (A0)+,D1
 	[InlineData(0x2001, false, false)] // MOVE.L D1,D0
