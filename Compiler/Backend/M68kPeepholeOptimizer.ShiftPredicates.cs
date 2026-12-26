@@ -112,6 +112,57 @@ internal sealed partial class M68kPeepholeOptimizer
         return false;
     }
 
+    // Trace the one bit observed by ANDI's Z back to the original operand.
+    // BTST preserves the other flags and leaves the shifted value uncomputed.
+    private bool TryFoldExtractedBit(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var shift = code[i];
+        var test = code[i + 1];
+        int op = shift.Opcode, reg = op & 7, size = op >> 6 & 3;
+        int kind = op & 0xF138;
+        if (size == 3 || kind is not (0xE000 or 0xE008 or 0xE108 or 0xE018 or 0xE118 or 0xE028) ||
+            (test.Opcode & 0xFF3F) != (0x0200 | reg) || (test.Opcode & 0xC0) == 0xC0 ||
+            !CanFoldOperands(shift, test) || !flow.TryGetFacts(test.Offset, out var facts) ||
+            (facts.LiveDataAfter & (1 << reg)) != 0 ||
+            facts.LiveConditionsAfter != M68kConditionCodeSet.Zero) return false;
+        int width = 1 << (test.Opcode >> 6 & 3);
+        uint mask = (width == 4 ? test.ExtensionLong : test.ExtensionWord) & WidthMask(width);
+        if (!System.Numerics.BitOperations.IsPow2(mask)) return false;
+        int bit = System.Numerics.BitOperations.TrailingZeroCount(mask);
+        int bits = 8 << size;
+        if (bit >= bits) return false;
+        bool dynamicCount = kind == 0xE028;
+        int index = op >> 9 & 7;
+        if (dynamicCount)
+        {
+            // Register LSR uses six count bits, register BTST uses five.
+            if (bits != 32 || bit != 0 || index == reg || !ProvesBits(code, flow, i, index, 32, 0))
+                return false;
+        }
+        else
+        {
+            int count = ImmediateShiftCount(op);
+            bit += (op & 0x100) == 0 ? count : -count;
+            if (kind is 0xE018 or 0xE118) bit &= bits - 1;
+            else if (kind == 0xE000) bit = Math.Min(bit, bits - 1);
+            else if (bit < 0 || bit >= bits) return false;
+        }
+
+        int begin = shift.Offset, end = test.Offset + test.Length, source = reg;
+        if (i > 0 && (code[i - 1].Opcode & 0xFFF8) == (0x2000 | reg << 9) &&
+            CanFoldOperands(code[i - 1], shift))
+        {
+            begin = code[i - 1].Offset;
+            source = code[i - 1].Opcode & 7;
+        }
+        if (!CanFoldAcrossUnreferencedIlLabels(begin, end) ||
+            _assembler.HasRequestedAlignmentInRange(begin + 1, end) ||
+            RisksLoopPadding(end, end - begin - (dynamicCount ? 2 : 4))) return false;
+        return ReplaceRegisterSequence(begin, end,
+            dynamicCount ? [0x0100 | index << 9 | source] : [0x0800 | source, bit], null);
+    }
+
     private bool TryFoldShiftPairs(M68kInstructionDataflow flow)
     {
         var code = ExecutableCandidates(flow);
@@ -120,6 +171,7 @@ internal sealed partial class M68kPeepholeOptimizer
             var first = code[i];
             var second = code[i + 1];
             int op = first.Opcode, kind = op & 0xF1F8;
+            if ((op & 0xF000) == 0xE000 && TryFoldExtractedBit(code, i, flow)) return true;
             if (((op & 0xFFF8) == 0x4840 || kind is 0xE088 or 0xE188 or 0xE098 or 0xE198) &&
                 TryComposeRotations(code, i, flow)) return true;
             if (kind is not (0xE080 or 0xE088 or 0xE188 or 0xE098 or 0xE198)) continue;

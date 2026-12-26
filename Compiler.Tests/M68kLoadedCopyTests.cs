@@ -2171,6 +2171,174 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         }
     }
 
+    [Theory]
+    [CpuBudget(12, 54, 10, 9, 10, 5, 10, 5, "SubtractLong")]
+    [CpuBudget(10, 44, 10, 9, 10, 5, 10, 5, "SubtractSigned")]
+    [CpuBudget(10, 44, 10, 9, 10, 5, 10, 5, "SubtractByte")]
+    [CpuBudget(22, 74, 16, 12, 16, 6, 16, 6, "SubtractLiteral")]
+    [CpuBudget(12, 48, 12, 10, 12, 6, 12, 6, "SubtractQuick")]
+    [CpuBudget(12, 52, 12, 10, 12, 6, 12, 6, "SubtractQuickLong")]
+    [CpuBudget(14, 58, 12, 10, 12, 6, 12, 6, "SubtractCopy")]
+    [CpuBudget(12, 52, 12, 13, 12, 6, 12, 6, "UpperByte")]
+    [CpuBudget(12, 52, 12, 13, 12, 6, 12, 6, "UpperWord")]
+    [CpuBudget(12, 52, 12, 13, 12, 6, 12, 6, "UpperOnes")]
+    [CpuBudget(18, 68, 18, 17, 18, 9, 18, 9, "UpperJoin")]
+    [CpuBudget(12, 50, 12, 10, 12, 5, 12, 5, "ExtractBranch")]
+    [CpuBudget(8, 34, 8, 8, 8, 4, 8, 4, "ExtractBoolean")]
+    [CpuBudget(10, 40, 10, 9, 10, 4, 10, 4, "ExtractLeft")]
+    [CpuBudget(10, 40, 10, 9, 10, 4, 10, 4, "ExtractRotate")]
+    [CpuBudget(8, 34, 8, 8, 8, 4, 8, 4, "ExtractSign")]
+    [CpuBudget(12, 48, 12, 11, 14, 5, 14, 5, "ExtractDynamic")]
+    public void CompareUpperExtract(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        void Words(params ushort[] words)
+        {
+            foreach (ushort word in words) a.EmitWord(word);
+        }
+        const string join = "method:fuse:BB2";
+        bool scratch = !shape.StartsWith("Upper", StringComparison.Ordinal);
+        if (shape.StartsWith("Subtract", StringComparison.Ordinal))
+        {
+            switch (shape)
+            {
+                case "SubtractLong": Words(0xB280); break; // CMP.L D0,D1
+                case "SubtractSigned": Words(0xB240); break;
+                case "SubtractByte": Words(0xB200); break;
+                case "SubtractLiteral": Words(0x2200, 0x0C81, 0, 200); break;
+                case "SubtractQuick": Words(0x2200, 0x0C41, 8); break;
+                case "SubtractQuickLong": Words(0x2200, 0x0C81, 0, 8); break;
+                case "SubtractCopy": Words(0x2200, 0xB082); break;
+                default: throw new ArgumentException(shape);
+            }
+            a.EmitBranch(shape == "SubtractSigned" ? M68kCondition.GreaterThan : M68kCondition.CarrySet, join);
+            switch (shape)
+            {
+                case "SubtractLong": Words(0x9280); break;
+                case "SubtractSigned": Words(0x9240); break;
+                case "SubtractByte": Words(0x9200); break;
+                case "SubtractLiteral": Words(0x0481, 0, 200); break;
+                case "SubtractQuick": Words(0x5141); break;
+                case "SubtractQuickLong": Words(0x5181); break;
+                case "SubtractCopy": Words(0x9282); break;
+            }
+            Words(0xD881); // ADD.L D1,D4 observes the entire result
+            a.Mark(join);
+            Words(0xD880); // overwrite X on both paths
+        }
+        else if (!scratch)
+        {
+            ushort init = (ushort)(shape == "UpperOnes" ? 0x74FF : 0x7400);
+            ushort load = (ushort)(shape == "UpperWord" ? 0x3418 : 0x1418);
+            Words(init, load, 0xD882); // MOVE.x (A0)+,D2 / ADD.L D2,D4
+            if (shape == "UpperJoin")
+            {
+                Words(0x4A80);
+                a.EmitBranch(M68kCondition.Equal, join);
+                Words(0x284B);
+                a.Mark(join);
+            }
+            Words(init, load, 0xD682);
+        }
+        else
+        {
+            switch (shape)
+            {
+                case "ExtractBranch": Words(0x2200, 0xEA89, 0x0281, 0, 1); break;
+                case "ExtractBoolean": Words(0x2200, 0xE689, 0x0241, 0x10); break;
+                case "ExtractLeft": Words(0x2200, 0xE789, 0x0281, 0, 0x40); break;
+                case "ExtractRotate": Words(0x2200, 0xE759, 0x0241, 2); break;
+                case "ExtractSign": Words(0x2200, 0xE601, 0x0201, 0x80); break;
+                case "ExtractDynamic":
+                    Words(0x0280, 0, 31, 0x2202, 0xE0A9, 0x0281, 0, 1);
+                    break;
+                default: throw new ArgumentException(shape);
+            }
+            if (shape == "ExtractBranch")
+            {
+                a.EmitBranch(M68kCondition.NotEqual, join);
+                Words(0x9882);
+                a.Mark(join);
+            }
+            else Words(0x56C4); // SNE D4
+            Words(0xD880);
+        }
+        bool keepCompare = target == M68kCpuTarget.M68000 &&
+            shape is "SubtractLong" or "SubtractLiteral" or "SubtractCopy";
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, scratch, M68kConditionCodeSet.All, 31,
+            keepLiteral: keepCompare);
+    }
+
+    [Theory]
+    [InlineData("destLive")]
+    [InlineData("extendLive")]
+    [InlineData("differentSource")]
+    [InlineData("subtractEntry")]
+    [InlineData("differentLiteral")]
+    [InlineData("upperChanged")]
+    [InlineData("upperEntry")]
+    [InlineData("upperIndex")]
+    [InlineData("shiftLive")]
+    [InlineData("shiftFlags")]
+    [InlineData("unknownCount")]
+    [InlineData("multiBit")]
+    [InlineData("shiftEntry")]
+    public void CompareUpperExtractGuards(string shape)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = new M68kAssembler();
+            void Words(params ushort[] words)
+            {
+                foreach (ushort word in words) a.EmitWord(word);
+            }
+            const string join = "method:fuse:BB2";
+            bool scratch = shape is not ("destLive" or "shiftLive");
+            var live = M68kConditionCodeSet.All;
+            switch (shape)
+            {
+                case "upperChanged": case "upperEntry": case "upperIndex":
+                    Words(0x7400, 0x1418, 0xD882);
+                    if (shape == "upperChanged")
+                    {
+                        a.EmitBranch(M68kCondition.Equal, join);
+                        Words(0xD480);
+                        a.Mark(join);
+                    }
+                    if (shape == "upperEntry") a.Mark("external_entry");
+                    Words(0x7400);
+                    if (shape == "upperIndex") Words(0x1430, 0x2800); // (A0,D2.L),D2
+                    else Words(0x1418);
+                    Words(0xD682);
+                    break;
+                case "shiftLive": case "shiftFlags": case "unknownCount": case "multiBit": case "shiftEntry":
+                    Words((ushort)(shape == "unknownCount" ? 0xE0A9 : 0xEA89));
+                    if (shape == "shiftEntry") a.Mark("external_entry");
+                    Words(0x0281, 0, (ushort)(shape == "multiBit" ? 3 : 1));
+                    if (shape != "shiftFlags") live = M68kConditionCodeSet.Zero;
+                    break;
+                default:
+                    if (shape == "differentLiteral") Words(0x0C41, 200);
+                    else Words(0xB240);
+                    a.EmitBranch(M68kCondition.CarrySet, join);
+                    if (shape == "subtractEntry") a.Mark("external_entry");
+                    if (shape == "differentLiteral") Words(0x0441, 201);
+                    else Words((ushort)(shape == "differentSource" ? 0x9242 : 0x9240));
+                    Words(0xD881);
+                    a.Mark(join);
+                    if (shape != "extendLive") Words(0xD880);
+                    break;
+            }
+            a.SetInstructionEffects(a.Offset, new((ushort)(scratch ? 253 : 255), 0, 127, 128, live,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            a.OptimizeForCpu(target);
+            Assert.Equal(before, a.Link(0x10000, new Dictionary<string, uint>()).Bytes);
+        }
+    }
+
     private void CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false, bool sameSize = false,
         bool keepLiteral = false)

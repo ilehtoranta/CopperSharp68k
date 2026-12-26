@@ -63,6 +63,71 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // CMP / Bcc / SUB can branch on the subtraction itself. NZVC agree on
+    // both edges. Only the taken edge sees a new result and a changed X.
+    private bool TryFuseGuardedSubtract(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var cmp = code[i];
+        if (i + 2 >= code.Count || !IsPathCompare(cmp) || !PlainOperand(cmp)) return false;
+        var jump = code[i + 1];
+        var sub = code[i + 2];
+        int end = sub.Offset + sub.Length;
+        if (jump.Kind != M68kInstructionKind.ConditionalBranch || (jump.Opcode & 0xF000) != 0x6000 ||
+            cmp.Offset + cmp.Length != jump.Offset || jump.Offset + jump.Length != sub.Offset ||
+            !jump.IsDecoded || HasInternalLabel(jump) || HasAddressFixup(jump) ||
+            _assembler.TryGetInstructionEffects(jump.Offset, out _) ||
+            !TryGetBranch(jump.Offset, out _) || jump.TargetOffset is not int target || target <= end ||
+            !PlainOperand(sub) || !flow.TryGetFacts(target, out var taken) ||
+            (taken.LiveConditionsBefore & M68kConditionCodeSet.Extend) != 0) return false;
+
+        bool registers = (cmp.Opcode & 0xF000) == 0xB000;
+        int original = registers ? cmp.Opcode >> 9 & 7 : cmp.Opcode & 7;
+        int dest = registers ? sub.Opcode >> 9 & 7 : sub.Opcode & 7;
+        if ((taken.LiveDataBefore & (1 << dest)) != 0) return false;
+        int size = cmp.Opcode & 0xC0;
+        if (registers)
+        {
+            if (sub.Opcode != (0x9000 | dest << 9 | size | (cmp.Opcode & 7))) return false;
+        }
+        else
+        {
+            uint amount = size == 0x80 ? cmp.ExtensionLong : cmp.ExtensionWord;
+            if (sub.Opcode == (0x0400 | size | dest))
+            {
+                if (sub.Length != cmp.Length ||
+                    amount != (size == 0x80 ? sub.ExtensionLong : sub.ExtensionWord)) return false;
+            }
+            else if (amount is < 1 or > 8 ||
+                sub.Opcode != (0x5100 | ((int)amount & 7) << 9 | size | dest)) return false;
+        }
+
+        // On the 68000 SUB.L and SUBI.L cost more than CMP.L and CMPI.L
+        // on the taken path. SUBQ.L still beats the long immediate compare.
+        if (_cpu == M68kCpuTarget.M68000 && size == 0x80 && (sub.Opcode & 0xF000) != 0x5000)
+            return false;
+
+        // Also allow an existing temporary initialized just before CMP.
+        int begin = cmp.Offset;
+        if (dest != original)
+        {
+            if (i == 0 || code[i - 1].Opcode != (0x2000 | dest << 9 | original) ||
+                !CanFoldOperands(code[i - 1], cmp)) return false;
+            begin = code[i - 1].Offset;
+        }
+        if (!CanFoldAcrossUnreferencedIlLabels(begin, end) ||
+            _assembler.HasReturnAddressInRange(begin + 1, end) ||
+            _assembler.HasRequestedAlignmentInRange(begin + 1, end) ||
+            RisksLoopPadding(end, cmp.Length)) return false;
+
+        // Keep the branch fixup and any matching immediate in place.
+        _buffer.WriteWord(cmp.Offset, sub.Opcode);
+        MoveLabelsToOffset(sub.Offset, end, cmp.Offset);
+        _buffer.RemoveBytes(sub.Offset, sub.Length);
+        if (sub.Length < cmp.Length) _buffer.RemoveBytes(cmp.Offset + sub.Length, cmp.Length - sub.Length);
+        return true;
+    }
+
     // A branch can use one relation and leave the same comparison available
     // for a different relation in a successor. Check every incoming path.
     private bool TryReuseComparisonFlags(M68kInstructionDataflow dataflow)

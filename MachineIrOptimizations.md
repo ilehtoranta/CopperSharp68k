@@ -1462,6 +1462,36 @@ A register BTST followed by a conditional BSET or BCLR using the same registers 
 | DynamicRepeat | 6/28 → 4/22 | 6/8 → 4/6 | 6/3 → 4/2 | 6/3 → 4/2 |
 | DynamicMask | 12/44 → 6/28 | 12/10 → 6/7 | 12/4 → 6/3 | 12/4 → 6/3 |
 
+### Guarded subtraction, upper-bit reuse and single-bit extraction
+
+A forward conditional branch can use the flags from a matching fallthrough subtraction. The destination and X must both be dead on the taken edge. NZVC agree at the original width. The subtraction can use the compared register or an existing copy. On the 68000, moving SUB.L or SUBI.L before the branch increases taken-path cost, so the longword form requires SUBQ.L.
+
+A byte or word MOVE can omit a preceding MOVEQ, CLR.L or immediate MOVE.L when all incoming paths prove the retained upper bits already match. A full-width read between loads preserves that proof. The partial move supplies NZVC and leaves X unchanged. Indexed sources and self-copies are excluded.
+
+A shift or rotation followed by a single-bit ANDI can become BTST on the original operand when only Z survives and the result register dies. Constant counts account for the original width, rotation wrap and arithmetic sign fill. For LSR.L with a register count and a mask of one, count bit 5 must be clear so the shift and bit test agree. The rewrite can also remove a private input copy.
+
+All three rewrites run after allocation, shrink the sequence and use only existing registers. They introduce no stack traffic or register saves. `M68kLoadedCopyTests.CompareUpperExtract` checks independent limits for linked bytes and peak modeled cycles including RTS. Each cell shows bytes/cycles before and after optimization. Each input must preserve live state, memory contents and data accesses without increasing modeled cycles.
+
+| Fixture | 68000 | 68020 | 68040 | 68060 |
+| --- | --- | --- | --- | --- |
+| SubtractLong | 12/54 → 12/54 | 12/10 → 10/9 | 12/6 → 10/5 | 12/6 → 10/5 |
+| SubtractSigned | 12/48 → 10/44 | 12/10 → 10/9 | 12/6 → 10/5 | 12/6 → 10/5 |
+| SubtractByte | 12/48 → 10/44 | 12/10 → 10/9 | 12/6 → 10/5 | 12/6 → 10/5 |
+| SubtractLiteral | 22/74 → 22/74 | 22/15 → 16/12 | 22/7 → 16/6 | 22/7 → 16/6 |
+| SubtractQuick | 16/56 → 12/48 | 16/12 → 12/10 | 16/7 → 12/6 | 16/7 → 12/6 |
+| SubtractQuickLong | 18/66 → 12/52 | 18/13 → 12/10 | 18/7 → 12/6 | 18/7 → 12/6 |
+| SubtractCopy | 14/58 → 14/58 | 14/11 → 12/10 | 14/7 → 12/6 | 14/7 → 12/6 |
+| UpperByte | 14/56 → 12/52 | 14/14 → 12/13 | 14/7 → 12/6 | 14/7 → 12/6 |
+| UpperWord | 14/56 → 12/52 | 14/14 → 12/13 | 14/7 → 12/6 | 14/7 → 12/6 |
+| UpperOnes | 14/56 → 12/52 | 14/14 → 12/13 | 14/7 → 12/6 | 14/7 → 12/6 |
+| UpperJoin | 20/72 → 18/68 | 20/18 → 18/17 | 20/10 → 18/9 | 20/10 → 18/9 |
+| ExtractBranch | 18/78 → 12/50 | 18/15 → 12/10 | 18/7 → 12/5 | 18/7 → 12/5 |
+| ExtractBoolean | 14/56 → 8/34 | 14/13 → 8/8 | 14/6 → 8/4 | 14/6 → 8/4 |
+| ExtractLeft | 16/64 → 10/40 | 16/15 → 10/9 | 16/6 → 10/4 | 16/6 → 10/4 |
+| ExtractRotate | 14/54 → 10/40 | 14/14 → 10/9 | 14/6 → 10/4 | 14/6 → 10/4 |
+| ExtractSign | 14/54 → 8/34 | 14/13 → 8/8 | 14/6 → 8/4 | 14/6 → 8/4 |
+| ExtractDynamic | 22/136 → 12/48 | 22/17 → 12/11 | 22/7 → 14/5 | 22/7 → 14/5 |
+
 ## Whole-program calls
 
 After method selection, private static helpers taking 32-bit integers in

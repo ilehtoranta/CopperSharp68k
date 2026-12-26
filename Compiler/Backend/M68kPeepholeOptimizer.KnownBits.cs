@@ -9,6 +9,36 @@ internal sealed partial class M68kPeepholeOptimizer
 {
     private static uint WidthMask(int width) => width switch { 1 => 255, 2 => 65535, _ => uint.MaxValue };
 
+    // A byte or word MOVE supplies the low part and replaces NZVC. Even a
+    // full-width reader between loads leaves the destination's high bits intact.
+    private bool TryRemoveUpperInitialization(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var init = code[i];
+        var move = code[i + 1];
+        int width = DataMoveWidth(move.Opcode);
+        if (width is not (1 or 2)) return false;
+        int reg = move.Opcode >> 9 & 7;
+        uint value;
+        if ((init.Opcode & 0xFF00) == (0x7000 | reg << 9)) value = unchecked((uint)(sbyte)init.Opcode);
+        else if (init.Opcode == (0x4280 | reg)) value = 0;
+        else if (init.Opcode == (0x203C | reg << 9)) value = init.ExtensionLong;
+        else return false;
+
+        // Exclude indexed addresses and self-copies that could read the
+        // low bits of the initialization before replacing them.
+        int source = move.Opcode & 63;
+        uint upper = ~WidthMask(width);
+        int end = move.Offset + move.Length;
+        if (source == reg || source >= 48 && source != 0x3C ||
+            !CanFoldOperands(init, move) || _assembler.HasRequestedAlignmentInRange(init.Offset + 1, end) ||
+            RisksLoopPadding(end, init.Length) || !ProvesBits(code, flow, i, reg, upper, value & upper))
+            return false;
+        MoveLabelsToOffset(init.Offset, move.Offset, move.Offset);
+        _buffer.RemoveBytes(init.Offset, init.Length);
+        return true;
+    }
+
     // Subtracting equal high parts preserves equality and unsigned borrow.
     // N and V can differ at the narrower sign boundary. CMP never changes X.
     private bool TryNarrowCommonPrefix(IReadOnlyList<M68kEmittedInstruction> code, int i,
@@ -399,6 +429,7 @@ internal sealed partial class M68kPeepholeOptimizer
             if ((f.Effects.DefinesData & (1 << register)) == 0)
                 return Before(p, register, mask, expected);
             if ((word & 0xF100) == 0x7000) return (unchecked((uint)(sbyte)word) & mask) == expected;
+            if ((word & 0xFFF8) == 0x4280) return expected == 0;
             int width = DataMoveWidth(word);
             if (width != 0)
             {

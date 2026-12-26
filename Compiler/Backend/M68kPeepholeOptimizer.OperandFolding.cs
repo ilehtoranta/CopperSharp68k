@@ -18,6 +18,7 @@ internal sealed partial class M68kPeepholeOptimizer
             if (TryReuseResultFlags(code, i, flow) ||
                 TryFuseArithmeticSign(code, i, flow) ||
                 TryFoldProvenBranch(code, i, flow) ||
+                TryFuseGuardedSubtract(code, i, flow) ||
                 TryFoldSignBit(code, i, flow) ||
                 TryHoistBranchOperation(code, i, flow) ||
                 TryFoldBranchFallthrough(code, i) ||
@@ -35,6 +36,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryFoldBaseDisplacement(code, i, flow) ||
                 // Normalization can reuse matching flags without a TST.
                 TryRemoveNormalization(code, i, flow) ||
+                TryRemoveUpperInitialization(code, i, flow) ||
                 TryRemoveKnownExtension(code, i, flow) ||
                 TryCancelKnownShifts(code, i, flow) ||
                 TryFoldKnownMask(code, i, flow)) return true;
