@@ -2756,6 +2756,13 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
             if (target != M68kCpuTarget.M68000 && shape is "booleanLive" or "booleanAlias" or "booleanCarry")
                 before = [.. before.AsSpan(0, 2), 0x49, 0xC1, .. before.AsSpan(6)];
             var linked = a.Link(0x10000, new Dictionary<string, uint>());
+            if (shape is "equalFlags" or "equalEntry")
+            {
+                // The first copy feeds only SUB. The second remains the
+                // source of NZVC and the destination of the other edge.
+                if (shape == "equalEntry") Assert.Equal(2, linked.Labels["external_entry"]);
+                before = [0x98, 0x80, .. before.AsSpan(4)];
+            }
             if (shape == "booleanEntry")
             {
                 // Both extension instructions and the entry at EXT.L

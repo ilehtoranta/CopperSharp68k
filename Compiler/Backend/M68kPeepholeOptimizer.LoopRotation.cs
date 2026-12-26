@@ -7,6 +7,173 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // The setup and test belong to the same loop. No other branch,
+    // address, call or public entry can reach the removed instructions.
+    private bool PrivateCountdown(IReadOnlyList<M68kEmittedInstruction> code, int i, int test, int last,
+        int dead, M68kInstructionDataflow flow, out BranchFixup done, out BranchFixup repeat)
+    {
+        done = repeat = default;
+        int start = code[i].Offset, end = code[last + 1].Offset;
+        var back = code[last];
+        if ((back.Opcode & 0xFF00) != 0x6000 || back.TargetOffset != code[test].Offset ||
+            code[test + 1].TargetOffset != end ||
+            !TryGetBranch(code[test + 1].Offset, out done) || !TryGetBranch(back.Offset, out repeat) ||
+            !HasSingleLoopEntry(start, end, repeat, start, back.Offset) || HasNamedEntry(start, end) ||
+            !flow.TryGetFacts(end, out var exit) || (exit.LiveDataBefore & dead) != 0 ||
+            exit.LiveConditionsBefore != M68kConditionCodeSet.None) return false;
+        for (int n = i; n <= last; n++)
+        {
+            var op = code[n];
+            if (op.Offset + op.Length != code[n + 1].Offset || !op.IsDecoded || HasInternalLabel(op) ||
+                HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+        }
+        return true;
+    }
+
+    // An indexed reduction can retain its ascending index and use the
+    // private length copy for loop control. On empty input the original
+    // length already has the accumulator's initial value (zero).
+    private bool TryUseIndexedLength(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 8 >= code.Count || (code[i].Opcode & 0xF1F8) != 0x2000) return false;
+        int length = code[i].Opcode >> 9 & 7, sum = code[i].Opcode & 7;
+        int index = code[i + 2].Opcode >> 9 & 7;
+        if (!RunBody.Distinct(length, sum, index) ||
+            code[i + 1].Opcode != (0x7000 | sum << 9) ||
+            code[i + 2].Opcode != (0x7000 | index << 9)) return false;
+        int test = i + 3;
+        int dead = (1 << length) | (1 << index);
+        if ((code[test].Opcode & 0xF1FF) == 0x203C && code[test].Length == 6)
+        {
+            int mask = code[test].Opcode >> 9 & 7;
+            if (mask == sum || (dead & (1 << mask)) != 0) return false;
+            dead |= 1 << mask;
+            test++;
+        }
+        if (code[test].Opcode != (0xB080 | index << 9 | length) ||
+            (code[test + 1].Opcode & 0xFF00) != 0x6400) return false;
+
+        int step = test + 2;
+        bool indexed = false;
+        for (; step + 2 < code.Count && step <= test + 14; step++)
+        {
+            var op = code[step];
+            if (op.Opcode == (0x5280 | index)) break;
+            bool read = op.Length == 4 && (op.Opcode & 0xF1FF) == 0xD0B8;
+            bool literal = op.Length == 6 && (op.Opcode & 0xF1FF) == 0x203C;
+            if (op.Kind != M68kInstructionKind.Normal ||
+                !(read || literal || op.Length == 2 && IsCountedLoopInstruction(op.Opcode)) ||
+                !flow.TryGetFacts(op.Offset, out var f) || f.Effects.IsBarrier ||
+                f.Effects.WritesMemory != M68kMemorySet.None ||
+                !read && f.Effects.ReadsMemory != M68kMemorySet.None ||
+                (f.Effects.UsesAddress | f.Effects.DefinesAddress) != 0 ||
+                ((f.Effects.UsesData | f.Effects.DefinesData) & (1 << length)) != 0 ||
+                (f.Effects.DefinesData & (1 << index)) != 0 ||
+                f.Effects.ReadsConditions != M68kConditionCodeSet.None) return false;
+            indexed |= (f.Effects.UsesData & (1 << index)) != 0;
+        }
+        if (!indexed || step < test + 4 || step + 2 >= code.Count || step > test + 14 ||
+            !PrivateCountdown(code, i, test, step + 1, dead, flow, out var done, out var repeat)) return false;
+
+        var plan = new ArithmeticStream();
+        int start = code[i].Offset, end = code[step + 2].Offset;
+        for (int at = code[i + 1].Offset; at < code[test].Offset; at += 2)
+            plan.Setup.Add(_buffer.ReadWord(at));
+        for (int at = code[test + 2].Offset; at < code[step + 1].Offset; at += 2)
+            plan.Body.Add(_buffer.ReadWord(at));
+        return EmitArithmeticStream(start, end, length, sum, 0, plan, repeat.Target,
+            done.Target, [repeat, done], longCountdown: true, compactEntry: true);
+    }
+
+    // A tail call can pass a decremented argument through two copies.
+    // Once the transferred counter and its input both die at exit, keep
+    // counting in the argument and let SUBQ supply the repeat condition.
+    private bool TryFoldTailCountdown(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 6 >= code.Count || (code[i].Opcode & 0xF1F8) != 0x2000) return false;
+        int source = code[i].Opcode & 7, counter = code[i].Opcode >> 9 & 7;
+        if (source == counter || code[i + 1].Opcode != (0x4A80 | counter) ||
+            (code[i + 2].Opcode & 0xFF00) != 0x6700) return false;
+
+        bool swap = code[i + 3].Opcode == (0x5380 | counter);
+        int back = i + (swap ? 5 : 7);
+        if (back + 1 >= code.Count) return false;
+        int start = code[i].Offset, end = code[back + 1].Offset;
+        int pair = (1 << counter) | (1 << source);
+        if (!PrivateCountdown(code, i, i + 1, back, pair, flow, out var done, out var repeat)) return false;
+
+        if (!swap)
+        {
+            var step = code[i + 5];
+            var (input, sum) = LongOperands(step.Opcode);
+            if (code[i + 3].Opcode != (0x2000 | source << 9 | counter) ||
+                code[i + 4].Opcode != (0x5380 | source) ||
+                (step.Opcode & 0xF1F8) is not (0xD080 or 0x9080 or 0x8080 or 0xC080 or 0xB180) ||
+                input != counter || (pair & (1 << sum)) != 0 ||
+                code[i + 6].Opcode != (0x2000 | counter << 9 | source)) return false;
+            var plan = new ArithmeticStream();
+            plan.Body.Add((step.Opcode & 0xF1F8) == 0xB180 ?
+                (step.Opcode & 0xF1FF) | source << 9 : (step.Opcode & ~7) | source);
+            return EmitArithmeticStream(start, end, source, source, 0, plan, repeat.Target,
+                done.Target, [repeat, done], longCountdown: true, testLongLength: true);
+        }
+
+        // Two independent exchanges cancel. Test parity once, retaining
+        // the original EXG for odd counts, including data/address pairs.
+        var exchange = code[i + 4];
+        if ((exchange.Opcode & 0xF1F8) is not (0xC140 or 0xC148 or 0xC188) ||
+            !flow.TryGetFacts(exchange.Offset, out var f) ||
+            ((f.Effects.UsesData | f.Effects.DefinesData) & pair) != 0 ||
+            ((f.Effects.UsesAddress | f.Effects.DefinesAddress) & 128) != 0) return false;
+        bool bit = _cpu == M68kCpuTarget.M68020;
+        _assembler.RetireLoopAlignments(start, end);
+        MoveLabelsToOffset(start + 2, end, start);
+        _buffer.Branches.Remove(repeat);
+        _buffer.Branches.Remove(done);
+        _buffer.WriteWord(start, (bit ? 0x0800 : 0xE208) | source); // BTST #0 or LSR.B #1
+        if (bit) _buffer.WriteWord(start + 2, 0);
+        int branch = start + (bit ? 4 : 2);
+        _buffer.Branches.Add(new(branch, done.Target));
+        _buffer.WriteWord(branch, bit ? 0x6702 : 0x6402);
+        _buffer.WriteWord(branch + 2, exchange.Opcode);
+        _buffer.RemoveBytes(branch + 4, end - branch - 4);
+        return true;
+    }
+
+    // A counter used only in the comparison can be replaced by the
+    // remaining unsigned length. Keep the order of every body operation.
+    private bool TryUseRemainingLength(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 6 >= code.Count || (code[i].Opcode & 0xF1FF) != 0x7000) return false;
+        int index = code[i].Opcode >> 9 & 7, length = code[i + 1].Opcode & 7;
+        if (index == length || code[i + 1].Opcode != (0xB080 | index << 9 | length) ||
+            (code[i + 2].Opcode & 0xFF00) != 0x6400) return false;
+        int pair = (1 << index) | (1 << length);
+        int step = i + 3;
+        for (; step + 2 < code.Count && step <= i + 15; step++)
+        {
+            var op = code[step];
+            if (op.Opcode == (0x5280 | index)) break;
+            if (op.Length != 2 || op.Kind != M68kInstructionKind.Normal ||
+                !(IsCountedLoopInstruction(op.Opcode) || (op.Opcode & 0xF1F8) == 0xC140) ||
+                !flow.TryGetFacts(op.Offset, out var f) || f.Effects.IsBarrier ||
+                (f.Effects.ReadsMemory | f.Effects.WritesMemory) != M68kMemorySet.None ||
+                (f.Effects.UsesAddress | f.Effects.DefinesAddress) != 0 ||
+                ((f.Effects.UsesData | f.Effects.DefinesData) & pair) != 0 ||
+                f.Effects.ReadsConditions != M68kConditionCodeSet.None) return false;
+        }
+        if (step == i + 3 || step + 2 >= code.Count || step > i + 15) return false;
+        int start = code[i].Offset, end = code[step + 2].Offset;
+        if (!PrivateCountdown(code, i, i + 1, step + 1, pair, flow, out var done, out var repeat)) return false;
+        var plan = new ArithmeticStream();
+        for (int n = i + 3; n < step; n++) plan.Body.Add(code[n].Opcode);
+        return EmitArithmeticStream(start, end, length, length, 0, plan, repeat.Target,
+            done.Target, [repeat, done], longCountdown: true, testLongLength: true);
+    }
+
     // A fixed address is independent of both loop registers. Keep its
     // load in place in the body, even if the memory changes on every read.
     private static bool IsShortAbsoluteLoad(M68kEmittedInstruction op) =>
@@ -81,6 +248,10 @@ internal sealed partial class M68kPeepholeOptimizer
             if (first < 1 || first + 3 >= i || code[first].Offset != head) continue;
             int init = first - 1;
             if (TryFoldOneBasedReduction(code, init, dataflow)) return true;
+            // Avoid an unconditional entry jump even on zero-trip input.
+            // A literal mask may separate the index seed from the test.
+            int seed = (code[init].Opcode & 0xF1FF) == 0x203C ? init - 1 : init;
+            if (seed >= 2 && TryUseIndexedLength(code, seed - 2, dataflow)) return true;
             // A positive invariant limit can be either a MOVEQ or a
             // full long literal, for instance 256 in a byte-domain sum.
             bool hoisted = TryReadLoopLimit(code[init], out int limit, out int trips) && trips > 0 &&

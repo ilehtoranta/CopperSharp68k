@@ -1184,8 +1184,7 @@ public sealed partial class CompilerExecutionTests
 		Assert.Equal(1, probe.Opens);
 		Assert.Equal(1, probe.Reads);
 		Assert.Equal(1, probe.Closes);
-		Assert.Equal(2_034, cycles);
-		Assert.Equal(168, instructions);
+		Assert.Equal((2_030L, 167), (cycles, instructions));
 	}
 
 	[Theory]
@@ -9963,11 +9962,8 @@ public sealed partial class CompilerExecutionTests
 			"\trts",
 			StringComparison.Ordinal)];
 		Assert.DoesNotContain("(a7)", entryBody, StringComparison.Ordinal);
-		// Both short immediates and full-width definitions keep the APTR
-		// scalar in a register; later uses can require its upper bits too.
-		Assert.Matches(
-			@"\t(?:move\.[wl]\t#\$(?:0000)?0100,d[0-7]|movea\.[wl]\t#\$(?:0000)?0100,a[0-6])",
-			entryBody);
+		// The independent APTR constants fold into the return register.
+		Assert.Contains("\tmove.l\t#$00000F00,d0", entryBody, StringComparison.OrdinalIgnoreCase);
 	}
 
 	[Theory]
@@ -11343,7 +11339,7 @@ public sealed partial class CompilerExecutionTests
 		Assert.Equal(
 			"Console input/output example\nType text: ",
 			System.Text.Encoding.Latin1.GetString(eofOutput));
-		Assert.Equal((29_940L, 3_028L, 16_800L, 1_791L),
+		Assert.Equal((29_444L, 2_906L, 16_468L, 1_708L),
 			(input.Cycles, input.Instructions, eof.Cycles, eof.Instructions));
 	}
 
@@ -23402,8 +23398,9 @@ public sealed partial class CompilerExecutionTests
 
 		Assert.DoesNotContain("mul_loop", assembly.Text, StringComparison.Ordinal);
 		Assert.Contains("sub.l", assembly.Text, StringComparison.Ordinal);
-		Assert.Contains("swap", assembly.Text, StringComparison.Ordinal);
-		Assert.Contains("clr.w", assembly.Text, StringComparison.Ordinal);
+		// Bit zero reaches the sign position through X. MOVEQ preserves X.
+		Assert.Matches(@"\tlsr\.b\t#1,(d[0-7])\r?\n\tmoveq\t#0,\1\r?\n\troxr\.l\t#1,\1", assembly.Text);
+		Assert.Equal(0xEDCBA988u, ExecuteHunk(assembly, M68kCpuModel.M68000));
 	}
 
 	[Fact]

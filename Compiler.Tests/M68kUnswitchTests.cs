@@ -15,12 +15,12 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kUnswitchTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(54, 1052, 56, 217, 54, 115, 54, 115, nameof(UnswitchFixture.Guard))]
+    [CpuBudget(44, 996, 48, 200, 44, 112, 44, 112, nameof(UnswitchFixture.Guard))]
     [CpuBudget(34, 156, 34, 36, 34, 14, 34, 14, nameof(UnswitchFixture.Changing))]
     [CpuBudget(40, 180, 40, 41, 40, 16, 40, 16, nameof(UnswitchFixture.Join))]
-    [CpuBudget(46, 1470, 58, 276, 46, 177, 46, 177, nameof(UnswitchFixture.Chain))]
+    [CpuBudget(46, 1470, 50, 269, 46, 177, 46, 177, nameof(UnswitchFixture.Chain))]
     [CpuBudget(38, 176, 38, 41, 38, 16, 38, 16, nameof(UnswitchFixture.Select))]
-    [CpuBudget(52, 1686, 56, 381, 52, 209, 52, 209, nameof(UnswitchFixture.Rotate))]
+    [CpuBudget(46, 1200, 48, 266, 46, 144, 46, 144, nameof(UnswitchFixture.Rotate))]
     [CpuBudget(52, 216, 52, 49, 52, 20, 52, 20, nameof(UnswitchFixture.Mix))]
     [CpuBudget(58, 1534, 64, 353, 58, 181, 58, 181, nameof(UnswitchFixture.Twin))]
     [CpuBudget(34, 178, 34, 40, 34, 15, 34, 15, nameof(UnswitchFixture.ReadPair))]

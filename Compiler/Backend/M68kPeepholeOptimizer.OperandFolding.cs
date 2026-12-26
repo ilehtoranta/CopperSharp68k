@@ -20,6 +20,9 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryFoldRepeatedUpdate(code, i, flow) ||
                 TryFoldOneBasedReduction(code, i, flow) ||
                 TryFoldLimitedCount(code, i, flow) ||
+                TryFoldTailCountdown(code, i, flow) ||
+                TryUseRemainingLength(code, i, flow) ||
+                TryFoldGuardedArgument(code, i, flow) ||
                 TryPruneLeafSaves(code, i, flow) ||
                 TryFoldCappedReduction(code, i, flow) ||
                 TryFoldFinalStride(code, i, flow) ||

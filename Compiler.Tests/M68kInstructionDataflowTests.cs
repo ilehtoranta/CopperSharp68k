@@ -3857,6 +3857,28 @@ public sealed class M68kInstructionDataflowTests
 		Assert.Equal(new ushort[] { 0x2F41, 0x0014, 0x4E75 }, words);
 	}
 
+	[Theory]
+	[InlineData("public")]
+	[InlineData("resume")]
+	[InlineData("branch")]
+	[InlineData("address")]
+	public void KeepsFrameAddressAtIndependentStoreEntry(string entry)
+	{
+		var a = new M68kAssembler();
+		var name = entry == "public" ? "another_entry" : "generated:store";
+		if (entry == "branch") a.EmitBranch(M68kCondition.Equal, name);
+		a.EmitWord(0x41D7); // LEA (A7),A0
+		a.EmitWord(0x202D); a.EmitWord(4);
+		if (entry == "resume") a.MarkReturnAddress(name);
+		else a.Mark(name);
+		a.EmitWord(0x2140); a.EmitWord(4);
+		a.EmitWord(0x4E75);
+		if (entry == "address") { a.MarkDataStart(); a.EmitAddress(name); }
+		a.OptimizeForM68000();
+		var linked = a.Link(0, new Dictionary<string, uint>());
+		Assert.Equal(0x2140, BinaryPrimitives.ReadUInt16BigEndian(linked.Bytes.AsSpan(linked.Labels[name])));
+	}
+
 	[Fact]
 	public void FoldsRelaxedStackLeaAcrossTwoIndependentInstructions()
 	{

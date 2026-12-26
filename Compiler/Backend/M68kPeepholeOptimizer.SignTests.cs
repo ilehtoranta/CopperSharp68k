@@ -18,10 +18,40 @@ internal sealed partial class M68kPeepholeOptimizer
             RisksLoopPadding(test.Offset + 2, 2) || !flow.TryGetFacts(test.Offset, out var facts)) return false;
         var needed = facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend;
         int budget = 24;
-        if (needed == 0 || !Available(i)) return false;
+        if (needed == 0 || !Available(i) && !ScheduleProducer()) return false;
         MoveLabelsToOffset(test.Offset, test.Offset + 2, test.Offset + 2);
         _buffer.RemoveBytes(test.Offset, 2);
         return true;
+
+        // When an independent initialization separates the producer
+        // from TST, issue that initialization first. Only move register
+        // operations, with no possible entry between the three words.
+        bool ScheduleProducer()
+        {
+            if (i < 2) return false;
+            var set = code[i - 1];
+            var op = code[i - 2];
+            if ((set.Opcode & 0xF100) != 0x7000 || set.Length != 2 || op.Length != 2 ||
+                op.Offset + 2 != set.Offset || set.Offset + 2 != test.Offset ||
+                !PlainOperand(op) || !PlainOperand(set) ||
+                !IsCountedLoopInstruction(op.Opcode) ||
+                !SuppliesTestFlags(op.Opcode, reg, size) &&
+                    ((needed & (M68kConditionCodeSet.Carry | M68kConditionCodeSet.Overflow)) != 0 ||
+                     !ArithmeticSetsSign(op.Opcode, reg, size)) ||
+                !flow.TryGetFacts(op.Offset, out var start) || start.Effects.IsBarrier ||
+                (start.Effects.ReadsMemory | start.Effects.WritesMemory) != M68kMemorySet.None ||
+                (start.Effects.UsesAddress | start.Effects.DefinesAddress) != 0 ||
+                ((start.Effects.UsesData | start.Effects.DefinesData | (1 << reg)) &
+                    (1 << (set.Opcode >> 9 & 7))) != 0 ||
+                !CanFoldAcrossUnreferencedIlLabels(set.Offset, test.Offset + 2) ||
+                _assembler.HasRequestedAlignmentInRange(set.Offset, test.Offset + 2)) return false;
+            for (int n = i - 1; n <= i; n++)
+                if (flow.PredecessorsOf(n) is not [var pred] || pred != n - 1 ||
+                    !HasOnlyLocalEntries(code[n], code, flow.PredecessorsOf(n))) return false;
+            _buffer.WriteWord(op.Offset, set.Opcode);
+            _buffer.WriteWord(set.Offset, op.Opcode);
+            return true;
+        }
 
         bool Available(int at)
         {

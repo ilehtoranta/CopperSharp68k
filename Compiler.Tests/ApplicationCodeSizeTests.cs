@@ -90,8 +90,8 @@ public sealed partial class CompilerExecutionTests
 				// A two-byte instruction saving can become alignment padding
 				// before the next data object in a HUNK. Require a strict
 				// reduction in executable code and bound the whole image too.
-				int maxCode = policy.ShareReturnSequences ? policy.RemoveApplicationRegisterMoves ? 2794 : 2796 : 2802;
-				int maxImage = policy.ShareReturnSequences ? policy.RemoveApplicationRegisterMoves ? 4560 : 4564 : 4572;
+				int maxCode = policy.ShareReturnSequences ? policy.RemoveApplicationRegisterMoves ? 2784 : 2786 : 2792;
+				int maxImage = policy.ShareReturnSequences ? 4552 : 4560;
 				Assert.InRange(RomCodeBytes(result), 1, Math.Min(maxCode, RomCodeBytes(baseline) - 2));
 				Assert.InRange(result.Image.Length, 1, Math.Min(maxImage, baseline.Image.Length));
 				Assert.Equal(policy.RemoveApplicationRegisterMoves,

@@ -48,6 +48,46 @@ public sealed partial class M68kHotLoopTransportTests
 	}
 
 	[Theory]
+	[InlineData("copy", true)]
+	[InlineData("narrow", false)]
+	[InlineData("other", false)]
+	[InlineData("live", false)]
+	[InlineData("resume", false)]
+	[InlineData("unowned", false)]
+	[InlineData("entry", false)]
+	[InlineData("carry", false)]
+	public void ApplicationRegisterCopiesRetainObservableFlags(string shape, bool smaller)
+	{
+		var before = Build(false);
+		var after = Build(true);
+		CheckApplicationCleanup(before, after, smaller);
+
+		LinkedCode Build(bool enabled)
+		{
+			var a = NewAssembler(enabled);
+			a.GeneratedTransportRegistersOnly = true;
+			if (shape == "unowned") a.GeneratedCodeSizeRanges = [];
+			a.Mark("start");
+			if (shape == "entry") a.EmitBranch(M68kCondition.Equal, "alternate");
+			a.EmitWord(shape switch
+			{
+				"narrow" => 0x3404, // MOVE.W D4,D2
+				"other" => 0x2604,  // MOVE.L D4,D3
+				"carry" => 0x5382,  // SUBQ.L #1,D2
+				_ => 0x2404          // MOVE.L D4,D2
+			});
+			if (shape == "entry") a.Mark("alternate");
+			if (shape == "resume") a.MarkReturnAddress("resume");
+			a.EmitWord(0x2002); // MOVE.L D2,D0
+			SnapshotFlags(a);
+			if (shape != "live") a.EmitWord(0x7000);
+			Return(a);
+			a.Mark("end");
+			return Finish(a, M68kCpuTarget.M68000);
+		}
+	}
+
+	[Theory]
 	[InlineData("compare-source", true)]
 	[InlineData("compare-destination", true)]
 	[InlineData("compare-both", true)]
@@ -78,6 +118,14 @@ public sealed partial class M68kHotLoopTransportTests
 	{
 		var before = CopyProgram(shape, false);
 		var after = CopyProgram(shape, true);
+		if (shape is "compare-source" or "compare-destination" or "compare-both" or
+			"subtract-gap" or "compare-gap" or "entry-copy")
+		{
+			// The general register pass also handles these full-width uses.
+			// Require both paths to produce the same shorter instruction stream.
+			Assert.Equal(before.Bytes, after.Bytes);
+			before = CopyProgram(shape, false, optimize: false);
+		}
 		Assert.True(smaller == (after.Bytes.Length < before.Bytes.Length), $"{shape}: before {Convert.ToHexString(before.Bytes)}; after {Convert.ToHexString(after.Bytes)}");
 		foreach (var model in Models)
 		foreach (var value in new uint[] { 0, 1, 0x7fffffff, 0x80000000, 0xffffffff })
@@ -159,7 +207,7 @@ public sealed partial class M68kHotLoopTransportTests
 		GeneratedCodeSizeRanges = [("start", "end")]
 	};
 
-	private static LinkedCode CopyProgram(string shape, bool enabled)
+	private static LinkedCode CopyProgram(string shape, bool enabled, bool optimize = true)
 	{
 		var assembler = NewAssembler(enabled && shape != "policy-off");
 		assembler.Mark("start");
@@ -218,7 +266,7 @@ public sealed partial class M68kHotLoopTransportTests
 			if (shape == "byte-leaf-return") Return(assembler); else assembler.EmitWord(0x4E75);
 		}
 		if (shape == "address-addend") { assembler.MarkDataStart(); assembler.EmitAddress("copy", addend: 2); }
-		return Finish(assembler, shape == "unsupported-cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
+		return Finish(assembler, shape == "unsupported-cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000, optimize);
 	}
 
 	private static LinkedCode ByteProgram(string mode, bool optimize, byte value)

@@ -94,7 +94,11 @@ internal sealed partial class M68kPeepholeOptimizer
         for (int n = i; n <= back; n++)
         {
             var op = code[n];
-            if (op.Offset + op.Length != code[n + 1].Offset || !op.IsDecoded || HasInternalLabel(op) ||
+            if (op.Offset + op.Length != code[n + 1].Offset || !op.IsDecoded ||
+                // A folded frame load can contain an unreferenced IL
+                // position. The load and its operand remain intact.
+                HasInternalLabel(op) && (header != i + 2 || n != i + 1 ||
+                    !CanFoldAcrossUnreferencedIlLabels(op.Offset, op.Offset + op.Length)) ||
                 HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _) ||
                 n != test + 1 && op.Offset != jump.Offset && op.Kind != M68kInstructionKind.Normal)
                 return false;

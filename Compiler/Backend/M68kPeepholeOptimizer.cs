@@ -3713,7 +3713,11 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 					(sourceMode == 1 && (store.Opcode & 7) == temporary) ||
 					IsReferencedLabelAt(store.Offset) ||
 					!dataflow.TryGetFacts(store.Offset, out var storeFacts) ||
-					HasNamedEntry(lea.Offset, store.Offset + store.Length) ||
+					// Generated diagnostic positions do not enter the store.
+					// Referenced positions and return sites still block folding.
+					HasNamedEntry(lea.Offset, store.Offset + store.Length, allowGeneratedMarkers: true) ||
+					_assembler.HasReturnAddressInRange(lea.Offset + 1, store.Offset + store.Length) ||
+					!PlainOperand(lea) || !PlainOperand(store) ||
 					!CanFoldAcrossUnreferencedIlLabels(lea.Offset, store.Offset + store.Length, true) ||
 					!InterveningInstructionsPreserveLeaBase(
 						instructions,

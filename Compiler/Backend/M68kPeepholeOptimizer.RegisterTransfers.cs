@@ -705,11 +705,12 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
-    private bool HasNamedEntry(int start, int end, string? allowed = null)
+    private bool HasNamedEntry(int start, int end, string? allowed = null, bool allowGeneratedMarkers = false)
     {
         IEnumerable<string> names = _assembler.AnalysisLabelNames ?? (IEnumerable<string>)_buffer.Labels.Keys;
         foreach (var name in names)
             if (name != allowed && _buffer.Labels.TryGetValue(name, out int offset) && offset > start && offset < end &&
+                !(allowGeneratedMarkers && name.StartsWith("generated:", StringComparison.Ordinal)) &&
                 !(name.StartsWith("method:", StringComparison.Ordinal) &&
                   (name.Contains(":IL_", StringComparison.Ordinal) || name.Contains(":BB", StringComparison.Ordinal))))
                 return true;

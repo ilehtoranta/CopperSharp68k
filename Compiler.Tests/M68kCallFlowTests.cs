@@ -17,9 +17,9 @@ public sealed class M68kCallFlowTests(ITestOutputHelper output)
     [Theory]
     [CpuBudget(36, 186, 36, 42, 36, 15, 36, 15, nameof(CallFlowFixture.Keep))]
     [CpuBudget(38, 174, 38, 39, 38, 15, 38, 15, nameof(CallFlowFixture.Sink))]
-    [CpuBudget(50, 1656, 50, 363, 50, 241, 50, 241, nameof(CallFlowFixture.Sum))]
-    [CpuBudget(64, 1620, 64, 383, 64, 250, 64, 250, nameof(CallFlowFixture.Swap))]
-    [CpuBudget(50, 3060, 50, 650, 50, 304, 50, 304, nameof(CallFlowFixture.NonTail))]
+    [CpuBudget(40, 984, 40, 195, 40, 110, 40, 110, nameof(CallFlowFixture.Sum))]
+    [CpuBudget(46, 232, 48, 54, 46, 22, 46, 22, nameof(CallFlowFixture.Swap))]
+    [CpuBudget(48, 2932, 48, 618, 48, 272, 48, 272, nameof(CallFlowFixture.NonTail))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()
@@ -50,6 +50,12 @@ public sealed class M68kCallFlowTests(ITestOutputHelper output)
             };
             Check((int)x, (int)y, expected);
         }
+        if (name == nameof(CallFlowFixture.Swap))
+        {
+            // The original tail count is a full unsigned longword.
+            foreach (uint n in new uint[] { 0x10000, 0x10001, 0x80000000, uint.MaxValue })
+                Check(51, unchecked((int)n), (n & 1) == 0 ? 51u : ~51u);
+        }
         output.WriteLine($"BENCH {target} {name} {image.Code.Length} {peak}");
         Assert.InRange(peak, 1, cycles);
         void Check(int i, int n, uint expected)
@@ -61,13 +67,14 @@ public sealed class M68kCallFlowTests(ITestOutputHelper output)
             cpu.Reset(0x10000 + image.EntryPoint, 0x18000);
             for (int r = 0; r < 8; r++) cpu.State.D[r] = 0xCAFE0000u + (uint)r;
             uint low = 0x18000;
-            for (int k = 0; k < 2500 + 80 * n && cpu.State.ProgramCounter != 0x1000; k++)
+            int steps = name == nameof(CallFlowFixture.Swap) ? 128 : 2500 + 80 * n;
+            for (int k = 0; k < steps && cpu.State.ProgramCounter != 0x1000; k++)
             {
                 cpu.ExecuteInstruction();
                 low = Math.Min(low, cpu.State.A[7]);
             }
             if (name is nameof(CallFlowFixture.Sum) or nameof(CallFlowFixture.Swap))
-                Assert.InRange(low, 0x17FF0u, 0x18000u);
+                Assert.Equal(0x17FFCu, low); // only the return address of X or Y
             if (name == nameof(CallFlowFixture.NonTail) && n == 32)
                 Assert.True(low < 0x17FF0u);
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);

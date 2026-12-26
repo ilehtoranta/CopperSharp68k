@@ -189,14 +189,24 @@ internal sealed partial class M68kPeepholeOptimizer
 
     private bool EmitArithmeticStream(int begin, int exit, int counter, int bound, int count,
         ArithmeticStream plan, string loop, string done, List<BranchFixup> branches,
-        int cold = 0, int coldEnd = 0, int origin = 0, bool longCountdown = false, bool testLongLength = false)
+        int cold = 0, int coldEnd = 0, int origin = 0, bool longCountdown = false, bool testLongLength = false,
+        bool compactEntry = false)
     {
-        if (testLongLength && (bound < 0 || longCountdown || origin != 0)) return false;
+        if (testLongLength && (bound < 0 || origin != 0)) return false;
         if (bound < 0 && (count -= origin) <= 0) return false;
-        if (longCountdown && (bound < 0 || counter == bound || origin != 0 || plan.ExitCondition != 1))
+        // A long countdown can destructively use the bound if the caller
+        // proved it dead at exit and requested a test instead of a copy.
+        if (longCountdown && (bound < 0 || (counter == bound) != testLongLength ||
+            origin != 0 || plan.ExitCondition != 1))
             return false;
         int seed = bound >= 0 ? (counter == bound ? 6 : 8) : count <= 128 ? 2 : 4;
-        if (longCountdown || testLongLength) seed = 6;
+        // A short entry keeps a rotated full-length loop within the
+        // footprint of an already relaxed CMP/Bcc and BRA. Reserve room
+        // for the decrement, back edge and at most one alignment word.
+        bool shortEntry = longCountdown && (testLongLength || compactEntry) &&
+            plan.Setup.Count + plan.Body.Count <= 58 &&
+            plan.Finish == 0 && !plan.FinishExtension.HasValue;
+        if (longCountdown || testLongLength) seed = shortEntry ? 4 : 6;
         if (bound >= 0 && origin >= 8) seed += 2;
         if (plan.Finish != 0) seed += 2;
         if (plan.FinishExtension.HasValue) seed += 2;
@@ -205,7 +215,9 @@ internal sealed partial class M68kPeepholeOptimizer
         // A bottom-tested loop can move its old test label to the
         // empty exit. Preserve the DBcc header and retire the
         // alignment of the eliminated compare.
-        _assembler.RetireLoopAlignments(begin, exit, loop);
+        // Moving the ascending index setup across the entry branch
+        // must not add padding at the old comparison label.
+        _assembler.RetireLoopAlignments(begin, exit, shortEntry && plan.Setup.Count != 0 ? null : loop);
         MoveLabelsToOffset(begin + 2, exit, begin);
         foreach (var branch in branches) _buffer.Branches.Remove(branch);
         if (coldEnd > cold)
@@ -219,7 +231,8 @@ internal sealed partial class M68kPeepholeOptimizer
             Write(testLongLength ? 0x4A80 | bound : 0x2000 | counter << 9 | bound);
             _buffer.Labels[done] = exit;
             _buffer.Branches.Add(new(at, done));
-            Write(0x6700); Write(0);
+            if (shortEntry) Write(0x6702);
+            else { Write(0x6700); Write(0); }
         }
         else if (bound >= 0)
         {

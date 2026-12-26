@@ -102,8 +102,10 @@ internal sealed partial class M68kPeepholeOptimizer
 		// call. Here the application method gate excludes EH/GC-sensitive frames,
 		// and we only delete decoded, register-only MOVE/MOVEA/MOVEQ instructions.
 		// All normal CFG successors, ABI registers and condition codes stay live.
-		foreach (var move in dataflow.Instructions)
+		var code = dataflow.Instructions;
+		for (int i = 0; i < code.Count; i++)
 		{
+			var move = code[i];
 			var family = move.Opcode & 0xF000;
 			var registerMove = family is 0x1000 or 0x2000 or 0x3000 &&
 				(move.Opcode >> 3 & 7) <= 1 && (move.Opcode >> 6 & 7) <= 1;
@@ -120,7 +122,7 @@ internal sealed partial class M68kPeepholeOptimizer
 			if (!effects.CanRemoveWhenOutputsDead || effects.IsBarrier ||
 				(effects.DefinesData & facts.LiveDataAfter) != 0 ||
 				(effects.DefinesAddress & facts.LiveAddressAfter) != 0 ||
-				(effects.WritesConditions & facts.LiveConditionsAfter) != 0 ||
+				(effects.WritesConditions & facts.LiveConditionsAfter) != 0 && !RepeatsFlags(i) ||
 				effects.ReadsMemory != M68kMemorySet.None || effects.WritesMemory != M68kMemorySet.None ||
 				effects.StackDelta != 0 || (effects.DefinesAddress & 0x80) != 0) continue;
 			_buffer.RemoveBytes(move.Offset, move.Length);
@@ -128,6 +130,19 @@ internal sealed partial class M68kPeepholeOptimizer
 			return true;
 		}
 		return false;
+
+		// A branch can use the flags from the preceding full-width
+		// producer. The second MOVE may be dead except for those flags.
+		bool RepeatsFlags(int i)
+		{
+			if (i == 0 || (code[i].Opcode & 0xF1F8) != 0x2000 ||
+				dataflow.PredecessorsOf(i) is not [var prior] || prior != i - 1 ||
+				!HasOnlyLocalEntries(code[i], code, dataflow.PredecessorsOf(i))) return false;
+			var set = code[i - 1];
+			return set.Offset + set.Length == code[i].Offset && PlainOperand(set) &&
+				GeneratedSizeEligible(set.Offset, code[i].Offset + 2) &&
+				SuppliesTestFlags(set.Opcode, code[i].Opcode & 7, 2);
+		}
 	}
 
 	private void RecordGeneratedTransportRewrite(int bytes) => _assembler.RecordCodeSizeRewrite(
