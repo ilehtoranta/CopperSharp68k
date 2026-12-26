@@ -64,6 +64,18 @@ public sealed class HunkCallTargetPlacementTests
 		Assert.Equal(removed ? (mask ? 0x4A00 : set) : (mask ? 0x0280 : 0x48C0), word);
 	}
 
+	[Theory]
+	[InlineData(0x4483, 0x0283, 255, false, 0x4403)]
+	[InlineData(0x4483, 0x0283, 255, true, 0x4883)]
+	[InlineData(0x4482, 0x0283, 255, false, 0x4883)]
+	[InlineData(0x4483, 0x0282, 255, false, 0x4883)]
+	[InlineData(0x4483, 0x0283, 511, false, 0x4883)]
+	public void NarrowsOnlyIsolatedMaskedNegations(int neg, int and, int mask, bool entry, int expected)
+	{
+		Assert.Equal(expected, LinkSequence([0x4E71, 0x4E71, 0x4883, 0x48C3],
+			[(ushort)neg, (ushort)and, 0, (ushort)mask], entry));
+	}
+
 	private static int LinkSequence(int first, int middle, int last, bool entry) =>
 		LinkSequence([(ushort)first, (ushort)middle], [(ushort)last], entry);
 
