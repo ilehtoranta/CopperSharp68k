@@ -11,6 +11,45 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class HunkCallTargetPlacementTests
 {
 	[Theory]
+	[InlineData(0x2210, false, true)]  // MOVE.L (A0),D1
+	[InlineData(0x2218, false, false)] // MOVE.L (A0)+,D1
+	[InlineData(0x2001, false, false)] // MOVE.L D1,D0
+	[InlineData(0x2210, true, false)]
+	public void RemovesOnlyProvenRedundantAddressCopies(int middle, bool entry, bool removed)
+	{
+		var a = new M68kAssembler
+		{
+			GeneratedCodeSizeOptions = new() { PlaceHunkCallTargets = true },
+			CompactHunkAddresses = true,
+		};
+		a.EmitJmp("caller", external: false);
+		a.Mark(M68kAssembler.HunkTableInsertionLabel);
+		while (a.Offset < 0x10000) a.EmitWord(0x4E71);
+		a.Mark("caller");
+		a.EmitWord(0x2040); // MOVEA.L D0,A0
+		a.EmitWord((ushort)middle);
+		if (entry) a.Mark("alternate");
+		a.EmitWord(0x2040);
+		a.EmitWord(0x4E75);
+		a.Mark("lookup");
+		a.EmitWord(0x41FA);
+		a.EmitPcRelativeWord("table");
+		a.EmitWord(0x7000);
+		a.EmitWord(0x4E75);
+		a.Mark("lookup:end");
+		a.MarkDataStart();
+		a.EmitLong(0);
+		a.Mark("table");
+		a.EmitAddress("caller");
+		a.EmitAddress(entry ? "alternate" : "caller");
+		a.TrackHunkFunctionAddressTable("lookup", "lookup:end", "table", 2);
+
+		var image = a.Link(0, new Dictionary<string, uint>(), accountForRelocations: true);
+		var code = image.Bytes.AsSpan(image.Labels["caller"]);
+		Assert.Equal(removed ? 0x4E75 : 0x2040, BinaryPrimitives.ReadUInt16BigEndian(code[4..]));
+	}
+
+	[Theory]
 	[InlineData(false)]
 	[InlineData(true)]
 	public void MovesTheTargetOfASingleLongHunkCall(bool forward)

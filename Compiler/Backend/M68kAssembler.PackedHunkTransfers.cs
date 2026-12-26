@@ -134,6 +134,13 @@ internal sealed partial class M68kAssembler
 		ExchangeTransfers(includeShortRelocations: true, span: 3);
 		ExchangeTransfers(includeShortRelocations: false, finalLimit);
 		ExchangeTransfers(includeShortRelocations: false, finalLimit, span: 4);
+		if (FoldPackedAddressCopies(rewritten ?? packed) is { } folded)
+		{
+			rewritten = folded;
+			while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } compact)
+				rewritten = compact;
+			ExchangeTransfers(includeShortRelocations: false);
+		}
 		return rewritten;
 
 		void ExchangeTransfers(bool includeShortRelocations, int? limit = null, int span = 1)
