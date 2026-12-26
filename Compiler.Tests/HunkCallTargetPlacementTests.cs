@@ -110,10 +110,11 @@ public sealed class HunkCallTargetPlacementTests
 	}
 
 	[Theory]
-	[InlineData(false, false)]
-	[InlineData(true, false)]
-	[InlineData(true, true)]
-	public void ExchangesFarTargetsAcrossAPinnedWordBranch(bool forward, bool fundWidening)
+	[InlineData(false, false, false)]
+	[InlineData(true, false, false)]
+	[InlineData(true, true, false)]
+	[InlineData(true, false, true)]
+	public void ExchangesFarTargetsAcrossAPinnedWordBranch(bool forward, bool fundWidening, bool movePair)
 	{
 		const string target = "method:target";
 		const string partner = "method:partner";
@@ -162,6 +163,16 @@ public sealed class HunkCallTargetPlacementTests
 			a.EmitWord(0x4E75);
 		}
 
+		if (movePair)
+		{
+			// Widening both calls would cost more than shortening the JSR.
+			a.Mark("method:neighbor");
+			a.EmitBsr(target);
+			a.EmitBsr(target);
+			a.EmitWord(0x4E75);
+			a.Mark("method:neighbor:end");
+		}
+
 		Pad(0x1B000);
 		a.Mark("lookup");
 		a.EmitWord(0x41FA);
@@ -179,7 +190,7 @@ public sealed class HunkCallTargetPlacementTests
 
 		var image = a.Link(0, new Dictionary<string, uint>(), accountForRelocations: true);
 
-		Assert.Equal(originalBytes - (fundWidening ? 4 : 2), image.Bytes.Length);
+		Assert.Equal(originalBytes - (movePair ? 6 : fundWidening ? 4 : 2), image.Bytes.Length);
 		if (fundWidening)
 		{
 			Assert.True(image.Labels["compact"] + 2 <= ushort.MaxValue);
@@ -193,6 +204,16 @@ public sealed class HunkCallTargetPlacementTests
 			Assert.Equal(image.Labels[target + "-fence:end"], image.Labels[partner]);
 		}
 		Assert.DoesNotContain(image.Relocations, relocation => relocation.Offset > ushort.MaxValue);
+		if (movePair)
+		{
+			var neighbor = image.Labels["method:neighbor"];
+			Assert.Equal(image.Labels[target + ":end"], neighbor);
+			foreach (var source in new[] { neighbor, neighbor + 2 })
+			{
+				Assert.Equal(0x61, image.Bytes[source]);
+				Assert.Equal(image.Labels[target], source + 2 + unchecked((sbyte)image.Bytes[source + 1]));
+			}
+		}
 		AssertCall("caller", target);
 		AssertCall("crossing", "pinned");
 
@@ -212,7 +233,7 @@ public sealed class HunkCallTargetPlacementTests
 			a.Mark(name + "-fence:end");
 			a.Mark(name);
 			a.EmitWord(name == target ? (ushort)0x7001 : (ushort)0x7002);
-			Pad(start + 14);
+			Pad(start + (movePair && name == partner ? 20 : 14));
 			a.EmitWord(0x4E75);
 			a.Mark(name + ":end");
 		}

@@ -8,7 +8,7 @@ namespace CopperSharp.Compiler.Backend;
 internal sealed partial class M68kAssembler
 {
 	private HunkFunctionTableLayout? TryExchangePackedTransfer(HunkFunctionTableLayout layout, bool moveTarget,
-		int sizeLimit, bool includeShortRelocations)
+		int sizeLimit, bool includeShortRelocations, int span)
 	{
 		const int tolerance = 128;
 		var slots = GetPackedCodeBoundaries(layout);
@@ -21,8 +21,13 @@ internal sealed partial class M68kAssembler
 
 		// Adjacent closed boundaries keep fallthrough methods together.
 		var groups = GetPackedHunkTransfers(layout, longOnly: !includeShortRelocations)
-			.GroupBy(call => RangeIndex(moveTarget ? _labels[call.Target] : call.Offset))
-			.Where(group => group.Key > 0 && group.Key < slots.Length)
+			.SelectMany(call =>
+			{
+				var last = RangeIndex(moveTarget ? _labels[call.Target] : call.Offset);
+				return Enumerable.Range(last - span + 1, span).Select(first => (first, call));
+			})
+			.GroupBy(pair => pair.first, pair => pair.call)
+			.Where(group => group.Key > 0 && group.Key + span <= slots.Length)
 			.OrderByDescending(group => group.Count()).ThenByDescending(group => group.Key);
 		// Check crossing branches close to their limit before projecting the
 		// entire image. The rewriter validates exact widths after shortening.
@@ -37,7 +42,7 @@ internal sealed partial class M68kAssembler
 		foreach (var calls in groups)
 		{
 			var start = slots[calls.Key - 1];
-			var end = slots[calls.Key];
+			var end = slots[calls.Key + span - 1];
 			var bytes = end - start;
 			var reach = 32768 + 2 * calls.Count();
 			bool Inside(int offset) => offset >= start && offset < end;
