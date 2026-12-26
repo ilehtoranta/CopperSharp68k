@@ -979,7 +979,9 @@ internal static partial class M68kRegisterAllocatorPipeline
 			var allocation = M68kGraphColoringAllocator.Allocate(
 				function,
 				interference);
-			if (iteration == 1 && allocation.SpilledValues.Count == 0)
+			if (iteration == 1 && allocation.SpilledValues.Count != 0)
+				ScheduleSpilledReduction(function, ref blockLiveness, ref instructionLiveness, ref interference, ref allocation);
+			else if (iteration == 1)
 			{
 				ShareLargeConstants(function, ref blockLiveness, ref instructionLiveness, ref interference, ref allocation);
 				HoistInvariantTerm(function, ref blockLiveness, ref instructionLiveness, ref interference, ref allocation);

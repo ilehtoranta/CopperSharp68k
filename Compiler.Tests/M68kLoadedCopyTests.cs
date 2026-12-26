@@ -8,25 +8,32 @@ using Xunit.Abstractions;
 
 namespace CopperSharp.Compiler.Tests;
 
-public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
+public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void PostincrementAddressArithmeticKeepsTheReadAndAddressUpdates(bool subtract)
+    [CpuBudget(6, 34, 6, 8, 6, 3, 6, 3, false)]
+    [CpuBudget(6, 34, 6, 8, 6, 3, 6, 3, true)]
+    public void PostincrementAddressArithmeticKeepsTheReadAndAddressUpdates(
+        M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, bool subtract)
     {
         var before = AddressArithmetic(false, subtract);
-        var after = AddressArithmetic(true, subtract);
+        var after = AddressArithmetic(true, subtract, target);
+        Assert.Equal(bytes, after.Length);
+        long peak = 0;
         Assert.Equal(before.Length - 2, after.Length);
         Assert.Equal(subtract ? "93D8" : "D3D8", Convert.ToHexString(after.AsSpan(0, 2)));
         for (ushort flags = 0; flags < 32; flags++)
         {
-            var original = Execute(before, M68kCpuModel.M68000, 128, flags);
-            var optimized = Execute(after, M68kCpuModel.M68000, 128, flags);
+            var original = Execute(before, model, 128, flags);
+            var optimized = Execute(after, model, 128, flags);
             Assert.Equal(original.Accesses, optimized.Accesses);
             Assert.Equal(original.Flags, optimized.Flags);
             Assert.Equal(original.Registers, optimized.Registers);
+            Assert.True(optimized.Cycles <= original.Cycles);
+            peak = Math.Max(peak, optimized.Cycles);
         }
+        output.WriteLine($"BENCH {target} {(subtract ? "PostSubLong" : "PostAddLong")} {after.Length} {peak}");
+        Assert.InRange(peak, 1, cycles);
     }
 
     [Theory]
@@ -34,11 +41,15 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
     [InlineData("live")]
     [InlineData("flags")]
     [InlineData("stack")]
-    [InlineData("cpu")]
-    public void AddressArithmeticKeepsObservableIntermediateState(string guard) =>
-        Assert.Equal(AddressArithmetic(false, false, guard), AddressArithmetic(true, false, guard));
+    public void AddressArithmeticKeepsObservableIntermediateState(string guard)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+            Assert.Equal(AddressArithmetic(false, false, target, guard), AddressArithmetic(true, false, target, guard));
+    }
 
-    private static byte[] AddressArithmetic(bool optimize, bool subtract, string guard = "")
+    private static byte[] AddressArithmetic(bool optimize, bool subtract,
+        M68kCpuTarget target = M68kCpuTarget.M68000, string guard = "")
     {
         var a = new M68kAssembler();
         a.EmitWord(guard == "stack" ? (ushort)0x221F : (ushort)0x2218); // MOVE.L (A0)+,D1
@@ -53,12 +64,16 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         a.SetInstructionEffects(a.Offset, new(255, 0, 255, 128, M68kConditionCodeSet.All,
             M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
         a.EmitWord(0x4E75);
-        if (optimize) a.OptimizeForCpu(guard == "cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
+        if (optimize) a.OptimizeForCpu(target);
         return a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
     }
 
-    [Fact]
-    public void AbsoluteShortPointerLoadsPreserveSignExtensionAndDestination()
+    [Theory]
+    [InlineData(M68kCpuTarget.M68000)]
+    [InlineData(M68kCpuTarget.M68020)]
+    [InlineData(M68kCpuTarget.M68040)]
+    [InlineData(M68kCpuTarget.M68060)]
+    public void AbsoluteShortPointerLoadsPreserveSignExtensionAndDestination(M68kCpuTarget target)
     {
         var a = new M68kAssembler();
         a.EmitWord(0x307C); a.EmitWord(0x8000); // MOVEA.W #$8000,A0
@@ -66,7 +81,7 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         a.EmitWord(0x227C); a.EmitLong(0xFFFFFFFE); // MOVEA.L #-2,A1
         a.EmitWord(0x2451); // MOVEA.L (A1),A2
         a.EmitWord(0x4E75);
-        a.OptimizeForM68000();
+        a.OptimizeForCpu(target);
         var linked = a.Link(0x10000, new Dictionary<string, uint>());
         Assert.Equal("207880002478FFFE4E75", Convert.ToHexString(linked.Bytes));
     }
@@ -78,7 +93,7 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
     [InlineData("wide")]
     [InlineData("fixup")]
     [InlineData("stack")]
-    [InlineData("cpu")]
+    [InlineData("alignment")]
     public void AbsolutePointerLoadsKeepObservableAddressSetup(string guard)
     {
         var a = new M68kAssembler();
@@ -91,8 +106,13 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             a.SetInstructionEffects(a.Offset, new(0, 0, 1, 1, M68kConditionCodeSet.None,
                 M68kConditionCodeSet.None, M68kMemorySet.Indirect, M68kMemorySet.None, 0, false, false));
         a.EmitWord(guard switch { "stack" => 0x2057, "live" => 0x2450, _ => 0x2050 });
+        if (guard == "alignment")
+        {
+            a.Mark("aligned");
+            a.RequestLongAlignment("aligned");
+        }
         a.EmitWord(0x4E75);
-        a.OptimizeForCpu(guard == "cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
+        a.OptimizeForCpu(guard == "alignment" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
         Assert.Contains(a.GetInstructionStream(), i => (i.Opcode & 0xF1F8) == 0x2050);
     }
 
@@ -1695,8 +1715,9 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
                 }
                 break;
         }
+        bool direct = shape is "AffineDirect" or "AffineWrite";
         CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, live, mask, deadBase,
-            shape is "AffineDirect" or "AffineWrite");
+            sameSize: direct, keepLiteral: direct && target is M68kCpuTarget.M68040 or M68kCpuTarget.M68060);
     }
 
     [Theory]
@@ -2305,6 +2326,7 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
                         a.EmitBranch(M68kCondition.Equal, join);
                         Words(0xD480);
                         a.Mark(join);
+                        Words(0xB585); // Observe the changed D2 before the next zero extension.
                     }
                     if (shape == "upperEntry") a.Mark("external_entry");
                     Words(0x7400);
@@ -2335,20 +2357,28 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             a.EmitWord(0x4E75);
             var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
             a.OptimizeForCpu(target);
-            Assert.Equal(before, a.Link(0x10000, new Dictionary<string, uint>()).Bytes);
+            // The mask still needs the shifted value. A word shift
+            // supplies all its input bits while saving two cycles.
+            if (target == M68kCpuTarget.M68000 && shape is "shiftLive" or "shiftEntry" or "multiBit")
+                before[1] = 0x49; // LSR.W #5,D1
+            var linked = a.Link(0x10000, new Dictionary<string, uint>());
+            if (shape == "shiftEntry") Assert.Equal(2, linked.Labels["external_entry"]);
+            Assert.Equal(before, linked.Bytes);
         }
     }
 
-    private void CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
+    private byte[] CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false, bool sameSize = false,
-        bool keepLiteral = false)
+        bool keepLiteral = false, int deadData = 0, IReadOnlyDictionary<string, uint>? symbols = null)
     {
-        a.SetInstructionEffects(a.Offset, new((ushort)(scratch ? 253 : 255), 0, (ushort)(deadBase ? 125 : 127), 128, live,
+        if (scratch) deadData |= 2;
+        a.SetInstructionEffects(a.Offset, new((ushort)(255 & ~deadData), 0, (ushort)(deadBase ? 125 : 127), 128, live,
             M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
         a.EmitWord(0x4E75);
-        var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        symbols ??= new Dictionary<string, uint>();
+        var before = a.Link(0x10000, symbols).Bytes;
         a.OptimizeForCpu(target);
-        var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        var code = a.Link(0x10000, symbols).Bytes;
         long peak = 0, prior = 0;
         foreach (uint value in new uint[] { 0, 1, 2, 3, 127, 128, 199, 200, 201, 255, 0x7FFF, 0x8000, 0xA5550002, 0x7FFFFFFF, 0x80000000, 0xA5550001, 0xFFFFFFFD, uint.MaxValue })
         {
@@ -2356,7 +2386,7 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             var original = Execute(before, model, 128, flags, value);
             var result = Execute(code, model, 128, flags, value);
             for (int i = 0; i < original.Registers.Length; i++)
-                if ((!scratch || i != 1) && (!deadBase || i != 9)) Assert.Equal(original.Registers[i], result.Registers[i]);
+                if ((i >= 8 || (deadData & (1 << i)) == 0) && (!deadBase || i != 9)) Assert.Equal(original.Registers[i], result.Registers[i]);
             Assert.Equal(original.Flags & mask, result.Flags & mask);
             Assert.Equal(original.Accesses, result.Accesses);
             Assert.Equal(original.Memory, result.Memory);
@@ -2369,12 +2399,12 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
         else if (sameSize)
         {
             Assert.Equal(before.Length, code.Length);
-            if (target is M68kCpuTarget.M68000 or M68kCpuTarget.M68020) Assert.True(peak < prior);
-            else Assert.Equal(before, code);
+            Assert.True(peak < prior);
         }
         else Assert.True(code.Length < before.Length);
         Assert.InRange(code.Length, 1, bytes);
         Assert.InRange(peak, 1, cycles);
+        return code;
     }
 
     [Theory]
@@ -2721,7 +2751,19 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             a.EmitWord(0x4E75);
             var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
             a.OptimizeForCpu(target);
-            Assert.Equal(before, a.Link(0x10000, new Dictionary<string, uint>()).Bytes);
+            // Keep the observable boolean and its use, allowing only the
+            // equivalent EXTB.L on cores with byte-to-long extension.
+            if (target != M68kCpuTarget.M68000 && shape is "booleanLive" or "booleanAlias" or "booleanCarry")
+                before = [.. before.AsSpan(0, 2), 0x49, 0xC1, .. before.AsSpan(6)];
+            var linked = a.Link(0x10000, new Dictionary<string, uint>());
+            if (shape == "booleanEntry")
+            {
+                // Both extension instructions and the entry at EXT.L
+                // survive. The private NEG/ADD suffix becomes SUB.
+                Assert.Equal(4, linked.Labels["external_entry"]);
+                before = [0x5D, 0xC1, 0x48, 0x81, 0x48, 0xC1, 0x90, 0x81, 0x4E, 0x75];
+            }
+            Assert.Equal(before, linked.Bytes);
         }
     }
 
@@ -2741,8 +2783,11 @@ public sealed class M68kLoadedCopyTests(ITestOutputHelper output)
             bus.Inner.Memory[0x3040] = (byte)sample;
         }
         cpu.State.A[0] = 0x3040; cpu.State.A[1] = (uint)(0x3040 + distance);
-        for (var n = 0; n < 1000 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
+        for (var n = 0; n < 2048 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
         Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+        // An exception vector can lead through empty RAM to the stop
+        // address. Require a real return through the original stack too.
+        Assert.Equal(0x80004u, cpu.State.A[7]);
         return new(bus.Inner.Memory.AsSpan(0x3000, 512).ToArray(), cpu.State.D.ToArray().Concat(cpu.State.A.ToArray()).ToArray(),
             cpu.State.StatusRegister, bus.Accesses.ToArray(), (long)cpu.State.Cycles);
     }

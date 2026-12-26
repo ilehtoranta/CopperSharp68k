@@ -1184,19 +1184,21 @@ public sealed partial class CompilerExecutionTests
 		Assert.Equal(1, probe.Opens);
 		Assert.Equal(1, probe.Reads);
 		Assert.Equal(1, probe.Closes);
-		Assert.Equal(2_050, cycles);
-		Assert.Equal(171, instructions);
+		Assert.Equal(2_034, cycles);
+		Assert.Equal(168, instructions);
 	}
 
-	[Fact]
+	[Theory]
+	[CpuBudget(54, 203882, 58, 59926, 54, 19978, 54, 19978)]
 	[Trait("Category", "Benchmark")]
-	public void StopwatchBenchmarkCrcLoopHasPinnedMc68000Cost()
+	public void StopwatchBenchmarkCrcLoopHasPinnedCost(M68kCpuTarget target, M68kCpuModel model,
+		int maxBytes, int maxCycles)
 	{
 		var result = AmigaM68kCompiler.Compile(new M68kCompilationRequest
 		{
 			AssemblyPath = typeof(StopwatchBenchmarkExample.Program).Assembly.Location,
 			EntryPoint = "StopwatchBenchmarkExample.Program::ComputeCrc32",
-			Cpu = M68kCpuTarget.M68000,
+			Cpu = target,
 			ExceptionMode = M68kExceptionMode.Full,
 			OutputFormat = M68kOutputFormat.Hunk,
 			RuntimeProfile = M68kRuntimeProfile.Application
@@ -1206,14 +1208,19 @@ public sealed partial class CompilerExecutionTests
 		long cycles = 0;
 		var checksum = Execute(
 			bus,
-			M68kCpuModel.M68000,
+			model,
 			HunkLoadAddress + result.EntryPoint,
 			beforeInstruction: (_, _) => instructions++,
 			afterReturn: state => cycles = state.Cycles);
 
 		Assert.Equal(0x003A_981Du, checksum);
-		Assert.Equal(442_500, cycles);
-		Assert.Equal(54_796, instructions);
+		Assert.InRange(result.Code.Length, 1, maxBytes);
+		Assert.InRange(cycles, 1, maxCycles);
+		Assert.InRange(instructions, 1, 19_978);
+		var assembler = new M68kAssembler();
+		for (int n = 0; n < result.Code.Length; n += 2)
+			assembler.EmitWord(BinaryPrimitives.ReadUInt16BigEndian(result.Code.AsSpan(n)));
+		M68kBudgetChecks.AssertStackFree(assembler);
 	}
 
 	[Fact]
@@ -7203,9 +7210,9 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData("CacheBoundaryLoop240Entry", "CacheBoundaryLoop240", 198, 0, true)]
-	[InlineData("CacheBoundaryLoop256Entry", "CacheBoundaryLoop256", 208, 0, true)]
-	[InlineData("CacheBoundaryLoop280Entry", "CacheBoundaryLoop280", 238, 0, true)]
+	[InlineData("CacheBoundaryLoop240Entry", "CacheBoundaryLoop240", 196, 0, true)]
+	[InlineData("CacheBoundaryLoop256Entry", "CacheBoundaryLoop256", 206, 0, true)]
+	[InlineData("CacheBoundaryLoop280Entry", "CacheBoundaryLoop280", 236, 0, true)]
 	public void Mc68020LoopCacheBoundaryCorpusReportsFinalFootprints(
 		string entry,
 		string loopMethod,
@@ -7285,7 +7292,7 @@ public sealed partial class CompilerExecutionTests
 		Assert.Contains("\tmove.l\td0,-(a7)", result.Text, StringComparison.Ordinal);
 		Assert.DoesNotContain("\tmove.l\td1,-(a7)", result.Text, StringComparison.Ordinal);
 		Assert.Contains("\tmovea.w\t#$0003,a1", result.Text, StringComparison.Ordinal);
-		Assert.Contains("\tbsr.w\tC68K_method_", result.Text, StringComparison.Ordinal);
+		Assert.Contains("\tbsr.s\tC68K_method_", result.Text, StringComparison.Ordinal);
 		Assert.DoesNotContain("\tmove.l\t12(a7),d0", result.Text, StringComparison.Ordinal);
 		Assert.DoesNotContain("\tmove.l\t8(a7),d1", result.Text, StringComparison.Ordinal);
 		Assert.Contains("\taddq.l\t#4,a7", result.Text, StringComparison.Ordinal);
@@ -9176,10 +9183,9 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[MemberData(nameof(CpuTargets))]
+	[CpuBudget(28, 288, 30, 63, 28, 33, 28, 33)]
 	public void PromotesLoopCounterAcrossRegisterAbiCall(
-		M68kCpuTarget target,
-		M68kCpuModel model)
+		M68kCpuTarget target, M68kCpuModel model, int maxBytes, int maxCycles)
 	{
 		const uint importAddress = 0x0000_2300;
 		var result = AmigaM68kCompiler.Compile(new M68kCompilationRequest
@@ -9195,18 +9201,27 @@ public sealed partial class CompilerExecutionTests
 			}
 		});
 		var bus = CreateHunkBus(result);
+		int calls = 0;
 		bus.RegisterGateway(importAddress, state =>
 		{
+			Assert.Equal((uint)(3 - calls++), state.D[0]);
+			Assert.Equal(0u, state.D[1]);
 			state.D[2] = state.D[0] + state.D[1];
 		});
 
-		Assert.Equal(6u, Execute(bus, model, HunkLoadAddress + result.EntryPoint));
+		long cycles = 0;
+		Assert.Equal(6u, Execute(bus, model, HunkLoadAddress + result.EntryPoint,
+			afterReturn: state => cycles = state.Cycles));
+		Assert.Equal(3, calls);
+		Assert.InRange(result.Code.Length, 1, maxBytes);
+		Assert.InRange(cycles, 1, maxCycles);
+		M68kBudgetChecks.AssertAllocation(result);
 		Assert.Matches(
 			@"\tsub(?:\.l\td[0-7],d[0-7]|q\.l\t#[1-8],d[0-7])",
 			result.Text);
-		Assert.Matches(
-			@"\t(?:cmp\.l\td[0-7],d[0-7]|cmpi\.l\t#[^,]+,d[0-7])",
-			result.Text);
+		Assert.Matches(target == M68kCpuTarget.M68020
+			? @"\tcmp\.l\td[0-7],d[0-7]"
+			: @"\ttst\.l\td[0-7]", result.Text);
 		Assert.DoesNotContain("\tmove.l\t(a7)+", result.Text, StringComparison.Ordinal);
 		Assert.DoesNotMatch(@"\tsubq\.l\t#1,\d+\(a7\)", result.Text);
 	}
@@ -11328,7 +11343,7 @@ public sealed partial class CompilerExecutionTests
 		Assert.Equal(
 			"Console input/output example\nType text: ",
 			System.Text.Encoding.Latin1.GetString(eofOutput));
-		Assert.Equal((31_364L, 3_102L, 17_760L, 1_836L),
+		Assert.Equal((29_940L, 3_028L, 16_800L, 1_791L),
 			(input.Cycles, input.Instructions, eof.Cycles, eof.Instructions));
 	}
 
@@ -12034,11 +12049,16 @@ public sealed partial class CompilerExecutionTests
 			Regex.Matches(
 				result.Text!,
 				@"\tmoveq\t#0,d([0-7])\r?\n\tmove\.[bw]\td[0-7],d\1\r?\n\tmove\.l\td\1,-\(a7\)"));
-		Assert.Equal(
-			2,
+		// The zeroed high word is shared by the stacked argument and
+		// the following register argument. Both must be zero-extended.
+		Assert.Single(
 			Regex.Matches(
 				result.Text!,
-				@"\tmoveq\t#0,d([0-7])\r?\n\tmove\.w\td[0-7],d\1").Count);
+				@"\tmoveq\t#0,d([0-7])\r?\n\tmove\.w\td[0-7],d\1"));
+		Assert.Matches(
+			@"\tmoveq\t#0,d1\r?\n\tmove\.w\td[02-7],d1\r?\n\tmove\.l\td1,-\(a7\)\r?\n" +
+			@"\tmove\.l\ta1,d0\r?\n\tmove\.w\td[02-7],d1\r?\n",
+			result.Text);
 		Assert.Single(
 			Regex.Matches(
 				result.Text!,
@@ -23036,14 +23056,16 @@ public sealed partial class CompilerExecutionTests
 	[Fact]
 	public void EmitsByteAndWordArithmeticOpcodes()
 	{
+		// Keep both inputs dynamic so constant evaluation cannot
+		// remove the instructions under test.
 		var byteResult = Compile(
 			M68kCpuTarget.M68020,
 			M68kOutputFormat.Assembly,
-			"CopperSharp.Compiler.Tests.CompilerFixtures::NarrowByteArithmeticEntry");
+			"CopperSharp.Compiler.Tests.ArithmeticLoopFixture::DynamicByteSum");
 		var shortResult = Compile(
 			M68kCpuTarget.M68020,
 			M68kOutputFormat.Assembly,
-			"CopperSharp.Compiler.Tests.CompilerFixtures::NarrowShortArithmeticEntry");
+			"CopperSharp.Compiler.Tests.ArithmeticLoopFixture::DynamicShortSum");
 
 		Assert.Matches(@"\tadd\.b\td[0-7],d[0-7]", byteResult.Text);
 		Assert.Matches(@"\tadd\.w\td[0-7],d[0-7]", shortResult.Text);
@@ -23218,10 +23240,12 @@ public sealed partial class CompilerExecutionTests
 			Count(narrowReturn, @"\tandi\.l\t#\$0000FFFF,d[0-7]") == 1);
 
 		var checkedConversion = EntryBody("NarrowCheckedConversionBoundaryEntry");
-		Assert.Contains(
-			"andi.l\t#$0000FFFF,d0\r\n\ttst.l\td0",
-			checkedConversion,
-			StringComparison.Ordinal);
+		// The zero extension proves that the following conversion fits
+		// Int32. No test or overflow trap is needed on this path.
+		Assert.Matches(
+			@"\tandi\.l\t#\$0000FFFF,d0\r?\n(?:[^\r\n]*:\r?\n)?\trts",
+			checkedConversion);
+		Assert.DoesNotContain("\tillegal", checkedConversion, StringComparison.Ordinal);
 		Assert.True(
 			Count(checkedConversion, @"\tandi\.l\t#\$0000FFFF,d[0-7]") == 1);
 
@@ -23280,9 +23304,9 @@ public sealed partial class CompilerExecutionTests
 		var result = Compile(
 			M68kCpuTarget.M68020,
 			M68kOutputFormat.Assembly,
-			"CopperSharp.Compiler.Tests.CompilerFixtures::NarrowArithmeticOperationsEntry");
+			"CopperSharp.Compiler.Tests.ArithmeticLoopFixture::DynamicNarrow");
 
-		Assert.Matches(@"\tsub\.w\td[0-7],d[0-7]", result.Text);
+		Assert.Matches(@"\tsub\.w\t[ad][0-7],d[0-7]", result.Text);
 		Assert.Matches(@"\tmulu\.w\td[0-7],d[0-7]", result.Text);
 		Assert.Matches(@"\tasr\.w\t#1,d[0-7]", result.Text);
 		Assert.Matches(@"\tneg\.b\td[0-7]", result.Text);
@@ -23360,8 +23384,12 @@ public sealed partial class CompilerExecutionTests
 			"CopperSharp.Compiler.Tests.CompilerFixtures::DenseConstantMultiplyEntry");
 
 		Assert.DoesNotContain("mul_loop", assembly.Text, StringComparison.Ordinal);
-		Assert.Contains("mulu.w", assembly.Text, StringComparison.Ordinal);
-		Assert.Contains("#$55555555", assembly.Text, StringComparison.Ordinal);
+		Assert.NotNull(assembly.Text);
+		Assert.DoesNotContain("#$55555555", assembly.Text, StringComparison.Ordinal);
+		Assert.Equal(2, assembly.Text.Split("mulu.w", StringSplitOptions.None).Length - 1);
+		Assert.Contains("mulu.w\t#$5555,d1", assembly.Text, StringComparison.Ordinal);
+		Assert.Contains("mulu.w\t#$5555,d0", assembly.Text, StringComparison.Ordinal);
+		Assert.Contains("add.w\td0,d1", assembly.Text, StringComparison.Ordinal);
 	}
 
 	[Fact]

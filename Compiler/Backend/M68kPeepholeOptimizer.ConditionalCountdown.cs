@@ -184,6 +184,9 @@ internal sealed partial class M68kPeepholeOptimizer
         }
         // The last sample operation supplies the flags directly. Neither exit
         // observes the X flag left by the original scaling or increment.
+        // The old comparison can become a miss or an exit label.
+        // Keep only the alignment of the new DBcc target.
+        _assembler.RetireLoopAlignments(at, inlineMiss ? match : exit, repeat.Target);
         MoveLabelsToOffset(at + 2, inlineMiss ? match : exit, at);
         _buffer.Branches.Remove(initial);
         _buffer.Branches.Remove(found);

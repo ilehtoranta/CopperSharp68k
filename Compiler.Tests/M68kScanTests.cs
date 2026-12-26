@@ -14,38 +14,42 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kScanTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(44, 3046, 48, 1047, 44, 398, 44, 398, nameof(ScanFixture.RangeByte), 1, "range")]
-    [CpuBudget(50, 3062, 54, 1051, 50, 401, 50, 401, nameof(ScanFixture.RangeWord), 2, "range")]
-    [CpuBudget(52, 3066, 56, 1052, 52, 403, 52, 403, nameof(ScanFixture.RangeSigned), -2, "range")]
-    [CpuBudget(50, 3578, 54, 1050, 50, 403, 50, 403, nameof(ScanFixture.RangeLong), 4, "range")]
-    [CpuBudget(38, 3022, 40, 1041, 38, 396, 38, 396, nameof(ScanFixture.FixedRange), 1, "range")]
-    [CpuBudget(50, 3066, 70, 1538, 64, 933, 64, 933, nameof(ScanFixture.RangeSByte), -1, "range")]
-    [CpuBudget(50, 3314, 52, 1048, 50, 399, 50, 399, nameof(ScanFixture.RangeWide), 1, "range")]
-    [CpuBudget(44, 3046, 48, 1047, 44, 398, 44, 398, nameof(ScanFixture.RangeReverse), 2, "range")]
-    [CpuBudget(30, 2184, 32, 721, 30, 231, 30, 231, nameof(ScanFixture.CountSet), 1, "count")]
-    [CpuBudget(30, 2188, 32, 721, 30, 233, 30, 233, nameof(ScanFixture.CountClear), 1, "count")]
-    [CpuBudget(28, 1928, 30, 721, 28, 231, 28, 231, nameof(ScanFixture.CountTop), 1, "count")]
-    [CpuBudget(32, 2564, 34, 849, 32, 293, 32, 293, nameof(ScanFixture.CountWordBit), 2, "count")]
-    [CpuBudget(32, 2408, 34, 849, 32, 279, 32, 279, nameof(ScanFixture.CountMask), 1, "count")]
-    [CpuBudget(34, 2640, 58, 1254, 34, 331, 34, 331, nameof(ScanFixture.CountPattern), 1, "count")]
-    [CpuBudget(24, 2160, 24, 715, 24, 229, 24, 229, nameof(ScanFixture.FixedSet), 1, "count")]
-    [CpuBudget(40, 1504, 40, 532, 40, 140, 40, 140, nameof(ScanFixture.FindBit), 1, "find")]
-    [CpuBudget(40, 1504, 40, 532, 40, 140, 40, 140, nameof(ScanFixture.FindClear), 1, "find")]
-    [CpuBudget(28, 1468, 28, 524, 28, 134, 28, 134, nameof(ScanFixture.FixedBit), 1, "find")]
-    [CpuBudget(42, 1888, 44, 660, 42, 204, 42, 204, nameof(ScanFixture.FindWordBit), 2, "find")]
-    [CpuBudget(44, 2016, 54, 1168, 44, 268, 44, 268, nameof(ScanFixture.FindPattern), 1, "find")]
-    [CpuBudget(32, 1488, 36, 528, 32, 136, 32, 136, nameof(ScanFixture.AnySet), 1, "any")]
-    [CpuBudget(40, 1252, 40, 533, 40, 141, 40, 141, nameof(ScanFixture.FindZero), 1, "find")]
-    [CpuBudget(40, 1252, 40, 533, 40, 141, 40, 141, nameof(ScanFixture.FindNonzero), 2, "find")]
-    [CpuBudget(40, 1508, 40, 533, 40, 141, 40, 141, nameof(ScanFixture.FindLongZero), 4, "find")]
-    [CpuBudget(44, 1268, 44, 536, 44, 142, 44, 142, nameof(ScanFixture.FindTarget), 1, "find")]
-    [CpuBudget(44, 1268, 44, 536, 44, 142, 44, 142, nameof(ScanFixture.FindWord), 2, "find")]
-    [CpuBudget(44, 1268, 44, 536, 44, 142, 44, 142, nameof(ScanFixture.FindHigh), 1, "find")]
-    [CpuBudget(44, 1268, 44, 536, 44, 142, 44, 142, nameof(ScanFixture.FindLow), -2, "find")]
-    [CpuBudget(44, 1652, 44, 536, 44, 142, 44, 142, nameof(ScanFixture.FindLong), 4, "find")]
-    [CpuBudget(42, 1256, 44, 534, 42, 142, 42, 142, nameof(ScanFixture.FindConst), 1, "find")]
-    [CpuBudget(34, 1240, 36, 530, 34, 138, 34, 138, nameof(ScanFixture.AnyNonzero), 1, "any")]
-    [CpuBudget(38, 1256, 40, 533, 38, 139, 38, 139, nameof(ScanFixture.AllBelow), 2, "all")]
+    [CpuBudget(40, 3038, 42, 1043, 42, 397, 42, 397, nameof(ScanFixture.RangeByte), 1, "range")]
+    [CpuBudget(40, 3038, 46, 1046, 42, 397, 42, 397, nameof(ScanFixture.RangeWord), 2, "range")]
+    [CpuBudget(48, 3058, 54, 1050, 48, 402, 48, 402, nameof(ScanFixture.RangeSigned), -2, "range")]
+    [CpuBudget(44, 3568, 46, 1045, 46, 401, 46, 401, nameof(ScanFixture.RangeLong), 4, "range")]
+    [CpuBudget(34, 3014, 38, 1040, 36, 395, 36, 395, nameof(ScanFixture.FixedRange), 1, "range")]
+    [CpuBudget(44, 3050, 46, 1047, 42, 403, 42, 403, nameof(ScanFixture.RangeSByte), -1, "range")]
+    [CpuBudget(48, 3310, 50, 1047, 48, 398, 48, 398, nameof(ScanFixture.RangeWide), 1, "range")]
+    [CpuBudget(40, 3038, 42, 1043, 42, 397, 42, 397, nameof(ScanFixture.RangeReverse), 2, "range")]
+    [CpuBudget(28, 2180, 30, 720, 28, 230, 28, 230, nameof(ScanFixture.CountSet), 1, "count")]
+    [CpuBudget(28, 2184, 30, 720, 28, 232, 28, 232, nameof(ScanFixture.CountClear), 1, "count")]
+    [CpuBudget(26, 1924, 28, 720, 26, 230, 26, 230, nameof(ScanFixture.CountTop), 1, "count")]
+    [CpuBudget(30, 2560, 32, 848, 30, 292, 30, 292, nameof(ScanFixture.CountWordBit), 2, "count")]
+    [CpuBudget(30, 2404, 32, 848, 30, 278, 30, 278, nameof(ScanFixture.CountMask), 1, "count")]
+    [CpuBudget(32, 2636, 34, 912, 32, 330, 32, 330, nameof(ScanFixture.CountPattern), 1, "count")]
+    [CpuBudget(34, 2886, 36, 976, 34, 327, 34, 327, nameof(ScanFixture.CountField), 1, "count")]
+    [CpuBudget(42, 2264, 42, 786, 42, 266, 42, 266, nameof(ScanFixture.FindWordPattern), 2, "find")]
+    [CpuBudget(36, 1496, 36, 530, 36, 138, 36, 138, nameof(ScanFixture.FindEqualMask), 1, "find")]
+    [CpuBudget(40, 2008, 40, 722, 40, 266, 40, 266, nameof(ScanFixture.FindAllBits), 1, "find")]
+    [CpuBudget(22, 2156, 22, 714, 22, 228, 22, 228, nameof(ScanFixture.FixedSet), 1, "count")]
+    [CpuBudget(36, 1496, 36, 530, 36, 138, 36, 138, nameof(ScanFixture.FindBit), 1, "find")]
+    [CpuBudget(36, 1496, 36, 530, 36, 138, 36, 138, nameof(ScanFixture.FindClear), 1, "find")]
+    [CpuBudget(26, 1464, 26, 523, 26, 133, 26, 133, nameof(ScanFixture.FixedBit), 1, "find")]
+    [CpuBudget(38, 1880, 38, 658, 38, 202, 38, 202, nameof(ScanFixture.FindWordBit), 2, "find")]
+    [CpuBudget(40, 2008, 40, 722, 40, 266, 40, 266, nameof(ScanFixture.FindPattern), 1, "find")]
+    [CpuBudget(30, 1484, 30, 527, 30, 135, 30, 135, nameof(ScanFixture.AnySet), 1, "any")]
+    [CpuBudget(36, 1244, 36, 531, 36, 139, 36, 139, nameof(ScanFixture.FindZero), 1, "find")]
+    [CpuBudget(36, 1244, 36, 531, 36, 139, 36, 139, nameof(ScanFixture.FindNonzero), 2, "find")]
+    [CpuBudget(36, 1500, 36, 531, 36, 139, 36, 139, nameof(ScanFixture.FindLongZero), 4, "find")]
+    [CpuBudget(40, 1260, 40, 534, 40, 140, 40, 140, nameof(ScanFixture.FindTarget), 1, "find")]
+    [CpuBudget(40, 1260, 40, 534, 40, 140, 40, 140, nameof(ScanFixture.FindWord), 2, "find")]
+    [CpuBudget(40, 1260, 40, 534, 40, 140, 40, 140, nameof(ScanFixture.FindHigh), 1, "find")]
+    [CpuBudget(40, 1260, 40, 534, 40, 140, 40, 140, nameof(ScanFixture.FindLow), -2, "find")]
+    [CpuBudget(40, 1644, 40, 534, 40, 140, 40, 140, nameof(ScanFixture.FindLong), 4, "find")]
+    [CpuBudget(38, 1248, 38, 532, 38, 140, 38, 140, nameof(ScanFixture.FindConst), 1, "find")]
+    [CpuBudget(28, 1228, 28, 527, 28, 135, 28, 135, nameof(ScanFixture.AnyNonzero), 1, "any")]
+    [CpuBudget(32, 1244, 32, 530, 32, 136, 32, 136, nameof(ScanFixture.AllBelow), 2, "all")]
     public void CompiledScan(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string name, int width, string kind)
     {
@@ -60,6 +64,8 @@ public sealed class M68kScanTests(ITestOutputHelper output)
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        M68kBudgetChecks.AssertAllocation(image);
+        M68kBudgetChecks.AssertStackFree(asm);
         output.WriteLine(asm.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x90000);
@@ -102,6 +108,9 @@ public sealed class M68kScanTests(ITestOutputHelper output)
                         "FindBit" or "FixedBit" or "AnySet" => hit ? 8u : 0u,
                         "FindWordBit" => hit ? 512u : 0u,
                         "FindPattern" => hit ? 0x85u : 0x84u,
+                        "FindWordPattern" => hit ? 0x8B28u : 0x8928u,
+                        "FindEqualMask" => hit ? 0x89u : 0x81u,
+                        "FindAllBits" => hit ? 0xA5u : 0xA1u,
                         "FindZero" or "FindLongZero" => hit ? 0u : 1u,
                         "FindWord" => hit ? 0u : (uint)target,
                         "FindTarget" or "AllBelow" => hit ? (uint)target : 0u,
@@ -130,6 +139,10 @@ public sealed class M68kScanTests(ITestOutputHelper output)
                     "CountWordBit" or "FindWordBit" => (x & 512) != 0,
                     "CountMask" => (x & 12) == 0,
                     "CountPattern" or "FindPattern" => (x & 15) == 5,
+                    "CountField" => (x & 63) == 37,
+                    "FindWordPattern" => (x & 0x738) == 0x328,
+                    "FindEqualMask" => (x & 8) == 8,
+                    "FindAllBits" => (x & 37) == 37,
                     "FixedSet" => (x & 1) != 0,
                     "FindZero" or "FindLongZero" => x == 0,
                     "FindNonzero" or "AnyNonzero" => x != 0,
@@ -282,6 +295,16 @@ public sealed class M68kScanTests(ITestOutputHelper output)
     [InlineData("live-cursor", false)]
     [InlineData("extra-entry", false)]
     [InlineData("outside-byte", false)]
+    [InlineData("compare-register", true)]
+    [InlineData("compare-immediate", true)]
+    [InlineData("masked-bit", true)]
+    [InlineData("clobber", false)]
+    [InlineData("live-constant", false)]
+    [InlineData("impossible", false)]
+    [InlineData("unknown-high", false)]
+    [InlineData("mismatched-mask", false)]
+    [InlineData("partial-constant", true)]
+    [InlineData("compare-mask", true)]
     [InlineData("other-cpu", true)]
     public void MaskedSearchRequiresPrivateScratchAndBoundedLength(string guard, bool fold)
     {
@@ -293,7 +316,39 @@ public sealed class M68kScanTests(ITestOutputHelper output)
         a.EmitWord(0x2043); a.EmitWord(0xD1C2); // A0 = D3 + D2
         a.EmitWord(0x7200); a.EmitWord(0x1210); // D1 = unsigned byte
         if (guard == "extra-entry") a.Mark("external");
-        a.EmitWord(0x0801); a.EmitWord(guard == "outside-byte" ? (ushort)8 : (ushort)3);
+        bool compare = guard is "compare-register" or "compare-immediate" or "masked-bit" or
+            "clobber" or "live-constant" or "impossible" or "unknown-high" or "mismatched-mask" or
+            "partial-constant" or "compare-mask";
+        if (compare)
+        {
+            if (guard is "mismatched-mask" or "partial-constant" or "compare-mask")
+            {
+                a.EmitWord(guard == "compare-mask" ? (ushort)0x7A25 : (ushort)0x7A3F);
+                if (guard == "mismatched-mask") { a.EmitWord(0x0241); a.EmitWord(62); }
+                else a.EmitWord(0xC245); // AND.W D5,D1
+            }
+            else { a.EmitWord(0x0281); a.EmitLong(guard == "masked-bit" ? 8u : 63u); }
+            if (guard == "compare-immediate") { a.EmitWord(0x0C81); a.EmitLong(37); }
+            else if (guard == "compare-mask") a.EmitWord(0xB285);
+            else if (guard is "partial-constant" or "unknown-high" or "mismatched-mask")
+            {
+                a.EmitWord(0x3A3C); a.EmitWord(37); // MOVE.W #37,D5
+                a.EmitWord(0xB285);
+            }
+            else
+            {
+                a.EmitWord(guard switch
+                {
+                    "clobber" => 0x7225, "impossible" => 0x7A40, "masked-bit" => 0x7A08,
+                    _ => 0x7A25
+                });
+                a.EmitWord(guard == "clobber" ? (ushort)0xB281 : (ushort)0xB285);
+            }
+        }
+        else
+        {
+            a.EmitWord(0x0801); a.EmitWord(guard == "outside-byte" ? (ushort)8 : (ushort)3);
+        }
         a.EmitBranch(M68kCondition.NotEqual, "hit");
         a.EmitWord(0x5282);
         a.Mark("method:scan:BB1");
@@ -303,14 +358,22 @@ public sealed class M68kScanTests(ITestOutputHelper output)
         Return(1, 128);
         a.Mark("hit");
         a.EmitWord(0x2002);
-        Return(guard switch { "live-sample" => 3, "live-bound" => 17, _ => 1 },
+        Return(guard switch { "live-sample" => 3, "live-bound" => 17, "live-constant" => 33, _ => 1 },
             guard == "live-cursor" ? 129 : 128);
         a.OptimizeForCpu(guard == "other-cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
         var code = M68kInstructionDataflow.Analyze(a).Instructions;
-        Assert.Equal(fold, code.Any(i => i.Opcode == 0x56CA));
+        Assert.Equal(fold, code.Any(i => i.Opcode == (guard == "masked-bit" ? 0x57CA : 0x56CA)));
         if (fold)
         {
-            Assert.Contains(code, i => i.Opcode == 0x0818 && i.ExtensionWord == 3);
+            if (guard == "compare-mask")
+            {
+                Assert.Contains(code, i => i.Opcode == 0x4601);
+                Assert.Contains(code, i => i.Opcode == 0x0201 && i.ExtensionWord == 37);
+                Assert.DoesNotContain(code, i => i.Opcode == 0x0C01);
+            }
+            else if (compare && guard != "masked-bit")
+                Assert.Contains(code, i => i.Opcode == 0x0C01 && i.ExtensionWord == 37);
+            else Assert.Contains(code, i => i.Opcode == 0x0818 && i.ExtensionWord == 3);
             Assert.All(code.Where(i => i.Opcode == 0x4E75),
                 i => Assert.True(a.TryGetInstructionEffects(i.Offset, out _)));
         }
@@ -491,6 +554,39 @@ public static unsafe class ScanFixture
         int matches = 0;
         for (int i = 0; i < count; i++) if ((p[i] & 15) == 5) matches++;
         return matches;
+    }
+
+    public static int CountField()
+    {
+        var p = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x2004, 0);
+        int matches = 0;
+        for (int i = 0; i < count; i++) if ((p[i] & 63) == 37) matches++;
+        return matches;
+    }
+
+    public static int FindWordPattern()
+    {
+        var p = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x2004, 0);
+        for (int i = 0; i < count; i++) if ((p[i] & 0x738) == 0x328) return i;
+        return -1;
+    }
+
+    public static int FindEqualMask()
+    {
+        var p = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x2004, 0);
+        for (int i = 0; i < count; i++) if ((p[i] & 8) == 8) return i;
+        return -1;
+    }
+
+    public static int FindAllBits()
+    {
+        var p = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x2004, 0);
+        for (int i = 0; i < count; i++) if ((p[i] & 37) == 37) return i;
+        return -1;
     }
 
     public static int FixedSet()

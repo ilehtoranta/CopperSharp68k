@@ -8,14 +8,17 @@ namespace CopperSharp.Compiler.Backend;
 /// <summary>
 /// Finds private local longwords definitely written before their first possible
 /// observation along the method's entry prefix. Address creation/copies alone do
-/// not observe storage; all other unknown pointer uses do. Do not cross calls,
-/// safepoints or control-flow splits, and retain initialization of GC/EH homes.
+/// not observe storage. A call normally ends the prefix. The freestanding
+/// emitter can prove a direct call independent before any local address is
+/// formed. Control-flow splits, GC roots and exception homes remain barriers.
 /// </summary>
 internal static class M68kFrameInitializationAnalysis
 {
 	public static IReadOnlySet<(int Home, int Offset)> FindEntryOverwrites(
 		M68kMachineFunction function,
-		Func<M68kMachineInstruction, int> writtenBytes)
+		Func<M68kMachineInstruction, int> writtenBytes,
+		Func<M68kMachineInstruction, (int Offset, int Size)?>? fieldStore = null,
+		Func<M68kMachineInstruction, bool>? independentCall = null)
 	{
 		var result = new HashSet<(int Home, int Offset)>();
 		if (function.HasExceptionHandlers)
@@ -25,6 +28,7 @@ internal static class M68kFrameInitializationAnalysis
 		var homes = function.LocalHomes.Values
 			.Where(static home => home.Initialize && !home.HasGcReferences)
 			.ToDictionary(static home => home.Index, static home => new byte[home.Size]);
+		if (homes.Count == 0) return result;
 		// 0 = not yet observed or written, 1 = overwritten first, 2 = observed first.
 		var addresses = new Dictionary<int, int>();
 		void Observe(int home)
@@ -51,6 +55,18 @@ internal static class M68kFrameInitializationAnalysis
 		var entry = function.Blocks.Single(block => block.Id == function.EntryBlockId);
 		foreach (var instruction in entry.Instructions)
 		{
+			// With no collection or unwinding, an ordinary direct call
+			// cannot reach an unexposed local through an empty argument
+			// list. Keep the call and its other effects in their original order.
+			if (instruction.Operation == M68kMachineOperation.Call && independentCall != null &&
+				addresses.Count == 0 && !function.HasDynamicStackAllocation &&
+				instruction.Uses.Length == 0 && instruction.ExactMemoryAccesses.IsDefaultOrEmpty &&
+				!instruction.RequiresLiveCallerFrame && !instruction.TransportsManagedByrefOwner &&
+				(instruction.MemoryEffect & M68kMachineMemoryEffect.Volatile) == 0 &&
+				independentCall(instruction))
+			{
+				continue;
+			}
 			if (instruction.IsSafepoint ||
 				(instruction.MemoryEffect & M68kMachineMemoryEffect.Volatile) != 0 ||
 				instruction.Operation is M68kMachineOperation.Call or
@@ -84,6 +100,20 @@ internal static class M68kFrameInitializationAnalysis
 				addresses.TryGetValue(source, out var copiedHome))
 			{
 				addresses[copy] = copiedHome;
+				continue;
+			}
+			// A direct scalar field store does not observe the address
+			// used as its destination. Credit only the bytes actually
+			// written. An unknown pointer or a copied source can escape.
+			if (instruction is { Operation: M68kMachineOperation.Store, Uses: [var receiver, var value],
+					MemoryEffect: M68kMachineMemoryEffect.Write, Definitions.Length: 0 } &&
+				addresses.TryGetValue(receiver, out var target) && homes.TryGetValue(target, out var storage) &&
+				!addresses.ContainsKey(value) && !function.HasDynamicStackAllocation &&
+				instruction.SourceInstruction?.IsVolatile != true &&
+				fieldStore?.Invoke(instruction) is { Size: 1 or 2 or 4, Offset: >= 0 } field &&
+				field.Offset <= storage.Length - field.Size)
+			{
+				Write(target, field.Offset, field.Size);
 				continue;
 			}
 			if (instruction.Operation == M68kMachineOperation.AggregateIndirectInitialize &&

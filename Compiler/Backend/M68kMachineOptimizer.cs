@@ -463,6 +463,7 @@ internal static partial class M68kMachineOptimizer
 	{
 		var constants = BuildConstantMap(function);
 		var bits = privateBits;
+		Dictionary<int, int>? pairUses = null;
 		var changed = false;
 		foreach (var block in function.Blocks)
 		{
@@ -505,6 +506,15 @@ internal static partial class M68kMachineOptimizer
 				{
 					block.Instructions[index] = AsConstant(instruction, folded);
 					constants[instruction.Definitions[0]] = folded;
+					statistics.ConstantsFolded++;
+					changed = true;
+					continue;
+				}
+
+				if (instruction.Operation == M68kMachineOperation.Convert &&
+					TryDiscardWideTemporary(function, block, index, ref pairUses, out var low))
+				{
+					block.Instructions[index] = AsCopy(instruction, low);
 					statistics.ConstantsFolded++;
 					changed = true;
 					continue;

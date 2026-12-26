@@ -19,7 +19,7 @@ public sealed class M68kCallFlowTests(ITestOutputHelper output)
     [CpuBudget(38, 174, 38, 39, 38, 15, 38, 15, nameof(CallFlowFixture.Sink))]
     [CpuBudget(50, 1656, 50, 363, 50, 241, 50, 241, nameof(CallFlowFixture.Sum))]
     [CpuBudget(64, 1620, 64, 383, 64, 250, 64, 250, nameof(CallFlowFixture.Swap))]
-    [CpuBudget(54, 3316, 54, 714, 54, 368, 54, 368, nameof(CallFlowFixture.NonTail))]
+    [CpuBudget(50, 3060, 50, 650, 50, 304, 50, 304, nameof(CallFlowFixture.NonTail))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()
@@ -31,6 +31,8 @@ public sealed class M68kCallFlowTests(ITestOutputHelper output)
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         output.WriteLine($"ASM {target} {name} {Convert.ToHexString(image.Code)}");
+        M68kBudgetChecks.AssertAllocation(image, savedBytes: name is nameof(CallFlowFixture.NonTail) or
+            nameof(CallFlowFixture.Swap) or nameof(CallFlowFixture.Sum) ? 4 : 0);
         Assert.InRange(image.Code.Length, 1, bytes);
         var bus = new TestBus(0x100000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);

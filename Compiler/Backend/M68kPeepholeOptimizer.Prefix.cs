@@ -9,7 +9,7 @@ internal sealed partial class M68kPeepholeOptimizer
 {
     // Keep the full running value even when each store truncates it.
     // ADDA.W and SUBA.W sign extend a signed delta directly from RAM.
-    private static ArithmeticStream? PlanPrefix(IReadOnlyList<M68kEmittedInstruction> code,
+    private ArithmeticStream? PlanPrefix(IReadOnlyList<M68kEmittedInstruction> code,
         int start, int end, int at, int step, int index, int bound, int live, int written,
         M68kInstructionDataflow flow, out int bases)
     {
@@ -24,9 +24,9 @@ internal sealed partial class M68kPeepholeOptimizer
         if (loaded) at++;
         else if (clear || src.Stride == 1) return null;
         bool signed = !clear && src.Stride < 4;
-        if (signed && src.Stride == 1 && (at >= step || code[at++].Opcode != (0x4880 | sample))) return null;
-        bool extend = signed && loaded && at < step && code[at].Opcode == (0x48C0 | sample);
-        if (extend) at++;
+        bool extend = signed && loaded && ReadSampleExtension(code, ref at, step, src.Stride, sample);
+        if (signed && !extend && src.Stride == 1 &&
+            (at >= step || code[at++].Opcode != (0x4880 | sample))) return null;
         if (at >= step) return null;
         int update = at, op = code[at++].Opcode;
         int acc = op >> 9 & 7;
@@ -71,13 +71,78 @@ internal sealed partial class M68kPeepholeOptimizer
                 zero.Add(0x7000 | sample << 9);
             }
             plan.Body.Add(StreamMove(src.Stride) | sample << 9 | load);
-            if (signed && src.Stride == 1) plan.Body.Add(0x4880 | sample);
-            if (extend && acc < 8) plan.Body.Add(0x48C0 | sample);
+            if (extend && acc < 8) plan.Body.AddRange(SampleExtensions(src.Stride, sample));
+            else if (signed && src.Stride == 1) plan.Body.Add(0x4880 | sample);
             plan.Body.Add(arithmetic | (acc < 8 ? 0x80 : signed ? 0xC0 : 0x1C0) | sample);
         }
         if (dst.Stride == 1 && acc >= 8) plan.Body.Add(0x2000 | stored << 9 | acc);
         else stored = acc;
         plan.Body.Add(StreamMove(dst.Stride) | write << 9 | 0xC0 | stored);
         return plan;
+    }
+
+    // Prefix sums can arrive in an address register because the return
+    // register was used to zero-extend each input. Exchange the input
+    // with an existing byte-store temporary or a dead volatile register.
+    private bool TryAssignPrefixResult(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i < 8 || (code[i].Opcode & 0xF1F8) != 0x2008 ||
+            (code[i - 1].Opcode & 0xFFF8) != 0x51C8) return false;
+        var copy = code[i];
+        var latch = code[i - 1];
+        var store = code[i - 2];
+        int acc = copy.Opcode & 7, result = copy.Opcode >> 9 & 7, count = latch.Opcode & 7;
+        bool bytes = (store.Opcode & 0xF1F8) == 0x10C0;
+        int sample = bytes ? store.Opcode & 7 : result ^ 1;
+        if (acc == 7 || result > 1 || !RunBody.Distinct(result, count, sample) ||
+            (store.Opcode >> 9 & 7) == acc || (store.Opcode >> 9 & 7) == 7 ||
+            (bytes ? i < 9 || code[i - 3].Opcode != (0x2008 | sample << 9 | acc) :
+                (store.Opcode & 0xF1F8) is not (0x20C8 or 0x30C8) || (store.Opcode & 7) != acc))
+            return false;
+
+        int start = i - (bytes ? 9 : 8);
+        var init = code[start];
+        var guard = code[start + 2];
+        var clear = code[start + 3];
+        var load = code[start + 4];
+        var update = code[start + 5];
+        bool zero = init.Opcode == (0x91C8 | acc << 9 | acc);
+        int end = copy.Offset + 2;
+        if (!zero && (init.Opcode & 0xFFFE) != (0x2078 | acc << 9) ||
+            code[start + 1].Opcode != (0x5340 | count) ||
+            (guard.Opcode & 0xFF00) != 0x6500 || guard.TargetOffset != copy.Offset ||
+            clear.Opcode != (0x7000 | result << 9) ||
+            (load.Opcode & 0xF1F0) is not (0x1010 or 0x3010) ||
+            (load.Opcode >> 9 & 7) != result || (load.Opcode & 7) == acc || (load.Opcode & 7) == 7 ||
+            (update.Opcode & 0xBFFF) != (0x91C0 | acc << 9 | result) ||
+            latch.TargetOffset != load.Offset || !TryGetBranch(guard.Offset, out _) ||
+            !TryGetBranch(latch.Offset, out var back) ||
+            !flow.TryGetFacts(copy.Offset, out var output) || output.LiveConditionsAfter != M68kConditionCodeSet.None ||
+            (output.LiveDataAfter & (1 << sample)) != 0 || (output.LiveAddressAfter & (1 << acc)) != 0 ||
+            !HasSingleLoopEntry(init.Offset, end, back, guard.Offset, latch.Offset) ||
+            HasNamedEntry(init.Offset, end) || RisksLoopPadding(end, bytes ? 4 : 2) ||
+            _assembler.HasRequestedAlignmentInRange(update.Offset + 2, end)) return false;
+        for (int p = start; p <= i; p++)
+        {
+            var op = code[p];
+            if (op.Offset + op.Length != code[p + 1].Offset || !op.IsDecoded ||
+                HasInternalLabel(op) || HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _))
+                return false;
+        }
+
+        _buffer.WriteWord(init.Offset, (zero ? 0x7000 : 0x2000 | (init.Opcode & 63)) | result << 9);
+        _buffer.WriteWord(clear.Offset, 0x7000 | sample << 9);
+        _buffer.WriteWord(load.Offset, (load.Opcode & 0xF1FF) | sample << 9);
+        _buffer.WriteWord(update.Offset, (update.Opcode & 0xF000) | result << 9 | 0x80 | sample);
+        _buffer.WriteWord(store.Offset, (store.Opcode & 0xFFF0) | result);
+        MoveLabelsToOffset(copy.Offset, end, end);
+        _buffer.RemoveBytes(copy.Offset, 2);
+        if (bytes)
+        {
+            MoveLabelsToOffset(store.Offset - 2, store.Offset, store.Offset);
+            _buffer.RemoveBytes(store.Offset - 2, 2);
+        }
+        return true;
     }
 }

@@ -16,12 +16,12 @@ public sealed class M68kBitsTests(ITestOutputHelper output)
 {
     [Theory]
     [CpuBudget(26, 132, 26, 30, 26, 11, 26, 11, nameof(BitsFixture.Narrow))]
-    [CpuBudget(36, 164, 36, 35, 36, 14, 36, 14, nameof(BitsFixture.Shared))]
-    [CpuBudget(38, 142, 38, 38, 38, 16, 38, 16, nameof(BitsFixture.Pack))]
-    [CpuBudget(46, 196, 44, 45, 44, 20, 44, 20, nameof(BitsFixture.Unpack))]
+    [CpuBudget(34, 160, 34, 34, 34, 13, 34, 13, nameof(BitsFixture.Shared))]
+    [CpuBudget(20, 102, 20, 22, 20, 8, 20, 8, nameof(BitsFixture.Pack))]
+    [CpuBudget(40, 184, 40, 43, 40, 18, 40, 18, nameof(BitsFixture.Unpack))]
     [CpuBudget(30, 150, 30, 34, 30, 10, 30, 10, nameof(BitsFixture.Discard))]
     [CpuBudget(54, 268, 46, 67, 46, 18, 46, 18, nameof(BitsFixture.Consume))]
-    [CpuBudget(200, 2000, 200, 2000, 200, 2000, 200, 2000, nameof(BitsFixture.Padded))]
+    [CpuBudget(50, 182, 48, 45, 48, 2000, 48, 2000, nameof(BitsFixture.Padded))]
     [CpuBudget(200, 2000, 200, 2000, 200, 2000, 200, 2000, nameof(BitsFixture.Both))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
@@ -34,6 +34,8 @@ public sealed class M68kBitsTests(ITestOutputHelper output)
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         output.WriteLine($"ASM {target} {name} {Convert.ToHexString(image.Code)}");
+        M68kBudgetChecks.AssertAllocation(image, savedBytes: target == M68kCpuTarget.M68000 &&
+            name is nameof(BitsFixture.Both) or nameof(BitsFixture.Consume) ? 4 : 0);
         Assert.InRange(image.Code.Length, 1, bytes);
         var bus = new TestBus(0x100000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);

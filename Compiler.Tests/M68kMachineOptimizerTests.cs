@@ -2388,6 +2388,53 @@ public sealed class M68kMachineOptimizerTests
 		Assert.Equal(expected, summaries[callerMethod.Identity].EffectForParameter(0));
 	}
 
+	[Theory]
+	[InlineData("signed", true)]
+	[InlineData("unsigned", true)]
+	[InlineData("pair-copy", true)]
+	[InlineData("checked", false)]
+	[InlineData("second-use", false)]
+	[InlineData("flags", false)]
+	[InlineData("float", false)]
+	public void DiscardsOnlyUnobservedIntegerWidening(string variant, bool eliminate)
+	{
+		var function = new M68kMachineFunction("truncate-pair", 0);
+		var block = AddBlock(function, 0, 0);
+		int Pair() => function.CreateValue(CilStackValueKind.Int64,
+			M68kMachineValueWidth.LongPair, M68kRegisterSet.DataPairStarts).Id;
+		var input = variant == "float"
+			? function.CreateValue(CilStackValueKind.Float32, M68kMachineValueWidth.Long, M68kRegisterSet.Data)
+			: CreateLong(function);
+		AddArgument(function, block, input.Id, 0);
+		int pair = Pair(), result = CreateLong(function).Id;
+		var widen = variant == "unsigned" ? OpCodes.Conv_U8 : OpCodes.Conv_I8;
+		var narrow = variant == "checked" ? OpCodes.Conv_Ovf_I4 :
+			variant == "unsigned" ? OpCodes.Conv_U4 : OpCodes.Conv_I4;
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Convert, 1, [input.Id], [pair],
+			sourceInstruction: new CilInstruction(1, widen, null, 2)));
+		if (variant == "pair-copy")
+		{
+			var copy = Pair();
+			block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Copy, 2, [pair], [copy]));
+			pair = copy;
+		}
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Convert, 3, [pair], [result],
+			sourceInstruction: new CilInstruction(3, narrow, null, 4), mayThrow: variant == "checked",
+			producesConditionCodes: variant == "flags"));
+		if (variant == "second-use")
+			block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.LocalStore, 4,
+				uses: [pair], argumentIndex: 0, memoryEffect: M68kMachineMemoryEffect.Write));
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Return, 5, uses: [result]));
+
+		M68kMachineOptimizer.Run(function, M68kCpuTarget.M68000);
+		Assert.Equal(eliminate ? 0 : 2, block.Instructions.Count(i => i.Operation == M68kMachineOperation.Convert));
+		if (eliminate)
+		{
+			Assert.DoesNotContain(function.Values.Values, value => value.Width == M68kMachineValueWidth.LongPair);
+			Assert.Equal(input.Id, Assert.Single(block.Instructions[^1].Uses));
+		}
+	}
+
 	[Fact]
 	public void LicmHoistsPureInvariantFromNaturalLoop()
 	{
@@ -2593,6 +2640,99 @@ public sealed class M68kMachineOptimizerTests
 			instruction.Operation == M68kMachineOperation.Call);
 		Assert.Equal([expected], call.LogicalCall!.ArgumentValueIds);
 		M68kMachineIrVerifier.Verify(function);
+	}
+
+
+	[Theory]
+	[InlineData("sum", true)]
+	[InlineData("reordered", true)]
+	[InlineData("wrap", true)]
+	[InlineData("no-bias", true)]
+	[InlineData("non-unit", false)]
+	[InlineData("zero", false)]
+	[InlineData("large", false)]
+	[InlineData("odd", true)]
+	[InlineData("composite", true)]
+	[InlineData("two-shifts", true)]
+	[InlineData("costly", false)]
+	[InlineData("extra-use", false)]
+	[InlineData("other-result", false)]
+	[InlineData("checked", false)]
+	[InlineData("volatile", false)]
+	[InlineData("other-test", false)]
+	[InlineData("other-index", false)]
+	[InlineData("reserved", false)]
+	[InlineData("memory", false)]
+	[InlineData("call", false)]
+	[InlineData("gc", false)]
+	public void TerminalProgressionNeedsAPrivateScalarSum(string variant, bool folded)
+	{
+		var f = new M68kMachineFunction("return-progression", 0);
+		var entry = AddBlock(f, 0, 0);
+		var head = AddBlock(f, 1, 4);
+		var body = AddBlock(f, 2, 8);
+		var exit = AddBlock(f, 3, 18);
+		Connect(entry, head);
+		Connect(head, body);
+		Connect(head, exit);
+		Connect(body, head);
+		int Data() => CreateLong(f).Id;
+		int input = Data(), start = Data(), seed = Data(), sum = Data(), index = Data();
+		int first = Data(), next = Data(), one = Data(), increment = Data(), limit = Data();
+		int count = variant switch
+		{
+			"zero" => 0, "odd" => 7, "composite" => 9, "two-shifts" => 28,
+			"costly" => 11, "large" => 512, _ => 8
+		};
+		int initial = variant switch { "no-bias" => -52, "wrap" => int.MaxValue, _ => 7 };
+		if (variant == "reserved") f.ReservedRegisters = M68kRegisterSet.From(M68kRegister.D1);
+		AddArgument(f, entry, input, 0);
+		AddConstant(f, entry, start, 3, 1);
+		AddConstant(f, entry, seed, initial, 2);
+		head.Phis.Add(new(index, new Dictionary<int, int> { [0] = start, [2] = increment }));
+		head.Phis.Add(new(sum, new Dictionary<int, int> { [0] = seed, [2] = next }));
+		AddConstant(f, head, limit, 3 + count, 4);
+		head.Instructions.Add(f.CreateInstruction(M68kMachineOperation.ConditionalBranch, 5, [index, limit],
+			sourceInstruction: new CilInstruction(5, variant == "other-test" ? OpCodes.Ble : OpCodes.Blt_Un, 8, 18)));
+		var left = variant == "reordered" ? sum : index;
+		var right = variant == "reordered" ? index : sum;
+		body.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Add, 8, [input, left], [first],
+			sourceInstruction: new CilInstruction(8, variant == "checked" ? OpCodes.Add_Ovf : OpCodes.Add, null, 9)));
+		body.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Add, 9,
+			[first, variant == "other-index" ? index : right], [next],
+			memoryEffect: variant == "volatile" ? M68kMachineMemoryEffect.Volatile : M68kMachineMemoryEffect.None));
+		AddConstant(f, body, one, variant == "non-unit" ? 2 : 1, 10);
+		body.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Add, 11, [index, one], [increment]));
+		if (variant is "memory" or "call" or "gc")
+			body.Instructions.Add(f.CreateInstruction(variant switch
+			{
+				"call" => M68kMachineOperation.Call, "gc" => M68kMachineOperation.GcKeepAlive,
+				_ => M68kMachineOperation.Store
+			}, 12, [index], memoryEffect: variant == "memory" ? M68kMachineMemoryEffect.Write :
+				M68kMachineMemoryEffect.None, isSafepoint: variant == "gc"));
+		exit.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Return, 18, variant switch
+		{
+			"extra-use" => [sum, index], "other-result" => [index], _ => [sum]
+		}));
+
+		Assert.Equal(folded, M68kMachineOptimizer.FoldTerminalProgression(f));
+		if (!folded)
+		{
+			Assert.Equal(4, f.Blocks.Count);
+			Assert.Equal(2, head.Phis.Count);
+			return;
+		}
+		var code = Assert.Single(f.Blocks).Instructions;
+		var shifts = code.Where(op => op.Operation == M68kMachineOperation.Shift).ToArray();
+		Assert.Equal(count == 28 ? 2 : 1, shifts.Length);
+		Assert.Equal(3, shifts[0].Immediate);
+		if (count == 28) Assert.Equal(2, shifts[1].Immediate);
+		Assert.Equal(count is 7 or 28, code.Any(op => op.Operation == M68kMachineOperation.Subtract));
+		if (initial == -52) Assert.Equal(3, code.Count);
+		else Assert.Equal(M68kMachineConstant.Int32(unchecked(initial + 3 * count + count * (count - 1) / 2)),
+			Assert.Single(code, op => op.Operation == M68kMachineOperation.Constant).ConstantValue);
+		Assert.Equal(M68kMachineOperation.Return, code[^1].Operation);
+		M68kMachineIrVerifier.Verify(f);
 	}
 
 	private static void AddConstant(

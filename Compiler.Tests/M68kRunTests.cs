@@ -156,19 +156,19 @@ public sealed class M68kRunTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(64, 4650, 68, 1232, 64, 633, 64, 633, nameof(RunFixture.Encode))]
-    [CpuBudget(46, 1988, 50, 728, 48, 235, 48, 235, nameof(RunFixture.Decode))]
-    [CpuBudget(48, 1992, 94, 1402, 86, 868, 86, 868, nameof(RunFixture.DecodePointer))]
-    [CpuBudget(62, 4646, 106, 1755, 98, 987, 98, 987, nameof(RunFixture.EncodePointer))]
-    [CpuBudget(30, 116, 32, 24, 32, 11, 32, 11, nameof(RunFixture.AddCarry))]
-    [CpuBudget(34, 128, 42, 32, 42, 16, 42, 16, nameof(RunFixture.AddPair))]
-    [CpuBudget(32, 120, 34, 25, 34, 12, 34, 12, nameof(RunFixture.SubCarry))]
-    [CpuBudget(36, 132, 44, 33, 44, 17, 44, 17, nameof(RunFixture.SubPair))]
+    [CpuBudget(54, 4250, 60, 1133, 56, 629, 56, 629, nameof(RunFixture.Encode))]
+    [CpuBudget(44, 1984, 46, 725, 44, 233, 44, 233, nameof(RunFixture.Decode))]
+    [CpuBudget(44, 1984, 46, 725, 44, 233, 44, 233, nameof(RunFixture.DecodePointer))]
+    [CpuBudget(54, 4250, 56, 1130, 56, 629, 56, 629, nameof(RunFixture.EncodePointer))]
+    [CpuBudget(30, 116, 30, 22, 30, 10, 30, 10, nameof(RunFixture.AddCarry))]
+    [CpuBudget(30, 120, 40, 30, 40, 15, 40, 15, nameof(RunFixture.AddPair))]
+    [CpuBudget(32, 120, 32, 23, 32, 11, 32, 11, nameof(RunFixture.SubCarry))]
+    [CpuBudget(30, 120, 38, 29, 38, 14, 38, 14, nameof(RunFixture.SubPair))]
     [CpuBudget(12, 58, 12, 12, 12, 4, 12, 4, nameof(RunFixture.SelectMask))]
     [CpuBudget(14, 60, 14, 13, 14, 5, 14, 5, nameof(RunFixture.SelectByte))]
-    [CpuBudget(16, 64, 26, 22, 26, 11, 26, 11, nameof(RunFixture.SelectFlag))]
+    [CpuBudget(16, 64, 16, 14, 16, 6, 16, 6, nameof(RunFixture.SelectFlag))]
     [CpuBudget(16, 64, 16, 14, 16, 6, 16, 6, nameof(RunFixture.SelectPair))]
-    [CpuBudget(16, 64, 16, 15, 16, 6, 16, 6, nameof(RunFixture.SelectSignedMask))]
+    [CpuBudget(16, 64, 14, 14, 14, 5, 14, 5, nameof(RunFixture.SelectSignedMask))]
     [CpuBudget(14, 60, 14, 13, 14, 5, 14, 5, nameof(RunFixture.SelectInvertedByte))]
     [CpuBudget(16, 64, 16, 14, 16, 6, 16, 6, nameof(RunFixture.SelectSmall))]
     [CpuBudget(16, 64, 16, 14, 16, 6, 16, 6, nameof(RunFixture.SelectNegative))]
@@ -189,6 +189,8 @@ public sealed class M68kRunTests(ITestOutputHelper output)
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        M68kBudgetChecks.AssertAllocation(image);
+        M68kBudgetChecks.AssertStackFree(asm);
         output.WriteLine($"ASM {name} " + string.Join(" ", asm.RenderAssembly(cpuTarget)
             .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
         Assert.InRange(image.Code.Length, 1, bytes);
@@ -283,6 +285,22 @@ public sealed class M68kRunTests(ITestOutputHelper output)
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
             Assert.Equal(0x18004u, cpu.State.A[7]);
             Assert.Equal(expected, cpu.State.D[0]);
+            // The mixed case alone can hide a regression on the
+            // all-equal path or the mismatch path through every packet.
+            if (runs && name.StartsWith("Encode", StringComparison.Ordinal) && (b & 65535) == 64)
+            {
+                var (constant, distinct) = cpuTarget switch
+                {
+                    M68kCpuTarget.M68000 => (3800, 5690),
+                    M68kCpuTarget.M68020 when name == nameof(RunFixture.EncodePointer) => (980, 1610),
+                    M68kCpuTarget.M68020 => (983, 1613),
+                    M68kCpuTarget.M68040 => (584, 773),
+                    M68kCpuTarget.M68060 => (584, 773),
+                    _ => throw new ArgumentOutOfRangeException(nameof(cpuTarget))
+                };
+                int budget = expected switch { 2 => constant, 128 => distinct, _ => cycles };
+                Assert.InRange((long)cpu.State.Cycles, 1, budget);
+            }
             // Report the first 64-byte stream or the worst scalar path.
             if (measured == 0 || !runs) measured = Math.Max(measured, (long)cpu.State.Cycles);
         }

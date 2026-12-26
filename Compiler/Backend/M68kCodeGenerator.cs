@@ -508,7 +508,8 @@ internal sealed partial class M68kCodeGenerator
 			enableWholeImageRomSizeOptimizations &&
 			(_request.CodeSizeOptimizations is null || _request.EffectiveCodeSizeOptions!.ShareReturnSequences);
 		bool loopOptions = SupportsLoopOptions && _request.CodeSizeOptimizations is
-			{ WidenAlignedRamTransfers: true } or { ReuseSlidingWindowLoads: true } or { FuseReadOnlyLoops: true };
+			{ WidenAlignedRamTransfers: true } or { ReuseSlidingWindowLoads: true } or
+			{ FuseReadOnlyLoops: true } or { FoldNativeRamUpdates: true };
 		if (SupportsGeneratedCodeSizeProfile || SupportsRomGeneratedCodeSizeProfile || loopOptions)
 		{
 			var codeSizeOptions = SupportsGeneratedCodeSizeProfile
@@ -517,6 +518,7 @@ internal sealed partial class M68kCodeGenerator
 				{
 					ReuseSlidingWindowLoads = _request.CodeSizeOptimizations!.ReuseSlidingWindowLoads,
 					FuseReadOnlyLoops = _request.CodeSizeOptimizations.FuseReadOnlyLoops,
+					FoldNativeRamUpdates = _request.CodeSizeOptimizations.FoldNativeRamUpdates,
 					WidenAlignedRamTransfers = _request.CodeSizeOptimizations.WidenAlignedRamTransfers
 				}
 				: new M68kCodeSizeOptions
@@ -5423,7 +5425,8 @@ internal sealed partial class M68kCodeGenerator
 	private void EmitDivide(
 		bool signed,
 		bool remainder,
-		bool divisorKnownNonZero = false)
+		bool divisorKnownNonZero = false,
+		bool paired = false)
 	{
 		if (!divisorKnownNonZero)
 		{
@@ -5446,25 +5449,25 @@ internal sealed partial class M68kCodeGenerator
 			return;
 		}
 
-		string? dividendPositive = null;
-		string? divisorPositive = null;
 		if (signed)
 		{
-			dividendPositive = UniqueLabel("dividend_positive");
-			divisorPositive = UniqueLabel("divisor_positive");
-			_assembler.EmitWord(0x2C00); // MOVE.L D0,D6 (original dividend)
-			_assembler.EmitWord(0x7A00); // MOVEQ #0,D5 (quotient sign)
-			_assembler.EmitWord(0x4A80); // TST.L D0
+			// The sign of D0 xor D1 determines the quotient's sign.
+			// Save the original dividend separately for the remainder.
+			var dividendPositive = UniqueLabel("dividend_positive");
+			var divisorPositive = UniqueLabel("divisor_positive");
+			if (!remainder)
+			{
+				_assembler.EmitWord(0x2A01); // MOVE.L D1,D5
+				_assembler.EmitWord(0xB185); // EOR.L D0,D5
+			}
+			if (remainder || paired) _assembler.EmitWord(0x2C00); // MOVE.L D0,D6
+			else _assembler.EmitWord(0x4A80); // TST.L D0
 			_assembler.EmitBranch(M68kCondition.Plus, dividendPositive);
 			_assembler.EmitWord(0x4480); // NEG.L D0
-			_assembler.EmitWord(0x08C5); // BSET #0,D5
-			_assembler.EmitWord(0x0000);
 			_assembler.Mark(dividendPositive);
 			_assembler.EmitWord(0x4A81); // TST.L D1
 			_assembler.EmitBranch(M68kCondition.Plus, divisorPositive);
 			_assembler.EmitWord(0x4481); // NEG.L D1
-			_assembler.EmitWord(0x0845); // BCHG #0,D5
-			_assembler.EmitWord(0x0000);
 			_assembler.Mark(divisorPositive);
 		}
 
@@ -5483,17 +5486,19 @@ internal sealed partial class M68kCodeGenerator
 				M68kMemorySet.Stack, 0, true, false));
 			_sharedDivisionCoreCalls++;
 		}
-		else EmitUnsignedDivisionCore();
+		else EmitUnsignedDivisionCore(!remainder, remainder || paired);
 
-		if (signed)
+		if (signed && !remainder)
 		{
 			var quotientPositive = UniqueLabel("quotient_positive");
-			var remainderPositive = UniqueLabel("remainder_positive");
-			_assembler.EmitWord(0x0805); // BTST #0,D5
-			_assembler.EmitWord(0x0000);
-			_assembler.EmitBranch(M68kCondition.Equal, quotientPositive);
+			_assembler.EmitWord(0x4A85); // TST.L D5
+			_assembler.EmitBranch(M68kCondition.Plus, quotientPositive);
 			_assembler.EmitWord(0x4480); // NEG.L D0
 			_assembler.Mark(quotientPositive);
+		}
+		if (signed && (remainder || paired))
+		{
+			var remainderPositive = UniqueLabel("remainder_positive");
 			_assembler.EmitWord(0x4A86); // TST.L D6
 			_assembler.EmitBranch(M68kCondition.Plus, remainderPositive);
 			_assembler.EmitWord(0x4483); // NEG.L D3
@@ -5520,45 +5525,54 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.Mark(fits);
 	}
 
-	private void EmitUnsignedDivisionCore()
+	private void EmitUnsignedDivisionCore(bool quotient = true, bool remainder = true)
 	{
-		// DIVU.W packs a 16-bit quotient and remainder. Use it only when
-		// both the divisor and quotient fit; otherwise retain the full-width
-		// algorithm. The existing zero-divisor check precedes this core.
-		// Preserve D1 and the shared core's D0/D3/D4 clobber contract.
+		// D1 has already passed the zero check. Keep it intact and use
+		// only the shared core's original D0/D3/D4 clobbers.
 		var wide = UniqueLabel("div_wide");
-		var done = UniqueLabel("div_done");
-		_assembler.EmitWord(0x2801); // MOVE.L D1,D4
-		_assembler.EmitWord(0x4844); // SWAP D4
-		_assembler.EmitWord(0x4A44); // TST.W D4
-		_assembler.EmitBranch(M68kCondition.NotEqual, wide);
-		_assembler.EmitWord(0x2600); // MOVE.L D0,D3
-		_assembler.EmitWord(0x4843); // SWAP D3
-		_assembler.EmitWord(0xB641); // CMP.W D1,D3
-		_assembler.EmitBranch(M68kCondition.CarryClear, wide);
-		_assembler.EmitWord(0x80C1); // DIVU.W D1,D0
-		_assembler.EmitWord(0x2600); // MOVE.L D0,D3
-		_assembler.EmitWord(0x0280); // ANDI.L #$ffff,D0
-		_assembler.EmitLong(0xffff);
-		_assembler.EmitWord(0x4243); // CLR.W D3
-		_assembler.EmitWord(0x4843); // SWAP D3
-		_assembler.EmitBranch(M68kCondition.True, done);
-		_assembler.Mark(wide);
 		var loop = UniqueLabel("div_loop");
-		var subtract = UniqueLabel("div_subtract");
-		var noSubtract = UniqueLabel("div_no_sub");
+		var skip = UniqueLabel("div_no_sub");
+		var done = UniqueLabel("div_done");
 		_assembler.EmitWord(0x7600); // MOVEQ #0,D3
 		_assembler.EmitWord(0x781F); // MOVEQ #31,D4
+		_assembler.EmitWord(0x0C81); // CMPI.L #65536,D1
+		_assembler.EmitLong(65536);
+		_assembler.EmitBranch(M68kCondition.CarryClear, wide);
+
+		// On quotient overflow DIVU.W sets V and leaves D0 unchanged.
+		// The zero remainder and full iteration count are ready for that
+		// case. On success copy the low quotient into the cleared D3.
+		_assembler.EmitWord(0x80C1); // DIVU.W D1,D0
+		_assembler.EmitBranch(M68kCondition.OverflowSet, loop);
+		if (quotient) _assembler.EmitWord(0x3600); // MOVE.W D0,D3
+		if (remainder)
+		{
+			if (quotient) _assembler.EmitWord(0x4240); // CLR.W D0
+			_assembler.EmitWord(0x4840); // SWAP D0
+			_assembler.EmitWord(quotient ? (ushort)0xC143 : (ushort)0x3600); // EXG D0,D3 or MOVE.W D0,D3
+		}
+		else _assembler.EmitWord(0x2003); // MOVE.L D3,D0
+		_assembler.EmitBranch(M68kCondition.True, done);
+
+		// A divisor above 65535 is greater than the dividend's high
+		// word. Seed the partial remainder with it and skip 16 steps.
+		_assembler.Mark(wide);
+		_assembler.EmitWord(0x4840); // SWAP D0
+		_assembler.EmitWord(0x3600); // MOVE.W D0,D3
+		if (quotient) _assembler.EmitWord(0x4240); // CLR.W D0
+		_assembler.EmitWord(0x780F); // MOVEQ #15,D4
 		_assembler.Mark(loop);
+		// D3 cannot exceed the dividend prefix processed so far.
+		// Even on the last shift the prefix still fits in 32 bits.
 		_assembler.EmitWord(0xD080); // ADD.L D0,D0
-		_assembler.EmitWord(0xD783); // ADDX.L D3,D3, retaining the 33rd remainder bit
-		_assembler.EmitBranch(M68kCondition.CarrySet, subtract);
+		_assembler.EmitWord(0xD783); // ADDX.L D3,D3
 		_assembler.EmitWord(0xB681); // CMP.L D1,D3
-		_assembler.EmitBranch(M68kCondition.CarrySet, noSubtract);
-		_assembler.Mark(subtract);
+		_assembler.EmitBranch(M68kCondition.CarrySet, skip);
 		_assembler.EmitWord(0x9681); // SUB.L D1,D3
-		_assembler.EmitWord(0x5280); // ADDQ.L #1,D0
-		_assembler.Mark(noSubtract);
+		// The preceding shift cleared bit zero, so adding one can
+		// never carry into the high word, even on a 32-step divide.
+		if (quotient) _assembler.EmitWord(0x5240); // ADDQ.W #1,D0
+		_assembler.Mark(skip);
 		_assembler.EmitDbra(4, loop);
 		_assembler.Mark(done);
 	}
@@ -6564,17 +6578,14 @@ internal sealed partial class M68kCodeGenerator
 		{
 			var table = UniqueLabel("switch-address-table");
 			var fallthrough = UniqueLabel("switch-fallthrough");
-			_assembler.EmitWord(0x4A80); // TST.L D0
-			_assembler.EmitBranch(M68kCondition.Minus, fallthrough);
-			_assembler.EmitWord(0x0C80); // CMPI.L #count,D0
+			_assembler.EmitWord(0x0C80); // unsigned bounds include negative selectors
 			_assembler.EmitLong((uint)targets.Length);
 			_assembler.EmitBranch(M68kCondition.CarryClear, fallthrough);
-			_assembler.EmitWord(0xD080); // ADD.L D0,D0
-			_assembler.EmitWord(0xD080); // ADD.L D0,D0
+			var extension = EmitSwitchIndex(0, 4);
 			_assembler.EmitWord(0x41F9); // LEA table,A0
 			_assembler.EmitAddress(table);
-			_assembler.EmitWord(0x2070); // MOVEA.L (A0,D0.W),A0
-			_assembler.EmitWord(0);
+			_assembler.EmitWord(0x2070); // MOVEA.L (A0,D0.W*scale),A0
+			_assembler.EmitWord(extension);
 			var destinations = targets.Select(target => IlLabel(method, target)).ToArray();
 			_assembler.EmitSwitchTableJump(0, destinations);
 			_assembler.Mark(fallthrough);

@@ -106,12 +106,18 @@ public sealed class M68kValueFlowTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(30, 2900, 34, 532, 30, 393, 30, 393, nameof(ValueFlowFixture.Dynamic))]
-    [CpuBudget(26, 2862, 30, 651, 26, 390, 26, 390, nameof(ValueFlowFixture.Index))]
-    [CpuBudget(26, 80, 32, 22, 32, 12, 32, 12, nameof(ValueFlowFixture.Truncated))]
-    [CpuBudget(26, 88, 26, 18, 26, 9, 26, 9, nameof(ValueFlowFixture.Bounded))]
-    [CpuBudget(24, 98, 24, 21, 24, 10, 24, 10, nameof(ValueFlowFixture.Repeated))]
-    [CpuBudget(30, 94, 30, 18, 30, 9, 30, 9, nameof(ValueFlowFixture.Join))]
+    [CpuBudget(26, 2498, 28, 462, 24, 327, 24, 327, nameof(ValueFlowFixture.Dynamic))]
+    [CpuBudget(16, 72, 16, 15, 16, 6, 16, 6, nameof(ValueFlowFixture.Index))]
+    [CpuBudget(12, 62, 12, 13, 12, 5, 12, 5, nameof(ValueFlowFixture.MaskIndex))]
+    [CpuBudget(22, 84, 22, 18, 22, 7, 22, 7, nameof(ValueFlowFixture.MergeIndex))]
+    [CpuBudget(12, 64, 12, 13, 12, 4, 12, 4, nameof(ValueFlowFixture.PermuteBytes))]
+    [CpuBudget(14, 70, 14, 14, 14, 6, 14, 6, nameof(ValueFlowFixture.MaskBytes))]
+    [CpuBudget(14, 64, 14, 14, 14, 6, 14, 6, nameof(ValueFlowFixture.ShortPermutation))]
+    [CpuBudget(14, 52, 14, 11, 14, 5, 14, 5, nameof(ValueFlowFixture.MergePair))]
+    [CpuBudget(24, 76, 24, 17, 24, 9, 24, 9, nameof(ValueFlowFixture.Truncated))]
+    [CpuBudget(24, 76, 24, 17, 26, 9, 26, 9, nameof(ValueFlowFixture.Bounded))]
+    [CpuBudget(24, 84, 24, 17, 24, 8, 24, 8, nameof(ValueFlowFixture.Repeated))]
+    [CpuBudget(26, 92, 28, 18, 26, 9, 26, 9, nameof(ValueFlowFixture.Join))]
     public void CompiledCodeMatchesReference(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry)
     {
@@ -126,6 +132,8 @@ public sealed class M68kValueFlowTests(ITestOutputHelper output)
         var a = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        M68kBudgetChecks.AssertAllocation(image);
+        M68kBudgetChecks.AssertStackFree(a);
         output.WriteLine(a.RenderAssembly(cpuTarget));
         var bus = new TestBus(0x81000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
@@ -142,6 +150,27 @@ public sealed class M68kValueFlowTests(ITestOutputHelper output)
                     for (uint j = 0; j < x; j++) expected += j ^ y;
                 if (entry == nameof(ValueFlowFixture.Index))
                     for (uint j = 0; j < 64; j++) expected += j ^ x;
+                if (entry == nameof(ValueFlowFixture.MaskIndex))
+                    for (uint j = 0; j < 64; j++) expected += j & x;
+                if (entry == nameof(ValueFlowFixture.MergeIndex))
+                {
+                    expected = 9;
+                    for (uint j = 0; j < 32; j++) expected += j | x;
+                }
+                if (entry == nameof(ValueFlowFixture.PermuteBytes))
+                {
+                    expected = 13;
+                    for (uint j = 0; j < 256; j++) expected += j ^ x;
+                }
+                if (entry == nameof(ValueFlowFixture.MaskBytes))
+                {
+                    expected = 1;
+                    for (uint j = 0; j < 256; j++) expected += j & x;
+                }
+                if (entry == nameof(ValueFlowFixture.ShortPermutation))
+                    for (uint j = 0; j < 4; j++) expected += j ^ x;
+                if (entry == nameof(ValueFlowFixture.MergePair))
+                    for (uint j = 0; j < 2; j++) expected += j | x;
                 if (entry == nameof(ValueFlowFixture.Truncated)) expected = (ushort)(((x + y) ^ 0x4321) - x);
                 if (entry == nameof(ValueFlowFixture.Bounded)) expected = (x & 255) + (y & 255) + 37;
                 if (entry == nameof(ValueFlowFixture.Repeated)) expected = (x + 37 < y ? y : x) ^ (x + 37);
@@ -178,6 +207,54 @@ public static class ValueFlowFixture
         uint x = APTR.ReadUInt32((APTR)0x2000, 0);
         uint sum = 0;
         for (uint i = 0; i < 64; i++) sum += i ^ x;
+        return sum;
+    }
+
+    public static uint MaskIndex()
+    {
+        uint x = APTR.ReadUInt32((APTR)0x2000, 0);
+        uint sum = 0;
+        for (uint i = 0; i < 64; i++) sum += i & x;
+        return sum;
+    }
+
+    public static uint MergeIndex()
+    {
+        uint x = APTR.ReadUInt32((APTR)0x2000, 0);
+        uint sum = 9;
+        for (uint i = 0; i < 32; i++) sum += i | x;
+        return sum;
+    }
+
+    public static uint PermuteBytes()
+    {
+        uint x = APTR.ReadUInt32((APTR)0x2000, 0);
+        uint sum = 13;
+        for (uint i = 0; i < 256; i++) sum += i ^ x;
+        return sum;
+    }
+
+    public static uint MaskBytes()
+    {
+        uint x = APTR.ReadUInt32((APTR)0x2000, 0);
+        uint sum = 1;
+        for (uint i = 0; i < 256; i++) sum += i & x;
+        return sum;
+    }
+
+    public static uint ShortPermutation()
+    {
+        uint x = APTR.ReadUInt32((APTR)0x2000, 0);
+        uint sum = 0;
+        for (uint i = 0; i < 4; i++) sum += i ^ x;
+        return sum;
+    }
+
+    public static uint MergePair()
+    {
+        uint x = APTR.ReadUInt32((APTR)0x2000, 0);
+        uint sum = 0;
+        for (uint i = 0; i < 2; i++) sum += i | x;
         return sum;
     }
 

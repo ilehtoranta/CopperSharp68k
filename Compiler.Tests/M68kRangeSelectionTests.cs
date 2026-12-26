@@ -35,6 +35,47 @@ public sealed class M68kRangeSelectionTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData(nameof(RangeFixture.ArrayLoop), false, true)]
+    [InlineData(nameof(RangeFixture.OtherArray), false, true)]
+    [InlineData(nameof(RangeFixture.OtherArray), true, false)]
+    [InlineData(nameof(RangeFixture.OtherArray), false, false)]
+    [InlineData(nameof(RangeFixture.OtherElement), false, false)]
+    [InlineData(nameof(RangeFixture.TruncatedElement), false, false)]
+    [InlineData(nameof(RangeFixture.ChangedElement), false, false)]
+    public void OnlyForwardAnIdenticalStoredElement(string entry, bool volatileLoad, bool forwarded)
+    {
+        using var module = new CompilationModule(typeof(RangeFixture).Assembly.Location);
+        var cil = module.ResolveEntryPoint(typeof(RangeFixture).FullName + "::" + entry);
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var function = CilMachineIrBuilder.Build(cil, module, target);
+            static bool Element(M68kMachineInstruction op) =>
+                op.Operation == M68kMachineOperation.ArrayLoad && op.Uses.Length == 2;
+            // Build already ran the optimizer. For a volatile access,
+            // start from a retained load and make the two owners equal.
+            if (entry == nameof(RangeFixture.OtherArray) && (volatileLoad || forwarded))
+            {
+                var block = Assert.Single(function.Blocks.Where(b => b.Instructions.Any(Element)));
+                var store = Assert.Single(block.Instructions, op => op.Operation == M68kMachineOperation.ArrayStore);
+                int n = block.Instructions.FindIndex(Element);
+                var load = block.Instructions[n];
+                block.Instructions[n] = load with
+                {
+                    Uses = [store.Uses[0], load.Uses[1]],
+                    MemoryEffect = volatileLoad ? load.MemoryEffect | M68kMachineMemoryEffect.Volatile : load.MemoryEffect
+                };
+                M68kMachineOptimizer.Run(function, target);
+            }
+            if (entry == nameof(RangeFixture.ArrayLoop))
+                Assert.True(function.OptimizationStatistics?.LoadsForwarded > 0);
+            var code = function.Blocks.SelectMany(b => b.Instructions).ToArray();
+            Assert.Contains(code, op => op.Operation == M68kMachineOperation.ArrayStore);
+            Assert.Equal(!forwarded, code.Any(Element));
+        }
+    }
+
+    [Theory]
     [InlineData(-65537, 65535, 2, 32767, false, true)]
     [InlineData(-65538, 65535, 2, 32767, false, false)]
     [InlineData(-65536, 65536, 2, 32767, false, false)]
@@ -104,15 +145,30 @@ public sealed class M68kRangeSelectionTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(846, 8328, 838, 1084, 834, 409, 834, 409, nameof(RangeFixture.ArrayLoop))]
-    [CpuBudget(38, 5976, 36, 2131, 38, 457, 38, 457, nameof(RangeFixture.Product))]
-    [CpuBudget(40, 266, 48, 71, 48, 18, 48, 18, nameof(RangeFixture.Signed))]
-    [CpuBudget(38, 252, 38, 46, 38, 11, 38, 11, nameof(RangeFixture.Unsigned))]
-    [CpuBudget(42, 274, 52, 74, 52, 20, 52, 20, nameof(RangeFixture.Negative))]
+    [CpuBudget(696, 1838, 700, 552, 696, 207, 696, 207, nameof(RangeFixture.ArrayLoop))]
+    [CpuBudget(672, 138, 672, 29, 672, 13, 672, 13, nameof(RangeFixture.ByteArraySize))]
+    [CpuBudget(682, 158, 682, 34, 686, 12, 686, 12, nameof(RangeFixture.WordArraySize))]
+    [CpuBudget(676, 146, 676, 31, 678, 12, 678, 12, nameof(RangeFixture.LongArraySize))]
+    [CpuBudget(672, 138, 672, 29, 672, 13, 672, 13, nameof(RangeFixture.ZeroArraySize))]
+    [CpuBudget(806, 240, 806, 54, 806, 21, 806, 21, nameof(RangeFixture.RuntimeArraySize))]
+    [CpuBudget(10, 86, 10, 30, 10, 3, 10, 3, nameof(RangeFixture.Product))]
+    [CpuBudget(32, 250, 36, 65, 36, 12, 36, 12, nameof(RangeFixture.Signed))]
+    [CpuBudget(32, 240, 32, 43, 32, 8, 32, 8, nameof(RangeFixture.Unsigned))]
+    [CpuBudget(34, 258, 40, 68, 40, 14, 40, 14, nameof(RangeFixture.Negative))]
     public void ExecuteRangeFixture(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry)
     {
-        bool array = entry == nameof(RangeFixture.ArrayLoop);
+        var (length, width) = entry switch
+        {
+            nameof(RangeFixture.ArrayLoop) => (64, 4),
+            nameof(RangeFixture.ByteArraySize) => (37, 1),
+            nameof(RangeFixture.WordArraySize) => (131, 2),
+            nameof(RangeFixture.LongArraySize) => (23, 8),
+            nameof(RangeFixture.ZeroArraySize) => (0, 4),
+            nameof(RangeFixture.RuntimeArraySize) => (64, 4),
+            _ => (0, 0)
+        };
+        bool array = width != 0;
         var image = AmigaM68kCompiler.Compile(new()
         {
             AssemblyPath = typeof(RangeFixture).Assembly.Location,
@@ -131,9 +187,27 @@ public sealed class M68kRangeSelectionTests(ITestOutputHelper output)
             var address = 0x10000u + (uint)relocation.Offset;
             bus.WriteLong(address, bus.ReadLong(address) + 0x10000);
         }
-        if (array) bus.RegisterGateway(0x2800, state => state.D[0] = 0x4000);
-        foreach (uint x in new uint[] { 64, 0, 1, 255, 32767, 32768, 65535, 65536, 131071, 0x80000000, uint.MaxValue })
+        int allocations = 0;
+        uint allocationSize = (uint)(M68kRuntimeAbi.ArrayDataOffset + width * length);
+        if (array) bus.RegisterGateway(0x2800, state =>
         {
+            allocations++;
+            Assert.Equal(allocationSize, state.D[0]);
+            state.D[1] = 0xDEADBEEF;
+            state.D[0] = 0x4000;
+        });
+        bool runtimeLength = entry == nameof(RangeFixture.RuntimeArraySize);
+        uint[] inputs = runtimeLength
+            ? [64, 0, 1, 255, 65535, 65536, 0x3FFFFFFC]
+            : [64, 0, 1, 255, 32767, 32768, 65535, 65536, 131071, 0x80000000, uint.MaxValue];
+        foreach (uint x in inputs)
+        {
+            if (runtimeLength)
+            {
+                allocations = 0;
+                length = (int)x;
+                allocationSize = (uint)M68kRuntimeAbi.ArrayDataOffset + x * (uint)width;
+            }
             uint y = x switch
             {
                 131071 or 32768 => 0, // smallest divisor and largest magnitude dividends
@@ -146,6 +220,7 @@ public sealed class M68kRangeSelectionTests(ITestOutputHelper output)
             uint expected = entry switch
             {
                 nameof(RangeFixture.ArrayLoop) => 2016,
+                _ when array => (uint)length,
                 nameof(RangeFixture.Product) => (x & 65535) * 2016,
                 nameof(RangeFixture.Signed) => unchecked((uint)(a / b + a % b)),
                 nameof(RangeFixture.Unsigned) => (x & 131071) / (uint)b,
@@ -161,16 +236,51 @@ public sealed class M68kRangeSelectionTests(ITestOutputHelper output)
             if (x == 64)
             {
                 output.WriteLine($"BENCH {cpuTarget} {entry} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
+                M68kBudgetChecks.AssertAllocation(image);
                 Assert.InRange(image.Code.Length, 1, maxBytes);
                 Assert.InRange(cpu.State.Cycles, 1, maxCycles);
             }
-            if (array) break;
+            if (array)
+            {
+                Assert.Equal(1, allocations);
+                Assert.NotEqual(0u, bus.ReadLong(0x4000));
+                Assert.Equal(allocationSize, bus.ReadLong(0x4004));
+                Assert.Equal((uint)length, bus.ReadLong(0x4008));
+                if (entry == nameof(RangeFixture.ArrayLoop))
+                    for (int n = 0; n < length; n++)
+                        Assert.Equal((uint)n, bus.ReadLong((uint)(0x400C + 4 * n)));
+                if (!runtimeLength) break;
+                Assert.InRange(cpu.State.Cycles, 1, maxCycles);
+            }
         }
     }
 }
 
 public sealed partial class CompilerExecutionTests
 {
+    [Theory]
+    [InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000)]
+    [InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020)]
+    [InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040)]
+    [InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060)]
+    public void ArraySizeFoldingKeepsOverflowAndAllocationFailure(M68kCpuTarget target, M68kCpuModel model)
+    {
+        var image = Compile(target, M68kOutputFormat.Hunk,
+            typeof(RangeFixture).FullName + "::" + nameof(RangeFixture.AllocationFailures),
+            imports: new Dictionary<string, uint> { [M68kRuntimeImports.Allocate] = 0x2800 });
+        var bus = CreateHunkBus(image);
+        int allocations = 0;
+        bus.WriteLong(0x2000, uint.MaxValue);
+        bus.RegisterGateway(0x2800, state =>
+        {
+            allocations++;
+            Assert.Equal(49u, state.D[0]);
+            state.D[0] = 0;
+        });
+        Assert.Equal(7u, Execute(bus, model, HunkLoadAddress + image.EntryPoint));
+        Assert.Equal(1, allocations);
+    }
+
     [Theory]
     [InlineData(M68kPeepholeOptimizationMode.Disabled)]
     [InlineData(M68kPeepholeOptimizationMode.FixedPoint)]
@@ -188,6 +298,18 @@ public sealed partial class CompilerExecutionTests
 
 public static class RangeFixture
 {
+    public static int AllocationFailures()
+    {
+        int flags = 0;
+        try { _ = RuntimeArraySize(); } catch (OverflowException) { flags |= 1; }
+        try { _ = OversizeArray(); } catch (OverflowException) { flags |= 2; }
+        try { _ = ByteArraySize(); } catch (OutOfMemoryException) { flags |= 4; }
+        return flags;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int OversizeArray() => new int[0x3FFFFFFD].Length;
+
     public static int CheckBounds()
     {
         var data = new int[3];
@@ -207,6 +329,42 @@ public static class RangeFixture
     public static void Fill(int[] source, int[] destination)
     {
         for (int i = 0; i < source.Length; i++) destination[i] = source[i];
+    }
+
+    public static int ByteArraySize() => new byte[37].Length;
+    public static int WordArraySize() => new ushort[131].Length;
+    public static int LongArraySize() => new long[23].Length;
+    public static int ZeroArraySize() => new int[0].Length;
+    public static int RuntimeArraySize() => new int[(int)APTR.ReadUInt32((APTR)0x2000, 0)].Length;
+
+    public static int OtherArray(int[] data, int[] other)
+    {
+        int sum = 0;
+        for (int i = 0; i < data.Length; i++)
+        {
+            data[i] = i;
+            sum += other[i];
+        }
+        return sum;
+    }
+
+    public static int OtherElement(int[] data, int i, int j)
+    {
+        data[i] = i;
+        return data[j] + i;
+    }
+
+    public static int TruncatedElement(byte[] data, int i)
+    {
+        data[i] = (byte)i;
+        return data[i] + i;
+    }
+
+    public static int ChangedElement(int[] data, int[] other, int i)
+    {
+        data[i] = i;
+        other[i] = i;
+        return data[i] + i;
     }
 
     public static int ArrayLoop()

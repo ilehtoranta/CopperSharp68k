@@ -7,8 +7,13 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
-    private static ParallelPointers? PlanNarrowReduction(IReadOnlyList<M68kEmittedInstruction> code,
-        int first, int end, int index, int counter, int liveAddresses, int liveData)
+    // Sign extension commutes with AND, OR and XOR if the seed itself
+    // is a sign-extended word. The finish runs only on the nonempty path.
+    private bool SignedWordSeed(IReadOnlyList<M68kEmittedInstruction> code, int start, int reg) =>
+        TryReductionSeed(code, start, reg, out int seed) && seed == (short)seed;
+
+    private ParallelPointers? PlanNarrowReduction(IReadOnlyList<M68kEmittedInstruction> code,
+        int first, int end, int index, int counter, int liveAddresses, int liveData, int start)
     {
         if (end - first is < 5 or > 9) return null;
         int op = code[end - 1].Opcode, value = op & 7, sum = op >> 9 & 7;
@@ -39,14 +44,30 @@ internal sealed partial class M68kPeepholeOptimizer
         if (operation is 0x8080 or 0xC080 or 0xB180)
         {
             int read = load | 0x18 | cursor;
-            if (!unsigned) return new(setup, [read, 0x48C0 | value, op]);
+            if (!unsigned)
+            {
+                if (!SignedWordSeed(code, start, sum)) return new(setup, [read, 0x48C0 | value, op]);
+                return new(setup, operation == 0xB180
+                    ? [read, op - 0x40]
+                    : [(op & 0xFE00) | 0x58 | cursor], Finish: 0x48C0 | sum);
+            }
             int size = input.Stride == 1 ? 0 : 0x40;
             // OR and EOR preserve the accumulator's high bits. A nonempty
             // AND clears them exactly once, after the zero-trip guard.
             if (operation == 0xB180)
                 return new(setup, [read, 0xB100 | value << 9 | size | sum]);
             if (operation == 0xC080)
-                setup.AddRange([0x0280 | sum, 0, input.Stride == 1 ? 255 : 65535]);
+            {
+                int mask = input.Stride == 1 ? 255 : 65535;
+                bool known = TryReductionSeed(code, start, sum, out int seed);
+                // An all-ones seed must still return -1 for an empty input.
+                // Build just its low bits after the guard on the early CPUs.
+                if (known && (seed & mask) == mask && (seed & ~mask) != 0 &&
+                    _cpu is M68kCpuTarget.M68000 or M68kCpuTarget.M68020)
+                    setup.AddRange([0x7000 | sum << 9, 0x4600 | size | sum]);
+                else if (!known || (seed & ~mask) != 0)
+                    setup.AddRange([0x0280 | sum, 0, mask]);
+            }
             return new(setup, [(op & 0xFE00) | size | 0x18 | cursor]);
         }
         if (unsigned)
@@ -124,7 +145,7 @@ internal sealed partial class M68kPeepholeOptimizer
         }
         // Keep separate bus accesses unless the image opts into RAM updates.
         if (_assembler.GeneratedCodeSizeOptions?.FoldNativeRamUpdates == true &&
-            GeneratedSizeEligible(code[first].Offset, code[end].Offset))
+            LoopRangeEligible(code[first].Offset, code[end].Offset))
             return new([setup], [memory | 0x18 | cursor]);
         return new([setup], [load, op, family | cursor << 9 | 0xC0 | value]);
     }
@@ -132,19 +153,26 @@ internal sealed partial class M68kPeepholeOptimizer
     // Both factors are words. A word store discards everything except the
     // swapped product's low half, including any overflow from Q15 doubling.
     private static ParallelPointers? PlanWordScale(IReadOnlyList<M68kEmittedInstruction> code,
-        int first, int end, int index, int liveAddresses, int liveData)
+        int first, int end, int index, int liveAddresses, int liveData, int comparedIndex = -1)
     {
-        if (end - first is < 11 or > 15) return null;
+        if (end - first is < 9 or > 15) return null;
         for (int n = first; n < end; n++)
             if (code[n].Kind != M68kInstructionKind.Normal) return null;
         int at = first;
-        if (!TryScaledIndex(code, ref at, end, index, false, out int dstOffset, out int stride, out _) ||
-            stride != 2 || at + 2 >= end) return null;
+        int dstOffset = comparedIndex;
+        if (comparedIndex >= 0)
+        {
+            // The comparison has already copied the index. Its first
+            // use must be the exact doubling for the word destination.
+            if (code[at++].Opcode != (0xD080 | comparedIndex << 9 | comparedIndex)) return null;
+        }
+        else if (!TryScaledIndex(code, ref at, end, index, false, out dstOffset, out int scale, out _) ||
+            scale != 2 || at + 2 >= end) return null;
         int address = code[at++].Opcode, dst = address & 7, storeCursor = address >> 9 & 7;
         if ((address & 0xF1F8) != 0x2048 || dst == 7 || storeCursor == 7 || dst == storeCursor ||
             code[at++].Opcode != (0xD1C0 | storeCursor << 9 | dstOffset) ||
-            !TryScaledIndex(code, ref at, end, index, false, out int srcOffset, out stride, out _) ||
-            stride != 2 || at >= end - 4) return null;
+            !TryScaledIndex(code, ref at, end, index, false, out int srcOffset, out int stride, out _) ||
+            stride != 2 || at >= end - 3) return null;
 
         int src = code[at].Opcode & 7, loadCursor = src;
         int value = code[end - 1].Opcode & 7;
@@ -165,12 +193,18 @@ internal sealed partial class M68kPeepholeOptimizer
         if (src == dst || src == storeCursor || loadCursor == dst || loadCursor == storeCursor ||
             (cursors & (liveAddresses | 0x80)) != 0) return null;
 
-        int mul = code[end - 4].Opcode, gain = mul & 7;
+        // A word consumer can already have discarded the high half.
+        // Accept an isolated SWAP or a pair of shifts extracting bits 16..31.
+        int swap = 0x4840 | value;
+        bool singleSwap = code[end - 2].Opcode == swap &&
+            (code[end - 3].Opcode & ~0x107) == (0xC0C0 | value << 9);
+        int product = end - (singleSwap ? 3 : 4);
+        int mul = code[product].Opcode, gain = mul & 7;
         int scratch = (1 << dstOffset) | (1 << srcOffset) | (1 << value);
-        if (at > end - 4 || value == index || gain == index || (scratch & (liveData | (1 << gain))) != 0 ||
+        if (at > product || value == index || gain == index || (scratch & (liveData | (1 << gain))) != 0 ||
             (mul & ~0x107) != (0xC0C0 | value << 9) ||
             code[end - 1].Opcode != (0x3080 | storeCursor << 9 | value)) return null;
-        for (; at < end - 4; at++)
+        for (; at < product; at++)
         {
             var op = code[at];
             if (op.Opcode == (0x48C0 | value)) continue;
@@ -179,14 +213,15 @@ internal sealed partial class M68kPeepholeOptimizer
                 !(op.Opcode == (0x0280 | gain) && op.ExtensionLong == 65535)) return null;
         }
         int firstShift = code[end - 3].Opcode, secondShift = code[end - 2].Opcode;
-        int swap = 0x4840 | value;
         var loop = new List<int> { 0x3018 | value << 9 | src, mul };
         // The scalar rule can run before the loop header is canonical.
         if (IsQ15Shift(firstShift, secondShift, value) ||
             firstShift == (0xD080 | value << 9 | value) && secondShift == swap)
             loop.Add(0xD080 | value << 9 | value);
-        else if (!(firstShift == swap && secondShift == (0x48C0 | value) ||
-                   firstShift == (0x4240 | value) && secondShift == swap)) return null;
+        else if (!(singleSwap || firstShift == swap && secondShift == (0x48C0 | value) ||
+                   firstShift == (0x4240 | value) && secondShift == swap ||
+                   firstShift == secondShift && (firstShift & 0xFFF8) is 0xE080 or 0xE088 &&
+                   (firstShift & 7) == value)) return null;
         loop.Add(swap);
         loop.Add(0x30C0 | dst << 9 | value);
         return new([], loop);

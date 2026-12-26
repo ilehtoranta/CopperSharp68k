@@ -15,26 +15,26 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kStreamFusionTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(36, 2242, 38, 779, 36, 324, 36, 324, nameof(StreamFusionFixture.Delta), 2)]
-    [CpuBudget(34, 2268, 38, 792, 36, 329, 36, 329, nameof(StreamFusionFixture.NextDelta), 2)]
-    [CpuBudget(34, 2268, 38, 792, 36, 329, 36, 329, nameof(StreamFusionFixture.Adjacent), 2)]
-    [CpuBudget(34, 2268, 38, 792, 34, 328, 34, 328, nameof(StreamFusionFixture.ByteDelta), 1)]
-    [CpuBudget(32, 3292, 38, 793, 34, 328, 34, 328, nameof(StreamFusionFixture.LongDelta), 4)]
+    [CpuBudget(34, 2238, 38, 779, 34, 323, 34, 323, nameof(StreamFusionFixture.Delta), 2)]
+    [CpuBudget(32, 2264, 38, 792, 32, 327, 32, 327, nameof(StreamFusionFixture.NextDelta), 2)]
+    [CpuBudget(32, 2264, 38, 792, 32, 327, 32, 327, nameof(StreamFusionFixture.Adjacent), 2)]
+    [CpuBudget(32, 2264, 34, 789, 32, 327, 32, 327, nameof(StreamFusionFixture.ByteDelta), 1)]
+    [CpuBudget(32, 3292, 34, 789, 32, 327, 32, 327, nameof(StreamFusionFixture.LongDelta), 4)]
     [CpuBudget(28, 2214, 30, 774, 28, 321, 28, 321, nameof(StreamFusionFixture.FixedDelta), 2)]
     [CpuBudget(36, 2660, 38, 918, 36, 264, 36, 264, nameof(StreamFusionFixture.Masked), 1)]
-    [CpuBudget(38, 2916, 40, 982, 38, 328, 38, 328, nameof(StreamFusionFixture.MaskedWord), 2)]
+    [CpuBudget(38, 2916, 38, 918, 36, 264, 36, 264, nameof(StreamFusionFixture.MaskedWord), 2)]
     [CpuBudget(42, 2932, 44, 985, 42, 329, 42, 329, nameof(StreamFusionFixture.Tint), 1)]
-    [CpuBudget(44, 3440, 48, 1114, 46, 457, 46, 457, nameof(StreamFusionFixture.TintWord), 2)]
-    [CpuBudget(36, 2908, 38, 916, 36, 328, 36, 328, nameof(StreamFusionFixture.Total), 2)]
-    [CpuBudget(36, 3420, 38, 1108, 36, 328, 36, 328, nameof(StreamFusionFixture.TotalLong), 4)]
-    [CpuBudget(34, 2888, 36, 914, 34, 328, 34, 328, nameof(StreamFusionFixture.FixedTotal), 2)]
-    [CpuBudget(28, 3152, 32, 916, 30, 263, 30, 263, nameof(StreamFusionFixture.SwapWords), 2)]
-    [CpuBudget(32, 5328, 36, 1300, 32, 390, 32, 390, nameof(StreamFusionFixture.SwapLongs), 4)]
-    [CpuBudget(24, 3136, 28, 913, 24, 261, 24, 261, nameof(StreamFusionFixture.SwapInPlace), 2)]
+    [CpuBudget(44, 3440, 46, 1050, 42, 392, 42, 392, nameof(StreamFusionFixture.TintWord), 2)]
+    [CpuBudget(36, 2908, 38, 791, 34, 201, 34, 201, nameof(StreamFusionFixture.Total), 2)]
+    [CpuBudget(36, 3420, 38, 791, 34, 201, 34, 201, nameof(StreamFusionFixture.TotalLong), 4)]
+    [CpuBudget(30, 2884, 30, 784, 28, 199, 28, 199, nameof(StreamFusionFixture.FixedTotal), 2)]
+    [CpuBudget(28, 3152, 32, 916, 28, 262, 28, 262, nameof(StreamFusionFixture.SwapWords), 2)]
+    [CpuBudget(32, 5328, 32, 1297, 32, 390, 32, 390, nameof(StreamFusionFixture.SwapLongs), 4)]
+    [CpuBudget(24, 3136, 24, 910, 24, 261, 24, 261, nameof(StreamFusionFixture.SwapInPlace), 2)]
     [CpuBudget(22, 3128, 24, 910, 22, 260, 22, 260, nameof(StreamFusionFixture.FixedSwap), 2)]
     [CpuBudget(32, 2482, 34, 838, 32, 259, 32, 259, nameof(StreamFusionFixture.Delta), 2, false)]
-    [CpuBudget(30, 2512, 34, 852, 32, 263, 32, 263, nameof(StreamFusionFixture.NextDelta), 2, false)]
-    [CpuBudget(28, 2256, 32, 852, 30, 263, 30, 263, nameof(StreamFusionFixture.Adjacent), 2, false)]
+    [CpuBudget(30, 2512, 34, 852, 30, 262, 30, 262, nameof(StreamFusionFixture.NextDelta), 2, false)]
+    [CpuBudget(28, 2256, 32, 852, 28, 262, 28, 262, nameof(StreamFusionFixture.Adjacent), 2, false)]
     public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry, int width, bool reuse = true)
     {
@@ -53,6 +53,8 @@ public sealed class M68kStreamFusionTests(ITestOutputHelper output)
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        M68kBudgetChecks.AssertAllocation(image);
+        M68kBudgetChecks.AssertStackFree(asm);
         output.WriteLine(asm.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x160000);

@@ -337,9 +337,9 @@ internal sealed partial class M68kPeepholeOptimizer
         var plan = saved >= 0
             ? PlanChannelPair(code, start + 2, bodyEnd, counter, counter, after.LiveAddressBefore, after.LiveDataBefore, saved)
                 ?? PlanSharedSample(code, start + 2, bodyEnd, counter, counter, after.LiveAddressBefore,
-                    after.LiveDataBefore, saved, bound)
+                    after.LiveDataBefore, start, saved, bound)
             : PlanStreamBody(code, start + 2, bodyEnd, counter, counter, limit, bound >= 0,
-                after.LiveAddressBefore, after.LiveDataBefore, flow);
+                after.LiveAddressBefore, after.LiveDataBefore, flow, start);
         if (plan is null) return false;
         bool reuseBound = saved < 0 && bound >= 0 && (after.LiveDataBefore & (1 << bound)) == 0;
         for (int n = start; n <= latch; n++)
@@ -359,6 +359,8 @@ internal sealed partial class M68kPeepholeOptimizer
         int setup = bound >= 0 ? (reuseBound ? 6 : 8) : count <= 128 ? 2 : 4;
         if (setup + 2 * (plan.Setup.Count + plan.Body.Count) + 4 + (plan.Finish == 0 ? 0 : 2) > exit - at)
             return false;
+        // The old comparison label is now the zero-length exit.
+        _assembler.RetireLoopAlignments(at, exit, repeat.Target);
         MoveLabelsToOffset(at + 2, exit, at);
         _buffer.Branches.Remove(initial);
         _buffer.Branches.Remove(repeat);

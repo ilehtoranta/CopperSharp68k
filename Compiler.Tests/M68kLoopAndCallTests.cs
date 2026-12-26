@@ -15,14 +15,14 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(20, 1840, 20, 587, 20, 133, 20, 133, nameof(LoopAndCallFixture.FixedField))]
-    [CpuBudget(26, 3376, 26, 843, 26, 261, 26, 261, nameof(LoopAndCallFixture.TwoFields))]
-    [CpuBudget(38, 192, 38, 41, 38, 21, 38, 21, nameof(LoopAndCallFixture.AcrossCalls))]
-    [CpuBudget(32, 4924, 32, 1165, 32, 517, 32, 517, nameof(LoopAndCallFixture.CallLoop))]
+    [CpuBudget(18, 1836, 18, 586, 18, 132, 18, 132, nameof(LoopAndCallFixture.FixedField))]
+    [CpuBudget(24, 3372, 24, 842, 24, 260, 24, 260, nameof(LoopAndCallFixture.TwoFields))]
+    [CpuBudget(32, 168, 32, 36, 32, 15, 32, 15, nameof(LoopAndCallFixture.AcrossCalls))]
+    [CpuBudget(30, 4412, 30, 1101, 30, 389, 30, 389, nameof(LoopAndCallFixture.CallLoop))]
     [CpuBudget(24, 70, 26, 18, 24, 7, 24, 7, nameof(LoopAndCallFixture.Compare))]
-    [CpuBudget(38, 3226, 42, 881, 40, 268, 40, 268, nameof(LoopAndCallFixture.Combine))]
-    [CpuBudget(30, 3272, 54, 1943, 30, 327, 30, 327, nameof(LoopAndCallFixture.DotSum))]
-    [CpuBudget(22, 1002, 22, 355, 22, 93, 22, 93, nameof(LoopAndCallFixture.FindZero))]
+    [CpuBudget(28, 3158, 32, 851, 28, 262, 28, 262, nameof(LoopAndCallFixture.Combine))]
+    [CpuBudget(28, 3268, 32, 850, 28, 326, 28, 326, nameof(LoopAndCallFixture.DotSum))]
+    [CpuBudget(20, 998, 20, 354, 20, 92, 20, 92, nameof(LoopAndCallFixture.FindZero))]
     public void CompiledCodeMatchesReference(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry)
     {
@@ -37,6 +37,8 @@ public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
         var a = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        M68kBudgetChecks.AssertAllocation(image);
+        M68kBudgetChecks.AssertStackFree(a);
         output.WriteLine(a.RenderAssembly(cpuTarget));
         var bus = new TestBus(0x81000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
@@ -144,7 +146,7 @@ public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
             Assert.Equal(65535u, cpu.State.D[2]);
         }
-        else if (optimized) Assert.Contains(code, i => i.Opcode == 0x343C && i.ExtensionWord == 65535);
+        else if (optimized) Assert.Contains(code, i => i.Opcode == 0x74FF); // MOVEQ #-1,D2
 
         void Return(string use)
         {
@@ -199,12 +201,102 @@ public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
     [InlineData("jsr", true)]
     [InlineData("bsr", true)]
     [InlineData("unknown", false)]
+    [InlineData("external", false)]
+    [InlineData("bound", false)]
+    [InlineData("index", false)]
+    [InlineData("argument", false)]
+    [InlineData("flags", false)]
+    [InlineData("stack", false)]
+    [InlineData("entry", false)]
+    [InlineData("live-bound", false)]
+    [InlineData("live-flags", false)]
+    [InlineData("wide", false)]
+    [InlineData("frame", true)]
+    [InlineData("direct-frame", true)]
+    [InlineData("direct-store", true)]
+    [InlineData("frame-bound", false)]
+    [InlineData("other-base", false)]
+    [InlineData("different-source", false)]
+    [InlineData("postincrement", false)]
+    [InlineData("alias-counter", false)]
+    public void RotatedCallsPreserveVariableLoopState(string guard, bool countdown)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = new M68kAssembler();
+            a.EmitWord(guard == "wide" ? (ushort)0x72FF : (ushort)0x721F);
+            a.EmitWord(0xC681);
+            a.EmitWord(0x7400);
+            a.Mark("method:loop:BB1");
+            a.EmitWord(0xB483);
+            a.EmitBranch(M68kCondition.CarryClear, "method:loop:BB3");
+            a.Mark("method:loop:BB2");
+            if (guard == "entry") a.Mark("external_entry");
+            if (guard is "frame" or "different-source" or "postincrement" or "alias-counter")
+            {
+                a.EmitWord(guard == "different-source" ? (ushort)0x43D0 : (ushort)0x43D7); // LEA (SP),A1
+                if (guard == "postincrement") a.EmitWord(0x201F);
+                else { a.EmitWord(0x202F); a.EmitWord(4); }
+                a.EmitWord(0xD082);
+                a.EmitWord(guard == "alias-counter" ? (ushort)0x2343 : (ushort)0x2340);
+                a.EmitWord(4);
+                a.EmitWord(0x41D7);
+            }
+            if (guard is "direct-frame" or "direct-store" or "frame-bound" or "other-base")
+            {
+                a.EmitWord(guard switch
+                {
+                    "direct-store" => 0x2F42, // MOVE.L D2,4(SP)
+                    "frame-bound" => 0xD7AF, // ADD.L D3,4(SP)
+                    "other-base" => 0xD5A8, // ADD.L D2,4(A0)
+                    _ => 0xD5AF // ADD.L D2,4(SP)
+                });
+                a.EmitWord(4);
+            }
+            a.EmitWord(0x2002); // expose the ascending index to the callee
+            if (guard != "unknown")
+                a.SetInstructionEffects(a.Offset, new((ushort)(guard == "argument" ? 9 : 1),
+                    (ushort)(guard == "index" ? 7 : guard == "bound" ? 11 : 3), 0xFC, 3,
+                    guard == "flags" ? M68kConditionCodeSet.Carry : M68kConditionCodeSet.None,
+                    M68kConditionCodeSet.All, M68kMemorySet.All, M68kMemorySet.All,
+                    guard == "stack" ? 4 : 0, true, false));
+            if (guard == "bsr") a.EmitBsr("method:step");
+            else a.EmitJsr("method:step", external: guard == "external");
+            a.EmitWord(0xD880);
+            a.EmitWord(0x5282);
+            a.EmitBranch(M68kCondition.True, "method:loop:BB1");
+            a.Mark("method:loop:BB3");
+            a.SetInstructionEffects(a.Offset, new((ushort)(guard == "live-bound" ? 24 : 16), 0, 128, 128,
+                guard == "live-flags" ? M68kConditionCodeSet.All : M68kConditionCodeSet.None,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            a.Mark("method:step");
+            a.EmitWord(0x5680);
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            var code = M68kInstructionDataflow.Analyze(a).Instructions;
+            var call = Assert.Single(code, op => op.Kind == M68kInstructionKind.Call);
+            Assert.Equal(guard != "unknown", a.TryGetInstructionEffects(call.Offset, out _));
+            Assert.Equal(countdown && target != M68kCpuTarget.M68020, code.Any(op => op.Kind == M68kInstructionKind.Dbcc));
+            Assert.DoesNotContain(code, op => op.Kind == M68kInstructionKind.ConditionalBranch &&
+                op.TargetOffset < op.Offset);
+        }
+    }
+
+    [Theory]
+    [InlineData("jsr", true)]
+    [InlineData("bsr", true)]
+    [InlineData("unknown", false)]
     [InlineData("clobber", false)]
     [InlineData("argument", false)]
     [InlineData("flags", false)]
     [InlineData("stack", false)]
     [InlineData("external", false)]
     [InlineData("live-limit", false)]
+    [InlineData("frame", true)]
+    [InlineData("postincrement", false)]
+    [InlineData("adjust-sp", false)]
     public void CountedCallsRequireAnIndependentCounter(string scenario, bool optimized)
     {
         var a = new M68kAssembler();
@@ -214,6 +306,12 @@ public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
         a.EmitWord(0xB481);
         a.EmitBranch(M68kCondition.GreaterOrEqual, "exit");
         if (scenario == "live-limit") a.EmitWord(0xD081);
+        if (scenario is "frame" or "postincrement" or "adjust-sp")
+        {
+            a.EmitWord(scenario == "postincrement" ? (ushort)0x201F : (ushort)0x2017);
+            if (scenario == "adjust-sp") { a.EmitWord(0x4FEF); a.EmitWord(4); }
+            else a.EmitWord(0x41D7);
+        }
         if (scenario != "unknown")
             a.SetInstructionEffects(a.Offset, new((ushort)(scenario == "argument" ? 5 : 1),
                 (ushort)(scenario == "clobber" ? 7 : 3), 0xFC, 3,

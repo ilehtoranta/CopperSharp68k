@@ -70,10 +70,7 @@ internal sealed partial class M68kPeepholeOptimizer
             if (!CheckAccumulatorRegisters(code, start, end, add, sum, inputs, live, written, flow)) return false;
             int used = (live | (1 << sum)) >> 8;
             plan = new ArithmeticStream();
-            if (!EmitDistanceInputs(left, right, value, plan, inputs, ref used, false)) return false;
-            int positive = plan.Branch(10);
-            plan.Body.Add((left.Pointer.Stride == 1 ? 0x4440 : 0x4480) | value);
-            plan.Join(positive, join.Target);
+            if (!EmitMagnitude(left, right, value, plan, inputs, ref used, join.Target, true)) return false;
             plan.Body.Add((code[add].Opcode & ~7) | value);
         }
         else

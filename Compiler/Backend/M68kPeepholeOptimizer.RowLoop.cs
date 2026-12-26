@@ -18,8 +18,7 @@ internal sealed partial class M68kPeepholeOptimizer
             return false;
         int outer = InstructionIndexAtOrAfter(code, target);
         if (outer < start + 3 || outer >= code.Count || code[outer].Offset != target) return false;
-        if (outer + 6 < code.Count && code[outer + 3].Opcode == 0x2001 &&
-            TryFoldRotatedRows(code, start, outer, y, flow, initial)) return true;
+        if (TryFoldRotatedRows(code, start, outer, y, flow, initial)) return true;
         if (code[outer - 1].Opcode != (0x5280 | y)) return false;
         int pos = outer, controls = 1 << y, columnMask = ushort.MaxValue;
         if (!ReadBound(y, out int rows, out int rowReg)) return false;
@@ -61,7 +60,7 @@ internal sealed partial class M68kPeepholeOptimizer
         var counts = new RowCounts(rows, columns, rowReg, columnReg, columnMask);
         if ((controls & live) != 0 || (counts.Mask & (controls | live)) != 0 ||
             rowReg >= 0 && rowReg == columnReg ||
-            PlanRows(code, start + 2, outer - 1, pos, end - 2, x, y, counts, controls, live)
+            PlanRows(code, start + 2, outer - 1, pos, end - 2, x, y, counts, controls, live, start, flow)
                 is not { } plan) return false;
 
         return EmitRows(begin, exit, initial, stop, rowEnd, repeat, counts, plan);
@@ -120,31 +119,36 @@ internal sealed partial class M68kPeepholeOptimizer
     }
 
     // Under register pressure the emitter lays out the inner body first.
-    // D0 holds the column bound at its test, D1 holds it at the row test.
-    // A long multiply can spill both bounds into a private eight-byte frame.
+    // D0 holds the column bound at its test. A direct outer comparison
+    // leaves it there. A comparison through D0 transports it through D1
+    // and may also spill both bounds into a private eight-byte frame.
     private bool TryFoldRotatedRows(IReadOnlyList<M68kEmittedInstruction> code, int start, int outer,
         int y, M68kInstructionDataflow flow, BranchFixup initial)
     {
-        int begin = code[start].Offset, exit = code[outer + 6].Offset;
-        var done = code[outer + 2];
-        var enter = code[outer + 5];
-        int init = code[outer + 4].Opcode, x = init >> 9 & 7;
+        bool direct = y < 8 && (code[outer].Opcode & 0xFFF8) == (0xB080 | y << 9);
+        int branch = outer + (direct ? 1 : 2);
+        int end = branch + (direct ? 3 : 4);
+        if (end >= code.Count || !direct && (code[outer].Opcode != (0x2000 | y) ||
+            (code[outer + 1].Opcode & 0xFFF8) != 0xB080 || code[branch + 1].Opcode != 0x2001)) return false;
+        int begin = code[start].Offset, exit = code[end].Offset;
+        var done = code[branch];
+        var enter = code[end - 1];
+        int init = code[end - 2].Opcode, x = init >> 9 & 7;
         if (x != 7 && init == (0x91C8 | x << 9 | x)) x += 8;
         else if (init != (0x7000 | x << 9)) return false;
-        int rows = code[outer + 1].Opcode & 7;
+        int rows = code[branch - 1].Opcode & 7, columns = direct ? 0 : 1;
         if (x == y || x < 2 || y < 2 || rows < 2 || x == rows || y == rows ||
-            code[outer].Opcode != (0x2000 | y) || code[outer + 1].Opcode != (0xB080 | rows) ||
             (done.Opcode & 0xFF00) != 0x6C00 || done.TargetOffset != exit ||
             (enter.Opcode & 0xFF00) != 0x6000 || enter.TargetOffset is not { } target ||
             !TryGetBranch(done.Offset, out var stop) || !TryGetBranch(enter.Offset, out var toTest) ||
             !HasUnsignedWordBound(code, start, rows, flow, out _, 20) ||
-            !HasUnsignedWordBound(code, start, 1, flow, out int columnMask, 20) ||
+            !HasUnsignedWordBound(code, start, columns, flow, out int columnMask, 20) ||
             !flow.TryGetFacts(exit, out var after) || after.LiveConditionsBefore != M68kConditionCodeSet.None)
             return false;
         int test = InstructionIndexAtOrAfter(code, target);
         if (test < start + 8 || test + 5 >= outer || code[test].Offset != target ||
             code[test].Opcode != (0x2200 | x) || code[test + 1].Opcode != 0xB280) return false;
-        bool spill = code[test - 1].Opcode == 0x242F;
+        bool spill = !direct && code[test - 1].Opcode == 0x242F;
         int latch = test - (spill ? 3 : 2);
         int back = test + (spill ? 5 : 4);
         int step = outer - (spill ? 2 : 1);
@@ -153,33 +157,56 @@ internal sealed partial class M68kPeepholeOptimizer
             (code[back].Opcode & 0xFF00) != 0x6000 || code[back].TargetOffset != code[start + 2].Offset ||
             !TryGetBranch(code[test + 2].Offset, out var rowEnd) || !TryGetBranch(code[back].Offset, out var repeat) ||
             !HasSingleLoopEntry(begin, exit, repeat, begin, exit)) return false;
-        if (spill)
+
+        int controls = (1 << x) | (1 << y) | 1;
+        int frame = -1, protectedBounds = 0;
+        if (direct)
+        {
+            // MOVE.L D0,Ds on the taken path saves the width while the
+            // body uses D0 for the two long products. Match its restore
+            // and prove the saved width and height survive every body.
+            int saved = code[test - 1].Opcode & 7;
+            if (back + 1 != step || saved < 2 || saved == rows || saved == x || saved == y ||
+                code[test - 1].Opcode != (0x2000 | saved) || code[test + 3].Opcode != (0x2000 | saved << 9))
+                return false;
+            protectedBounds = (1 << saved) | (1 << rows);
+            controls |= 2 | (1 << saved);
+        }
+        else if (spill)
         {
             if (rows != 2 || back + 1 != step || code[step + 1].Opcode != 0x2200 ||
                 code[test - 2].Opcode != 0x2017 || code[test - 1].ExtensionWord != 4 ||
                 code[test + 3].Opcode != 0x2F42 || code[test + 3].ExtensionWord != 4 ||
-                code[test + 4].Opcode != 0x2E80 || code[outer + 6].Opcode != 0x508F ||
+                code[test + 4].Opcode != 0x2E80 || code[end].Opcode != 0x508F ||
                 !PrivateRowFrame()) return false;
         }
         else if (code[test - 1].Opcode != 0x2001 || code[test + 3].Opcode != 0x2200 ||
             code[back + 1].Opcode != 0x2200) return false;
 
-        for (int i = start; i < outer + 6; i++)
+        for (int i = start; i < end; i++)
         {
             var op = code[i];
             if (!op.IsDecoded || op.Offset + op.Length != code[i + 1].Offset || HasInternalLabel(op) ||
                 HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
-            if (i == start + 1 || i == test + 2 || i == back || i == outer + 2 || i == outer + 5) continue;
+            if (i == start + 1 || i == test + 2 || i == back || i == branch || i == end - 1) continue;
             if (op.Kind != M68kInstructionKind.Normal || !flow.TryGetFacts(op.Offset, out var facts) ||
-                facts.Effects.IsBarrier || facts.Effects.ReadsConditions != M68kConditionCodeSet.None) return false;
+                facts.Effects.IsBarrier || facts.Effects.ReadsConditions != M68kConditionCodeSet.None ||
+                i >= start + 2 && i < latch && (facts.Effects.DefinesData & protectedBounds) != 0) return false;
         }
-        var counts = new RowCounts(0, 0, rows, 1, columnMask);
-        int controls = (1 << x) | (1 << y) | 1;
+        var counts = new RowCounts(0, 0, rows, columns, columnMask);
         int live = after.LiveDataBefore | after.LiveAddressBefore << 8;
         if (((controls | counts.Mask) & live) != 0 ||
-            PlanRows(code, spill ? step : back + 2, step, start + 2, latch, x, y, counts, controls, live, spill)
-                is not { } plan || !EmitRows(begin, exit, initial, stop, rowEnd, repeat, counts, plan, toTest))
+            PlanRows(code, spill || direct ? step : back + 2, step, start + 2, latch, x, y,
+                counts, controls, live, start, flow, spill || direct) is not { } plan ||
+            !EmitRows(begin, exit, initial, stop, rowEnd, repeat, counts, plan, toTest))
             return false;
+        if (frame >= 0)
+        {
+            // The two temporary slots disappeared with the old loop.
+            // Remove the release first so the reservation offset is stable.
+            _buffer.RemoveBytes(_buffer.Labels[stop.Target], 2);
+            _buffer.RemoveBytes(frame, 2);
+        }
         return true;
 
         bool PrivateRowFrame()
@@ -190,10 +217,16 @@ internal sealed partial class M68kPeepholeOptimizer
                 if (!op.IsDecoded || op.Kind != M68kInstructionKind.Normal || op.Offset + op.Length != code[i + 1].Offset ||
                     _assembler.TryGetInstructionEffects(op.Offset, out _) || HasInternalLabel(op)) return false;
                 if (op.Opcode == 0x518F)
-                    return LoopRangeEligible(op.Offset, exit + 2) &&
-                        !HasNamedEntry(op.Offset, begin + 2) &&
-                        CanFoldAcrossUnreferencedIlLabels(op.Offset, begin + 2, allowUnreferencedMarkers: true) &&
-                        !_assembler.HasReturnAddressInRange(op.Offset + 1, begin + 2);
+                {
+                    if (!LoopRangeEligible(op.Offset, exit + 2) || HasNamedEntry(op.Offset, begin + 2) ||
+                        !CanFoldAcrossUnreferencedIlLabels(op.Offset, begin + 2, allowUnreferencedMarkers: true) ||
+                        _assembler.HasReturnAddressInRange(op.Offset + 1, begin + 2)) return false;
+                    if (code[end].IsDecoded && !HasInternalLabel(code[end]) &&
+                        !_assembler.TryGetInstructionEffects(exit, out _) && !HasAddressFixup(code[end]) &&
+                        HasSingleLoopEntry(op.Offset, exit + 2, repeat, begin, exit))
+                        frame = op.Offset;
+                    return true;
+                }
                 if (!flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier ||
                     ((facts.Effects.DefinesAddress | facts.Effects.UsesAddress) & 128) != 0) return false;
             }
@@ -310,6 +343,7 @@ internal sealed partial class M68kPeepholeOptimizer
         string row = skipByte < 0 ? initial.Target : $"generated:row:{begin:X}";
         if (delta >= 0 && !wide || skipByte >= 0 && _buffer.Labels.ContainsKey(row)) return false;
 
+        _assembler.RetireLoopAlignments(begin, exit, flatten ? null : row, single ? null : repeat.Target);
         MoveLabelsToOffset(begin + 2, exit, begin);
         _buffer.Branches.Remove(initial);
         _buffer.Branches.Remove(stop);
@@ -376,7 +410,8 @@ internal sealed partial class M68kPeepholeOptimizer
     }
 
     private RowPlan? PlanRows(IReadOnlyList<M68kEmittedInstruction> code, int update, int increment,
-        int body, int latch, int x, int y, RowCounts counts, int controls, int live, bool spill = false)
+        int body, int latch, int x, int y, RowCounts counts, int controls, int live, int start,
+        M68kInstructionDataflow flow, bool savedBounds = false)
     {
         int last = code[latch - 1].Opcode;
         bool addressSum = latch >= body + 2 && (last & 0xF1F8) == 0xD1C0 &&
@@ -514,11 +549,11 @@ internal sealed partial class M68kPeepholeOptimizer
                 operation |= value;
             }
         }
-        if (spill && (!copy || (counts.Mask & bases) != 0)) return null;
-        if ((updated & ~bases) != 0 || (written & (live | bases | (spill ? 0 : counts.Mask))) != 0 ||
+        if (savedBounds && (!copy || (counts.Mask & bases) != 0)) return null;
+        if ((updated & ~bases) != 0 || (written & (live | bases | (savedBounds ? 0 : counts.Mask))) != 0 ||
             (counts.Mask & updated) != 0 || !copy && !addressSum && (counts.Mask & (1 << value)) != 0) return null;
         int available = written & 255 & ~counts.Mask;
-        if (spill)
+        if (savedBounds)
         {
             // Once setup has copied the bases into An, their dead data
             // registers are available for the precomputed row advances.
@@ -532,14 +567,28 @@ internal sealed partial class M68kPeepholeOptimizer
         int inner = TakeRegister();
         if (outer < 0 || inner < 0) return null;
         int protectedData = (live & 255) | counts.Mask | (1 << inner);
+        int usedPitches = 0;
         foreach (var (an, bytes, factor) in gaps)
         {
             // Form (pitch - columns) * width once. Long arithmetic keeps
-            // negative gaps and widths above 32767 exact.
-            int gap = TakeRegister();
+            // negative gaps and widths above 32767 exact. Cursors with
+            // the same pitch can also share its computed gap.
+            // The straight-line prefix already wrote this pitch register.
+            // Reuse it after the last input use, including explicit pointer
+            // advances. Never overwrite a surviving sum or fill operand.
+            bool reuse = factor >= 2 && (copy || addressSum || factor != value) &&
+                ((controls | counts.Mask | live) & (1 << factor)) == 0 &&
+                HasUnsignedWordBound(code, start, factor, flow, out _, 20);
+            int gap = reuse ? factor : TakeRegister();
             if (gap < 0 || bytes % width != 0 || bytes / width is < -128 or > 127) return null;
+            if (reuse && (usedPitches & (1 << gap)) != 0)
+            {
+                advances.Add(0xD1C0 | an << 9 | gap);
+                continue;
+            }
             protectedData |= 1 << gap;
-            setup.Add(factor >= 0 ? 0x2000 | gap << 9 | factor : 0x7000 | gap << 9 | (bytes / width & 255));
+            if (reuse) usedPitches |= 1 << gap;
+            else setup.Add(factor >= 0 ? 0x2000 | gap << 9 | factor : 0x7000 | gap << 9 | (bytes / width & 255));
             setup.Add(0x9080 | gap << 9 | counts.ColumnReg);
             if (width == 2) setup.Add(0xD080 | gap << 9 | gap);
             if (width == 4) setup.Add(0xE588 | gap);

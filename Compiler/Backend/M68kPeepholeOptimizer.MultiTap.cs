@@ -27,7 +27,8 @@ internal sealed partial class M68kPeepholeOptimizer
         int width = src.Stride, size = StreamMove(width);
         int sum = code[at].Opcode >> 9 & 7;
         bool narrow = code[at].Opcode == (size | sum << 9 | src.LoadMode) &&
-            at + 1 < end && code[at + 1].Opcode != ((width == 1 ? 0x4880 : 0x48C0) | sum);
+            at + 1 < end && code[at + 1].Opcode != ((width == 1 ? 0x4880 : 0x48C0) | sum) &&
+            (width != 1 || code[at + 1].Opcode != (0x49C0 | sum));
         bool signed = false, doubleMiddle = false;
         if (narrow) at++;
         else
@@ -109,15 +110,69 @@ internal sealed partial class M68kPeepholeOptimizer
             free &= ~(1 << values[i]);
         }
         plan.SpareData = free;
-        EmitMultiTap(plan, read, write, values[..regs], taps, width, signed, narrow, reuse);
+        int acc = StreamWordAccumulator(written, bases, used);
+        // Three postincrements and an indirect read save two displacement
+        // words in a four-tap window. One SUBQ restores the original
+        // advance. Keep all four reads in order, even for overlapping data.
+        // The extra SUBQ costs a cycle per iteration on the 68020
+        // and newer cores, so use displacements there.
+        bool advance = !reuse && taps == 4 && _cpu == M68kCpuTarget.M68000;
+        if (signed && width == 2 && acc >= 0)
+            EmitSignedWordFilter(plan, read, write, values[..regs], taps, acc, reuse, advance);
+        else
+            EmitMultiTap(plan, read, write, values[..regs], taps, width, signed, narrow, reuse, advance);
         return plan;
 
         bool IsAdd(int op, int dest, int source) => op == (0xD080 | dest << 9 | source) ||
             width == 1 && !signed && op == (0xD040 | dest << 9 | source);
     }
 
+    private static int TapReadMode(int i, bool reuse, bool advance)
+    {
+        if (reuse || i == 0) return 0x18;
+        if (advance) return i == 3 ? 0x10 : 0x18;
+        return i == 1 ? 0x10 : 0x28;
+    }
+
+    // MOVEA.W and ADDA.W accumulate signed words at full precision.
+    // For the 1:2:1 filter add the middle sample twice from a register
+    // so each source element still has exactly one read per tap.
+    private static void EmitSignedWordFilter(ArithmeticStream plan, int read, int write,
+        ReadOnlySpan<int> values, int taps, int acc, bool reuse, bool advance)
+    {
+        int sum = values[0], add = 0xD0C0 | acc << 9;
+        var body = plan.Body;
+        (reuse ? plan.Setup : body).Add(0x3058 | acc << 9 | read);
+        for (int i = 1; i < taps; i++)
+        {
+            bool twice = taps == 3 && i == 1;
+            if (reuse || twice)
+            {
+                int reg = values[i];
+                var words = reuse && i < taps - 1 ? plan.Setup : body;
+                words.Add((reuse ? 0x3018 : 0x3010) | reg << 9 | read);
+                body.Add(add | reg);
+                if (twice) body.Add(add | reg);
+            }
+            else
+            {
+                int mode = TapReadMode(i, false, advance);
+                body.Add(add | mode | read);
+                if (mode == 0x28) body.Add((i - 1) * 2);
+            }
+        }
+        if (advance) body.Add(0x5988 | read); // SUBQ.L #4,An
+        body.Add(0x2008 | sum << 9 | acc);
+        body.Add(0xE480 | sum);
+        body.Add(0x30C0 | write << 9 | sum);
+        if (!reuse) return;
+        body.Add(0x3040 | acc << 9 | values[1]);
+        for (int i = 2; i < taps; i++)
+            body.Add(0x3000 | values[i - 1] << 9 | values[i]);
+    }
+
     private static void EmitMultiTap(ArithmeticStream plan, int read, int write, ReadOnlySpan<int> values,
-        int taps, int width, bool signed, bool narrow, bool reuse)
+        int taps, int width, bool signed, bool narrow, bool reuse, bool advance)
     {
         int size = StreamMove(width), sum = values[0];
         int work = narrow ? width : width * 2;
@@ -131,7 +186,7 @@ internal sealed partial class M68kPeepholeOptimizer
             int value = values[reuse ? i : Math.Min(i, values.Length - 1)];
             bool seed = reuse && i < taps - 1;
             var words = seed ? plan.Setup : body;
-            int mode = reuse || i == 0 ? 0x18 : i == 1 ? 0x10 : 0x28;
+            int mode = TapReadMode(i, reuse, advance);
             bool memoryAdd = narrow && !reuse && i > 0;
             words.Add((memoryAdd ? add : size | value << 9) | mode | read);
             if (mode == 0x28) words.Add((i - 1) * width);
@@ -145,6 +200,7 @@ internal sealed partial class M68kPeepholeOptimizer
             body.Add(add | value);
             if (!narrow && taps == 3 && i == 1) body.Add(add | value);
         }
+        if (advance) body.Add(0x5188 | (2 * width) << 9 | read);
         if (!narrow)
             body.Add((signed ? 0xE400 : 0xE408) | (work == 2 ? 0x40 : 0x80) | sum);
         body.Add(size | write << 9 | 0xC0 | sum);

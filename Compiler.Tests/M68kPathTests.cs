@@ -16,10 +16,10 @@ public sealed class M68kPathTests(ITestOutputHelper output)
 {
     [Theory]
     [CpuBudget(42, 168, 40, 36, 42, 14, 42, 14, nameof(PathFixture.Thread))]
-    [CpuBudget(62, 308, 62, 64, 62, 29, 62, 29, nameof(PathFixture.Guard))]
-    [CpuBudget(34, 228, 34, 50, 34, 19, 34, 19, nameof(PathFixture.Uniform))]
+    [CpuBudget(60, 304, 60, 63, 60, 28, 60, 28, nameof(PathFixture.Guard))]
+    [CpuBudget(32, 220, 32, 48, 32, 17, 32, 17, nameof(PathFixture.Uniform))]
     [CpuBudget(52, 262, 52, 61, 52, 25, 52, 25, nameof(PathFixture.Mixed))]
-    [CpuBudget(34, 228, 34, 50, 34, 19, 34, 19, nameof(PathFixture.Masked))]
+    [CpuBudget(32, 220, 32, 48, 32, 17, 32, 17, nameof(PathFixture.Masked))]
     [CpuBudget(58, 320, 58, 74, 58, 30, 58, 30, nameof(PathFixture.Dynamic))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
@@ -32,6 +32,7 @@ public sealed class M68kPathTests(ITestOutputHelper output)
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         output.WriteLine($"ASM {target} {name} {Convert.ToHexString(image.Code)}");
+        M68kBudgetChecks.AssertAllocation(image, savedBytes: name == nameof(PathFixture.Guard) ? 8 : 0);
         Assert.InRange(image.Code.Length, 1, bytes);
         var bus = new TestBus(0x100000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);

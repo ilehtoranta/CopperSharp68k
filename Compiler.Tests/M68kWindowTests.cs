@@ -15,56 +15,62 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kWindowTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(54, 3156, 62, 875, 58, 352, 58, 352, nameof(WindowFixture.RollByte), 1, "sum", 8)]
-    [CpuBudget(52, 3368, 58, 932, 56, 375, 56, 375, nameof(WindowFixture.RollWord), 2, "sum", 4)]
-    [CpuBudget(48, 2704, 54, 760, 52, 239, 52, 239, nameof(WindowFixture.RollSigned), -2, "sum", 8)]
-    [CpuBudget(46, 3124, 54, 813, 50, 254, 50, 254, nameof(WindowFixture.RollLong), 4, "sum", 4)]
-    [CpuBudget(36, 2668, 42, 753, 40, 234, 40, 234, nameof(WindowFixture.FixedRoll), -2, "sum", 8)]
-    [CpuBudget(58, 4164, 66, 1099, 62, 464, 62, 464, nameof(WindowFixture.AverageByte), 1, "avg", 8)]
-    [CpuBudget(52, 3712, 58, 984, 56, 351, 56, 351, nameof(WindowFixture.AverageSigned), -2, "avg", 8)]
-    [CpuBudget(56, 4328, 62, 1172, 60, 495, 60, 495, nameof(WindowFixture.AverageWord), 2, "avg", 4)]
-    [CpuBudget(52, 3936, 58, 984, 56, 351, 56, 351, nameof(WindowFixture.AverageLong), 4, "avg", 8)]
-    [CpuBudget(44, 3568, 50, 988, 48, 396, 48, 396, nameof(WindowFixture.NextSum), 1, "next", 8)]
-    [CpuBudget(38, 3052, 46, 861, 42, 267, 42, 267, nameof(WindowFixture.NextSigned), -2, "next", 4)]
-    [CpuBudget(48, 4720, 54, 1244, 52, 524, 52, 524, nameof(WindowFixture.NextAverage), 1, "nextavg", 8)]
-    [CpuBudget(54, 4088, 58, 1170, 54, 493, 54, 493, nameof(WindowFixture.NarrowByte), 1, "narrow", 4)]
-    [CpuBudget(52, 3488, 58, 984, 56, 351, 56, 351, nameof(WindowFixture.NarrowWord), -2, "narrow", 8)]
-    [CpuBudget(52, 4456, 54, 1368, 52, 588, 52, 588, nameof(WindowFixture.SmoothByte), 1, "smooth", 3)]
-    [CpuBudget(52, 5352, 58, 1436, 54, 589, 54, 589, nameof(WindowFixture.SmoothWord), 2, "smooth", 3)]
-    [CpuBudget(56, 6116, 60, 1817, 58, 780, 58, 780, nameof(WindowFixture.SmoothSigned), -2, "smooth", 3)]
-    [CpuBudget(54, 4396, 58, 1350, 54, 580, 54, 580, nameof(WindowFixture.CenterByte), 1, "center", 3)]
+    [CpuBudget(48, 3144, 52, 869, 48, 346, 48, 346, nameof(WindowFixture.RollByte), 1, "sum", 8)]
+    [CpuBudget(46, 3356, 48, 926, 46, 370, 46, 370, nameof(WindowFixture.RollWord), 2, "sum", 4)]
+    [CpuBudget(44, 2696, 46, 755, 44, 234, 44, 234, nameof(WindowFixture.RollSigned), -2, "sum", 8)]
+    [CpuBudget(40, 3112, 44, 807, 40, 249, 40, 249, nameof(WindowFixture.RollLong), 4, "sum", 4)]
+    [CpuBudget(36, 2668, 38, 750, 36, 232, 36, 232, nameof(WindowFixture.FixedRoll), -2, "sum", 8)]
+    [CpuBudget(52, 4152, 56, 1093, 52, 458, 52, 458, nameof(WindowFixture.AverageByte), 1, "avg", 8)]
+    [CpuBudget(48, 3704, 50, 979, 48, 346, 48, 346, nameof(WindowFixture.AverageSigned), -2, "avg", 8)]
+    [CpuBudget(50, 4316, 52, 1166, 50, 490, 50, 490, nameof(WindowFixture.AverageWord), 2, "avg", 4)]
+    [CpuBudget(46, 3924, 48, 978, 46, 345, 46, 345, nameof(WindowFixture.AverageLong), 4, "avg", 8)]
+    [CpuBudget(44, 3568, 46, 985, 44, 394, 44, 394, nameof(WindowFixture.NextSum), 1, "next", 8)]
+    [CpuBudget(38, 3052, 42, 858, 38, 265, 38, 265, nameof(WindowFixture.NextSigned), -2, "next", 4)]
+    [CpuBudget(48, 4720, 50, 1241, 48, 522, 48, 522, nameof(WindowFixture.NextAverage), 1, "nextavg", 8)]
+    [CpuBudget(48, 3956, 52, 1167, 48, 490, 48, 490, nameof(WindowFixture.NarrowByte), 1, "narrow", 4)]
+    [CpuBudget(48, 3480, 50, 979, 48, 346, 48, 346, nameof(WindowFixture.NarrowWord), -2, "narrow", 8)]
+    [CpuBudget(48, 4448, 52, 1367, 48, 586, 48, 586, nameof(WindowFixture.SmoothByte), 1, "smooth", 3)]
+    [CpuBudget(48, 5344, 52, 1432, 48, 586, 48, 586, nameof(WindowFixture.SmoothWord), 2, "smooth", 3)]
+    [CpuBudget(44, 5336, 44, 1427, 44, 584, 44, 584, nameof(WindowFixture.SmoothSigned), -2, "smooth", 3)]
+    [CpuBudget(50, 4388, 52, 1346, 50, 578, 50, 578, nameof(WindowFixture.CenterByte), 1, "center", 3)]
     [CpuBudget(40, 4420, 42, 1361, 40, 583, 40, 583, nameof(WindowFixture.FixedSmooth), 1, "smooth", 3)]
-    [CpuBudget(40, 3040, 42, 1046, 40, 330, 40, 330, nameof(WindowFixture.ThreeByte), 1, "three", 3)]
-    [CpuBudget(40, 3040, 46, 1050, 42, 331, 42, 331, nameof(WindowFixture.ThreeWord), 2, "three", 3)]
-    [CpuBudget(56, 5224, 58, 1560, 56, 652, 56, 652, nameof(WindowFixture.FourByte), 1, "four", 4)]
-    [CpuBudget(56, 6120, 62, 1628, 58, 653, 58, 653, nameof(WindowFixture.FourWord), 2, "four", 4)]
-    [CpuBudget(62, 7140, 66, 2137, 64, 908, 64, 908, nameof(WindowFixture.FourSigned), -2, "four", 4)]
-    [CpuBudget(44, 5188, 46, 1553, 44, 647, 44, 647, nameof(WindowFixture.FixedFour), 1, "four", 4)]
-    [CpuBudget(24, 260, 36, 170, 34, 85, 34, 85, nameof(WindowFixture.PackByte), 1, "msb", 8)]
-    [CpuBudget(24, 468, 36, 330, 34, 165, 34, 165, nameof(WindowFixture.PackWord), 1, "msb", 16)]
-    [CpuBudget(24, 1012, 36, 650, 34, 325, 34, 325, nameof(WindowFixture.PackLong), 1, "msb", 32)]
-    [CpuBudget(22, 288, 40, 178, 36, 93, 36, 93, nameof(WindowFixture.PackLow), 1, "lsb", 8)]
-    [CpuBudget(24, 340, 44, 210, 40, 109, 40, 109, nameof(WindowFixture.PackBit), 1, "bit", 8)]
-    [CpuBudget(30, 1996, 46, 1238, 42, 651, 42, 651, nameof(WindowFixture.PackCount), 1, "msb", 0)]
-    [CpuBudget(28, 2248, 50, 1302, 44, 715, 44, 715, nameof(WindowFixture.PackLowCount), 1, "lsb", 0)]
-    [CpuBudget(26, 304, 40, 188, 36, 85, 36, 85, nameof(WindowFixture.InsertByte), 1, "insert", 8)]
-    [CpuBudget(28, 304, 32, 97, 32, 48, 32, 48, nameof(WindowFixture.UnpackByte), 1, "unpack", 8)]
-    [CpuBudget(28, 544, 32, 177, 32, 88, 32, 88, nameof(WindowFixture.UnpackWord), 1, "unpack", 16)]
-    [CpuBudget(28, 1152, 32, 337, 32, 168, 32, 168, nameof(WindowFixture.UnpackLong), 1, "unpack", 32)]
+    [CpuBudget(36, 3032, 40, 1045, 36, 328, 36, 328, nameof(WindowFixture.ThreeByte), 1, "three", 3)]
+    [CpuBudget(36, 3032, 36, 1043, 36, 328, 36, 328, nameof(WindowFixture.ThreeWord), 2, "three", 3)]
+    [CpuBudget(50, 5216, 56, 1559, 52, 650, 52, 650, nameof(WindowFixture.FourByte), 1, "four", 4)]
+    [CpuBudget(50, 6112, 56, 1624, 52, 650, 52, 650, nameof(WindowFixture.FourWord), 2, "four", 4)]
+    [CpuBudget(42, 5592, 44, 1491, 44, 520, 44, 520, nameof(WindowFixture.FourSigned), -2, "four", 4)]
+    [CpuBudget(42, 5188, 46, 1553, 44, 647, 44, 647, nameof(WindowFixture.FixedFour), 1, "four", 4)]
+    [CpuBudget(20, 252, 20, 90, 20, 36, 20, 36, nameof(WindowFixture.PackByte), 1, "msb", 8)]
+    [CpuBudget(20, 460, 20, 170, 20, 68, 20, 68, nameof(WindowFixture.PackWord), 1, "msb", 16)]
+    [CpuBudget(20, 1004, 20, 330, 20, 132, 20, 132, nameof(WindowFixture.PackLong), 1, "msb", 32)]
+    [CpuBudget(20, 284, 20, 106, 20, 36, 20, 36, nameof(WindowFixture.PackLow), 1, "lsb", 8)]
+    [CpuBudget(20, 332, 20, 106, 20, 36, 20, 36, nameof(WindowFixture.PackBit), 1, "bit", 8)]
+    [CpuBudget(26, 1988, 28, 656, 26, 262, 26, 262, nameof(WindowFixture.PackCount), 1, "msb", 0)]
+    [CpuBudget(26, 2244, 28, 784, 26, 262, 26, 262, nameof(WindowFixture.PackLowCount), 1, "lsb", 0)]
+    [CpuBudget(22, 296, 24, 94, 22, 36, 22, 36, nameof(WindowFixture.InsertByte), 1, "insert", 8)]
+    [CpuBudget(26, 300, 28, 94, 26, 45, 26, 45, nameof(WindowFixture.UnpackByte), 1, "unpack", 8)]
+    [CpuBudget(26, 540, 28, 174, 26, 85, 26, 85, nameof(WindowFixture.UnpackWord), 1, "unpack", 16)]
+    [CpuBudget(26, 1148, 28, 334, 26, 165, 26, 165, nameof(WindowFixture.UnpackLong), 1, "unpack", 32)]
     [CpuBudget(26, 332, 28, 111, 26, 45, 26, 45, nameof(WindowFixture.ExpandLow), 1, "expand", 8)]
-    [CpuBudget(38, 2400, 40, 790, 38, 330, 38, 330, nameof(WindowFixture.ExpandCount), 1, "expand", 0)]
+    [CpuBudget(34, 2392, 38, 789, 34, 328, 34, 328, nameof(WindowFixture.ExpandCount), 1, "expand", 0)]
     [CpuBudget(26, 304, 26, 102, 26, 38, 26, 38, nameof(WindowFixture.ExpandMask), 1, "expandmask", 8)]
-    [CpuBudget(56, 3708, 60, 1121, 56, 591, 56, 591, nameof(WindowFixture.SmoothByte), 1, "smooth", 3, true)]
-    [CpuBudget(56, 4604, 60, 1185, 58, 592, 58, 592, nameof(WindowFixture.SmoothWord), 2, "smooth", 3, true)]
-    [CpuBudget(58, 4860, 62, 1315, 60, 656, 60, 656, nameof(WindowFixture.SmoothSigned), -2, "smooth", 3, true)]
-    [CpuBudget(58, 3660, 60, 1103, 58, 583, 58, 583, nameof(WindowFixture.CenterByte), 1, "center", 3, true)]
+    [CpuBudget(52, 3700, 54, 1117, 52, 589, 52, 589, nameof(WindowFixture.SmoothByte), 1, "smooth", 3, true)]
+    [CpuBudget(52, 4596, 54, 1181, 52, 589, 52, 589, nameof(WindowFixture.SmoothWord), 2, "smooth", 3, true)]
+    [CpuBudget(48, 4840, 52, 1244, 48, 650, 48, 650, nameof(WindowFixture.SmoothSigned), -2, "smooth", 3, true)]
+    [CpuBudget(54, 3652, 58, 1102, 54, 581, 54, 581, nameof(WindowFixture.CenterByte), 1, "center", 3, true)]
     [CpuBudget(44, 3672, 44, 1110, 44, 586, 44, 586, nameof(WindowFixture.FixedSmooth), 1, "smooth", 3, true)]
-    [CpuBudget(46, 2800, 48, 924, 40, 330, 40, 330, nameof(WindowFixture.ThreeByte), 1, "three", 3, true)]
-    [CpuBudget(46, 2800, 52, 928, 48, 461, 48, 461, nameof(WindowFixture.ThreeWord), 2, "three", 3, true)]
-    [CpuBudget(62, 3976, 66, 1189, 56, 652, 56, 652, nameof(WindowFixture.FourByte), 1, "four", 4, true)]
-    [CpuBudget(62, 4872, 66, 1253, 64, 658, 64, 658, nameof(WindowFixture.FourWord), 2, "four", 4, true)]
-    [CpuBudget(64, 5128, 68, 1384, 66, 722, 66, 722, nameof(WindowFixture.FourSigned), -2, "four", 4, true)]
+    [CpuBudget(42, 2792, 46, 923, 36, 328, 36, 328, nameof(WindowFixture.ThreeByte), 1, "three", 3, true)]
+    [CpuBudget(42, 2792, 46, 924, 42, 458, 42, 458, nameof(WindowFixture.ThreeWord), 2, "three", 3, true)]
+    [CpuBudget(58, 3968, 60, 1185, 52, 650, 52, 650, nameof(WindowFixture.FourByte), 1, "four", 4, true)]
+    [CpuBudget(58, 4864, 60, 1249, 58, 655, 58, 655, nameof(WindowFixture.FourWord), 2, "four", 4, true)]
+    [CpuBudget(52, 5104, 54, 1309, 52, 715, 52, 715, nameof(WindowFixture.FourSigned), -2, "four", 4, true)]
     [CpuBudget(50, 3940, 50, 1178, 44, 647, 44, 647, nameof(WindowFixture.FixedFour), 1, "four", 4, true)]
+    [CpuBudget(48, 2712, 56, 751, 48, 298, 48, 298, nameof(WindowFixture.LongWindowByte), 1, "sum", 16)]
+    [CpuBudget(48, 3090, 56, 856, 48, 340, 48, 340, nameof(WindowFixture.LongWindowWord), 2, "sum", 9)]
+    [CpuBudget(44, 1592, 54, 448, 44, 138, 44, 138, nameof(WindowFixture.LongWindowSigned), -2, "sum", 32)]
+    [CpuBudget(48, 3480, 58, 848, 48, 298, 48, 298, nameof(WindowFixture.LongWindowAverage), 4, "avg", 16)]
+    [CpuBudget(38, 3052, 42, 858, 38, 265, 38, 265, nameof(WindowFixture.LongWindowNext), -2, "next", 16)]
+    [CpuBudget(54, 2556, 62, 640, 54, 267, 54, 267, nameof(WindowFixture.LongWindowMean), 1, "avg", 32)]
     public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string name, int width, string operation, int span, bool reuse = false)
     {
@@ -80,6 +86,8 @@ public sealed class M68kWindowTests(ITestOutputHelper output)
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        M68kBudgetChecks.AssertAllocation(image);
+        M68kBudgetChecks.AssertStackFree(asm);
         output.WriteLine(asm.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x100000);
@@ -94,6 +102,7 @@ public sealed class M68kWindowTests(ITestOutputHelper output)
         int start = operation is "sum" or "avg" or "narrow" ? span : operation == "center" ? 1 : 0;
         int fixedCount = pack || unpack ? span : name.StartsWith("Fixed", StringComparison.Ordinal) ? 64 : 0;
         int[] counts = fixedCount != 0 ? [fixedCount] : [64, 0, 1, 2, 3, 4, 5, 7, 8, 9, 17, 33, 65535];
+        if (start > 8 && fixedCount == 0) counts = [.. counts, start - 1, start, start + 1];
         foreach (int count in counts)
         {
             bool overlap = !reuse && !pack && !unpack && count == 64;
@@ -148,7 +157,7 @@ public sealed class M68kWindowTests(ITestOutputHelper output)
                 {
                     int first = start == 0 ? i : i - span;
                     sum = unchecked(sum + Sample(first + span) - Sample(first));
-                    value = operation is "sum" or "next" ? sum : sum >> (span == 4 ? 2 : 3);
+                    value = operation is "sum" or "next" ? sum : sum >> System.Numerics.BitOperations.Log2((uint)span);
                 }
                 else if (pack)
                 {
@@ -203,6 +212,11 @@ public sealed class M68kWindowTests(ITestOutputHelper output)
     [InlineData("filter", "other-cpu", true)]
     [InlineData("pack", "", true)]
     [InlineData("pack", "wrong-bit", false)]
+    [InlineData("pack", "logical", true)]
+    [InlineData("pack", "arithmetic", true)]
+    [InlineData("pack", "right", false)]
+    [InlineData("pack", "twice", false)]
+    [InlineData("pack", "partial", false)]
     [InlineData("pack", "live-flags", false)]
     [InlineData("pack", "live-temp", false)]
     [InlineData("pack", "other-cpu", true)]
@@ -241,7 +255,12 @@ public sealed class M68kWindowTests(ITestOutputHelper output)
                 (mask, expected) = (0xF1F8, 0xD028); // ADD.B d16(An),Dn
                 break;
             case "pack":
-                Words(0xD482, 0x2043, 0xD1C1, 0x7000, 0x1010, variant == "wrong-bit" ? 0xEC80 : 0xEE80, 0x8480);
+                int prefix = variant switch
+                {
+                    "logical" => 0xE38A, "arithmetic" => 0xE382, "right" => 0xE28A,
+                    "twice" => 0xE58A, "partial" => 0xE34A, _ => 0xD482
+                };
+                Words(prefix, 0x2043, 0xD1C1, 0x7000, 0x1010, variant == "wrong-bit" ? 0xEC80 : 0xEE80, 0x8480);
                 (mask, expected) = (0xF1F8, 0xD180);
                 break;
             default:
@@ -283,6 +302,90 @@ public sealed class M68kWindowTests(ITestOutputHelper output)
 
 public static unsafe class WindowFixture
 {
+    public static int LongWindowByte()
+    {
+        var p = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x2004, 0);
+        var dst = (int*)APTR.ReadUInt32((APTR)0x2008, 0);
+        int sum = (int)APTR.ReadUInt32((APTR)0x200C, 0);
+        for (int i = 16; i < count; i++)
+        {
+            sum += p[i] - p[i - 16];
+            dst[i] = sum;
+        }
+        return sum;
+    }
+
+    public static int LongWindowWord()
+    {
+        var p = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x2004, 0);
+        var dst = (int*)APTR.ReadUInt32((APTR)0x2008, 0);
+        int sum = (int)APTR.ReadUInt32((APTR)0x200C, 0);
+        for (int i = 9; i < count; i++)
+        {
+            sum += p[i] - p[i - 9];
+            dst[i] = sum;
+        }
+        return sum;
+    }
+
+    public static int LongWindowSigned()
+    {
+        var p = (short*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x2004, 0);
+        var dst = (int*)APTR.ReadUInt32((APTR)0x2008, 0);
+        int sum = (int)APTR.ReadUInt32((APTR)0x200C, 0);
+        for (int i = 32; i < count; i++)
+        {
+            sum += p[i] - p[i - 32];
+            dst[i] = sum;
+        }
+        return sum;
+    }
+
+    public static int LongWindowAverage()
+    {
+        var p = (int*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x2004, 0);
+        var dst = (int*)APTR.ReadUInt32((APTR)0x2008, 0);
+        int sum = (int)APTR.ReadUInt32((APTR)0x200C, 0);
+        for (int i = 16; i < count; i++)
+        {
+            sum += p[i] - p[i - 16];
+            dst[i] = sum >> 4;
+        }
+        return sum;
+    }
+
+    public static int LongWindowNext()
+    {
+        var p = (short*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x2004, 0);
+        var dst = (int*)APTR.ReadUInt32((APTR)0x2008, 0);
+        int sum = (int)APTR.ReadUInt32((APTR)0x200C, 0);
+        for (int i = 0; i < count; i++)
+        {
+            sum += p[i + 16] - p[i];
+            dst[i] = sum;
+        }
+        return sum;
+    }
+
+    public static int LongWindowMean()
+    {
+        var p = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x2004, 0);
+        var dst = (int*)APTR.ReadUInt32((APTR)0x2008, 0);
+        int sum = (int)APTR.ReadUInt32((APTR)0x200C, 0);
+        for (int i = 32; i < count; i++)
+        {
+            sum += p[i] - p[i - 32];
+            dst[i] = sum >> 5;
+        }
+        return sum;
+    }
+
     public static int RollByte()
     {
         var p = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);

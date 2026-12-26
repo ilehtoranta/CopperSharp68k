@@ -203,6 +203,7 @@ internal sealed partial class M68kAssembler
 		new(0xFFF8, 0x48C0, static opcode => "ext.l\td" + (opcode & 7)),
 		new(0xFFF8, 0x49C0, static opcode => "extb.l\td" + (opcode & 7)),
 		new(0xFFF8, 0x4840, static opcode => "swap\td" + (opcode & 7)),
+		new(0xFFF8, 0x4200, static opcode => "clr.b\td" + (opcode & 7)),
 		new(0xFFF8, 0x4240, static opcode => "clr.w\td" + (opcode & 7)),
 		new(0xFFF8, 0x4280, static opcode => "clr.l\td" + (opcode & 7)),
 		new(0xFFF8, 0x40C0, static opcode => "move.w\tsr,d" + (opcode & 7)),
@@ -319,10 +320,14 @@ internal sealed partial class M68kAssembler
 			"ori.l\t#$" + value.ToString("X8") + ",d" + (opcode & 7)),
 		new(0xFFF8, 0x0040, 2, static (opcode, value) =>
 			"ori.w\t#$" + value.ToString("X4") + ",d" + (opcode & 7)),
+		new(0xFFF8, 0x0000, 2, static (opcode, value) =>
+			"ori.b\t#$" + (value & 0xFF).ToString("X2") + ",d" + (opcode & 7)),
 		new(0xFFF8, 0x0A80, 4, static (opcode, value) =>
 			"eori.l\t#$" + value.ToString("X8") + ",d" + (opcode & 7)),
 		new(0xFFF8, 0x0A40, 2, static (opcode, value) =>
 			"eori.w\t#$" + value.ToString("X4") + ",d" + (opcode & 7)),
+		new(0xFFF8, 0x0A00, 2, static (opcode, value) =>
+			"eori.b\t#$" + (value & 0xFF).ToString("X2") + ",d" + (opcode & 7)),
 		new(0xFFF8, 0x0480, 4, static (opcode, value) =>
 			"subi.l\t#$" + value.ToString("X8") + ",d" + (opcode & 7)),
 		new(0xFFF8, 0x0440, 2, static (opcode, value) =>
@@ -445,6 +450,16 @@ internal sealed partial class M68kAssembler
 	public void RequestLongAlignment(string label) =>
 		_longAlignmentLabels.Add(label);
 
+	// Rotation and folding can leave the old comparison block in setup
+	// with no incoming backedge. Preserve surviving loop headers and
+	// keep independently requested alignments outside the private span.
+	internal void RetireLoopAlignments(int start, int end, string? outer = null, string? inner = null)
+	{
+		_longAlignmentLabels.RemoveWhere(name => name != outer && name != inner &&
+			name.StartsWith("method:", StringComparison.Ordinal) && name.Contains(":BB", StringComparison.Ordinal) &&
+			_labels.TryGetValue(name, out int offset) && offset > start && offset < end);
+	}
+
 	internal void MoveLoopAlignment(string oldHead, string newHead)
 	{
 		if (_longAlignmentLabels.Remove(oldHead))
@@ -498,6 +513,10 @@ internal sealed partial class M68kAssembler
 	internal bool EnableIdenticalMethodThunks { get; set; }
 
 	internal IReadOnlyList<(string StartLabel, string EndLabel)> IdenticalMethodRanges { get; set; } = [];
+
+	internal bool HasAlignmentPaddingAt(int offset) =>
+		_longAlignmentPaddingLabels.Any(label => _labels.TryGetValue(label, out int aligned) &&
+			aligned == offset && offset >= 2 && _buffer.ReadWord(offset - 2) == 0x4E71);
 
 	internal bool HasRequestedAlignmentInRange(int start, int end) =>
 		_longAlignmentLabels.Any(label => _labels.TryGetValue(label, out var offset) &&
@@ -1067,7 +1086,9 @@ internal sealed partial class M68kAssembler
 			}
 			var length = IsWordBranchOpcode(opcode) ? 4 : 2;
 			if (!_labels.TryGetValue(branch.Target, out var targetOffset) ||
-				targetOffset != branch.OpcodeOffset + length)
+				targetOffset != branch.OpcodeOffset + length ||
+				_addresses.Count != 0 && new M68kPeepholeOptimizer.AddressEntryBoundaryIndex(
+					_buffer, addendsOnly: true).BlocksReplacement(branch.OpcodeOffset, targetOffset))
 			{
 				continue;
 			}
@@ -1209,6 +1230,7 @@ internal sealed partial class M68kAssembler
 		// every branch in large production images.
 		var alignmentOffsets = GetSortedAlignmentOffsets();
 		var candidates = new List<(BranchFixup Branch, ushort Opcode)>();
+		M68kPeepholeOptimizer.AddressEntryBoundaryIndex? spans = null;
 		var worklist = wordBranches?.GetIndexes();
 		for (var position = 0; position < (worklist?.Count ?? _branches.Count); position++)
 		{
@@ -1235,6 +1257,10 @@ internal sealed partial class M68kAssembler
 				wordBranches?.Defer(index, displacement, targetOffset);
 				continue;
 			}
+			// A fixed label+addend can designate the displacement word
+			// itself. Do not remove it during the final relaxation either.
+			if (_addresses.Count != 0 && (spans ??= new(_buffer, addendsOnly: true))
+				.BlocksReplacement(branch.OpcodeOffset, branch.OpcodeOffset + 4)) continue;
 			candidates.Add((branch, opcode));
 		}
 
@@ -1837,7 +1863,8 @@ internal sealed partial class M68kAssembler
 		if ((opcode >> 12) is not (1 or 2 or 3) || branches.ContainsKey(offset) ||
 			addresses.ContainsKey(offset + 2) || addresses.ContainsKey(offset + 4) ||
 			addresses.ContainsKey(offset + 6) || pcRelative.ContainsKey(offset + 2) ||
-			!TryDecodeMove(offset, opcode, out var move, renderText: false))
+			!TryDecodeMove(offset, opcode, out var move, renderText: false) ||
+			CrossesInstructionBoundary(offset, move.Length, branches))
 			return false;
 		length = move.Length;
 		M68kOptimizationProfiler.Count("instructions.moves-without-text");
@@ -1908,6 +1935,11 @@ internal sealed partial class M68kAssembler
 			callTargetLayout = RelaxPackedHunkTransfers(transferLayout) ?? callTargetLayout;
 		EnsureBssLongAlignment();
 		var layout = accountForRelocations ? callTargetLayout ?? SelectHunkFunctionTableLayout() : null;
+		if (layout is null)
+		{
+			CompactPaddedGuards();
+			CompactIndexedSwitchReads();
+		}
 		int Place(int offset) => layout?.Place(offset) ?? offset;
 		int PlaceLabel(string label, int offset) => PlaceHunkLabel(layout, label, offset);
 		int? PlaceBoundary(int? offset) => offset.HasValue ? Place(offset.Value) : null;
@@ -1955,6 +1987,15 @@ internal sealed partial class M68kAssembler
 
 			var source = Place(fixup.DisplacementOffset);
 			var displacement = PlaceLabel(fixup.Target, targetOffset) - source;
+			if (fixup.BriefIndexBias is int bias)
+			{
+				displacement += bias;
+				if (displacement is < sbyte.MinValue or > sbyte.MaxValue)
+					throw new M68kCompilationException(M68kDiagnosticIds.ImageOverflow,
+						$"Indexed PC-relative reference to '{fixup.Target}' exceeds the signed byte range.");
+				code[source + 1] = unchecked((byte)displacement);
+				continue;
+			}
 			if (displacement < short.MinValue || displacement > short.MaxValue)
 			{
 				throw new M68kCompilationException(
@@ -2024,6 +2065,148 @@ internal sealed partial class M68kAssembler
 			_pcRelative
 				.Select(static fixup => fixup.Target)
 				.ToHashSet(StringComparer.Ordinal));
+	}
+
+	// Only the terminal constant-result switch owns this address
+	// temporary. Other indexed loads can still have a live base.
+	private readonly Dictionary<string, int> _constantSwitchReads = new(StringComparer.Ordinal);
+
+	internal void EmitConstantSwitchRead(string label, int width, ushort index, bool allowNegativeIndex = false)
+	{
+		_constantSwitchReads.Add(label, allowNegativeIndex ? 8 * width : 0);
+		EmitWord(0x41F9); // LEA table,A0
+		EmitAddress(label);
+		EmitWord(width switch { 1 => 0x1030, 2 => 0x3030, _ => 0x2030 });
+		EmitWord(index);
+	}
+
+	// A word guard normally cannot shrink across an alignment boundary.
+	// When its fallthrough is the alignment NOP, the two words can be
+	// removed together. Every later header keeps its original alignment.
+	private void CompactPaddedGuards()
+	{
+		if (_longAlignmentPaddingLabels.Count == 0 ||
+			_relativeDataLongs.Any(data => data.Narrow && data.Addend != 0)) return;
+		var padded = _longAlignmentPaddingLabels.Select(name => _labels[name]).ToHashSet();
+		var alignments = GetSortedAlignmentOffsets();
+		var removals = new List<(int Offset, int Count)>();
+		M68kPeepholeOptimizer.AddressEntryBoundaryIndex? entries = null;
+		foreach (var branch in _branches)
+		{
+			int at = branch.OpcodeOffset, body = at + 6;
+			if (!branch.CanRelaxToShort || !padded.Contains(body) ||
+				!_labels.TryGetValue(branch.Target, out int end) || end - body is < 2 or > 126 ||
+				HasAlignmentInRange(alignments, body + 1, end - 1) ||
+				end > (_buffer.DataStartOffset ?? Offset)) continue;
+			int guard = _buffer.ReadWord(at);
+			if (guard < 0x6200 || guard > 0x6F00 || (guard & 255) != 0 ||
+				_buffer.ReadWord(at + 4) != 0x4E71 ||
+				Enumerable.Range(at + 1, 5).Any(_buffer.HasLabelAt) ||
+				_buffer.InstructionEffectOverrides.ContainsKey(at) ||
+				_buffer.InstructionEffectOverrides.ContainsKey(at + 4) ||
+				// The compiler's end-of-block marker follows the guard.
+				// RemoveByteRanges clamps it to the new instruction end.
+				_buffer.AnalysisAnchors.Any(entry => entry.Value > at && entry.Value < body &&
+					!(entry.Value == at + 4 && entry.Key.StartsWith("method:", StringComparison.Ordinal) &&
+					  entry.Key.Contains(":BB", StringComparison.Ordinal) &&
+					  entry.Key.EndsWith(":end", StringComparison.Ordinal))) ||
+				_addresses.Count != 0 && (entries ??= new(_buffer)).BlocksReplacement(at, body))
+				continue;
+
+			_buffer.WriteWord(at, guard | (end - body));
+			removals.Add((at + 2, 4));
+			padded.Remove(body);
+		}
+		if (removals.Count == 0) return;
+		_longAlignmentPaddingLabels.RemoveWhere(label => !padded.Contains(_labels[label]));
+		_buffer.RemoveByteRanges(removals);
+	}
+
+	// Run after final placement, with no further reordering. The PC
+	// points at the extension word. Removing the four-byte LEA brings
+	// the table four bytes closer without changing loop alignment.
+	private void CompactIndexedSwitchReads()
+	{
+		if (_buffer.DataStartOffset is not { } dataStart) return;
+		for (int i = 0; i < _pcRelative.Count; i++)
+		{
+			var fixup = _pcRelative[i];
+			if (fixup.BriefIndexBias.HasValue) continue;
+			int at = fixup.DisplacementOffset - 2, end = at + 8;
+			if (at < 0 || end > dataStart || !_labels.TryGetValue(fixup.Target, out int table) ||
+				table < dataStart || table - 4 - fixup.DisplacementOffset > sbyte.MaxValue ||
+				(_buffer.ReadWord(at) & 0xF1FF) != 0x41FA) continue;
+			int scratch = _buffer.ReadWord(at) >> 9 & 7;
+			int load = _buffer.ReadWord(at + 4), index = _buffer.ReadWord(at + 6);
+			bool constant = _constantSwitchReads.TryGetValue(fixup.Target, out int bias) && scratch == 0 &&
+				load is 0x1030 or 0x3030 or 0x2030 && index is 0 or 0x200 or 0x400;
+			// In an indirect switch the indexed fetch itself replaces
+			// the table base with the target. Preserve the JMP and its
+			// symbolic successors, including any phi-copy edge blocks.
+			bool indirect = scratch != 7 && load == (0x2070 | scratch << 9 | scratch) &&
+				(index & 0x8BFF) == 0 && end + 2 <= dataStart && _buffer.ReadWord(end) == (0x4ED0 | scratch) &&
+				TryGetInstructionEffects(end, out var jump) && jump.IndirectBranchTargets != null;
+			if (!constant && !indirect ||
+				_buffer.InstructionEffectOverrides.ContainsKey(at) || _buffer.InstructionEffectOverrides.ContainsKey(at + 4) ||
+				HasReturnAddressInRange(at + 1, end) || HasRequestedAlignmentInRange(at + 1, end) ||
+				Enumerable.Range(at + 1, 7).Any(_buffer.HasLabelAt) ||
+				_addresses.Count != 0 && new M68kPeepholeOptimizer.AddressEntryBoundaryIndex(_buffer)
+					.BlocksReplacement(at, end)) continue;
+
+			int Shift(int n) => n >= end ? n - 4 : n;
+			if (_relativeDataLongs.Any(data => data.Narrow &&
+				!data.FitsWord((long)Shift(_labels[data.Target]) - Shift(_labels[data.Base]) + data.Addend)))
+				continue;
+			int saving = 0;
+			int compare = constant && bias != 0 && table + bias - 4 - fixup.DisplacementOffset <= sbyte.MaxValue
+				? QuickSwitchBound(at, end, index, bias, out saving) : -1;
+			_buffer.WriteWord(at, (load & 0xFFC0) | 0x3B); // (An,Dm.W) -> (PC,Dm.W)
+			_buffer.WriteWord(at + 2, index);
+			_pcRelative[i] = fixup with { BriefIndexBias = compare >= 0 ? bias : 0 };
+			_buffer.RemoveBytes(at + 4, 4);
+			dataStart -= 4;
+			if (compare < 0) continue;
+			_buffer.WriteWord(compare, 0x5180); // SUBQ.L #8,D0
+			_buffer.RemoveBytes(compare + 2, saving);
+			dataStart -= saving;
+		}
+	}
+
+	// SUBQ.L reports the same unsigned bound as CMPI.L. For eight
+	// entries the successful path now has D0.W in -8..-1. Index from
+	// the table end when the load replaces D0 or sign-extends it. An
+	// unsigned narrow result needs the high bits to stay zero.
+	private int QuickSwitchBound(int at, int end, int index, int bias, out int saving)
+	{
+		int adds = index != 0 ? 0 : bias == 32 ? 2 : bias == 16 ? 1 : 0;
+		int branch = at - 2 * adds - 2, compare = branch - 6;
+		saving = 4;
+		if (compare < 0 || _buffer.ReadWord(compare) != 0x0C80 || _buffer.ReadLong(compare + 2) != 8)
+		{
+			// The 68020 can lower CMPI to MOVEQ #8,Dn / CMP.L Dn,D0.
+			// Releasing only one word must not disturb another alignment.
+			compare = branch - 4;
+			saving = 2;
+			if (compare < 0 || (_buffer.ReadWord(compare) & 0xF1FF) != 0x7008 ||
+				HasRequestedAlignmentInRange(end, Offset + 1) || _buffer.BssStartOffset.HasValue ||
+				_buffer.WritableDataStartOffset < Offset) return -1;
+			int scratch = _buffer.ReadWord(compare) >> 9 & 7;
+			if (scratch == 0 || _buffer.ReadWord(compare + 2) != (0xB080 | scratch) ||
+				!M68kInstructionDataflow.Analyze(this).TryGetFacts(compare + 2, out var facts) ||
+				(facts.LiveDataAfter & (1 << scratch)) != 0 ||
+				(facts.LiveConditionsAfter & M68kConditionCodeSet.Extend) != 0) return -1;
+		}
+		if ((_buffer.ReadWord(branch) & 0xFF00) != 0x6400 || !IsShortBranchOpcode(_buffer.ReadWord(branch)) ||
+			!_branches.Any(b => b.OpcodeOffset == branch && _labels[b.Target] >= end) ||
+			HasReturnAddressInRange(compare + 1, at + 1) || HasRequestedAlignmentInRange(compare + 1, at + 1) ||
+			Enumerable.Range(compare + 1, at - compare).Any(_buffer.HasLabelAt) ||
+			_buffer.InstructionEffectOverrides.Keys.Any(offset => offset >= compare && offset < at) ||
+			_relativeDataLongs.Any(data => data.Narrow) ||
+			_addresses.Count != 0 && new M68kPeepholeOptimizer.AddressEntryBoundaryIndex(_buffer)
+				.BlocksReplacement(compare, end)) return -1;
+		for (int n = branch + 2; n < at; n += 2)
+			if (_buffer.ReadWord(n) != 0xD040) return -1;
+		return compare;
 	}
 
 	private void CompactSwitchTables()
@@ -2145,7 +2328,9 @@ internal sealed partial class M68kAssembler
 	private bool CanInsertFastFallthrough(BranchFixup candidate)
 	{
 		var position = candidate.OpcodeOffset + 2;
-		if (_buffer.HasLabelAt(position)) return false;
+		if (_buffer.HasLabelAt(position) || _addresses.Count != 0 &&
+			new M68kPeepholeOptimizer.AddressEntryBoundaryIndex(_buffer, addendsOnly: true)
+				.BlocksReplacement(candidate.OpcodeOffset, position + 2)) return false;
 		int Shift(int offset) => offset >= position ? offset + 2 : offset;
 		foreach (var branch in _branches)
 		{
@@ -2203,6 +2388,7 @@ internal sealed partial class M68kAssembler
 	public string RenderAssembly(M68kCpuTarget cpu)
 	{
 		RelaxFinalLayout();
+		CompactPaddedGuards();
 		var output = new StringBuilder();
 		output.AppendLine(cpu switch
 		{
@@ -2295,7 +2481,7 @@ internal sealed partial class M68kAssembler
 				output.AppendLine($"\tdc.l\t{expression}");
 				offset += 4;
 			}
-			else if (offset + 1 < _bytes.Count)
+			else if (offset + 1 < _bytes.Count && GetAssemblySection(offset + 1).Name == currentSection)
 			{
 				var word = (ushort)((_bytes[offset] << 8) | _bytes[offset + 1]);
 				output.AppendLine($"\tdc.w\t${word:X4}");
@@ -2387,20 +2573,38 @@ internal sealed partial class M68kAssembler
 			TryRenderMemoryDestinationArithmetic(context, out rendered) ||
 			TryRenderSimpleInstruction(context.Opcode, out rendered, renderText) ||
 			TryRenderImmediateInstruction(context.Offset, context.Opcode, out rendered, renderText) ||
-			TryRenderMemoryTest(context, out rendered) ||
+			TryRenderUnaryMemory(context, out rendered) ||
 			TryRenderQuickMemoryArithmetic(context, out rendered) ||
 			TryRenderLea(context, out rendered) ||
 			TryRenderDisplacementInstruction(context.Offset, context.Opcode, out rendered, renderText) ||
 			TryRenderGeneratedArithmetic(context, out rendered))
 		{
-			instruction = rendered.Text;
-			length = rendered.Length;
-			return true;
+			if (!CrossesInstructionBoundary(offset, rendered.Length, branches))
+			{
+				instruction = rendered.Text;
+				length = rendered.Length;
+				return true;
+			}
 		}
 
 		instruction = string.Empty;
 		length = 2;
 		return false;
+	}
+
+	// Padding at the end of code can resemble an immediate operation.
+	// Never consume the next section as its operand. A branch fixup also
+	// names a boundary after an unsupported word in the instruction stream.
+	private bool CrossesInstructionBoundary(int offset, int length, IReadOnlyDictionary<int, BranchFixup> branches)
+	{
+		if (Inside(_buffer.DataStartOffset) || Inside(_buffer.WritableDataStartOffset) ||
+			Inside(_buffer.BssStartOffset)) return true;
+		if (length <= 2 || branches.Count == 0) return false;
+		for (int n = 2; n < length; n += 2)
+			if (branches.ContainsKey(offset + n)) return true;
+		return false;
+
+		bool Inside(int? start) => start is { } at && offset < at && at < offset + length;
 	}
 
 	private bool TryRenderMove16(
@@ -2565,6 +2769,14 @@ internal sealed partial class M68kAssembler
 		return false;
 	}
 
+	private static string BriefIndex(string basis, ushort extension)
+	{
+		int scale = 1 << ((extension >> 9) & 3);
+		return "(" + basis + "," + ((extension & 0x8000) != 0 ? "a" : "d") +
+			((extension >> 12) & 7) + "." + ((extension & 0x0800) != 0 ? "l" : "w") +
+			(scale == 1 ? "" : "*" + scale) + ")";
+	}
+
 	private bool TryRenderFixupOperand(
 		in InstructionRenderContext context,
 		out RenderedInstruction instruction)
@@ -2573,6 +2785,17 @@ internal sealed partial class M68kAssembler
 		var offset = context.Offset;
 		var labels = context.DisplayLabels;
 		var renderText = context.RenderText;
+		if ((opcode is 0x103B or 0x303B or 0x203B || (opcode & 0xF1FF) == 0x207B) &&
+			context.PcRelative.TryGetValue(offset + 2, out var indexed) && indexed.BriefIndexBias is int addend)
+		{
+			bool address = (opcode & 0xF1FF) == 0x207B;
+			string op = address ? "movea.l" : opcode == 0x103B ? "move.b" : opcode == 0x303B ? "move.w" : "move.l";
+			string dest = address ? "a" + (opcode >> 9 & 7) : "d0";
+			string suffix = addend == 0 ? "" : "+" + addend;
+			instruction = new(renderText ? $"{op}\t{AssemblySymbol(DisplayLabel(indexed.Target, labels))}{suffix}" +
+				BriefIndex("pc", _buffer.ReadWord(offset + 2)) + "," + dest : string.Empty, 4);
+			return true;
+		}
 		if ((opcode & 0xF1FF) == 0x203A &&
 			context.PcRelative.TryGetValue(offset + 2, out var pcRelativeOperand))
 		{
@@ -2780,16 +3003,24 @@ internal sealed partial class M68kAssembler
 		return false;
 	}
 
-	private bool TryRenderMemoryTest(in InstructionRenderContext context, out RenderedInstruction instruction)
+	private bool TryRenderUnaryMemory(in InstructionRenderContext context, out RenderedInstruction instruction)
 	{
 		var opcode = context.Opcode;
 		var size = (opcode >> 6) & 3;
 		var mode = (opcode >> 3) & 7;
-		if ((opcode & 0xFF00) == 0x4A00 && size < 3 && mode is 2 or 3 or 5 &&
+		var operation = (opcode & 0xFF00) switch
+		{
+			0x4200 => "clr",
+			0x4400 => "neg",
+			0x4600 => "not",
+			0x4A00 => "tst",
+			_ => null
+		};
+		if (operation is not null && size < 3 && mode is 2 or 3 or 4 or 5 &&
 			TryDecodeEffectiveAddress(context.Offset + 2, mode, opcode & 7, 1 << size,
 				out var memory, context.RenderText))
 		{
-			instruction = new(context.RenderText ? $"tst.{"bwl"[size]}\t{memory.Text}" : string.Empty,
+			instruction = new(context.RenderText ? $"{operation}.{"bwl"[size]}\t{memory.Text}" : string.Empty,
 				2 + memory.ExtensionBytes);
 			return true;
 		}
@@ -2844,10 +3075,16 @@ internal sealed partial class M68kAssembler
 		out RenderedInstruction instruction)
 	{
 		var mode = (context.Opcode >> 3) & 7;
-		var wordAddress = (context.Opcode & 0xF1C0) is 0xD0C0 or 0x90C0 && mode is 0 or 2 or 3 or 5 or 6;
-		var indexedAdd = (context.Opcode & 0xF1F8) == 0xD1F0;
-		var wordCompare = (context.Opcode & 0xF1C0) == 0xB040 && mode is 2 or 5 or 6;
-		var narrow = mode is 2 or 3 || mode is 5 or 6 && (context.Opcode & 0xF1C0) is 0xD000 or 0xD040
+		var addressOp = mode <= 6 ? (context.Opcode & 0xF1C0) switch
+		{
+			0xD0C0 => "adda.w", 0x90C0 => "suba.w", 0xB0C0 => "cmpa.w",
+			0xD1C0 => "adda.l", 0x91C0 => "suba.l", 0xB1C0 => "cmpa.l",
+			_ => null
+		} : null;
+		var wordAddress = addressOp != null && (context.Opcode & 0x0100) == 0;
+		var wordCompare = (context.Opcode & 0xF1C0) == 0xB040 && mode is 1 or 2 or 5 or 6;
+		var narrow = mode is 2 or 3 or 4 || mode is 5 or 6 && (context.Opcode & 0xF1C0) is 0xD000 or 0xD040 ||
+			mode == 1 && (context.Opcode & 0xF1C0) is 0xD040 or 0x9040
 			? (context.Opcode & 0xF1C0) switch
 		{
 			0x9000 => "sub.b", 0x9040 => "sub.w",
@@ -2857,8 +3094,7 @@ internal sealed partial class M68kAssembler
 			0xB000 => "cmp.b", 0xB040 => "cmp.w",
 			_ => null
 		} : null;
-		var mnemonic = wordAddress ? ((context.Opcode & 0x4000) != 0 ? "adda.w" : "suba.w") :
-			indexedAdd ? "adda.l" : wordCompare ? "cmp.w" : narrow ?? LongMemoryArithmeticMnemonic(context.Opcode);
+		var mnemonic = addressOp ?? (wordCompare ? "cmp.w" : narrow ?? LongMemoryArithmeticMnemonic(context.Opcode));
 		if (mnemonic is null ||
 			!TryDecodeEffectiveAddress(
 				context.Offset + 2,
@@ -2873,7 +3109,7 @@ internal sealed partial class M68kAssembler
 		}
 
 		instruction = new(
-			(context.RenderText ? $"{mnemonic}\t{source.Text},{(wordAddress || indexedAdd ? 'a' : 'd')}{(context.Opcode >> 9) & 7}" : string.Empty),
+			(context.RenderText ? $"{mnemonic}\t{source.Text},{(addressOp != null ? 'a' : 'd')}{(context.Opcode >> 9) & 7}" : string.Empty),
 			2 + source.ExtensionBytes);
 		return true;
 	}
@@ -2974,12 +3210,13 @@ internal sealed partial class M68kAssembler
 			instruction = new(context.RenderText ? $"cmpm.{width}\t(a{opcode & 7})+,(a{opcode >> 9 & 7})+" : string.Empty, 2);
 			return true;
 		}
-		if ((opcode & 0x0138) == 0x0110 && (opcode & 0xC0) != 0xC0 &&
-			(opcode & 0xF000) is 0x8000 or 0xB000 or 0xC000)
+		int mode = (opcode >> 3) & 7, size = (opcode >> 6) & 3;
+		if (mode is 2 or 3 or 4 && size != 3 && (opcode & 0x100) != 0 &&
+			(opcode >> 12) is 8 or 9 or 11 or 12 or 13 &&
+			TryDecodeEffectiveAddress(context.Offset + 2, mode, opcode & 7, 1 << size, out var ea, context.RenderText))
 		{
-			var operation = (opcode & 0xF000) == 0x8000 ? "or" : (opcode & 0xF000) == 0xB000 ? "eor" : "and";
-			var width = (opcode & 0xC0) == 0 ? "b" : (opcode & 0xC0) == 0x40 ? "w" : "l";
-			instruction = new(context.RenderText ? $"{operation}.{width}\td{(opcode >> 9) & 7},(a{opcode & 7})" : string.Empty, 2);
+			var operation = (opcode >> 12) switch { 8 => "or", 9 => "sub", 11 => "eor", 12 => "and", _ => "add" };
+			instruction = new(context.RenderText ? $"{operation}.{"bwl"[size]}\td{(opcode >> 9) & 7},{ea.Text}" : string.Empty, 2);
 			return true;
 		}
 		if (binary is
@@ -3052,35 +3289,33 @@ internal sealed partial class M68kAssembler
 
 	private bool TryRenderBitOperation(in InstructionRenderContext context, out RenderedInstruction instruction)
 	{
-		var opcode = context.Opcode;
-		var mode = opcode >> 3 & 7;
-		if ((opcode & 0xFFC0) == 0x0800 && mode >= 2 &&
-			(mode != 7 || (opcode & 7) <= 3) &&
-			TryReadWord(context.Offset + 2, out var memoryBit) &&
-			TryDecodeEffectiveAddress(context.Offset + 4, mode, opcode & 7, 1,
-				out var memory, context.RenderText))
-		{
-			instruction = new(context.RenderText ? $"btst\t#{memoryBit},{memory.Text}" : string.Empty,
-				4 + memory.ExtensionBytes);
-			return true;
-		}
-		var immediateOperation = opcode & 0xFFF8;
-		if ((immediateOperation is 0x0800 or 0x0840 or 0x0880 or 0x08C0) &&
-			TryReadWord(context.Offset + 2, out var bit))
-		{
-			instruction = new((context.RenderText ? $"{BitMnemonic((ushort)immediateOperation)}\t#{bit},d{opcode & 7}" : string.Empty), 4);
-			return true;
-		}
-
-		var registerOperation = opcode & 0xF1F8;
-		if (registerOperation is 0x0100 or 0x0140 or 0x0180 or 0x01C0)
-		{
-			instruction = new((context.RenderText ? $"{BitMnemonic((ushort)registerOperation)}\td{(opcode >> 9) & 7},d{opcode & 7}" : string.Empty), 2);
-			return true;
-		}
-
 		instruction = default;
-		return false;
+		int opcode = context.Opcode, mode = opcode >> 3 & 7, register = opcode & 7;
+		bool immediate = (opcode & 0xFF00) == 0x0800;
+		if (!immediate && (opcode & 0xF100) != 0x0100) return false;
+		// Mode 1 belongs to MOVEP. Only a read-only BTST permits PC-relative memory.
+		bool test = (opcode & 0xC0) == 0;
+		if (mode == 1 || mode == 7 && register > (test ? 3 : 1)) return false;
+
+		// Consume the bit number before decoding the effective address.
+		// Otherwise a zero bit number can masquerade as ORI.B and absorb
+		// the following conditional branch as its immediate.
+		ushort bit = 0;
+		if (immediate && !TryReadWord(context.Offset + 2, out bit)) return false;
+		int header = immediate ? 4 : 2;
+		if ((mode == 6 || mode == 7 && register == 3) &&
+			(!TryReadWord(context.Offset + header, out var index) || (index & 0x0100) != 0)) return false;
+		if (!TryDecodeEffectiveAddress(context.Offset + header, mode, register, 1, out var operand, context.RenderText))
+			return false;
+		string text = string.Empty;
+		if (context.RenderText)
+		{
+			var mnemonic = BitMnemonic((ushort)(opcode & (immediate ? 0xFFC0 : 0xF1C0)));
+			var source = immediate ? "#" + bit : "d" + (opcode >> 9 & 7);
+			text = $"{mnemonic}\t{source},{operand.Text}";
+		}
+		instruction = new(text, header + operand.ExtensionBytes);
+		return true;
 	}
 
 	private static bool TryRenderShift(in InstructionRenderContext context, out RenderedInstruction instruction)
@@ -3097,9 +3332,11 @@ internal sealed partial class M68kAssembler
 			0xE040 => "asr.w",
 			0xE048 => "lsr.w",
 			0xE148 => "lsl.w",
+			0xE140 => "asl.w",
 			0xE080 => "asr.l",
 			0xE088 => "lsr.l",
 			0xE188 => "lsl.l",
+			0xE180 => "asl.l",
 			0xE010 => "roxr.b",
 			0xE050 => "roxr.w",
 			0xE090 => "roxr.l",
@@ -3123,19 +3360,26 @@ internal sealed partial class M68kAssembler
 
 	private bool TryRenderLongMultiplyOrDivide(in InstructionRenderContext context, out RenderedInstruction instruction)
 	{
-		if (context.Opcode == 0x4C01 && TryReadWord(context.Offset + 2, out var multiplyExtension) &&
-			multiplyExtension == 0x0800)
+		int op = context.Opcode;
+		bool multiply = (op & 0xFFF8) == 0x4C00 || op == 0x4C3C;
+		bool immediate = op is 0x4C3C or 0x4C7C;
+		if ((multiply || op is 0x4C41 or 0x4C7C) &&
+			TryReadWord(context.Offset + 2, out var extension) &&
+			(multiply ? (extension & 0x8FFF) == 0x0800 : (extension & 0xF7FF) == 2))
 		{
-			instruction = new("muls.l\td1,d0", 4);
-			return true;
-		}
-		if (context.Opcode == 0x4C41 && TryReadWord(context.Offset + 2, out var divideExtension) &&
-			(divideExtension & 0xF7FF) == 0x0002)
-		{
-			instruction = new((divideExtension & 0x0800) != 0
-				? "divs.l\td1,d2:d0"
-				: "divu.l\td1,d2:d0", 4);
-			return true;
+			uint value = 0;
+			if (!immediate || TryReadLong(context.Offset + 4, out value))
+			{
+				string text = string.Empty;
+				if (context.RenderText)
+				{
+					string source = immediate ? $"#${value:X8}" : $"d{op & 7}";
+					string operation = (extension & 0x0800) != 0 ? "divs.l" : "divu.l";
+					text = multiply ? $"muls.l\t{source},d{extension >> 12}" : $"{operation}\t{source},d2:d0";
+				}
+				instruction = new(text, immediate ? 8 : 4);
+				return true;
+			}
 		}
 
 		instruction = default;
@@ -3403,17 +3647,9 @@ internal sealed partial class M68kAssembler
 				{
 					return false;
 				}
-				var indexScale = 1 << ((indexExtension >> 9) & 3);
-				operand = new M68kOperand(
-					M68kOperandKind.Memory,
-					renderText ? FormatDisplacement(
-						unchecked((sbyte)indexExtension),
-						"(a" + register + "," +
-						((indexExtension & 0x8000) != 0 ? "a" : "d") +
-						((indexExtension >> 12) & 7) + "." +
-						((indexExtension & 0x0800) != 0 ? "l" : "w") +
-						(indexScale == 1 ? "" : "*" + indexScale) + ")") : string.Empty,
-					2);
+				operand = new M68kOperand(M68kOperandKind.Memory,
+					renderText ? FormatDisplacement(unchecked((sbyte)indexExtension),
+						BriefIndex("a" + register, indexExtension)) : string.Empty, 2);
 				return true;
 			case 7:
 				switch (register)
@@ -3453,15 +3689,9 @@ internal sealed partial class M68kAssembler
 						{
 							return false;
 						}
-						operand = new M68kOperand(
-							M68kOperandKind.Memory,
-							renderText ? FormatDisplacement(
-								unchecked((sbyte)pcIndexExtension),
-								"(pc," +
-								((pcIndexExtension & 0x8000) != 0 ? "a" : "d") +
-								((pcIndexExtension >> 12) & 7) + "." +
-								((pcIndexExtension & 0x0800) != 0 ? "l" : "w") + ")") : string.Empty,
-							2);
+						operand = new M68kOperand(M68kOperandKind.Memory,
+							renderText ? FormatDisplacement(unchecked((sbyte)pcIndexExtension),
+								BriefIndex("pc", pcIndexExtension)) : string.Empty, 2);
 						return true;
 					case 4:
 						if (sizeBytes == 4)

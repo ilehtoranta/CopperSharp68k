@@ -14,18 +14,18 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kStreamArithmeticTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(24, 1608, 26, 529, 24, 135, 24, 135, nameof(StreamArithmeticFixture.Sum))]
-    [CpuBudget(26, 2120, 28, 593, 26, 199, 26, 199, nameof(StreamArithmeticFixture.Stride))]
-    [CpuBudget(36, 3296, 40, 856, 36, 329, 36, 329, nameof(StreamArithmeticFixture.SumBoth))]
-    [CpuBudget(24, 1488, 28, 596, 24, 134, 24, 134, nameof(StreamArithmeticFixture.Copy))]
+    [CpuBudget(22, 1604, 24, 528, 22, 134, 22, 134, nameof(StreamArithmeticFixture.Sum))]
+    [CpuBudget(24, 2116, 26, 592, 24, 198, 24, 198, nameof(StreamArithmeticFixture.Stride))]
+    [CpuBudget(34, 3292, 36, 853, 34, 328, 34, 328, nameof(StreamArithmeticFixture.SumBoth))]
+    [CpuBudget(24, 1488, 24, 593, 24, 134, 24, 134, nameof(StreamArithmeticFixture.Copy))]
     [CpuBudget(22, 1220, 24, 464, 22, 134, 22, 134, nameof(StreamArithmeticFixture.Fill))]
-    [CpuBudget(36, 5412, 38, 2071, 36, 266, 36, 266, nameof(StreamArithmeticFixture.Signed))]
-    [CpuBudget(36, 5474, 38, 2071, 36, 266, 36, 266, nameof(StreamArithmeticFixture.Unsigned))]
-    [CpuBudget(28, 5384, 56, 3031, 28, 263, 54, 1099, nameof(StreamArithmeticFixture.FixedDot))]
-    [CpuBudget(32, 2524, 34, 725, 32, 202, 32, 202, nameof(StreamArithmeticFixture.Interleaved))]
-    [CpuBudget(24, 2492, 26, 719, 24, 199, 24, 199, nameof(StreamArithmeticFixture.FixedPair))]
-    [CpuBudget(26, 3004, 28, 783, 26, 263, 26, 263, nameof(StreamArithmeticFixture.Padded))]
-    [CpuBudget(24, 5492, 26, 2062, 24, 262, 24, 262, nameof(StreamArithmeticFixture.Stereo))]
+    [CpuBudget(32, 5404, 38, 2071, 32, 264, 32, 264, nameof(StreamArithmeticFixture.Signed))]
+    [CpuBudget(32, 5466, 38, 2071, 32, 264, 32, 264, nameof(StreamArithmeticFixture.Unsigned))]
+    [CpuBudget(26, 5380, 30, 2065, 26, 262, 26, 262, nameof(StreamArithmeticFixture.FixedDot))]
+    [CpuBudget(30, 2520, 34, 725, 30, 201, 30, 201, nameof(StreamArithmeticFixture.Interleaved))]
+    [CpuBudget(22, 2488, 24, 718, 22, 198, 22, 198, nameof(StreamArithmeticFixture.FixedPair))]
+    [CpuBudget(24, 3000, 26, 782, 24, 262, 24, 262, nameof(StreamArithmeticFixture.Padded))]
+    [CpuBudget(20, 5484, 20, 2058, 20, 260, 20, 260, nameof(StreamArithmeticFixture.Stereo))]
     public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry)
     {
@@ -40,6 +40,8 @@ public sealed class M68kStreamArithmeticTests(ITestOutputHelper output)
         var a = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        M68kBudgetChecks.AssertAllocation(image);
+        M68kBudgetChecks.AssertStackFree(a);
         output.WriteLine(a.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x110000);

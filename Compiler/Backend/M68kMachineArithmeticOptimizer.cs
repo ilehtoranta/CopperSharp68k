@@ -48,6 +48,7 @@ internal static class M68kMachineArithmeticOptimizer
 		// Pairing is also useful for native long division on 68020 and later.
 		CombineDivisions(function, cpu, module);
 		if (module != null) M68kMachineLoopOptimizer.HoistLoopLoads(function, module);
+		M68kMachineOptimizer.FoldTerminalProgression(function);
 		var ranges = new M68kIntegerRangeAnalysis(function);
 		ranges.ProveArrayAccesses();
 		foreach (var block in function.Blocks)
@@ -80,7 +81,10 @@ internal static class M68kMachineArithmeticOptimizer
 					ranges.TryGetConstant(right, out var divisor) && divisor != 0)
 				{
 					var unsigned = IsUnsigned(instruction);
-					if (unsigned && BitOperations.IsPow2(unchecked((uint)divisor)))
+					if (divisor == 1)
+						plan = new(unsigned ? M68kIntegerArithmeticKind.UnsignedPowerOfTwoDivision :
+							M68kIntegerArithmeticKind.SignedPowerOfTwoDivision, divisor);
+					else if (unsigned && BitOperations.IsPow2(unchecked((uint)divisor)))
 						plan = new(M68kIntegerArithmeticKind.UnsignedPowerOfTwoDivision, divisor);
 					else if (ranges.Get(left) is { } dividend &&
 						CanUseWordDivision(dividend, new(divisor, divisor), unsigned))
@@ -163,7 +167,15 @@ internal static class M68kMachineArithmeticOptimizer
 				// Paired long division uses D2 on later CPUs. Keep the native
 				// divide and its result convention. Large synthesized products
 				// also cost more space than a native MULS.L.
-				if (plan is null || cpu != M68kCpuTarget.M68000 &&
+				bool unitDivisor = plan is { Constant: 1, Kind: M68kIntegerArithmeticKind.SignedPowerOfTwoDivision or
+					M68kIntegerArithmeticKind.UnsignedPowerOfTwoDivision };
+				// NEG detects the one dividend that can produce a nonzero
+				// quotient for INT_MIN. Use native division on the 040/060
+				// and when two outputs would grow the 020 sequence.
+				bool minimumDivisor = cpu == M68kCpuTarget.M68020 &&
+					plan is { Constant: int.MinValue, Kind: M68kIntegerArithmeticKind.SignedPowerOfTwoDivision } &&
+					(instruction.Definitions.Length == 1 || instruction.Operation == M68kMachineOperation.Remainder);
+				if (plan is null || cpu != M68kCpuTarget.M68000 && !unitDivisor && !minimumDivisor &&
 					(instruction.Definitions.Length == 2 || plan.Kind is M68kIntegerArithmeticKind.SignedPowerOfTwoDivision
 						or M68kIntegerArithmeticKind.FactoredWordMultiply
 						or M68kIntegerArithmeticKind.ShiftSubtractMultiply)) continue;

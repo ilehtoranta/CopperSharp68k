@@ -15,22 +15,22 @@ public sealed class M68kRuntimeRowTests(ITestOutputHelper output)
 {
     [Theory]
     // The three-column case deliberately overlaps the two rectangles.
-    [CpuBudget(58, 1828, 64, 698, 58, 177, 58, 177, nameof(RuntimeRowFixture.Rows), 1, false)]
-    [CpuBudget(64, 1848, 72, 703, 64, 180, 64, 180, nameof(RuntimeRowFixture.Words), 2, false)]
-    [CpuBudget(44, 1672, 36, 557, 42, 142, 42, 142, nameof(RuntimeRowFixture.Packed), 1)]
-    [CpuBudget(82, 1908, 128, 5089, 118, 1811, 118, 1811, nameof(RuntimeRowFixture.Pitched), 2, false)]
-    [CpuBudget(70, 1868, 74, 689, 70, 181, 70, 181, nameof(RuntimeRowFixture.Advance), 1)]
+    [CpuBudget(54, 1820, 60, 695, 54, 175, 54, 175, nameof(RuntimeRowFixture.Rows), 1, false)]
+    [CpuBudget(58, 1836, 64, 697, 58, 177, 58, 177, nameof(RuntimeRowFixture.Words), 2, false)]
+    [CpuBudget(38, 1660, 28, 552, 36, 139, 36, 139, nameof(RuntimeRowFixture.Packed), 1)]
+    [CpuBudget(70, 1876, 74, 689, 72, 180, 72, 180, nameof(RuntimeRowFixture.Pitched), 2, false)]
+    [CpuBudget(66, 1860, 70, 687, 66, 179, 66, 179, nameof(RuntimeRowFixture.Advance), 1)]
     [CpuBudget(48, 1744, 54, 559, 48, 166, 48, 166, nameof(RuntimeRowFixture.RowFill), 4)]
-    [CpuBudget(54, 1888, 60, 627, 54, 169, 54, 169, nameof(RuntimeRowFixture.RowSum), 4)]
-    [CpuBudget(28, 1488, 32, 533, 28, 137, 28, 137, nameof(RuntimeRowFixture.Sum), 2)]
-    [CpuBudget(32, 1496, 36, 535, 32, 137, 32, 137, nameof(RuntimeRowFixture.Subtract), 2)]
-    [CpuBudget(22, 1464, 24, 527, 22, 135, 22, 135, nameof(RuntimeRowFixture.FixedSum), 2)]
+    [CpuBudget(50, 1880, 60, 627, 50, 167, 50, 167, nameof(RuntimeRowFixture.RowSum), 4)]
+    [CpuBudget(26, 1484, 30, 532, 26, 136, 26, 136, nameof(RuntimeRowFixture.Sum), 2)]
+    [CpuBudget(30, 1492, 34, 534, 30, 136, 30, 136, nameof(RuntimeRowFixture.Subtract), 2)]
+    [CpuBudget(18, 1460, 22, 526, 18, 133, 18, 133, nameof(RuntimeRowFixture.FixedSum), 2)]
     [CpuBudget(50, 520, 54, 154, 50, 49, 50, 49, nameof(RuntimeRowFixture.FillByte), 1)]
-    [CpuBudget(38, 820, 44, 254, 38, 76, 38, 76, nameof(RuntimeRowFixture.FillWord), 2)]
+    [CpuBudget(34, 812, 40, 252, 34, 74, 34, 74, nameof(RuntimeRowFixture.FillWord), 2)]
     [CpuBudget(30, 450, 32, 136, 30, 42, 30, 42, nameof(RuntimeRowFixture.FixedFillByte), 1)]
     [CpuBudget(24, 772, 24, 240, 24, 71, 24, 71, nameof(RuntimeRowFixture.FixedFillWord), 2)]
-    [CpuBudget(24, 1232, 28, 468, 24, 134, 24, 134, nameof(RuntimeRowFixture.FillByte), 1, false)]
-    [CpuBudget(24, 1232, 28, 468, 24, 134, 24, 134, nameof(RuntimeRowFixture.FillWord), 2, false)]
+    [CpuBudget(24, 1232, 24, 465, 24, 134, 24, 134, nameof(RuntimeRowFixture.FillByte), 1, false)]
+    [CpuBudget(24, 1232, 24, 465, 24, 134, 24, 134, nameof(RuntimeRowFixture.FillWord), 2, false)]
     public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry, int width, bool widen = true)
     {
@@ -46,6 +46,9 @@ public sealed class M68kRuntimeRowTests(ITestOutputHelper output)
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        bool pitchedFrame = cpuTarget == M68kCpuTarget.M68000 && entry == nameof(RuntimeRowFixture.Pitched);
+        M68kBudgetChecks.AssertAllocation(image, spills: pitchedFrame ? 2 : 0, spillBytes: pitchedFrame ? 8 : 0);
+        if (entry == nameof(RuntimeRowFixture.Pitched)) M68kBudgetChecks.AssertStackFree(asm);
         output.WriteLine(asm.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         bool rectangle = entry is "Rows" or "Words" or "Advance" or "Pitched" or "Packed" or "RowSum" or "RowFill";

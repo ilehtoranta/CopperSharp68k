@@ -12,7 +12,7 @@ namespace CopperSharp.Compiler.Backend;
 internal sealed partial class M68kCodeGenerator
 {
 	private sealed record ConstantSwitch(string Label, M68kRegister Selector, int[] Values,
-		int Fallback, bool Bytes, bool Signed);
+		int Fallback, int Width, bool Signed);
 
 	private readonly List<ConstantSwitch> _constantSwitchTables = [];
 
@@ -22,7 +22,7 @@ internal sealed partial class M68kCodeGenerator
 		IReadOnlyDictionary<int, M68kMachineBlock> blocks)
 	{
 		var function = allocated.Function;
-		if (_request.Cpu != M68kCpuTarget.M68000 || function.HasExceptionHandlers ||
+		if (function.HasExceptionHandlers ||
 			function.HasDynamicStackAllocation || _conditionalSave != null ||
 			method.Signature.ReturnType is not { Kind: CilTypeKind.SignedInteger or CilTypeKind.UnsignedInteger, Size: 4 } ||
 			function.ReservedRegisters.Contains(M68kRegister.A0) ||
@@ -72,14 +72,34 @@ internal sealed partial class M68kCodeGenerator
 
 		int min = values.Min(), max = values.Max();
 		bool signed = min < 0;
-		if (min < short.MinValue || max > (signed ? short.MaxValue : ushort.MaxValue)) return null;
-		bool bytes = targets.Length <= 256 && min >= sbyte.MinValue && max <= (signed ? sbyte.MaxValue : byte.MaxValue);
-		return new(UniqueLabel("constant-switch"), input.Register, values, fallback, bytes, signed);
+		int width = targets.Length <= 256 && min >= sbyte.MinValue && max <= (signed ? sbyte.MaxValue : byte.MaxValue)
+			? 1 : min >= short.MinValue && max <= (signed ? short.MaxValue : ushort.MaxValue) ? 2 : 4;
+		// A full-width literal replaces a pointer-sized table slot and
+		// eliminates the jump and return arms. Leave the compact HUNK
+		// address-table option available when it could halve those slots.
+		if (width == 4 && SupportsGeneratedCodeSizeProfile && _request.OutputFormat == M68kOutputFormat.Hunk &&
+			_request.CodeSizeOptimizations!.NarrowOperations) return null;
+		return new(UniqueLabel("constant-switch"), input.Register, values, fallback, width, signed);
 
 		static bool HasEffects(M68kMachineInstruction op) =>
 			op.MemoryEffect != M68kMachineMemoryEffect.None || !op.ExactMemoryAccesses.IsDefaultOrEmpty ||
 			op.IsSafepoint || op.MayThrow || op.ProducesConditionCodes || op.ConsumesConditionCodes ||
 			op.RequiresLiveCallerFrame || op.LogicalCall != null || !op.Clobbers.IsEmpty;
+	}
+
+	// The range check bounds the index to 0..8191. Even the last
+	// four-byte slot is a positive signed word displacement. A scaled
+	// brief index leaves the selector intact on the 68020 and later.
+	private ushort EmitSwitchIndex(int selector, int width, bool preserveLongAdds = false)
+	{
+		int shift = width == 4 ? 2 : width == 2 ? 1 : 0;
+		int extension = selector << 12;
+		if (_request.Cpu != M68kCpuTarget.M68000 && !preserveLongAdds)
+			return (ushort)(extension | shift << 9);
+		// Some HUNK packing passes recognize the original ADD.L pair.
+		int add = (preserveLongAdds ? 0xD080 : 0xD040) | selector << 9 | selector;
+		for (int n = 0; n < shift; n++) _assembler.EmitWord((ushort)add);
+		return (ushort)extension;
 	}
 
 	private void EmitConstantSwitch(CilMethod method, M68kAllocatedFunction allocated, ConstantSwitch table)
@@ -90,16 +110,19 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.EmitWord(0x0C80); // One unsigned test also excludes negative indices.
 		_assembler.EmitLong((uint)table.Values.Length);
 		_assembler.EmitBranch(M68kCondition.CarryClear, fallback);
-		if (!table.Bytes) _assembler.EmitWord(0xD040); // ADD.W D0,D0
-		_assembler.EmitWord(0x41F9); // LEA table,A0
-		_assembler.EmitAddress(table.Label);
+		var index = EmitSwitchIndex(0, table.Width);
 		// The range check leaves every bit above the selected width zero.
-		_assembler.EmitWord(table.Bytes ? (ushort)0x1030 : (ushort)0x3030);
-		_assembler.EmitWord(0); // MOVE.B/W (A0,D0.W),D0
-		if (table.Signed)
+		_assembler.EmitConstantSwitchRead(table.Label, table.Width, index,
+			allowNegativeIndex: table.Values.Length == 8 && (table.Width == 4 || table.Signed));
+		if (table.Signed && table.Width < 4)
 		{
-			if (table.Bytes) _assembler.EmitWord(0x4880);
-			_assembler.EmitWord(0x48C0);
+			if (table.Width == 1 && _request.Cpu != M68kCpuTarget.M68000)
+				_assembler.EmitWord(0x49C0); // EXTB.L D0
+			else
+			{
+				if (table.Width == 1) _assembler.EmitWord(0x4880);
+				_assembler.EmitWord(0x48C0);
+			}
 		}
 		_assembler.EmitBranch(M68kCondition.True, done);
 		_assembler.Mark(fallback);
@@ -117,8 +140,9 @@ internal sealed partial class M68kCodeGenerator
 			_assembler.Mark(table.Label);
 			foreach (int value in table.Values)
 			{
-				if (table.Bytes) _assembler.EmitByte(unchecked((byte)value));
-				else _assembler.EmitWord(unchecked((ushort)value));
+				if (table.Width == 1) _assembler.EmitByte(unchecked((byte)value));
+				else if (table.Width == 2) _assembler.EmitWord(unchecked((ushort)value));
+				else _assembler.EmitLong(unchecked((uint)value));
 			}
 			_assembler.AlignWord();
 		}

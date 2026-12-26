@@ -167,6 +167,37 @@ public sealed class M68kControlFlowCleanupTests
 		}
 	}
 
+	[Theory]
+	[InlineData("private", true)]
+	[InlineData("public", false)]
+	[InlineData("address", false)]
+	[InlineData("interior", false)]
+	[InlineData("branch", false)]
+	public void AdjacentReturnsRequireAnUnreferencedPrivateBlock(string variant, bool merge)
+	{
+		foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+			M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+		{
+			var a = new M68kAssembler();
+			a.Mark(Entry);
+			if (variant == "branch") a.EmitBranch(M68kCondition.Equal, Case);
+			a.EmitWord(0x7003);
+			a.EmitWord(0x4E75);
+			a.Mark(Case);
+			if (variant == "public") a.Mark("public_entry");
+			a.EmitWord(0x4E75);
+			a.Mark(Entry + ":end");
+			if (variant == "address") a.EmitAddress(Case);
+			if (variant == "interior") a.EmitAddress(Entry, addend: 4);
+			a.OptimizeForCpu(target);
+			var linked = a.Link(Origin, new Dictionary<string, uint>());
+			Assert.Equal(merge ? 1 : 2, a.GetInstructionStream().Count(i => i.Opcode == 0x4E75));
+			Assert.Equal(0x4E75, ReadWord(linked.Bytes, linked.Labels[Case]));
+			if (variant is "address" or "interior")
+				Assert.Equal(Origin + 4, ReadLong(linked.Bytes, linked.Bytes.Length - 4));
+		}
+	}
+
 	[Fact]
 	public void DoesNotTurnBranchCycleIntoReturn()
 	{
@@ -228,6 +259,15 @@ public sealed class M68kControlFlowCleanupTests
 		assembler.OptimizeForM68000();
 		var optimized = assembler.Link(Origin, new Dictionary<string, uint>());
 		Assert.NotEqual(optimized.Labels[Case], optimized.Labels[Edge]);
+		var edge = optimized.Labels[Edge];
+		var table = optimized.Labels["switch:table"];
+		Assert.Equal(Origin + (uint)(edge + addend), ReadLong(optimized.Bytes, table));
+		Assert.Equal(edge - (table + 4), unchecked((short)ReadWord(optimized.Bytes, table + 4)));
+		if (addend != 0)
+		{
+			Assert.Equal(0x6000, ReadWord(optimized.Bytes, edge));
+			Assert.Equal(optimized.Labels[Case] - (edge + 2), unchecked((short)ReadWord(optimized.Bytes, edge + 2)));
+		}
 		AssertEquivalent(Execute(original, M68kCpuModel.M68000, 0),
 			Execute(optimized, M68kCpuModel.M68000, 0));
 	}

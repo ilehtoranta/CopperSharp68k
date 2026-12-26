@@ -67,6 +67,7 @@ internal readonly record struct M68kInstructionEffects(
 	bool CanRemoveWhenOutputsDead)
 {
 	internal IReadOnlyList<string>? IndirectBranchTargets { get; init; }
+	internal bool IsRegisterTailCall { get; init; }
 }
 
 internal readonly record struct M68kInstructionDataflowFacts(
@@ -223,6 +224,11 @@ internal sealed class M68kInstructionDataflow
 			{
 				continue;
 			}
+
+			// An internal register-only tail call already carries its ABI
+			// arguments, reserved registers and restored caller state.
+			if (instruction.Kind == M68kInstructionKind.UnconditionalBranch && !instruction.ExternalTarget &&
+				effects[index].IsRegisterTailCall) continue;
 
 			// Fixed-point optimization analyzes one emitted method at a time. A
 			// tail transfer to another method therefore has no in-scope successor
@@ -581,6 +587,9 @@ internal sealed class M68kInstructionDataflow
 				false);
 		}
 
+		// Alignment padding has no operands. Keep the NOP in the layout
+		// without making every register and condition live across it.
+		if (instruction.Opcode == 0x4E71) return EmptyEffects;
 		var builder = new EffectBuilder();
 		builder.ClassifyNormal(instruction.Opcode, instruction.ExtensionWord, instruction.LastExtensionWord);
 		return builder.Build();
@@ -824,18 +833,18 @@ internal sealed class M68kInstructionDataflow
 			}
 
 			if ((opcode & 0xFFC0) is 0x4A80 or 0x4A40 or 0x4A00 &&
-				((opcode >> 3) & 7) is 0 or 2 or 3 or 5)
+				((opcode >> 3) & 7) is 0 or 2 or 3 or 4 or 5)
 			{
 				AddEffectiveAddress(opcode, EffectiveAddressAccess.Read);
 				WriteMoveConditions();
-				_canRemoveWhenOutputsDead = ((opcode >> 3) & 7) != 3;
+				_canRemoveWhenOutputsDead = ((opcode >> 3) & 7) is not (3 or 4);
 				return;
 			}
 
 			if ((opcode & 0xFFC0) is 0x4280 or 0x4240 or 0x4200)
 			{
 				AddEffectiveAddress(opcode, EffectiveAddressAccess.ReadWrite);
-				WriteArithmeticConditions();
+				WriteMoveConditions(); // CLR leaves X unchanged.
 				_canRemoveWhenOutputsDead = true;
 				return;
 			}
@@ -845,7 +854,8 @@ internal sealed class M68kInstructionDataflow
 				0x4680 or 0x4640 or 0x4600)
 			{
 				AddEffectiveAddress(opcode, EffectiveAddressAccess.ReadWrite);
-				WriteArithmeticConditions();
+				if ((opcode & 0xFF00) == 0x4600) WriteMoveConditions(); // NOT preserves X
+				else WriteArithmeticConditions();
 				_canRemoveWhenOutputsDead = true;
 				return;
 			}
@@ -922,6 +932,33 @@ internal sealed class M68kInstructionDataflow
 				AddEffectiveAddress(opcode, EffectiveAddressAccess.Read);
 				WriteMoveConditions(); // CMPI writes N/Z/V/C and preserves X.
 				_canRemoveWhenOutputsDead = true;
+				return;
+			}
+
+			// Only the operands decoded by TryRenderLongMultiplyOrDivide.
+			// A single-register 32-bit product leaves X alone. Reject the
+			// two-register result and noncanonical extension words.
+			if (((opcode & 0xFFF8) == 0x4C00 || opcode == 0x4C3C) && (extensionWord & 0x8FFF) == 0x0800)
+			{
+				if (opcode != 0x4C3C) UseData(opcode & 7);
+				UseData(extensionWord >> 12);
+				DefineData(extensionWord >> 12);
+				WriteMoveConditions();
+				_canRemoveWhenOutputsDead = true;
+				return;
+			}
+			if (opcode is 0x4C41 or 0x4C7C && (extensionWord & 0xF7FF) == 0x0002)
+			{
+				UseData(0);
+				if (opcode == 0x4C41) UseData(1);
+				DefineData(0);
+				WriteMoveConditions();
+				// Keep division observable. The divisor may be zero and
+				// overflow can leave the old remainder and N/Z in place.
+				UseData(2);
+				DefineData(2);
+				_readsConditions |= M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero;
+				_barrier = true;
 				return;
 			}
 
@@ -1258,11 +1295,15 @@ internal sealed class M68kInstructionDataflow
 				(opcode & 0xC0) == 0xC0 && ((opcode >> 9) & 3) == 3;
 			if (registerRotateWithoutExtend || memoryRotateWithoutExtend)
 			{
-				// ROR/ROL preserve X; all other shifts and rotates write it.
+				// ROR/ROL preserve X.
 				WriteMoveConditions();
 			}
 			else
 			{
+				// With a zero register count X is preserved. Keep the
+				// incoming value live for a potential later consumer.
+				if ((opcode & 0xC0) != 0xC0 && (opcode & 0x20) != 0)
+					_readsConditions |= M68kConditionCodeSet.Extend;
 				WriteArithmeticConditions();
 			}
 		}
@@ -1402,6 +1443,7 @@ internal sealed class M68kInstructionDataflow
 		{
 			// This size is consumed for A7 postincrement/predecrement. Byte
 			// accesses advance the stack by two bytes on every supported CPU.
+			0x0000 when (opcode & 0xF100) == 0x0100 || (opcode & 0xFF00) == 0x0800 => 2,
 			0x5000 when (opcode & 0xC0) != 0xC0 => (opcode & 0xC0) == 0x80 ? 4 : 2,
 			0x9000 or 0xB000 or 0xD000 when (opcode & 0xC0) != 0xC0 => (opcode & 0xC0) == 0x80 ? 4 : 2,
 			0x2000 => 4,

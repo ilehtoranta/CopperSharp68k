@@ -9,7 +9,7 @@ internal sealed partial class M68kPeepholeOptimizer
 {
     // Load one unsigned byte, scale it and update exactly one bin.
     // A word index suffices even for 256 longwords (offset <= 1020).
-    private static ArithmeticStream? PlanHistogram(IReadOnlyList<M68kEmittedInstruction> code,
+    private ArithmeticStream? PlanHistogram(IReadOnlyList<M68kEmittedInstruction> code,
         int at, int end, int index, int live, int written, out int bases)
     {
         bases = 0;
@@ -59,15 +59,16 @@ internal sealed partial class M68kPeepholeOptimizer
             bins = AllocateStreamCursor(pointer, bases, pointer.Scratch, ref used, plan.Setup);
         }
         if (read < 0 || bins < 0 || bins == read) return null;
-        // Scaling can leave bits in the high byte of the index. Clear
-        // them on each trip unless AND.W already does that work.
-        if (mask < 0) (width == 1 ? plan.Setup : plan.Body).Add(0x7000 | key << 9);
+        // A scaled EA leaves the high byte of the index untouched.
+        // On the 000, explicit shifts can carry into it on each trip.
+        int scale = ByteIndexScale(width);
+        if (mask < 0) (width == 1 || scale != 0 ? plan.Setup : plan.Body).Add(0x7000 | key << 9);
         plan.Body.Add(0x1018 | key << 9 | read);
         if (mask >= 0) plan.Body.AddRange([0x0240 | key, mask]);
-        if (width == 2) plan.Body.Add(0xD040 | key << 9 | key);
-        if (width == 4) plan.Body.Add(0xE548 | key);
+        if (scale == 0 && width == 2) plan.Body.Add(0xD040 | key << 9 | key);
+        if (scale == 0 && width == 4) plan.Body.Add(0xE548 | key);
         plan.Body.Add((op & 0xFFF8) | 0x30 | bins); // ADDQ/SUBQ #n,(An,Dn.W)
-        plan.Body.Add(key << 12);
+        plan.Body.Add(key << 12 | scale);
         plan.SpareData = written & 255 & ~(1 << key);
         return plan;
     }

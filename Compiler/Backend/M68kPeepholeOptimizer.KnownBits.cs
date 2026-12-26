@@ -32,7 +32,10 @@ internal sealed partial class M68kPeepholeOptimizer
         int end = move.Offset + move.Length;
         if (source == reg || source >= 48 && source != 0x3C ||
             !CanFoldOperands(init, move) || _assembler.HasRequestedAlignmentInRange(init.Offset + 1, end) ||
-            RisksLoopPadding(end, init.Length) || !ProvesBits(code, flow, i, reg, upper, value & upper))
+            RisksLoopPadding(end, init.Length) ||
+            !ProvesBits(code, flow, i, reg, upper, value & upper) &&
+            (_assembler.GeneratedTransportRegistersOnly || i + 2 >= code.Count || code[i + 2].Offset != end ||
+             !BitsAreUnobserved(flow, code, i + 2, reg, upper, generatedOnly: false)))
             return false;
         MoveLabelsToOffset(init.Offset, move.Offset, move.Offset);
         _buffer.RemoveBytes(init.Offset, init.Length);
@@ -237,27 +240,66 @@ internal sealed partial class M68kPeepholeOptimizer
         return (possible & wanted) == 0 ? false : (possible & ~wanted) == 0 ? true : null;
     }
 
+    // ANDI and ORI can force the sign or zero flag even when the value
+    // itself is unknown. A logical right shift by a nonzero immediate
+    // always clears N and V, but its carry still depends on the operand.
+    private static bool? LogicalBranchOutcome(M68kEmittedInstruction op, int cc)
+    {
+        if ((op.Opcode & 0xF138) == 0xE008 && (op.Opcode & 0xC0) != 0xC0 && op.Length == 2)
+            return cc is >= 8 and <= 13 ? (cc & 1) == 0 : null;
+        if (!DecodeImmediate(op, out int kind, out uint value) || kind is not (0 or 0x200)) return null;
+        int width = 1 << (op.Opcode >> 6 & 3);
+        value &= WidthMask(width);
+        bool isAnd = kind != 0;
+        bool signBit = (value & (1u << (8 * width - 1))) != 0;
+        bool? negative = null, zero = null;
+        if (isAnd)
+        {
+            if (!signBit) negative = false;
+            if (value == 0) zero = true;
+        }
+        else
+        {
+            if (signBit) negative = true;
+            if (value != 0) zero = false;
+        }
+        // The odd condition is the complement of the preceding even one.
+        bool? even = (cc & 14) switch
+        {
+            2 or 6 => !zero, // HI / NE with C clear
+            4 or 8 => true,
+            10 or 12 => !negative,
+            14 when negative == true || zero == true => false,
+            _ => null
+        };
+        return (cc & 1) == 0 ? even : !even;
+    }
+
     // A taken forward branch can disappear with its private fall-through
     // arm. Never remove another entry or a relocation.
     private bool TryFoldProvenBranch(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow)
     {
+        var jump = code[i + 1];
+        if ((jump.Opcode & 0xF000) != 0x6000 || jump.Kind != M68kInstructionKind.ConditionalBranch)
+            return false;
         var test = code[i];
+        var logical = LogicalBranchOutcome(test, jump.Opcode >> 8 & 15);
         bool bitTest = (test.Opcode & 0xFFF8) == 0x0800 && test.Length == 4;
         bool signTest = (test.Opcode & 0xFFF8) == 0x4A80;
-        if ((!bitTest && !signTest && !IsPathCompare(test)) || !PlainOperand(test)) return false;
-        var jump = code[i + 1];
-        if ((jump.Opcode & 0xF000) != 0x6000 || jump.Kind != M68kInstructionKind.ConditionalBranch ||
-            !jump.IsDecoded || test.Offset + test.Length != jump.Offset || HasInternalLabel(jump) ||
+        if ((!bitTest && !signTest && !logical.HasValue && !IsPathCompare(test)) || !PlainOperand(test))
+            return false;
+        if (!jump.IsDecoded || test.Offset + test.Length != jump.Offset || HasInternalLabel(jump) ||
             _assembler.TryGetInstructionEffects(jump.Offset, out _) ||
             !TryGetBranch(jump.Offset, out var branch) || jump.TargetOffset is not int target ||
             target <= jump.Offset + jump.Length || !TryGetInstructionIndex(code, target, out int join) ||
             !flow.TryGetFacts(jump.Offset, out var facts) ||
-            (facts.LiveConditionsAfter & (bitTest ? M68kConditionCodeSet.Zero :
+            !logical.HasValue && (facts.LiveConditionsAfter & (bitTest ? M68kConditionCodeSet.Zero :
                 M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend)) != 0) return false;
 
         bool taken;
-        if (bitTest)
+        if (logical.HasValue) taken = logical.Value;
+        else if (bitTest)
         {
             if ((jump.Opcode & 0xFE00) != 0x6600) return false;
             uint bit = 1u << (test.ExtensionWord & 31);
@@ -280,19 +322,23 @@ internal sealed partial class M68kPeepholeOptimizer
             for (int j = i + 2; j < join; j++)
             {
                 var arm = code[j];
-                if (arm.Offset != end || !PlainOperand(arm) || !flow.TryGetFacts(arm.Offset, out var f) ||
-                    f.Effects.IsBarrier) return false;
+                if (arm.Offset != end || !PlainOperand(arm)) return false;
+                // The private overflow trap is unreachable after zero extension.
+                if (arm.Opcode != 0x4AFC && (!flow.TryGetFacts(arm.Offset, out var f) || f.Effects.IsBarrier))
+                    return false;
                 end += arm.Length;
             }
             if (end != target) return false;
         }
-        int saved = end - test.Offset;
+        // A logical producer still supplies its value and all flags.
+        int start = logical.HasValue ? jump.Offset : test.Offset;
+        int saved = end - start;
         if (RisksLoopPadding(end, saved) || _assembler.HasRequestedAlignmentInRange(test.Offset + 1, end) ||
             _assembler.HasReturnAddressInRange(test.Offset + 1, end) ||
             !CanFoldAcrossUnreferencedIlLabels(test.Offset, end)) return false;
         _buffer.Branches.Remove(branch);
-        MoveLabelsToOffset(test.Offset, end, end);
-        _buffer.RemoveBytes(test.Offset, saved);
+        MoveLabelsToOffset(start, end, end);
+        _buffer.RemoveBytes(start, saved);
         return true;
     }
 

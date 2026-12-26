@@ -14,27 +14,27 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kWideRowTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(68, 1208, 90, 3295, 80, 1231, 80, 1231, typeof(RuntimeRowFixture), nameof(RuntimeRowFixture.Rows), 1)]
-    [CpuBudget(68, 1562, 98, 3654, 90, 1606, 90, 1606, typeof(RuntimeRowFixture), nameof(RuntimeRowFixture.Words), 2)]
-    [CpuBudget(88, 1626, 128, 5089, 118, 1811, 118, 1811, typeof(RuntimeRowFixture), nameof(RuntimeRowFixture.Pitched), 2)]
-    [CpuBudget(24, 584, 74, 3285, 68, 1144, 68, 1144, typeof(WideRowFixture), nameof(WideRowFixture.FixedBytes), 1)]
-    [CpuBudget(30, 904, 88, 3741, 82, 1600, 82, 1600, typeof(WideRowFixture), nameof(WideRowFixture.FixedWords), 2)]
+    [CpuBudget(66, 1204, 74, 346, 66, 111, 66, 111, typeof(RuntimeRowFixture), nameof(RuntimeRowFixture.Rows), 1)]
+    [CpuBudget(64, 1554, 72, 460, 64, 129, 64, 129, typeof(RuntimeRowFixture), nameof(RuntimeRowFixture.Words), 2)]
+    [CpuBudget(76, 1594, 80, 468, 78, 132, 78, 132, typeof(RuntimeRowFixture), nameof(RuntimeRowFixture.Pitched), 2)]
+    [CpuBudget(24, 584, 26, 134, 24, 44, 24, 44, typeof(WideRowFixture), nameof(WideRowFixture.FixedBytes), 1)]
+    [CpuBudget(30, 904, 88, 3741, 30, 60, 30, 60, typeof(WideRowFixture), nameof(WideRowFixture.FixedWords), 2)]
     [CpuBudget(24, 388, 24, 92, 24, 36, 24, 36, typeof(WideRowFixture), nameof(WideRowFixture.FixedByteFill), 1)]
     [CpuBudget(30, 580, 30, 132, 30, 52, 30, 52, typeof(WideRowFixture), nameof(WideRowFixture.FixedWordFill), 2)]
-    [CpuBudget(62, 996, 76, 304, 62, 101, 62, 101, typeof(WideRowFixture), nameof(WideRowFixture.ByteFill), 1)]
+    [CpuBudget(62, 996, 72, 304, 62, 101, 62, 101, typeof(WideRowFixture), nameof(WideRowFixture.ByteFill), 1)]
     [CpuBudget(58, 1210, 66, 385, 58, 118, 58, 118, typeof(WideRowFixture), nameof(WideRowFixture.WordFill), 2)]
-    [CpuBudget(64, 922, 94, 3297, 84, 1231, 84, 1231, typeof(WideRowFixture), nameof(WideRowFixture.Grouped), 1)]
-    [CpuBudget(58, 1828, 64, 697, 58, 177, 58, 177, typeof(WideRowFixture), nameof(WideRowFixture.OddPitch), 1)]
-    [CpuBudget(28, 616, 74, 2893, 68, 1008, 68, 1008, typeof(WideRowFixture), nameof(WideRowFixture.FixedTail), 1)]
-    [CpuBudget(28, 1740, 32, 596, 28, 200, 28, 200, typeof(WideRowFixture), nameof(WideRowFixture.SumBytes), 1)]
-    [CpuBudget(28, 1740, 32, 596, 28, 200, 28, 200, typeof(WideRowFixture), nameof(WideRowFixture.SumWords), 2)]
-    [CpuBudget(32, 1748, 36, 598, 32, 200, 32, 200, typeof(WideRowFixture), nameof(WideRowFixture.SubBytes), 1)]
-    [CpuBudget(32, 1748, 36, 598, 32, 200, 32, 200, typeof(WideRowFixture), nameof(WideRowFixture.SubWords), 2)]
-    [CpuBudget(22, 1716, 24, 590, 22, 198, 22, 198, typeof(WideRowFixture), nameof(WideRowFixture.FixedSumBytes), 1)]
-    [CpuBudget(22, 1716, 24, 590, 22, 198, 22, 198, typeof(WideRowFixture), nameof(WideRowFixture.FixedSumWords), 2)]
-    [CpuBudget(24, 1608, 26, 529, 24, 135, 24, 135, typeof(WideRowFixture), nameof(WideRowFixture.SumLongs), 4)]
-    [CpuBudget(24, 1488, 28, 596, 24, 134, 24, 134, typeof(WideRowFixture), nameof(WideRowFixture.Copy), 1)]
-    [CpuBudget(28, 1488, 32, 533, 28, 137, 28, 137, typeof(WideRowFixture), nameof(WideRowFixture.Signed), 2)]
+    [CpuBudget(58, 910, 68, 268, 58, 79, 58, 79, typeof(WideRowFixture), nameof(WideRowFixture.Grouped), 1)]
+    [CpuBudget(54, 1820, 64, 697, 54, 175, 54, 175, typeof(WideRowFixture), nameof(WideRowFixture.OddPitch), 1)]
+    [CpuBudget(28, 616, 30, 174, 28, 52, 28, 52, typeof(WideRowFixture), nameof(WideRowFixture.FixedTail), 1)]
+    [CpuBudget(26, 1736, 30, 595, 26, 199, 26, 199, typeof(WideRowFixture), nameof(WideRowFixture.SumBytes), 1)]
+    [CpuBudget(26, 1736, 30, 595, 26, 199, 26, 199, typeof(WideRowFixture), nameof(WideRowFixture.SumWords), 2)]
+    [CpuBudget(30, 1744, 34, 597, 30, 199, 30, 199, typeof(WideRowFixture), nameof(WideRowFixture.SubBytes), 1)]
+    [CpuBudget(30, 1744, 34, 597, 30, 199, 30, 199, typeof(WideRowFixture), nameof(WideRowFixture.SubWords), 2)]
+    [CpuBudget(20, 1712, 22, 589, 20, 197, 20, 197, typeof(WideRowFixture), nameof(WideRowFixture.FixedSumBytes), 1)]
+    [CpuBudget(20, 1712, 22, 589, 20, 197, 20, 197, typeof(WideRowFixture), nameof(WideRowFixture.FixedSumWords), 2)]
+    [CpuBudget(22, 1604, 24, 528, 22, 134, 22, 134, typeof(WideRowFixture), nameof(WideRowFixture.SumLongs), 4)]
+    [CpuBudget(24, 1488, 24, 593, 24, 134, 24, 134, typeof(WideRowFixture), nameof(WideRowFixture.Copy), 1)]
+    [CpuBudget(26, 1484, 30, 532, 26, 136, 26, 136, typeof(WideRowFixture), nameof(WideRowFixture.Signed), 2)]
     public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         Type fixture, string entry, int width)
     {
@@ -52,6 +52,9 @@ public sealed class M68kWideRowTests(ITestOutputHelper output)
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        bool pitchedFrame = cpuTarget == M68kCpuTarget.M68000 && entry == nameof(RuntimeRowFixture.Pitched);
+        M68kBudgetChecks.AssertAllocation(image, spills: pitchedFrame ? 2 : 0, spillBytes: pitchedFrame ? 8 : 0);
+        if (entry == nameof(RuntimeRowFixture.Pitched)) M68kBudgetChecks.AssertStackFree(asm);
         output.WriteLine(asm.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x160000);
@@ -161,7 +164,7 @@ public sealed class M68kWideRowTests(ITestOutputHelper output)
     [Theory]
     [InlineData("", 0)]
     [InlineData("mask", 0)]
-    [InlineData("partial-mask", 6)]
+    [InlineData("partial-mask", 4)]
     [InlineData("live-source", 2)]
     [InlineData("uses-source", 2)]
     [InlineData("live-counter", 4)]
@@ -195,6 +198,10 @@ public sealed class M68kWideRowTests(ITestOutputHelper output)
         Exit(a, guard switch { "live-source" => 5, "live-counter" => 12, _ => 4 });
         a.OptimizeForCpu(guard == "other-cpu" ? M68kCpuTarget.M68020 : M68kCpuTarget.M68000);
         var code = M68kInstructionDataflow.Analyze(a).Instructions;
+        // DBRA observes the low word. Keep the two cleared low bits
+        // even though the unused high word can now be left alone.
+        if (guard == "partial-mask")
+            Assert.Contains(code, i => i.Opcode == 0x0243 && i.ExtensionWord == 0xFFFC);
         int counter = setupBytes == 0 && guard != "mask" ? 0 : 3;
         Assert.Equal(setupBytes, code.Single(i => i.Opcode == (0x5340 | counter)).Offset);
         Assert.Contains(code, i => i.Opcode == (0x51C8 | counter));

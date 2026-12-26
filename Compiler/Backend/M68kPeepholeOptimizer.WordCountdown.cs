@@ -48,7 +48,7 @@ internal sealed partial class M68kPeepholeOptimizer
             bool addressIndex = index < 7 && init.Opcode == (0x91C8 | index << 9 | index);
             if ((init.Opcode & 0xF180) == 0x7000 && init.Length == 2) start = init.Opcode & 127;
             else if (addressIndex) { start = 0; index += 8; }
-            else if (index < 7 && init.Opcode == (0x307C | index << 9) && init.ExtensionWord is >= 1 and <= 8)
+            else if (index < 7 && init.Opcode == (0x307C | index << 9) && init.ExtensionWord is >= 1 and <= MaxWindowOrigin)
             {
                 addressIndex = true;
                 start = init.ExtensionWord;
@@ -70,7 +70,7 @@ internal sealed partial class M68kPeepholeOptimizer
             if (start == 0 && first.Kind == M68kInstructionKind.UnconditionalBranch &&
                 TryFoldAbsoluteStream(code, i, index, dataflow)) return true;
             if (start == 0 && TryFoldLimbLoop(code, i, index, dataflow)) return true;
-            if (start <= 8 && TryFoldArithmeticStream(code, i, index, start, dataflow)) return true;
+            if (start <= MaxWindowOrigin && TryFoldArithmeticStream(code, i, index, start, dataflow)) return true;
             if (addressIndex && start > 1) continue;
             if (!addressIndex && start == 0 && first.Kind == M68kInstructionKind.UnconditionalBranch &&
                 TryFoldBottomTestedTransfer(code, i, counter, dataflow)) return true;
@@ -86,7 +86,9 @@ internal sealed partial class M68kPeepholeOptimizer
                 header++;
             }
             else if ((first.Opcode & 0xF1FF) == (0x2000 | counter) &&
-                (code[header + 1].Opcode & 0xFFF8) == (0xB080 | (first.Opcode & 0xE00)))
+                ((code[header + 1].Opcode & 0xFFF8) == (0xB080 | (first.Opcode & 0xE00)) ||
+                 TryReadLoopLimit(code[header + 1], out int loaded, out _) &&
+                 code[header + 2].Opcode == (0xB080 | (first.Opcode & 0xE00) | loaded)))
             {
                 operand = first.Opcode >> 9 & 7;
                 if (operand == counter) continue;
@@ -105,7 +107,8 @@ internal sealed partial class M68kPeepholeOptimizer
             }
             if (TryReadLoopLimit(code[header], out int limit, out int final))
             {
-                if (limit == counter || code[header + 1].Opcode != (0xB080 | counter << 9 | limit)) continue;
+                if (limit == counter || limit == operand ||
+                    code[header + 1].Opcode != (0xB080 | operand << 9 | limit)) continue;
                 header++;
             }
             var compare = code[header];
@@ -134,10 +137,25 @@ internal sealed partial class M68kPeepholeOptimizer
             var back = code[end - 1];
             int bodyIndex = header + 2;
             int body = code[bodyIndex].Offset;
-            if (operand != counter && (!dataflow.TryGetFacts(body, out var entry) ||
-                ((entry.LiveDataBefore | after.LiveDataBefore) & (1 << operand)) != 0)) continue;
+            int comparedIndex = -1;
+            if (operand != counter)
+            {
+                if (!dataflow.TryGetFacts(body, out var entry) ||
+                    (after.LiveDataBefore & (1 << operand)) != 0) continue;
+                if ((entry.LiveDataBefore & (1 << operand)) != 0)
+                {
+                    if (start != 0 || addressIndex) continue;
+                    comparedIndex = operand;
+                }
+            }
             if (limit >= 0 && (after.LiveDataBefore & (1 << limit)) != 0) continue;
-            if (add.Opcode != (0x5280 | index) || add.Length != 2 ||
+            // A parallel copy at the latch can follow the index increment.
+            // Keep it in the loop, moving it into the vacated ADDQ slot
+            // only after the loop proof has rejected other incoming edges.
+            bool trailingCopy = !variable && !addressIndex && start == 0 && operand == index &&
+                partialCopy < 0 && (add.Opcode & 0xF1F8) == 0x2000 &&
+                code[end - 3].Opcode == (0x5280 | index) && CanForwardLoadedRegister(code, end - 3, dataflow);
+            if (!trailingCopy && add.Opcode != (0x5280 | index) || add.Length != 2 ||
                 back.Kind != M68kInstructionKind.UnconditionalBranch || (back.Opcode & 0xFF00) != 0x6000 ||
                 back.TargetOffset != first.Offset || !TryGetBranch(back.Offset, out var branch) ||
                 body - (add.Offset + 2) < short.MinValue) continue;
@@ -150,28 +168,35 @@ internal sealed partial class M68kPeepholeOptimizer
             bool countInBound = variable && addressIndex;
             if (countInBound && (!dataflow.TryGetFacts(body, out var incoming) ||
                 (incoming.LiveDataBefore & (1 << counter)) != 0)) continue;
-            var parallel = partialCopy >= 0
-                ? PlanWordProduct(code, bodyIndex, end - 2, counter, after.LiveAddressBefore,
+            var parallel = trailingCopy ? null : comparedIndex >= 0
+                ? PlanWordScale(code, bodyIndex, end - 2, index, after.LiveAddressBefore,
+                    after.LiveDataBefore, comparedIndex)
+                  ?? PlanWordProduct(code, bodyIndex, end - 2, index, after.LiveAddressBefore,
+                    after.LiveDataBefore, comparedIndex)
+                  ?? (variable ? PlanCursorAndRegisterTail(code, bodyIndex, end - 2, counter,
+                    after.LiveAddressBefore, dataflow, comparedIndex) : null)
+                : partialCopy >= 0 ? PlanWordProduct(code, bodyIndex, end - 2, counter, after.LiveAddressBefore,
                     after.LiveDataBefore, partialCopy)
                 : start == 1 ? PlanWindow(code, bodyIndex, end - 2, index, countInBound ? bound : counter,
                     after.LiveAddressBefore, after.LiveDataBefore, start)
                 : start == 0 ? PlanStreamBody(code, bodyIndex, end - 2, index, countInBound ? bound : counter,
-                    limit, variable, after.LiveAddressBefore, after.LiveDataBefore, dataflow) : null;
+                    limit, variable, after.LiveAddressBefore, after.LiveDataBefore, dataflow, i) : null;
             if (variable && start == 1 && parallel is null) continue;
             // A matched transfer can reuse the comparison register for a
             // partial load when only the loaded bits reach the store.
             if (limit >= 0 && parallel is not { Transfer: true } &&
                 (!dataflow.TryGetFacts(body, out var before) || (before.LiveDataBefore & (1 << limit)) != 0))
                 continue;
-            if ((addressIndex || partialCopy >= 0) && parallel is null) continue;
-            var pointer = parallel is null && !variable && start == 0
+            if ((addressIndex || partialCopy >= 0 || comparedIndex >= 0) && parallel is null) continue;
+            var pointer = !trailingCopy && parallel is null && !variable && start == 0
                 ? PlanPointerInduction(code, bodyIndex, end - 2, counter, after.LiveAddressBefore, dataflow, allowStride: true)
                 : null;
             int boundMask = variable ? 1 << bound : 0;
-            if (!IsIndependentLoopBody(code, i, bodyIndex, end, counter, boundMask, pointer, parallel, dataflow, out bool readsBound) ||
+            if (!IsIndependentLoopBody(code, i, bodyIndex, end, counter, boundMask, pointer, parallel, dataflow,
+                    out bool readsBound, trailingCopy) ||
                 !HasSingleLoopEntry(init.Offset, exit, branch, body, add.Offset)) continue;
 
-            var invariant = pointer is null && parallel is null ? PlanInvariantAddress(code, bodyIndex, end - 2, dataflow) : null;
+            var invariant = !trailingCopy && pointer is null && parallel is null ? PlanInvariantAddress(code, bodyIndex, end - 2, dataflow) : null;
             int count = variable ? final - start : WidenTransfer(parallel, final - start, body, add.Offset);
             bool reuseBound = variable && !readsBound && (after.LiveDataBefore & boundMask) == 0;
             if (countInBound && !reuseBound) continue;
@@ -181,6 +206,7 @@ internal sealed partial class M68kPeepholeOptimizer
             // The constant form needs at most 14 control bytes including
             // counter restoration. The variable form retains its exit guard.
             int branchIndex = _buffer.Branches.IndexOf(branch);
+            if (trailingCopy) _buffer.WriteWord(code[end - 3].Offset, add.Opcode);
             MoveLabelsToOffset(add.Offset, exit, add.Offset);
             int finish = parallel?.Finish ?? 0;
             int delta = 4 + restoreBytes + (finish == 0 ? 0 : 2) - (exit - add.Offset);
@@ -281,7 +307,7 @@ internal sealed partial class M68kPeepholeOptimizer
         => HasUnsignedWordBound(code, init, bound, dataflow, out _);
 
     private bool HasUnsignedWordBound(IReadOnlyList<M68kEmittedInstruction> code, int init,
-        int bound, M68kInstructionDataflow dataflow, out int mask, int lookback = 8)
+        int bound, M68kInstructionDataflow dataflow, out int mask, int lookback = 8, bool acceptQuickMask = false)
     {
         // Walk only a straight-line prefix. A partial write proves a range
         // only if all the untouched high bits were cleared first.
@@ -300,12 +326,18 @@ internal sealed partial class M68kPeepholeOptimizer
             {
                 var literal = code[i - 1];
                 int temp = op.Opcode & 7;
-                if (temp == bound || literal.Opcode != (0x203C | temp << 9) || literal.Length != 6 ||
+                // The last register pass can put the constant in either
+                // operand of a commutative AND.
+                int target = literal.Opcode >> 9 & 7;
+                bool quick = acceptQuickMask && (target == temp || target == bound) &&
+                    (literal.Opcode & 0xF180) == 0x7000;
+                if (temp == bound || !quick && (literal.Opcode != (0x203C | temp << 9) ||
+                    literal.Length != 6 || literal.ExtensionLong > ushort.MaxValue) ||
                     !literal.IsDecoded || literal.Kind != M68kInstructionKind.Normal ||
-                    literal.Offset + 6 != op.Offset || literal.ExtensionLong > ushort.MaxValue ||
+                    literal.Offset + literal.Length != op.Offset ||
                     HasInternalLabel(literal) || HasAddressFixup(literal) ||
                     _assembler.TryGetInstructionEffects(literal.Offset, out _)) return false;
-                if (!partial) mask = (int)literal.ExtensionLong;
+                if (!partial) mask = quick ? literal.Opcode & 127 : (int)literal.ExtensionLong;
                 return StraightLine(literal.Offset);
             }
             if (op.Opcode == (0x0280 | bound) && op.Length == 6 && op.ExtensionLong <= ushort.MaxValue)
@@ -326,8 +358,9 @@ internal sealed partial class M68kPeepholeOptimizer
 
     private bool IsIndependentLoopBody(IReadOnlyList<M68kEmittedInstruction> code,
         int start, int body, int end, int counter, int boundMask, PointerInduction? pointer,
-        ParallelPointers? parallel, M68kInstructionDataflow dataflow, out bool readsBound)
+        ParallelPointers? parallel, M68kInstructionDataflow dataflow, out bool readsBound, bool trailingCopy = false)
     {
+        int step = end - (trailingCopy ? 3 : 2);
         readsBound = false;
         if (!dataflow.TryGetFacts(code[body].Offset, out var entry) ||
             entry.LiveConditionsBefore != M68kConditionCodeSet.None) return false;
@@ -346,8 +379,13 @@ internal sealed partial class M68kPeepholeOptimizer
                     !IsInternalLoopCall(op)) return false;
                 continue;
             }
-            if (HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
-            if (i < body || i >= end - 2) continue;
+            // An absolute access can stay byte-for-byte in an otherwise
+            // unchanged loop body. Do not copy, widen or hoist its fixup.
+            bool absolute = pointer is null && parallel is null && i >= body && i < step &&
+                IsAbsoluteDataTransfer(op);
+            if (HasAddressFixup(op) && (!absolute || !HasOnlyLongOperandFixup(op)) ||
+                _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+            if (i < body || i == step || i == end - 1) continue;
             if (parallel != null)
             {
                 if (boundMask != 0)
@@ -368,21 +406,39 @@ internal sealed partial class M68kPeepholeOptimizer
             if (conditional || nested)
             {
                 if (pointer != null || op.TargetOffset is not { } target ||
-                    target < code[body].Offset || target > code[end - 2].Offset ||
+                    target < code[body].Offset || target > code[step].Offset ||
                     !TryInstructionAt(code, target, out _) || !TryGetBranch(op.Offset, out _)) return false;
             }
-            else if (op.Kind != M68kInstructionKind.Normal || !IsCountedLoopInstruction(op.Opcode)) return false;
+            else if (op.Kind != M68kInstructionKind.Normal ||
+                !absolute && !IsCountedLoopInstruction(op.Opcode) && !IsFrameAddress(op.Opcode)) return false;
             if (!dataflow.TryGetFacts(op.Offset, out var facts) ||
                 facts.Effects.IsBarrier || !conditional && facts.Effects.ReadsConditions != M68kConditionCodeSet.None ||
                 (facts.Effects.DefinesData & boundMask) != 0 ||
                 (pointer is { } p && (((facts.Effects.UsesAddress | facts.Effects.DefinesAddress) & p.AddressMask) != 0 ||
                     (facts.Effects.DefinesData & p.BaseMask) != 0)) ||
                 ((facts.Effects.UsesData | facts.Effects.DefinesData) & (1 << counter)) != 0 ||
-                ((facts.Effects.UsesAddress | facts.Effects.DefinesAddress) & 0x80) != 0) return false;
+                ((facts.Effects.UsesAddress | facts.Effects.DefinesAddress) & 0x80) != 0 &&
+                    (pointer is not null || boundMask != 0 || !IsFrameRead(op.Opcode))) return false;
             readsBound |= (facts.Effects.UsesData & boundMask) != 0;
         }
         return true;
     }
+
+    // A copy of SP or a constant-offset load does not adjust the frame.
+    // Keep it in the loop in the same position relative to calls and stores.
+    private static bool IsFrameAddress(ushort opcode) =>
+        (opcode & 0xF1FF) is 0x41D7 or 0x41EF or 0x204F && (opcode >> 9 & 7) != 7;
+
+    private static bool IsFrameRead(ushort opcode) =>
+        (opcode & 0xF1FF) is 0x2017 or 0x202F || IsFrameAddress(opcode);
+
+    private static bool IsAbsoluteDataTransfer(M68kEmittedInstruction op) =>
+        op.Length == 6 && (op.Opcode >> 12) is 1 or 2 or 3 &&
+        ((op.Opcode & 0x01FF) == 0x0039 || (op.Opcode & 0x0FF8) == 0x03C0);
+
+    private bool HasOnlyLongOperandFixup(M68kEmittedInstruction op) =>
+        op.Length == 6 && HasAddressFixupAt(op.Offset + 2) &&
+        !HasAddressFixupBetween(op.Offset, op.Offset + 2) && !HasAddressFixupBetween(op.Offset + 3, op.Offset + 6);
 
     private bool IsInternalLoopCall(M68kEmittedInstruction op)
     {
@@ -429,6 +485,113 @@ internal sealed partial class M68kPeepholeOptimizer
             !_buffer.PcRelative.Any(p => Interior(p.Target) ||
                 p.DisplacementOffset >= start && p.DisplacementOffset < exit) &&
             !_buffer.InstructionEffectOverrides.Values.Any(e => e.IndirectBranchTargets?.Any(Interior) == true);
+    }
+
+    // A rotated loop may have its preheader after the loop in the
+    // instruction stream. Use the existing entry jump to start at the
+    // body and replace the increment/test/back edge with one DBRA.
+    private bool TryFoldRotatedCounter(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var seed = code[i];
+        var entry = code[i + 1];
+        if ((seed.Opcode & 0xF1FF) != 0x7000 || (entry.Opcode & 0xFF00) != 0x6000 ||
+            entry.Kind != M68kInstructionKind.UnconditionalBranch || entry.TargetOffset is not int target ||
+            !TryGetInstructionIndex(code, target, out int test) || test < 2 || test + 2 >= code.Count)
+            return false;
+
+        int counter = seed.Opcode >> 9 & 7, bit = 1 << counter;
+        var add = code[test - 1];
+        int cmp = test;
+        if (TryReadLoopLimit(code[test], out int limit, out int count))
+        {
+            // A register compare is common on the 020. The materialized
+            // limit must be dead on both successors of the test.
+            cmp++;
+            if (cmp + 2 >= code.Count || limit == counter || !PlainOperand(code[test]) ||
+                code[cmp].Opcode != (0xB080 | counter << 9 | limit) ||
+                !flow.TryGetFacts(code[cmp].Offset, out var output) || (output.LiveDataAfter & (1 << limit)) != 0 ||
+                flow.PredecessorsOf(cmp) is not [var load] || load != test || !Private(cmp)) return false;
+        }
+        else
+        {
+            if (code[cmp].Opcode != (0x0C80 | counter) || code[cmp].Length != 6) return false;
+            count = unchecked((int)code[cmp].ExtensionLong);
+        }
+        var back = code[cmp + 1];
+        var exit = code[cmp + 2];
+        if (count is not (>= 1 and <= 128 or 65536) ||
+            add.Opcode != (0x5280 | counter) || add.Offset + 2 != target ||
+            back.Kind != M68kInstructionKind.ConditionalBranch || (back.Opcode & 0xFF00) is not (0x6D00 or 0x6500) ||
+            back.Offset != code[cmp].Offset + code[cmp].Length || back.Offset + back.Length != exit.Offset ||
+            back.TargetOffset is not int header || !TryGetInstructionIndex(code, header, out int start) ||
+            start == 0 || start >= test - 1 || test - start > 32 || (i + 2 > start && i < cmp + 2) ||
+            Math.Abs(entry.Offset - header) > 32000 ||
+            !TryGetBranch(entry.Offset, out var jump) || !TryGetBranch(back.Offset, out var loop) ||
+            !flow.TryGetFacts(header, out var first) || first.LiveConditionsBefore != M68kConditionCodeSet.None ||
+            !flow.TryGetFacts(exit.Offset, out var after) || (after.LiveDataBefore & bit) != 0 ||
+            after.LiveConditionsBefore != M68kConditionCodeSet.None ||
+            !PlainOperand(seed) || !PlainOperand(add) || !PlainOperand(code[cmp]) ||
+            !CanFoldAcrossUnreferencedIlLabels(seed.Offset, seed.Offset + 2) ||
+            _assembler.HasRequestedAlignmentInRange(target + 1, exit.Offset) ||
+            RisksLoopPadding(exit.Offset, exit.Offset - add.Offset - 4) &&
+                (count < 2 || !PaddingFollowsLoop())) return false;
+
+        if (flow.PredecessorsOf(test) is not { Count: 2 } arrivals ||
+            !arrivals.Contains(i + 1) || !arrivals.Contains(test - 1) ||
+            flow.PredecessorsOf(cmp + 1) is not [var producer] || producer != cmp ||
+            flow.PredecessorsOf(i + 1) is not [var init] || init != i ||
+            !Private(i + 1) || !Private(test) || !Private(cmp + 1)) return false;
+
+        for (int n = start; n < test; n++)
+        {
+            var op = code[n];
+            if (!Private(n) || !flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier)
+                return false;
+            foreach (int p in flow.PredecessorsOf(n))
+                if ((p < start || p >= test - 1) && !(n == start && p == cmp + 1)) return false;
+            if (n == test - 1) break;
+            if (((facts.Effects.DefinesData | facts.Effects.UsesData) & bit) != 0) return false;
+            if (op.Kind == M68kInstructionKind.Normal)
+            {
+                if (!IsCountedLoopInstruction(op.Opcode)) return false;
+            }
+            else if (op.Kind != M68kInstructionKind.ConditionalBranch ||
+                op.TargetOffset is not int dest || dest <= op.Offset || dest > add.Offset ||
+                !TryGetInstructionIndex(code, dest, out _) || !TryGetBranch(op.Offset, out _)) return false;
+        }
+
+        _assembler.MoveLoopAlignment(jump.Target, loop.Target);
+        _buffer.WriteWord(seed.Offset, seed.Opcode | ((count - 1) & 255));
+        _buffer.Branches[_buffer.Branches.IndexOf(jump)] = jump with { Target = loop.Target };
+        _buffer.Branches[_buffer.Branches.IndexOf(loop)] = new BranchFixup(add.Offset, loop.Target);
+        MoveLabelsToOffset(add.Offset + 2, exit.Offset, add.Offset);
+        _buffer.WriteWord(add.Offset, 0x51C8 | counter);
+        _buffer.WriteWord(add.Offset + 2, 0);
+        _buffer.RemoveBytes(add.Offset + 4, exit.Offset - add.Offset - 4);
+        return true;
+
+        // A new alignment NOP on this one fallthrough is paid for by
+        // the removed comparisons. Reject any independent path to it.
+        bool PaddingFollowsLoop()
+        {
+            for (int n = cmp + 2; n < code.Count && n <= cmp + 6; n++)
+            {
+                int offset = code[n].Offset;
+                if (_assembler.HasRequestedAlignmentInRange(offset, offset + 1)) return true;
+                if (flow.PredecessorsOf(n) is not [var p] || p != n - 1 || !Private(n) ||
+                    code[n].Kind != M68kInstructionKind.Normal) return false;
+            }
+            return false;
+        }
+
+        bool Private(int n)
+        {
+            var op = code[n];
+            return op.IsDecoded && (n == 0 || code[n - 1].Offset + code[n - 1].Length == op.Offset) &&
+                !HasAddressFixup(op) && !HasInternalLabel(op) && !_assembler.TryGetInstructionEffects(op.Offset, out _) &&
+                HasOnlyLocalEntries(op, code, flow.PredecessorsOf(n));
+        }
     }
 
     private bool TryFoldWordCountdown(M68kInstructionDataflow dataflow)

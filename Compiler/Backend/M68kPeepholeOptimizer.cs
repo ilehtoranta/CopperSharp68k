@@ -579,46 +579,24 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		M68kInstructionDataflow dataflow)
 	{
 		var instructions = ExecutableCandidates(dataflow);
-		for (var index = 0; index + 3 < instructions.Count; index++)
+		for (var index = 0; index + 2 < instructions.Count; index++)
 		{
 			var set = instructions[index];
-			var extendWord = instructions[index + 1];
-			var extendLong = instructions[index + 2];
-			var negateLong = instructions[index + 3];
-			if ((set.Opcode & 0xF0F8) != 0x50C0 || // Scc Dn
-				set.Length != 2 ||
-				extendWord.Length != 2 ||
-				extendLong.Length != 2 ||
-				negateLong.Length != 2)
-			{
-				continue;
-			}
+			if ((set.Opcode & 0xF0F8) != 0x50C0) continue;
+			int register = set.Opcode & 7, last = index + 1;
+			if (!ReadSampleExtension(instructions, ref last, instructions.Count, 1, register) ||
+				last >= instructions.Count || instructions[last].Opcode != (0x4480 | register) ||
+				!CanFoldRegisterRange(instructions, index, last) ||
+				!dataflow.TryGetFacts(instructions[last].Offset, out var facts) ||
+				facts.LiveConditionsAfter != M68kConditionCodeSet.None) continue;
 
-			var register = set.Opcode & 7;
-			if (extendWord.Opcode != (0x4880 | register) || // EXT.W Dn
-				extendLong.Opcode != (0x48C0 | register) || // EXT.L Dn
-				negateLong.Opcode != (0x4480 | register) || // NEG.L Dn
-				HasLabelAt(extendWord.Offset) ||
-				HasLabelAt(extendLong.Offset) ||
-				HasLabelAt(negateLong.Offset) ||
-				!dataflow.TryGetFacts(negateLong.Offset, out var facts) ||
-				facts.LiveConditionsAfter != M68kConditionCodeSet.None)
-			{
-				continue;
-			}
-
-			// Scc only changes the low byte.  If the remaining bytes are already
-			// zero, NEG.B turns $00/$FF into canonical 0/1 without the two sign
-			// extensions and long negate.
+			// Scc writes only the low byte. If the other bytes are clear,
+			// NEG.B turns $00/$FF into a full-width zero or one.
 			var incoming = dataflow.GetDataValueBefore(set.Offset, register);
-			if ((incoming.KnownZeroMask & 0xFFFF_FF00u) != 0xFFFF_FF00u)
-			{
-				continue;
-			}
-
-			_buffer.WriteWord(extendWord.Offset, (ushort)(0x4400 | register)); // NEG.B Dn
-			_buffer.RemoveBytes(extendLong.Offset, 4);
-			return true;
+			int end = instructions[last].Offset + 2;
+			if ((incoming.KnownZeroMask & 0xFFFF_FF00u) != 0xFFFF_FF00u ||
+				RisksLoopPadding(end, end - set.Offset - 4)) continue;
+			return ReplaceRegisterSequence(set.Offset, end, [set.Opcode, 0x4400 | register], null);
 		}
 
 		return false;
@@ -942,37 +920,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		var instructions = ExecutableCandidates(dataflow);
 		for (var index = 0; index + 1 < instructions.Count; index++)
 		{
-			var address = instructions[index];
-			var word = (address.Opcode & 0xF1FF) == 0x307C && address.Length == 4;
-			if (!word && ((address.Opcode & 0xF1FF) != 0x207C || address.Length != 6 ||
-				!IsSignedWord(address.ExtensionLong))) continue;
-			var load = instructions[index + 1];
-			var temp = address.Opcode >> 9 & 7;
-			var movea = (load.Opcode & 0xF1F8) == 0x2050;
-			if (!address.IsDecoded || !load.IsDecoded || temp == 7 ||
-				(word || movea) && _cpu != M68kCpuTarget.M68000 ||
-				!movea && (load.Opcode & 0xF1F8) != 0x2010 ||
-				movea && (load.Opcode >> 9 & 7) == 7 ||
-				load.Length != 2 || load.Offset != address.Offset + address.Length ||
-				temp != (load.Opcode & 7) ||
-				HasAddressFixup(address) || HasAddressFixup(load) || HasInternalLabel(address) ||
-				!CanFoldAcrossUnreferencedIlLabels(address.Offset, load.Offset + 2) ||
-				_assembler.HasReturnAddressInRange(load.Offset, load.Offset + 2) ||
-				_assembler.TryGetInstructionEffects(address.Offset, out _) ||
-				_assembler.TryGetInstructionEffects(load.Offset, out _) ||
-				!dataflow.TryGetFacts(load.Offset, out var facts) ||
-				(facts.LiveAddressAfter & ~facts.Effects.DefinesAddress & (1 << temp)) != 0)
-			{
-				continue;
-			}
-
-			// Absolute short and MOVEA.W sign-extend the same 16 bits. Keep
-			// the load's destination (and CCR behavior), even for (An),An.
-			MoveLabelsToOffset(load.Offset, load.Offset + 2, address.Offset);
-			_buffer.WriteWord(address.Offset, (load.Opcode & 0xFFC0) | 0x38);
-			_buffer.WriteWord(address.Offset + 2, word ? address.ExtensionWord : (ushort)address.ExtensionLong);
-			_buffer.RemoveBytes(address.Offset + 4, address.Length - 2);
-			return true;
+			if (TryFoldShortAddressLoad(instructions, index, dataflow, beforeLoops: true))
+				return true;
 		}
 		return false;
 	}
@@ -1411,53 +1360,30 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			(instruction.ExtensionWord & 0x8000) == 0 &&
 			((instruction.ExtensionWord >> 12) & 7) == register;
 
-		static bool TryGetImmediateDataOperation(
-			ushort opcode,
-			int temporary,
-			out ushort replacement,
-			out int operandBytes)
+	}
+
+	private static bool TryGetImmediateDataOperation(
+		ushort opcode, int temporary, out ushort replacement, out int operandBytes, bool afterLoops = false)
+	{
+		int size = opcode & 0xC0;
+		int op = opcode & 0xF138;
+		bool eor = op == 0xB100;
+		int source = eor ? opcode >> 9 & 7 : opcode & 7;
+		int destination = eor ? opcode & 7 : opcode >> 9 & 7;
+		int immediate = op switch
 		{
-			var operation = opcode & 0xF1F8;
-			var eor = operation is 0xB100 or 0xB140 or 0xB180;
-			var source = eor ? (opcode >> 9) & 7 : opcode & 7;
-			var destination = eor ? opcode & 7 : (opcode >> 9) & 7;
-			if (source != temporary || destination == temporary)
-			{
-				replacement = 0;
-				operandBytes = 0;
-				return false;
-			}
-
-			var immediateOpcode = operation switch
-			{
-				0xB040 => 0x0C40, // CMP.W
-				0xB080 => 0x0C80, // CMP.L
-				0xC040 => 0x0240, // AND.W
-				0xC080 => 0x0280, // AND.L
-				0x8040 => 0x0040, // OR.W
-				0x8080 => 0x0080, // OR.L
-				0xB140 => 0x0A40, // EOR.W
-				0xB180 => 0x0A80, // EOR.L
-				0xD040 => 0x0640, // ADD.W
-				0xD080 => 0x0680, // ADD.L
-				_ => -1
-			};
-			if (immediateOpcode < 0)
-			{
-				replacement = 0;
-				operandBytes = 0;
-				return false;
-			}
-
-			replacement = (ushort)(immediateOpcode | destination);
-			operandBytes = (operation & 0x00C0) switch
-			{
-				0x0000 => 1,
-				0x0040 => 2,
-				_ => 4
-			};
-			return true;
-		}
+			0xB000 => 0x0C00, // CMP
+			0xC000 => 0x0200, // AND
+			0x8000 => 0x0000, // OR
+			0xB100 => 0x0A00, // EOR
+			0xD000 => 0x0600, // ADD
+			0x9000 when afterLoops => 0x0400, // SUB
+			_ => -1
+		};
+		replacement = immediate < 0 ? (ushort)0 : (ushort)(immediate | size | destination);
+		operandBytes = 1 << (size >> 6);
+		return immediate >= 0 && source == temporary && destination != temporary &&
+			size != 0xC0 && (afterLoops || size != 0);
 	}
 
 	private static bool IsDeadStackTransportAfterPush(
@@ -2093,7 +2019,10 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				unconditional.Length != 4 ||
 				!TryGetBranch(unconditional.Offset, out var unconditionalBranch) ||
 				!_buffer.Labels.TryGetValue(unconditionalBranch.Target, out var tailOffset) ||
-				unconditional.Offset + unconditional.Length != failureOffset)
+				unconditional.Offset + unconditional.Length != failureOffset ||
+				// The cold layout may replace an empty switch-edge branch
+				// after branch inversion. Preserve addends into that stub.
+				!CanFoldAcrossUnreferencedIlLabels(unconditional.Offset, failureOffset))
 			{
 				continue;
 			}
@@ -3116,17 +3045,20 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			var lea = instructions[index];
 			var moveAddress = instructions[index + 1];
 			if ((lea.Opcode & 0xF1C0) != 0x41C0 ||
-				(moveAddress.Opcode & 0xF1F8) != 0x2048 ||
+				(moveAddress.Opcode & 0xF1F8) is not (0x2048 or 0x41D0) ||
 				moveAddress.Length != 2 ||
-				HasLabelAt(moveAddress.Offset) ||
+				!CanForwardLoadedRegister(instructions, index, dataflow) ||
+				RisksLoopPadding(moveAddress.Offset + 2, 2) ||
 				!dataflow.TryGetFacts(moveAddress.Offset, out var moveFacts))
 			{
 				continue;
 			}
 
 			var temporary = (lea.Opcode >> 9) & 7;
-			if ((moveAddress.Opcode & 7) != temporary ||
-				(moveFacts.LiveAddressAfter & (1 << temporary)) != 0)
+			if (temporary == 7 || (moveAddress.Opcode & 7) != temporary ||
+				((moveAddress.Opcode >> 9) & 7) == 7 ||
+				((moveAddress.Opcode >> 9) & 7) != temporary &&
+					(moveFacts.LiveAddressAfter & (1 << temporary)) != 0)
 			{
 				continue;
 			}
@@ -3365,7 +3297,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			var instruction = instructions[index];
 			if (instruction.Kind == M68kInstructionKind.Return)
 			{
-				return treatReturnAsRead;
+				return treatReturnAsRead || ReturnUsesRegister(instruction.Offset, register, address: false);
 			}
 			if (!dataflow.TryGetFacts(instruction.Offset, out var facts) ||
 				facts.Effects.IsBarrier &&
@@ -3602,17 +3534,9 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			{
 				return true;
 			}
-			if (instruction.Opcode == 0x4C01 &&
-				instruction.ExtensionWord == 0x0800)
-			{
-				// MULS.L D1,D0 is the only long multiply form emitted by the
-				// current backend. It is address-register neutral even though the
-				// generic dataflow classifier conservatively treats it as a barrier.
-				continue;
-			}
 
-			// Require a concrete full overwrite on this linear path. Any other
-			// conservative barrier reports every address register as used here.
+			// Require a concrete full overwrite on this linear path. Unknown
+			// opcodes conservatively report every address register as used.
 			if ((facts.Effects.UsesAddress & registerMask) != 0)
 			{
 				return true;
@@ -3788,7 +3712,9 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 					(store.Opcode >> 9 & 7) != temporary ||
 					(sourceMode == 1 && (store.Opcode & 7) == temporary) ||
 					IsReferencedLabelAt(store.Offset) ||
-					!dataflow.TryGetFacts(store.Offset, out _) ||
+					!dataflow.TryGetFacts(store.Offset, out var storeFacts) ||
+					HasNamedEntry(lea.Offset, store.Offset + store.Length) ||
+					!CanFoldAcrossUnreferencedIlLabels(lea.Offset, store.Offset + store.Length, true) ||
 					!InterveningInstructionsPreserveLeaBase(
 						instructions,
 						index + 1,
@@ -3803,9 +3729,12 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				var displacement =
 					(leaMode == 5 ? (short)lea.ExtensionWord : 0) +
 					(storeMode == 5 ? (short)store.ExtensionWord : 0);
+				// A following call is a barrier for the linear walk. For
+				// a frame alias use the proven call effects on all paths.
+				var deadFrameBase = baseRegister == 7 && (storeFacts.LiveAddressAfter & temporaryMask) == 0;
 				if (displacement is < short.MinValue or > short.MaxValue ||
 					(storeMode == 2 && displacement != 0) ||
-					IsAddressRegisterReadBeforeOverwrite(
+					!deadFrameBase && IsAddressRegisterReadBeforeOverwrite(
 						instructions,
 						storeIndex + 1,
 						temporary,
@@ -3934,10 +3863,13 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		return index < instructions.Count && instructions[index].Offset == offset;
 	}
 
-	private bool ReturnUsesA0(int offset) =>
+	// Respect explicit return contracts on both fallthrough and taken
+	// paths. A copy back into the source can be redundant even when
+	// the temporary itself is a caller-visible result.
+	private bool ReturnUsesRegister(int offset, int register, bool address) =>
 		_assembler.TryGetInstructionEffects(offset, out var effects)
-			? (effects.UsesAddress & 1) != 0
-			: _assembler.ImplicitReturnMayUseA0;
+			? ((address ? effects.UsesAddress : effects.UsesData) & (1 << register)) != 0
+			: address && register == 0 && _assembler.ImplicitReturnMayUseA0;
 
 	private bool IsBranchTargetReadBeforeOverwrite(
 		IReadOnlyList<M68kEmittedInstruction> instructions,
@@ -3968,7 +3900,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			// A0 may carry a pointer result through the epilogue.
 			if (instruction.Kind == M68kInstructionKind.Return)
 			{
-				if (addressRegister && register == 0 && ReturnUsesA0(instruction.Offset)) return true;
+				if (ReturnUsesRegister(instruction.Offset, register, addressRegister)) return true;
 				continue;
 			}
 			if (!dataflow.TryGetFacts(instruction.Offset, out var facts))
@@ -4040,8 +3972,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			var instruction = instructions[index];
 			if (instruction.Kind == M68kInstructionKind.Return)
 			{
-				// MOVEA into A0 can be both a memory base and the return value.
-				return register == 0 && ReturnUsesA0(instruction.Offset);
+				return ReturnUsesRegister(instruction.Offset, register, address: true);
 			}
 			if (!dataflow.TryGetFacts(instruction.Offset, out var facts) ||
 				facts.Effects.IsBarrier)
@@ -4132,7 +4063,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			if ((moveAddress.Opcode & 0xF1C0) != 0x2040 ||
 				(moveData.Opcode & 0xF1F8) != 0x2008 ||
 				moveData.Length != 2 ||
-				IsReferencedLabelAt(moveData.Offset))
+				!CanForwardLoadedRegister(instructions, index, dataflow))
 			{
 				continue;
 			}
@@ -4147,11 +4078,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				continue;
 			}
 
-			_buffer.WriteWord(
-				moveAddress.Offset,
-				(ushort)((moveAddress.Opcode & 0xF03F) |
-					(destinationDataRegister << 9)));
-			_buffer.RemoveBytes(moveData.Offset, moveData.Length);
+			ApplyRetargetedCopy(moveAddress, moveData,
+				(moveAddress.Opcode & 0xF03F) | (destinationDataRegister << 9));
 			return true;
 		}
 
@@ -4640,6 +4568,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 					out var loadedRegister,
 					out var destinationEa) ||
 				(store.Opcode & 7) != resultRegister ||
+				HasNamedEntry(load.Offset, store.Offset + store.Length) ||
+				!CanFoldAcrossUnreferencedIlLabels(load.Offset, store.Offset + store.Length, true) ||
 				IsReferencedLabelAt(arithmetic.Offset) ||
 				IsReferencedLabelAt(store.Offset) ||
 				!dataflow.TryGetFacts(store.Offset, out var storeFacts))
@@ -4647,6 +4577,16 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				continue;
 			}
 			var subtract = isQuickArithmetic ? immediateSubtract : registerSubtract;
+			var scratch = middle is { } literal ? (literal.Opcode >> 9) & 7 : -1;
+			if (scratch == loadedRegister) continue;
+			// A repeated indexed operand can designate a different address
+			// if the load or the arithmetic has overwritten its index.
+			if ((destinationEa >> 3) == 6)
+			{
+				int index = load.ExtensionWord >> 12;
+				if ((load.ExtensionWord & 0x0100) != 0 || index == loadedRegister ||
+					index == scratch || index == resultRegister) continue;
+			}
 
 			int deltaRegister;
 			if (isQuickArithmetic)
@@ -4698,7 +4638,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 					exactValue,
 					subtract,
 					out var quickSubtract,
-					out var quickCount))
+					out var quickCount) &&
+				(quickSubtract == subtract || (storeFacts.LiveConditionsAfter & M68kConditionCodeSet.Extend) == 0))
 			{
 				usesQuickEncoding = true;
 				var encodedCount = quickCount == 8 ? 0 : quickCount;
@@ -4726,6 +4667,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			}
 			if (!loadedRegisterIsLive)
 			{
+				MoveLabelsToOffset(load.Offset + 1, load.Offset + load.Length, load.Offset);
 				_buffer.RemoveBytes(load.Offset, load.Length);
 			}
 			return true;
@@ -4786,15 +4728,18 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		if (loadMode == 7 && loadRegister is 1 or 2 &&
 			storeMode == 7 && storeRegister == 1)
 		{
-			var loadTarget = loadRegister == 2
-				? _buffer.PcRelative.FirstOrDefault(fixup =>
-					fixup.DisplacementOffset == load.Offset + 2).Target
-				: _buffer.Addresses.FirstOrDefault(fixup =>
-					fixup.Offset == load.Offset + 2 && !fixup.External).Target;
-			var storeTarget = _buffer.Addresses.FirstOrDefault(fixup =>
-				fixup.Offset == store.Offset + 2 && !fixup.External).Target;
-			return loadTarget is not null &&
-				string.Equals(loadTarget, storeTarget, StringComparison.Ordinal);
+			var destination = _buffer.Addresses.FirstOrDefault(fixup =>
+				fixup.Offset == store.Offset + 2 && !fixup.External);
+			if (destination.Target is null) return false;
+			if (loadRegister == 2)
+			{
+				var pc = _buffer.PcRelative.FirstOrDefault(fixup =>
+					fixup.DisplacementOffset == load.Offset + 2);
+				return destination.Addend == 0 && pc.Target == destination.Target;
+			}
+			var source = _buffer.Addresses.FirstOrDefault(fixup =>
+				fixup.Offset == load.Offset + 2 && !fixup.External);
+			return source.Target == destination.Target && source.Addend == destination.Addend;
 		}
 
 		return loadMode == storeMode &&
@@ -5020,7 +4965,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				((copy.Opcode >> 3) & 7) != 0 ||
 				copy.Length != 2 ||
 				(copy.Opcode & 7) != ((load.Opcode >> 9) & 7) ||
-				IsReferencedLabelAt(copy.Offset) ||
+				!CanForwardLoadedRegister(instructions, index, dataflow) ||
 				!dataflow.TryGetFacts(copy.Offset, out var copyFacts))
 			{
 				continue;
@@ -5045,10 +4990,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			// therefore also preserves indexed and auto-updating source semantics. Equal
 			// byte/word/long values publish the same final N/Z/V/C state and leave X
 			// unchanged, while avoiding the temporary register copy.
-			_buffer.WriteWord(
-				load.Offset,
-				(ushort)((load.Opcode & 0xF1FF) | (destination << 9)));
-			_buffer.RemoveBytes(copy.Offset, copy.Length);
+			ApplyRetargetedCopy(load, copy, (load.Opcode & 0xF1FF) | (destination << 9));
 			return true;
 		}
 
@@ -5324,8 +5266,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			var arithmetic = instructions[index + 1];
 			var sourceMode = (load.Opcode >> 3) & 7;
 			var arithmeticOperation = arithmetic.Opcode & 0xF000;
-			var addressArithmetic = _cpu == M68kCpuTarget.M68000 &&
-				(arithmetic.Opcode & 0xF1F8) is 0xD1C0 or 0x91C0; // ADDA.L/SUBA.L Dn,An
+			var addressArithmetic = (arithmetic.Opcode & 0xF1F8) is
+				0xD1C0 or 0x91C0 or 0xD0C0 or 0x90C0; // ADDA/SUBA Dn,An
 			var operandSize = (load.Opcode & 0xF000) switch
 			{
 				0x1000 => 0, // byte
@@ -5344,7 +5286,12 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				arithmeticOperation is not (0x9000 or 0xB000 or 0xD000) ||
 				(arithmetic.Opcode & 0x38) != 0 ||
 				(addressArithmetic
-					? operandSize != 2 || sourceMode != 3 || (load.Opcode & 7) == 7
+					? operandSize != ((arithmetic.Opcode & 0x100) == 0 ? 1 : 2) ||
+						sourceMode is not (2 or 3 or 4 or 5) || (load.Opcode & 7) == 7 ||
+						load.Offset + load.Length != arithmetic.Offset || HasAddressFixup(load) ||
+						_assembler.HasReturnAddressInRange(load.Offset + 1, arithmetic.Offset + 2) ||
+						_assembler.HasRequestedAlignmentInRange(load.Offset + 1, arithmetic.Offset + 2) ||
+						RisksLoopPadding(arithmetic.Offset + 2, 2)
 					: ((arithmetic.Opcode >> 6) & 7) != operandSize) ||
 				IsReferencedLabelAt(arithmetic.Offset) ||
 				HasInternalLabel(load) || HasInternalLabel(arithmetic) ||
@@ -10011,7 +9958,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				(opcode & 0xFF00) == 0x6100 ||
 				branch.OpcodeOffset + length > _buffer.Bytes.Count ||
 				!_buffer.Labels.TryGetValue(branch.Target, out var targetOffset) ||
-				targetOffset != branch.OpcodeOffset + length)
+				targetOffset != branch.OpcodeOffset + length ||
+				!CanFoldAcrossUnreferencedIlLabels(branch.OpcodeOffset, targetOffset))
 			{
 				continue;
 			}
@@ -10435,7 +10383,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		}
 
 		var opcode = _buffer.ReadWord(offset);
-		if ((opcode & 0xFFC0) is 0x4880 or 0x48C0 or 0x49C0)
+		// EXT.W tests only the low word. Its upper word may be nonzero.
+		if ((opcode & 0xFFF8) is 0x48C0 or 0x49C0)
 		{
 			destination = opcode & 7;
 			length = 2;

@@ -14,12 +14,12 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kTransformTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(26, 1996, 28, 721, 24, 261, 24, 261, nameof(TransformFixture.Negate), true)]
-    [CpuBudget(26, 1996, 28, 721, 24, 261, 24, 261, nameof(TransformFixture.Invert), true)]
-    [CpuBudget(24, 2624, 28, 721, 24, 261, 24, 261, nameof(TransformFixture.Invert), false)]
-    [CpuBudget(32, 3168, 36, 855, 34, 264, 34, 264, nameof(TransformFixture.Add), false)]
-    [CpuBudget(32, 3168, 36, 855, 34, 264, 34, 264, nameof(TransformFixture.Sub), false)]
-    [CpuBudget(34, 3552, 38, 919, 36, 328, 36, 328, nameof(TransformFixture.Xor), false)]
+    [CpuBudget(20, 1984, 20, 526, 20, 133, 20, 133, nameof(TransformFixture.Negate), true)]
+    [CpuBudget(20, 1984, 20, 526, 20, 133, 20, 133, nameof(TransformFixture.Invert), true)]
+    [CpuBudget(24, 2624, 24, 718, 24, 261, 24, 261, nameof(TransformFixture.Invert), false)]
+    [CpuBudget(32, 3168, 36, 855, 32, 263, 32, 263, nameof(TransformFixture.Add), false)]
+    [CpuBudget(32, 3168, 36, 855, 32, 263, 32, 263, nameof(TransformFixture.Sub), false)]
+    [CpuBudget(34, 3552, 38, 919, 34, 327, 34, 327, nameof(TransformFixture.Xor), false)]
     public void Transform(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry, bool ram)
     {
@@ -37,6 +37,7 @@ public sealed class M68kTransformTests(ITestOutputHelper output)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
         output.WriteLine(a.RenderAssembly(cpuTarget));
 
+        M68kBudgetChecks.AssertAllocation(image);
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x101000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);

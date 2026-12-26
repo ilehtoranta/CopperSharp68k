@@ -21,6 +21,52 @@ internal readonly record struct M68kTargetCost(
 
 internal static class M68kTargetCostModel
 {
+	// Use a single accumulator for n * x. The original source may be
+	// needed once after the first shift, and dies before the bias is added.
+	// Keep both immediate counts in the 1..8 range on all four targets.
+	internal static bool TryPlanProgressionScale(int count, out int shift, out int adjust, out int tail)
+	{
+		shift = adjust = tail = 0;
+		if (count is < 2 or > 256) return false;
+		uint scale = (uint)count;
+		if (!System.Numerics.BitOperations.IsPow2(scale))
+		{
+			tail = System.Numerics.BitOperations.TrailingZeroCount(scale);
+			scale >>= tail;
+			if (System.Numerics.BitOperations.IsPow2(scale - 1)) adjust = 1;
+			else if (System.Numerics.BitOperations.IsPow2(scale + 1)) adjust = -1;
+			else return false;
+			scale = (uint)((int)scale - adjust);
+		}
+		shift = System.Numerics.BitOperations.Log2(scale);
+		return true;
+	}
+
+	// Only the low 16 bits of the two cross products reach the result.
+	// Signed and unsigned multiplication agree on these bits. The 68000
+	// charges two clocks per one bit (MULU) or bit transition (MULS),
+	// including the transition from an implicit zero below bit zero.
+	internal readonly record struct LowProduct(ushort Factor, bool Signed, bool Subtract, int Cycles);
+
+	internal static int M68000UnsignedWordMultiply(ushort immediate) =>
+		42 + 2 * System.Numerics.BitOperations.PopCount((uint)immediate);
+
+	internal static LowProduct PlanM68000LowProduct(ushort factor, bool allowNegation)
+	{
+		var direct = Select(factor, false);
+		if (!allowNegation) return direct;
+		// Subtraction in place of addition absorbs the change of sign.
+		var opposite = Select(unchecked((ushort)-factor), true);
+		return opposite.Cycles < direct.Cycles ? opposite : direct;
+
+		static LowProduct Select(ushort value, bool subtract)
+		{
+			int ones = System.Numerics.BitOperations.PopCount((uint)value);
+			int transitions = System.Numerics.BitOperations.PopCount((uint)((value ^ value << 1) & 0xFFFF));
+			return new(value, transitions < ones, subtract, 42 + 2 * Math.Min(ones, transitions));
+		}
+	}
+
 	// Both alternatives use just the result register. On the MC68000 an
 	// immediate long shift/rotate takes 8 + 2n clocks, SWAP takes 4, and
 	// ANDI to Dn takes 8 (word) or 16 (long). Only a hot loop can buy speed

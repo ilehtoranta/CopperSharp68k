@@ -223,7 +223,8 @@ internal sealed partial class M68kPeepholeOptimizer
     }
 
     private bool HasOnlyLocalEntries(M68kEmittedInstruction op,
-        IReadOnlyList<M68kEmittedInstruction> code, IReadOnlyList<int> incoming)
+        IReadOnlyList<M68kEmittedInstruction> code, IReadOnlyList<int> incoming,
+        bool allowConversionMarker = false)
     {
         int at = op.Offset, end = at + op.Length;
         var entries = _addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer);
@@ -233,7 +234,9 @@ internal sealed partial class M68kPeepholeOptimizer
         // analysis range can arrive with independent register and flag values.
         bool Here(string name) => _buffer.Labels.TryGetValue(name, out int offset) && offset == at;
         foreach (var (name, offset) in _buffer.Labels)
-            if (offset == at && (!name.StartsWith("method:", StringComparison.Ordinal) ||
+            if (offset == at && !(allowConversionMarker &&
+                name.StartsWith("generated:conv-i8-nonnegative:", StringComparison.Ordinal)) &&
+                (!name.StartsWith("method:", StringComparison.Ordinal) ||
                 !(name.Contains(":IL_", StringComparison.Ordinal) || name.Contains(":BB", StringComparison.Ordinal))))
                 return false;
         return !_buffer.Branches.Any(b => Here(b.Target) && !incoming.Any(p => code[p].Offset == b.OpcodeOffset)) &&

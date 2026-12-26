@@ -14,48 +14,51 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kReductionTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(36, 2596, 38, 799, 36, 269, 36, 269, nameof(ReductionFixture.ReloadLong), 4, "max", -2147483648L)]
-    [CpuBudget(42, 2170, 44, 797, 42, 269, 42, 269, nameof(ReductionFixture.ReloadSigned), -2, "min", 32767L)]
-    [CpuBudget(36, 2144, 56, 1210, 48, 669, 48, 669, nameof(ReductionFixture.MaxSByte), -1, "max", -128L)]
-    [CpuBudget(30, 1974, 34, 724, 30, 253, 30, 253, nameof(ReductionFixture.CountLiteral), 1, "literal", 0L)]
-    [CpuBudget(32, 2088, 34, 724, 32, 234, 32, 234, nameof(ReductionFixture.CountAtMost), 2, "le", 0L)]
-    [CpuBudget(32, 2006, 34, 724, 32, 263, 32, 263, nameof(ReductionFixture.CountDifferent), 1, "ne", 0L)]
-    [CpuBudget(30, 2126, 32, 785, 30, 266, 30, 266, nameof(ReductionFixture.MaxByte), 1, "max", 0L)]
-    [CpuBudget(34, 2132, 36, 787, 34, 265, 34, 265, nameof(ReductionFixture.MinByte), 1, "min", 255L)]
-    [CpuBudget(34, 2132, 36, 787, 34, 265, 34, 265, nameof(ReductionFixture.MinWord), 2, "min", 65535L)]
-    [CpuBudget(30, 2126, 32, 785, 30, 266, 30, 266, nameof(ReductionFixture.MaxWord), 2, "max", 0L)]
-    [CpuBudget(36, 2138, 38, 789, 36, 267, 36, 267, nameof(ReductionFixture.MinSigned), -2, "min", 32767L)]
-    [CpuBudget(36, 2140, 38, 789, 36, 268, 36, 268, nameof(ReductionFixture.MaxSigned), -2, "max", -32768L)]
-    [CpuBudget(34, 2524, 36, 787, 34, 269, 34, 269, nameof(ReductionFixture.MaxLong), 4, "max", -2147483648L)]
-    [CpuBudget(30, 2508, 32, 785, 30, 265, 30, 265, nameof(ReductionFixture.MinLong), 4, "min", 4294967295L)]
-    [CpuBudget(28, 2108, 28, 781, 28, 263, 28, 263, nameof(ReductionFixture.FixedMin), 2, "min", 65535L)]
-    [CpuBudget(28, 2500, 28, 781, 28, 267, 28, 267, nameof(ReductionFixture.FixedMax), 4, "max", -2147483648L)]
-    [CpuBudget(34, 2154, 38, 794, 34, 267, 34, 267, nameof(ReductionFixture.ReloadMax), 2, "max", 0L)]
-    [CpuBudget(38, 2152, 42, 794, 38, 266, 38, 266, nameof(ReductionFixture.ReloadMin), 1, "min", 255L)]
-    [CpuBudget(24, 1224, 26, 529, 24, 135, 24, 135, nameof(ReductionFixture.OrBytes), 1, "or", 0L)]
-    [CpuBudget(24, 1224, 26, 529, 24, 135, 24, 135, nameof(ReductionFixture.OrWords), 2, "or", 0L)]
-    [CpuBudget(30, 1240, 34, 534, 30, 136, 30, 136, nameof(ReductionFixture.AndBytes), 1, "and", -1L)]
-    [CpuBudget(30, 1240, 34, 534, 30, 136, 30, 136, nameof(ReductionFixture.AndWords), 2, "and", -1L)]
-    [CpuBudget(28, 1484, 32, 596, 28, 200, 28, 200, nameof(ReductionFixture.XorBytes), 1, "xor", 0L)]
-    [CpuBudget(28, 1484, 32, 596, 28, 200, 28, 200, nameof(ReductionFixture.XorWords), 2, "xor", 0L)]
-    [CpuBudget(30, 2000, 32, 595, 30, 199, 30, 199, nameof(ReductionFixture.XorLongs), 4, "xor", 1234L)]
-    [CpuBudget(26, 1992, 28, 593, 26, 199, 26, 199, nameof(ReductionFixture.OrLongs), 4, "or", 0L)]
-    [CpuBudget(22, 1460, 24, 590, 22, 198, 22, 198, nameof(ReductionFixture.FixedXor), 2, "xor", 0L)]
-    [CpuBudget(22, 1208, 22, 525, 22, 133, 22, 133, nameof(ReductionFixture.FixedAnd), 1, "and", 255L)]
-    [CpuBudget(32, 1944, 34, 724, 32, 232, 32, 232, nameof(ReductionFixture.CountHigh), 1, "gt", 0L)]
-    [CpuBudget(32, 2076, 34, 724, 32, 232, 32, 232, nameof(ReductionFixture.CountLow), 2, "lt", 0L)]
-    [CpuBudget(32, 2076, 34, 724, 32, 232, 32, 232, nameof(ReductionFixture.CountSigned), -2, "gt", 0L)]
-    [CpuBudget(32, 2326, 34, 724, 32, 231, 32, 231, nameof(ReductionFixture.CountLong), 4, "lt", 0L)]
-    [CpuBudget(32, 1896, 34, 724, 32, 202, 32, 202, nameof(ReductionFixture.CountEqual), 2, "eq", 0L)]
-    [CpuBudget(28, 1990, 30, 721, 28, 262, 28, 262, nameof(ReductionFixture.CountNonzero), 1, "nz", 0L)]
-    [CpuBudget(28, 2122, 30, 721, 28, 200, 28, 200, nameof(ReductionFixture.CountZero), 4, "zero", 0L)]
-    [CpuBudget(26, 1920, 26, 718, 26, 230, 26, 230, nameof(ReductionFixture.FixedCount), 1, "gt", 0L)]
-    [CpuBudget(28, 2228292, 30, 720913, 28, 262150, 28, 262150, nameof(ReductionFixture.FixedFullCount), 1, "gt", 0L)]
-    [CpuBudget(28, 1928, 30, 721, 28, 231, 28, 231, nameof(ReductionFixture.CountConstant), 1, "const", 0L)]
-    [CpuBudget(36, 2264, 40, 790, 36, 266, 36, 266, nameof(ReductionFixture.WideSeed), 2, "min", 70000L)]
-    [CpuBudget(28, 1232, 30, 531, 28, 135, 28, 135, nameof(ReductionFixture.SeededOr), 1, "or", 0x12340000L)]
-    [CpuBudget(32, 1492, 36, 598, 32, 200, 32, 200, nameof(ReductionFixture.SeededXor), 2, "xor", 0x12340000L)]
-    [CpuBudget(30, 1996, 34, 724, 30, 264, 30, 264, nameof(ReductionFixture.SignedXor), -2, "xor", 0L)]
+    [CpuBudget(32, 2336, 34, 734, 32, 204, 32, 204, nameof(ReductionFixture.ReloadLong), 4, "max", -2147483648L)]
+    [CpuBudget(36, 2158, 38, 794, 36, 266, 36, 266, nameof(ReductionFixture.ReloadSigned), -2, "min", 32767L)]
+    [CpuBudget(32, 2136, 36, 789, 30, 269, 30, 269, nameof(ReductionFixture.MaxSByte), -1, "max", -128L)]
+    [CpuBudget(28, 1970, 32, 723, 28, 252, 28, 252, nameof(ReductionFixture.CountLiteral), 1, "literal", 0L)]
+    [CpuBudget(30, 2080, 32, 723, 30, 233, 30, 233, nameof(ReductionFixture.CountAtMost), 2, "le", 0L)]
+    [CpuBudget(30, 2002, 32, 723, 30, 262, 30, 262, nameof(ReductionFixture.CountDifferent), 1, "ne", 0L)]
+    [CpuBudget(28, 2122, 30, 784, 28, 265, 28, 265, nameof(ReductionFixture.MaxByte), 1, "max", 0L)]
+    [CpuBudget(30, 2124, 34, 786, 32, 264, 32, 264, nameof(ReductionFixture.MinByte), 1, "min", 255L)]
+    [CpuBudget(30, 2124, 34, 786, 32, 264, 32, 264, nameof(ReductionFixture.MinWord), 2, "min", 65535L)]
+    [CpuBudget(28, 2122, 30, 784, 28, 265, 28, 265, nameof(ReductionFixture.MaxWord), 2, "max", 0L)]
+    [CpuBudget(34, 2134, 36, 788, 34, 266, 34, 266, nameof(ReductionFixture.MinSigned), -2, "min", 32767L)]
+    [CpuBudget(34, 2136, 36, 788, 34, 267, 34, 267, nameof(ReductionFixture.MaxSigned), -2, "max", -32768L)]
+    [CpuBudget(32, 2520, 34, 786, 32, 268, 32, 268, nameof(ReductionFixture.MaxLong), 4, "max", -2147483648L)]
+    [CpuBudget(28, 2504, 30, 784, 28, 264, 28, 264, nameof(ReductionFixture.MinLong), 4, "min", 4294967295L)]
+    [CpuBudget(24, 2100, 26, 780, 26, 262, 26, 262, nameof(ReductionFixture.FixedMin), 2, "min", 65535L)]
+    [CpuBudget(26, 2496, 26, 780, 26, 266, 26, 266, nameof(ReductionFixture.FixedMax), 4, "max", -2147483648L)]
+    [CpuBudget(30, 2146, 32, 790, 30, 265, 30, 265, nameof(ReductionFixture.ReloadMax), 2, "max", 0L)]
+    [CpuBudget(32, 2140, 36, 790, 34, 264, 34, 264, nameof(ReductionFixture.ReloadMin), 1, "min", 255L)]
+    [CpuBudget(22, 1220, 24, 528, 22, 134, 22, 134, nameof(ReductionFixture.OrBytes), 1, "or", 0L)]
+    [CpuBudget(22, 1220, 24, 528, 22, 134, 22, 134, nameof(ReductionFixture.OrWords), 2, "or", 0L)]
+    [CpuBudget(26, 1228, 28, 530, 28, 135, 28, 135, nameof(ReductionFixture.AndBytes), 1, "and", -1L)]
+    [CpuBudget(26, 1228, 28, 530, 28, 135, 28, 135, nameof(ReductionFixture.AndWords), 2, "and", -1L)]
+    [CpuBudget(24, 1476, 26, 592, 24, 198, 24, 198, nameof(ReductionFixture.XorBytes), 1, "xor", 0L)]
+    [CpuBudget(24, 1476, 26, 592, 24, 198, 24, 198, nameof(ReductionFixture.XorWords), 2, "xor", 0L)]
+    [CpuBudget(28, 1996, 30, 594, 28, 198, 28, 198, nameof(ReductionFixture.XorLongs), 4, "xor", 1234L)]
+    [CpuBudget(22, 1604, 24, 528, 22, 134, 22, 134, nameof(ReductionFixture.OrLongs), 4, "or", 0L)]
+    [CpuBudget(18, 1452, 18, 586, 18, 196, 18, 196, nameof(ReductionFixture.FixedXor), 2, "xor", 0L)]
+    [CpuBudget(18, 1200, 20, 524, 20, 132, 20, 132, nameof(ReductionFixture.FixedAnd), 1, "and", 255L)]
+    [CpuBudget(30, 1940, 32, 723, 30, 231, 30, 231, nameof(ReductionFixture.CountHigh), 1, "gt", 0L)]
+    [CpuBudget(30, 2068, 32, 723, 30, 231, 30, 231, nameof(ReductionFixture.CountLow), 2, "lt", 0L)]
+    [CpuBudget(30, 2068, 32, 723, 30, 231, 30, 231, nameof(ReductionFixture.CountSigned), -2, "gt", 0L)]
+    [CpuBudget(30, 2322, 32, 723, 30, 230, 30, 230, nameof(ReductionFixture.CountLong), 4, "lt", 0L)]
+    [CpuBudget(30, 1888, 32, 723, 30, 201, 30, 201, nameof(ReductionFixture.CountEqual), 2, "eq", 0L)]
+    [CpuBudget(26, 1986, 28, 720, 26, 261, 26, 261, nameof(ReductionFixture.CountNonzero), 1, "nz", 0L)]
+    [CpuBudget(26, 2118, 28, 720, 26, 199, 26, 199, nameof(ReductionFixture.CountZero), 4, "zero", 0L)]
+    [CpuBudget(24, 1916, 24, 717, 24, 229, 24, 229, nameof(ReductionFixture.FixedCount), 1, "gt", 0L)]
+    [CpuBudget(24, 2228284, 24, 720909, 24, 262149, 24, 262149, nameof(ReductionFixture.FixedFullCount), 1, "gt", 0L)]
+    [CpuBudget(26, 1924, 28, 720, 26, 230, 26, 230, nameof(ReductionFixture.CountConstant), 1, "const", 0L)]
+    [CpuBudget(34, 2260, 38, 789, 34, 265, 34, 265, nameof(ReductionFixture.WideSeed), 2, "min", 70000L)]
+    [CpuBudget(26, 1228, 28, 530, 26, 134, 26, 134, nameof(ReductionFixture.SeededOr), 1, "or", 0x12340000L)]
+    [CpuBudget(28, 1484, 30, 594, 28, 198, 28, 198, nameof(ReductionFixture.SeededXor), 2, "xor", 0x12340000L)]
+    [CpuBudget(26, 1480, 28, 594, 26, 199, 26, 199, nameof(ReductionFixture.SignedXor), -2, "xor", 0L)]
+    [CpuBudget(24, 1224, 26, 530, 24, 135, 24, 135, nameof(ReductionFixture.SignedAnd), -2, "and", -1L)]
+    [CpuBudget(24, 1224, 26, 530, 24, 135, 24, 135, nameof(ReductionFixture.SignedOr), -2, "or", 0L)]
+    [CpuBudget(30, 1996, 32, 722, 30, 262, 30, 262, nameof(ReductionFixture.WideSignedXor), -2, "xor", 0x12340000L)]
     public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry, int width, string operation, long initial)
     {
@@ -70,6 +73,8 @@ public sealed class M68kReductionTests(ITestOutputHelper output)
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        M68kBudgetChecks.AssertAllocation(image);
+        M68kBudgetChecks.AssertStackFree(asm);
         string assembly = asm.RenderAssembly(cpuTarget);
         output.WriteLine(assembly);
         if (cpuTarget == M68kCpuTarget.M68000 && entry.StartsWith("Reload", StringComparison.Ordinal))
@@ -331,6 +336,37 @@ public static unsafe class ReductionFixture
         var p = (short*)APTR.ReadUInt32((APTR)0x2000, 0);
         int count = (ushort)APTR.ReadUInt32((APTR)0x2004, 0);
         int result = 0;
+        for (int i = 0; i < count; i++) result ^= p[i];
+        return result;
+    }
+
+    public static int SignedAnd()
+    {
+        var p = (short*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x2004, 0);
+        int result = -1;
+        for (int i = 0; i < count; i++) result &= p[i];
+        return result;
+    }
+
+    public static int SignedOr()
+    {
+        var p = (short*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x2004, 0);
+        int result = 0;
+        for (int i = 0; i < count; i++)
+        {
+            int value = p[i];
+            result |= value;
+        }
+        return result;
+    }
+
+    public static int WideSignedXor()
+    {
+        var p = (short*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int count = (ushort)APTR.ReadUInt32((APTR)0x2004, 0);
+        int result = 0x12340000;
         for (int i = 0; i < count; i++) result ^= p[i];
         return result;
     }

@@ -8,11 +8,64 @@ using Copper68k;
 using CopperSharp.Compiler.Backend;
 using CopperSharp.Targets.Amiga;
 using Xunit.Abstractions;
+using Op = CopperSharp.Compiler.Backend.M68kMachineOperation;
 
 namespace CopperSharp.Compiler.Tests;
 
 public sealed class M68kFlowTests(ITestOutputHelper output)
 {
+    [Theory]
+    [InlineData("plain", true)]
+    [InlineData("call", false)]
+    [InlineData("volatile", false)]
+    [InlineData("checked", false)]
+    [InlineData("low-pressure", false)]
+    [InlineData("still-spills", false)]
+    public void ReductionSchedulingPreservesReadOrderAndRejectsUnsafeMoves(string variant, bool scheduled)
+    {
+        var f = new M68kMachineFunction("ordered", 0);
+        var block = new M68kMachineBlock(0, 0);
+        f.Blocks.Add(block);
+        int Scalar() => f.CreateValue(CilStackValueKind.Int32, M68kMachineValueWidth.Long, M68kRegisterSet.Data).Id;
+        int n = variant == "low-pressure" ? 3 : 12;
+        var samples = new int[n];
+        var reads = new List<int>();
+        for (int i = 0; i < n; i++)
+        {
+            int addr = Scalar();
+            samples[i] = Scalar();
+            block.Instructions.Add(f.CreateInstruction(Op.Constant, i, definitions: [addr],
+                constantValue: M68kMachineConstant.Int32(0x3000 + 4 * i)));
+            var mode = M68kMachineMemoryEffect.Read;
+            if (variant == "volatile" && i == n - 1) mode |= M68kMachineMemoryEffect.Volatile;
+            var read = f.CreateInstruction(Op.Call, i, [addr], [samples[i]], memoryEffect: mode,
+                isSafepoint: true, mayThrow: true) with { AllowsAddressRegisterResult = variant != "call" || i != n - 1 };
+            block.Instructions.Add(read);
+            reads.Add(read.Id);
+        }
+        // Keep the remaining inputs live until the last read in the
+        // rollback case, even after moving the first pair of operations.
+        if (variant == "still-spills") (samples[2], samples[^1]) = (samples[^1], samples[2]);
+        int acc = samples[0];
+        for (int i = 1; i < n; i++)
+        {
+            int sum = Scalar(), next = Scalar();
+            block.Instructions.Add(f.CreateInstruction(Op.Add, n + i, [acc, samples[i]], [sum],
+                mayThrow: variant == "checked" && i == 2));
+            block.Instructions.Add(f.CreateInstruction(Op.Xor, n + i, [sum, samples[i]], [next]));
+            acc = next;
+        }
+        block.Instructions.Add(f.CreateInstruction(Op.Return, n * 2, [acc]));
+        var compiled = M68kRegisterAllocatorPipeline.Run(f);
+        M68kMachineIrVerifier.Verify(f);
+        var code = block.Instructions;
+        Assert.Equal(reads, code.Where(op => op.Operation == Op.Call).Select(op => op.Id));
+        Assert.Equal(scheduled, code.FindIndex(op => op.Operation == Op.Add) <
+            code.FindLastIndex(op => op.Operation == Op.Call));
+        if (scheduled || variant == "low-pressure") Assert.Equal(0, compiled.Statistics.SpilledValues);
+        else Assert.True(compiled.Statistics.SpilledValues > 0);
+    }
+
     [Theory]
     [InlineData(false, 1)]
     [InlineData(true, 2)]
@@ -43,8 +96,8 @@ public sealed class M68kFlowTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(36, 1172, 42, 209, 38, 163, 38, 163, nameof(FlowFixture.Loop))]
-    [CpuBudget(126, 520, 126, 93, 126, 45, 126, 45, nameof(FlowFixture.Pressure))]
+    [CpuBudget(34, 1168, 40, 208, 34, 161, 34, 161, nameof(FlowFixture.Loop))]
+    [CpuBudget(78, 320, 78, 52, 78, 29, 78, 29, nameof(FlowFixture.Pressure))]
     [CpuBudget(30, 110, 30, 23, 30, 11, 30, 11, nameof(FlowFixture.Diamond))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
@@ -57,6 +110,19 @@ public sealed class M68kFlowTests(ITestOutputHelper output)
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         output.WriteLine($"ASM {target} {name} {Convert.ToHexString(image.Code)}");
+        M68kBudgetChecks.AssertAllocation(image);
+        if (name == nameof(FlowFixture.Pressure))
+        {
+            var a = new M68kAssembler();
+            for (int i = 0; i < image.Code.Length; i += 2)
+                a.EmitWord((ushort)(image.Code[i] << 8 | image.Code[i + 1]));
+            M68kBudgetChecks.AssertStackFree(a);
+            // Preserve all ten ordered reads. Only register arithmetic
+            // may move between them, even though no values spill.
+            var reads = a.GetInstructionStream().Where(op => (op.Opcode & 0xF1FF) == 0x2038);
+            Assert.Equal(Enumerable.Range(0, 10).Select(k => (ushort)(0x3000 + 4 * k)),
+                reads.Select(op => op.ExtensionWord));
+        }
         Assert.InRange(image.Code.Length, 1, bytes);
         var bus = new TestBus(0x100000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
@@ -76,6 +142,21 @@ public sealed class M68kFlowTests(ITestOutputHelper output)
                 for (uint k = 1; k < 10; k++) expected = (expected + (x + k)) ^ (x + k);
             }
             Check((int)x, (int)y, expected);
+        }
+        if (name == nameof(FlowFixture.Pressure))
+        {
+            uint state = 0xD150B3C9;
+            for (int i = 0; i < 64; i++)
+            {
+                uint expected = 0;
+                for (uint k = 0; k < 10; k++)
+                {
+                    state = unchecked(state * 1664525u + 1013904223u);
+                    bus.WriteLong(0x3000 + k * 4, state);
+                    expected = k == 0 ? state : unchecked(expected + state) ^ state;
+                }
+                Check(0, 0, expected);
+            }
         }
         output.WriteLine($"BENCH {target} {name} {image.Code.Length} {peak}");
         Assert.InRange(peak, 1, cycles);

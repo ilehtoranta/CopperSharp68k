@@ -10,8 +10,8 @@ internal sealed partial class M68kPeepholeOptimizer
     // Two independent accumulators fed by one original memory read.
     // Only the sample, its address calculation and explicit copies may
     // be discarded. In particular, do not coalesce two source reads.
-    private static ParallelPointers? PlanSharedSample(IReadOnlyList<M68kEmittedInstruction> code,
-        int first, int end, int index, int counter, int liveAddresses, int liveData,
+    private ParallelPointers? PlanSharedSample(IReadOnlyList<M68kEmittedInstruction> code,
+        int first, int end, int index, int counter, int liveAddresses, int liveData, int start,
         int saved = -1, int bound = -1)
     {
         if (end - first is < 4 or > 13) return null;
@@ -72,7 +72,16 @@ internal sealed partial class M68kPeepholeOptimizer
         // every other case MOVEQ can run once on the nonempty path.
         if (unsigned && input.Stride < 4) (square == 0 ? setup : body).Add(clear);
         body.Add(move | 0x18 | cursor);
-        if (signed) body.Add(0x48C0 | sample);
+        if (signed && square == 0 && finish == 0 && (op & 0xF1F8) is 0xD1C0 or 0x91C0 &&
+            (other & 0xF1F8) is 0x8080 or 0xC080 or 0xB180 && SignedWordSeed(code, start, b))
+        {
+            // ADDA.W/SUBA.W consumes the signed word directly. Preserve
+            // the sample for the other accumulator, then extend that once.
+            op -= 0x100;
+            other -= 0x40;
+            finish = 0x48C0 | b;
+        }
+        else if (signed) body.Add(0x48C0 | sample);
         body.Add(NarrowLogic(op));
         if (square != 0) body.Add(square);
         body.Add(square == 0 ? NarrowLogic(other) : other);
@@ -193,12 +202,61 @@ internal sealed partial class M68kPeepholeOptimizer
             TryReductionSeed(code, start, position, out int initial) && initial == -1;
     }
 
-    private static GuardedReduction SaveWinningIndex(GuardedReduction plan, int position,
+    // The word counter and the saved winning position are full copies
+    // of the same length. DBRA and SUBQ.W leave both upper words alone.
+    // They cancel in length - saved - 1, even if no sample wins. A zero
+    // length skips both copies and returns the original sentinel.
+    private void DropWinningLengthMask(IReadOnlyList<M68kEmittedInstruction> code,
+        int start, int bound, M68kInstructionDataflow flow)
+    {
+        for (int n = start - 1; n >= 0 && n >= start - 8; n--)
+        {
+            var op = code[n];
+            if (op.Offset + op.Length != code[n + 1].Offset ||
+                !PlainOperand(op) || !flow.TryGetFacts(op.Offset, out var f) || f.Effects.IsBarrier ||
+                (f.Effects.UsesData & (1 << bound)) != 0 && (f.Effects.DefinesData & (1 << bound)) == 0)
+                return;
+            if ((f.Effects.DefinesData & (1 << bound)) == 0) continue;
+            if ((f.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0) return;
+            int end = op.Offset + op.Length;
+            if (HasNamedEntry(op.Offset, code[start].Offset + 2)) return;
+            if (op.Opcode == (0x0280 | bound) && op.Length == 6 && op.ExtensionLong == 65535)
+            {
+                MoveLabelsToOffset(op.Offset, end, end);
+                _buffer.RemoveBytes(op.Offset, 6);
+                return;
+            }
+
+            // In the two-instruction form, redirect the original long
+            // read when the register used to fetch it is already dead.
+            if (n < 2 || (op.Opcode & 0xFFF8) != (0x3000 | bound << 9) ||
+                code[n - 1].Opcode != (0x7000 | bound << 9)) return;
+            int raw = op.Opcode & 7;
+            var load = code[n - 2];
+            if (raw == bound || (f.LiveDataAfter & (1 << raw)) != 0 ||
+                (load.Opcode & 0xFFC0) != (0x2000 | raw << 9) || (load.Opcode & 63) is < 16 or > 57 ||
+                !CanFoldOperands(load, code[n - 1]) || !CanFoldOperands(code[n - 1], op)) return;
+            _buffer.WriteWord(load.Offset, (load.Opcode & 0xF1FF) | bound << 9);
+            MoveLabelsToOffset(op.Offset - 2, end, end);
+            _buffer.RemoveBytes(op.Offset - 2, 4);
+            return;
+        }
+    }
+
+    private GuardedReduction SaveWinningIndex(GuardedReduction plan, int position,
         int index, int bound, int count, int live)
     {
         int move = (position < 8 ? 0x2000 : 0x2040) | (position & 7) << 9;
         var finish = (live & (1 << plan.Result)) != 0 && plan.Finish != null ? plan.Finish : [];
-        plan.Update.Add(move | index);
+        // For an address register, MOVEA.W reconstructs the full winning
+        // position even if MOVE.W left arbitrary upper bits in the counter.
+        // The no-match sentinel must fit in the same signed range.
+        // On the 68020 an alignment NOP before the loop can consume
+        // the saved word and add a cycle to the setup.
+        bool wordPosition = bound < 0 && position >= 8 && count <= short.MaxValue &&
+            _cpu != M68kCpuTarget.M68020;
+        bool fullRange = position < 8 && bound < 0 && count == 65536;
+        plan.Update.Add(move | index | (wordPosition ? 0x1000 : 0));
         if (bound >= 0)
         {
             plan.Setup.Add(move | bound);
@@ -216,27 +274,37 @@ internal sealed partial class M68kPeepholeOptimizer
                 finish.Add(move | scratch);
             }
         }
+        else if (fullRange)
+        {
+            // MOVEQ #-1 starts DBRA at $FFFF and keeps all high bits
+            // set. A winning counter is the complement of the index.
+            // Zero is outside that entire range and decodes to -1.
+            plan.Setup.Add(0x7000 | position << 9);
+            finish.Add(0x4680 | position);
+        }
         else if (position < 8 && (count & (count - 1)) == 0)
         {
             // XOR with count - 1 reverses a power-of-two countdown.
             // The seeded -1 supplies the high word on a miss.
             if (count <= 128) plan.Setup.Add(0x7000 | position << 9 | (-count & 255));
             else plan.Setup.AddRange([0x303C | position << 9, -count & 65535]);
-            if (count == 65536) finish.Add(0x4640 | position);
-            else if (count != 1) finish.AddRange([0x0A40 | position, count - 1]);
+            if (count != 1) finish.AddRange([0x0A40 | position, count - 1]);
         }
         else
         {
-            plan.Setup.Add(move | index);
-            plan.Setup.Add(0x5280 | position);
+            if (wordPosition) plan.Setup.AddRange([move | 0x103C, count]);
+            else
+            {
+                plan.Setup.Add(move | index);
+                plan.Setup.Add(0x5280 | position);
+            }
             if (count <= 128) finish.Add(0x7000 | index << 9 | (count - 1));
             else finish.AddRange([0x203C | index << 9, 0, count - 1]);
             finish.Add(0x9080 | index << 9 | position);
             finish.Add(move | index);
         }
-        // A winning MOVE.L must save a zero high word even for counts
-        // whose DBRA seed would normally be loaded with MOVE.W.
+        // Other fixed counts using MOVE.L need zero upper bits.
         return plan with { Inputs = bound < 0 ? 0 : 1 << bound, ExtraResults = 1 << position,
-            Finish = finish, FullCounter = true };
+            Finish = finish, FullCounter = !wordPosition && !fullRange };
     }
 }

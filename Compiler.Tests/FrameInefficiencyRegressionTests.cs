@@ -46,6 +46,89 @@ public sealed class FrameInefficiencyRegressionTests
 			function, instruction => instruction.MemorySize));
 	}
 
+	[Theory]
+	[InlineData("two-words", true)]
+	[InlineData("single-long", true)]
+	[InlineData("partial", false)]
+	[InlineData("overlap", false)]
+	[InlineData("address-value", false)]
+	[InlineData("read", false)]
+	[InlineData("unknown", false)]
+	[InlineData("volatile", false)]
+	[InlineData("safepoint", false)]
+	[InlineData("gc", false)]
+	[InlineData("eh", false)]
+	[InlineData("out-of-range", false)]
+	public void DirectFieldStoresMustCoverAnUnobservedLocalLongword(string guard, bool eliminated)
+	{
+		var (function, entry) = Function();
+		function.HasExceptionHandlers = guard == "eh";
+		function.LocalHomes.Add(0, new M68kFrameHome(0, 8, guard == "gc"));
+		int root = Address(function), copy = Address(function), value = Scalar(function);
+		entry.Instructions.Add(function.CreateInstruction(M68kMachineOperation.LocalAddress,
+			0, definitions: [root], argumentIndex: 0));
+		entry.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Copy,
+			1, [root], [copy]));
+		if (guard == "read")
+			entry.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Load, 2, [root],
+				memoryEffect: M68kMachineMemoryEffect.Read));
+		entry.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Store, 3,
+			[copy, guard == "address-value" ? root : value], memoryOffset: 4,
+			memoryEffect: M68kMachineMemoryEffect.Write |
+				(guard == "volatile" ? M68kMachineMemoryEffect.Volatile : M68kMachineMemoryEffect.None),
+			isSafepoint: guard == "safepoint", memorySize: guard == "single-long" ? 4 : 2));
+		if (guard is not ("partial" or "single-long"))
+			entry.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Store, 4,
+				[root, value], memoryOffset: guard switch { "out-of-range" => 7, "overlap" => 5, _ => 6 },
+				memoryEffect: M68kMachineMemoryEffect.Write, memorySize: 2));
+		entry.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Call, 5, [copy]));
+
+		var overwritten = M68kFrameInitializationAnalysis.FindEntryOverwrites(function, _ => 0,
+			op => guard == "unknown" ? null : (op.MemoryOffset, op.MemorySize));
+		if (eliminated) Assert.Equal((0, 4), Assert.Single(overwritten));
+		else Assert.Empty(overwritten);
+	}
+
+	[Theory]
+	[InlineData("direct", true)]
+	[InlineData("unknown", false)]
+	[InlineData("address", false)]
+	[InlineData("argument", false)]
+	[InlineData("caller-frame", false)]
+	[InlineData("byref", false)]
+	[InlineData("exact", false)]
+	[InlineData("volatile", false)]
+	[InlineData("dynamic", false)]
+	[InlineData("eh", false)]
+	[InlineData("gc", false)]
+	public void OnlyIndependentCallsCanPrecedeAPrivateOverwrite(string guard, bool eliminated)
+	{
+		var (function, entry) = Function();
+		function.HasDynamicStackAllocation = guard == "dynamic";
+		function.HasExceptionHandlers = guard == "eh";
+		function.LocalHomes.Add(0, new M68kFrameHome(0, 8, guard == "gc"));
+		int root = Address(function);
+		var address = function.CreateInstruction(M68kMachineOperation.LocalAddress, 0,
+			definitions: [root], argumentIndex: 0);
+		if (guard == "address") entry.Instructions.Add(address);
+		entry.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Call, 1,
+			uses: guard == "argument" ? [Scalar(function)] : [], isSafepoint: true,
+			requiresLiveCallerFrame: guard == "caller-frame", transportsManagedByrefOwner: guard == "byref",
+			memoryEffect: M68kMachineMemoryEffect.Read | M68kMachineMemoryEffect.Write |
+				(guard == "volatile" ? M68kMachineMemoryEffect.Volatile : M68kMachineMemoryEffect.None),
+			exactMemoryAccesses: guard == "exact" ? [new M68kExactMemoryAccess(
+				M68kMemoryModel.FrameObject(M68kMemoryObjectKind.FrameSlot, 0),
+				M68kExactMemoryAccessKind.Escape)] : []));
+		if (guard != "address") entry.Instructions.Add(address);
+		entry.Instructions.Add(function.CreateInstruction(
+			M68kMachineOperation.AggregateIndirectInitialize, 2, uses: [root], memorySize: 4));
+
+		var overwritten = M68kFrameInitializationAnalysis.FindEntryOverwrites(function,
+			op => op.MemorySize, independentCall: _ => guard != "unknown");
+		if (eliminated) Assert.Equal((0, 0), Assert.Single(overwritten));
+		else Assert.Empty(overwritten);
+	}
+
 	[Fact]
 	public void SelfCopyCannotEliminateTheSourceInitialization()
 	{

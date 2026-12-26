@@ -16,7 +16,7 @@ public sealed class M68kFactorTests(ITestOutputHelper output)
 {
     [Theory]
     [CpuBudget(50, 1586, 62, 363, 50, 209, 50, 209, nameof(FactorFixture.Guard))]
-    [CpuBudget(76, 2706, 86, 623, 76, 405, 74, 406, nameof(FactorFixture.Changing))]
+    [CpuBudget(66, 2318, 78, 527, 66, 308, 66, 310, nameof(FactorFixture.Changing))]
     [CpuBudget(30, 146, 30, 33, 30, 12, 30, 12, nameof(FactorFixture.Reverse))]
     [CpuBudget(50, 342, 34, 54, 34, 14, 34, 14, nameof(FactorFixture.Products))]
     [CpuBudget(26, 150, 26, 33, 26, 11, 26, 11, nameof(FactorFixture.Scale))]
@@ -34,6 +34,7 @@ public sealed class M68kFactorTests(ITestOutputHelper output)
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         output.WriteLine($"ASM {target} {name} {Convert.ToHexString(image.Code)}");
+        M68kBudgetChecks.AssertAllocation(image, savedBytes: name == nameof(FactorFixture.Mixed) ? 4 : 0);
         Assert.InRange(image.Code.Length, 1, bytes);
         var bus = new TestBus(0x100000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);

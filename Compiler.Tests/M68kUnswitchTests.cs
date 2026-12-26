@@ -15,17 +15,17 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kUnswitchTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(62, 1914, 66, 387, 62, 245, 62, 245, nameof(UnswitchFixture.Guard))]
-    [CpuBudget(62, 2168, 70, 544, 62, 276, 62, 276, nameof(UnswitchFixture.Changing))]
+    [CpuBudget(54, 1052, 56, 217, 54, 115, 54, 115, nameof(UnswitchFixture.Guard))]
+    [CpuBudget(34, 156, 34, 36, 34, 14, 34, 14, nameof(UnswitchFixture.Changing))]
     [CpuBudget(40, 180, 40, 41, 40, 16, 40, 16, nameof(UnswitchFixture.Join))]
-    [CpuBudget(54, 1502, 58, 276, 54, 181, 54, 181, nameof(UnswitchFixture.Chain))]
+    [CpuBudget(46, 1470, 58, 276, 46, 177, 46, 177, nameof(UnswitchFixture.Chain))]
     [CpuBudget(38, 176, 38, 41, 38, 16, 38, 16, nameof(UnswitchFixture.Select))]
-    [CpuBudget(60, 1902, 60, 413, 60, 275, 60, 275, nameof(UnswitchFixture.Rotate))]
+    [CpuBudget(52, 1686, 56, 381, 52, 209, 52, 209, nameof(UnswitchFixture.Rotate))]
     [CpuBudget(52, 216, 52, 49, 52, 20, 52, 20, nameof(UnswitchFixture.Mix))]
     [CpuBudget(58, 1534, 64, 353, 58, 181, 58, 181, nameof(UnswitchFixture.Twin))]
-    [CpuBudget(42, 194, 42, 44, 42, 19, 42, 19, nameof(UnswitchFixture.ReadPair))]
+    [CpuBudget(34, 178, 34, 40, 34, 15, 34, 15, nameof(UnswitchFixture.ReadPair))]
     [CpuBudget(26, 122, 26, 27, 26, 11, 26, 11, nameof(UnswitchFixture.WritePair))]
-    [CpuBudget(180, 1200, 180, 1200, 180, 1200, 180, 1200, nameof(UnswitchFixture.MixedOrigins))]
+    [CpuBudget(60, 314, 60, 79, 60, 34, 60, 34, nameof(UnswitchFixture.MixedOrigins))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()
@@ -37,6 +37,13 @@ public sealed class M68kUnswitchTests(ITestOutputHelper output)
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         output.WriteLine($"ASM {target} {name} {Convert.ToHexString(image.Code)}");
+        M68kBudgetChecks.AssertAllocation(image, savedBytes: name switch
+        {
+            nameof(UnswitchFixture.Changing) or nameof(UnswitchFixture.Rotate) or nameof(UnswitchFixture.Guard) => 12,
+            nameof(UnswitchFixture.Twin) or nameof(UnswitchFixture.Chain) => 8,
+            nameof(UnswitchFixture.Mix) => 4,
+            _ => 0
+        });
         Assert.InRange(image.Code.Length, 1, bytes);
         var bus = new TestBus(0x100000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);

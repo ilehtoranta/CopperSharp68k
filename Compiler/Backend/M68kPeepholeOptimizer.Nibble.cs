@@ -9,7 +9,7 @@ internal sealed partial class M68kPeepholeOptimizer
 {
     // One byte produces exactly two adjacent outputs. When there is
     // a palette, each lookup must still happen just before its store.
-    private static ArithmeticStream? PlanNibbleExpansion(IReadOnlyList<M68kEmittedInstruction> code,
+    private ArithmeticStream? PlanNibbleExpansion(IReadOnlyList<M68kEmittedInstruction> code,
         int first, int end, int index, int bound, int live, int written, M68kInstructionDataflow flow,
         out int inputs)
     {
@@ -49,14 +49,15 @@ internal sealed partial class M68kPeepholeOptimizer
         int hi = TakeStreamData(ref free, written), lo = TakeStreamData(ref free, written);
         if (lo < 0) return null;
         plan.SpareData = free;
-        // The largest table displacement is 15 * 4. For longwords
+        int scale = ByteIndexScale(width);
+        // The largest table displacement is 15 * 4. For unscaled longwords
         // (v >> 2) & 60 scales the high nibble directly and clears
         // the upper byte of the word index on each iteration.
-        if (palette && width != 4) plan.Setup.Add(0x7000 | hi << 9);
+        if (palette && (width != 4 || scale != 0)) plan.Setup.Add(0x7000 | hi << 9);
         plan.Body.Add(0x1018 | hi << 9 | read);
         plan.Body.Add(0x700F | lo << 9);
         plan.Body.Add(0xC000 | lo << 9 | hi);
-        if (width == 4) plan.Body.AddRange([0xE408 | hi, 0x0240 | hi, 60]);
+        if (width == 4 && scale == 0) plan.Body.AddRange([0xE408 | hi, 0x0240 | hi, 60]);
         else plan.Body.Add(0xE808 | hi);
         Store(high ? hi : lo);
         Store(high ? lo : hi);
@@ -68,11 +69,11 @@ internal sealed partial class M68kPeepholeOptimizer
             if (!palette) plan.Body.Add(move | value);
             else
             {
-                if (width == 2 || width == 4 && value == lo)
+                if (scale == 0 && (width == 2 || width == 4 && value == lo))
                     plan.Body.Add(0xD040 | value << 9 | value);
-                if (width == 4 && value == lo) plan.Body.Add(0xD040 | value << 9 | value);
+                if (scale == 0 && width == 4 && value == lo) plan.Body.Add(0xD040 | value << 9 | value);
                 plan.Body.Add(move | 0x30 | table);
-                plan.Body.Add(value << 12);
+                plan.Body.Add(value << 12 | scale);
             }
         }
     }

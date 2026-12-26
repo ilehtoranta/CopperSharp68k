@@ -30,9 +30,13 @@ internal sealed partial class M68kPeepholeOptimizer
                 update.Opcode == (0x41E8 | (address << 9) | address) &&
                 _buffer.ReadWord(update.Offset + 2) == bytes;
             if (update.Offset != end || !(quick || lea) ||
-                !GeneratedSizeEligible(first.Offset, end + update.Length) ||
+                !LoopRangeEligible(first.Offset, end + update.Length) ||
+                RisksLoopPadding(end + update.Length, update.Length + 2 * (next - i - 1)) ||
+                _assembler.HasReturnAddressInRange(first.Offset + 1, end + update.Length) ||
+                _assembler.HasRequestedAlignmentInRange(first.Offset + 1, end + update.Length) ||
                 !CanFoldAcrossUnreferencedIlLabels(first.Offset, end + update.Length, true) ||
                 instructions.Skip(i).Take(next - i + 1).Any(x =>
+                    !x.IsDecoded || HasInternalLabel(x) ||
                     (x.Offset != first.Offset && IsReferencedLabelAt(x.Offset)) ||
                     HasAddressFixup(x) || _buffer.PcRelative.Any(f =>
                         f.DisplacementOffset >= x.Offset && f.DisplacementOffset < x.Offset + x.Length) ||
@@ -145,12 +149,13 @@ internal sealed partial class M68kPeepholeOptimizer
             if (family is not (0x1000 or 0x2000 or 0x3000) ||
                 (load.Opcode & 0x01F8) != 0x0010 || load.Length != 2 || op.Length != 2 || store.Length != 2 ||
                 op.Offset != load.Offset + 2 || store.Offset != op.Offset + 2 ||
-                !GeneratedSizeEligible(load.Offset, store.Offset + 2) ||
+                (load.Opcode & 7) == 7 || !PlainOperand(load) || !PlainOperand(op) || !PlainOperand(store) ||
+                !LoopRangeEligible(load.Offset, store.Offset + 2) ||
+                HasNamedEntry(load.Offset, store.Offset + 2) ||
+                _assembler.HasReturnAddressInRange(load.Offset + 1, store.Offset + 2) ||
+                _assembler.HasRequestedAlignmentInRange(load.Offset + 1, store.Offset + 2) ||
                 !CanFoldAcrossUnreferencedIlLabels(load.Offset, store.Offset + 2, true) ||
                 IsReferencedLabelAt(op.Offset) || IsReferencedLabelAt(store.Offset) ||
-                _assembler.TryGetInstructionEffects(load.Offset, out _) ||
-                _assembler.TryGetInstructionEffects(op.Offset, out _) ||
-                _assembler.TryGetInstructionEffects(store.Offset, out _) ||
                 !dataflow.TryGetFacts(store.Offset, out var facts)) continue;
             int temporary = (load.Opcode >> 9) & 7, address = load.Opcode & 7;
             int size = family == 0x1000 ? 0 : family == 0x3000 ? 1 : 2;

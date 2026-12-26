@@ -16,25 +16,25 @@ public sealed class M68kStreamLayoutTests(ITestOutputHelper output)
     [Theory]
     [CpuBudget(34, 2404, 36, 854, 34, 200, 34, 200, nameof(StreamLayoutFixture.Lookup))]
     [CpuBudget(28, 2380, 28, 848, 28, 198, 28, 198, nameof(StreamLayoutFixture.FixedLookup))]
-    [CpuBudget(36, 2912, 40, 983, 36, 327, 36, 327, nameof(StreamLayoutFixture.Palette))]
-    [CpuBudget(36, 3808, 40, 1175, 36, 327, 36, 327, nameof(StreamLayoutFixture.Colors))]
-    [CpuBudget(30, 2272, 38, 858, 34, 201, 34, 201, nameof(StreamLayoutFixture.Split))]
-    [CpuBudget(30, 2272, 34, 855, 32, 200, 32, 200, nameof(StreamLayoutFixture.Join))]
-    [CpuBudget(24, 2248, 26, 849, 26, 198, 26, 198, nameof(StreamLayoutFixture.FixedSplit))]
-    [CpuBudget(24, 2248, 26, 849, 26, 198, 26, 198, nameof(StreamLayoutFixture.FixedJoin))]
-    [CpuBudget(38, 2292, 42, 859, 38, 201, 38, 201, nameof(StreamLayoutFixture.SplitBytes))]
-    [CpuBudget(38, 2292, 42, 859, 38, 201, 38, 201, nameof(StreamLayoutFixture.JoinBytes))]
-    [CpuBudget(30, 3296, 38, 858, 34, 201, 34, 201, nameof(StreamLayoutFixture.SplitLongs))]
-    [CpuBudget(30, 3296, 34, 855, 32, 200, 32, 200, nameof(StreamLayoutFixture.JoinLongs))]
+    [CpuBudget(36, 2912, 36, 854, 34, 200, 34, 200, nameof(StreamLayoutFixture.Palette))]
+    [CpuBudget(36, 3808, 36, 854, 34, 200, 34, 200, nameof(StreamLayoutFixture.Colors))]
+    [CpuBudget(30, 2272, 30, 852, 30, 199, 30, 199, nameof(StreamLayoutFixture.Split))]
+    [CpuBudget(30, 2272, 34, 855, 30, 199, 30, 199, nameof(StreamLayoutFixture.Join))]
+    [CpuBudget(24, 2248, 26, 849, 24, 197, 24, 197, nameof(StreamLayoutFixture.FixedSplit))]
+    [CpuBudget(24, 2248, 26, 849, 24, 197, 24, 197, nameof(StreamLayoutFixture.FixedJoin))]
+    [CpuBudget(30, 2272, 30, 852, 30, 199, 30, 199, nameof(StreamLayoutFixture.SplitBytes))]
+    [CpuBudget(30, 2272, 30, 852, 30, 199, 30, 199, nameof(StreamLayoutFixture.JoinBytes))]
+    [CpuBudget(30, 3296, 30, 852, 30, 199, 30, 199, nameof(StreamLayoutFixture.SplitLongs))]
+    [CpuBudget(30, 3296, 34, 855, 30, 199, 30, 199, nameof(StreamLayoutFixture.JoinLongs))]
     [CpuBudget(38, 606, 42, 176, 38, 43, 38, 43, nameof(StreamLayoutFixture.Copy))]
-    [CpuBudget(32, 1064, 36, 314, 32, 73, 32, 73, nameof(StreamLayoutFixture.CopyWords))]
+    [CpuBudget(28, 1056, 32, 312, 28, 71, 28, 71, nameof(StreamLayoutFixture.CopyWords))]
     [CpuBudget(40, 474, 46, 144, 40, 43, 40, 43, nameof(StreamLayoutFixture.Fill))]
     [CpuBudget(36, 466, 42, 142, 36, 43, 36, 43, nameof(StreamLayoutFixture.FillZero))]
-    [CpuBudget(34, 804, 40, 250, 34, 73, 34, 73, nameof(StreamLayoutFixture.FillWords))]
-    [CpuBudget(32, 598, 36, 172, 32, 41, 32, 41, nameof(StreamLayoutFixture.GroupedCopy))]
-    [CpuBudget(30, 808, 32, 250, 30, 73, 30, 73, nameof(StreamLayoutFixture.GroupedFill))]
-    [CpuBudget(24, 1488, 28, 596, 24, 134, 24, 134, nameof(StreamLayoutFixture.Copy), false)]
-    [CpuBudget(24, 1488, 28, 596, 24, 134, 24, 134, nameof(StreamLayoutFixture.CopyWords), false)]
+    [CpuBudget(30, 796, 36, 248, 30, 71, 30, 71, nameof(StreamLayoutFixture.FillWords))]
+    [CpuBudget(28, 586, 36, 172, 28, 40, 28, 40, nameof(StreamLayoutFixture.GroupedCopy))]
+    [CpuBudget(26, 796, 32, 250, 26, 72, 26, 72, nameof(StreamLayoutFixture.GroupedFill))]
+    [CpuBudget(24, 1488, 24, 593, 24, 134, 24, 134, nameof(StreamLayoutFixture.Copy), false)]
+    [CpuBudget(24, 1488, 24, 593, 24, 134, 24, 134, nameof(StreamLayoutFixture.CopyWords), false)]
     [CpuBudget(22, 1220, 24, 464, 22, 134, 22, 134, nameof(StreamLayoutFixture.Fill), false)]
     public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry, bool widen = true)
@@ -52,6 +52,8 @@ public sealed class M68kStreamLayoutTests(ITestOutputHelper output)
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        M68kBudgetChecks.AssertAllocation(image);
+        M68kBudgetChecks.AssertStackFree(asm);
         output.WriteLine(asm.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x180000);

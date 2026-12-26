@@ -162,10 +162,10 @@ public sealed class M68kThroughputTests(ITestOutputHelper output)
     [CpuBudget(24, 1478, 24, 656, 24, 135, 24, 135, nameof(ThroughputFixture.Bytes), 1)]
     [CpuBudget(24, 1478, 24, 656, 24, 135, 24, 135, nameof(ThroughputFixture.Words), 2)]
     [CpuBudget(24, 1990, 24, 656, 24, 135, 24, 135, nameof(ThroughputFixture.Longs), 4)]
-    [CpuBudget(10, 44, 10, 9, 10, 4, 10, 4, nameof(ThroughputFixture.Offsets), 0)]
+    [CpuBudget(8, 40, 8, 8, 8, 3, 8, 3, nameof(ThroughputFixture.Offsets), 0)]
     [CpuBudget(14, 52, 14, 11, 14, 4, 14, 4, nameof(ThroughputFixture.Masks), 0)]
-    [CpuBudget(12, 52, 12, 11, 12, 4, 12, 4, nameof(ThroughputFixture.Cancel), 0)]
-    [CpuBudget(64, 216, 64, 37, 64, 30, 64, 30, nameof(ThroughputFixture.Pressure), 0)]
+    [CpuBudget(10, 48, 10, 10, 10, 3, 10, 3, nameof(ThroughputFixture.Cancel), 0)]
+    [CpuBudget(56, 200, 56, 33, 56, 26, 56, 26, nameof(ThroughputFixture.Pressure), 0)]
     public void CompiledCodeMatchesReference(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry, int width)
     {
@@ -180,6 +180,8 @@ public sealed class M68kThroughputTests(ITestOutputHelper output)
         var a = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        M68kBudgetChecks.AssertAllocation(image);
+        M68kBudgetChecks.AssertStackFree(a);
         output.WriteLine(a.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x81000);

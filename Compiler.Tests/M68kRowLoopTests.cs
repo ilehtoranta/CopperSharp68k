@@ -14,9 +14,9 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kRowLoopTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(28, 1736, 36, 681, 32, 166, 32, 166, nameof(RowLoopFixture.Rows), 1)]
-    [CpuBudget(30, 1736, 34, 686, 32, 165, 32, 165, nameof(RowLoopFixture.Words), 2)]
-    [CpuBudget(28, 1792, 30, 611, 28, 157, 28, 157, nameof(RowLoopFixture.RowSum), 4)]
+    [CpuBudget(28, 1736, 32, 678, 28, 164, 28, 164, nameof(RowLoopFixture.Rows), 1)]
+    [CpuBudget(30, 1736, 34, 686, 30, 164, 30, 164, nameof(RowLoopFixture.Words), 2)]
+    [CpuBudget(26, 1788, 28, 610, 26, 156, 26, 156, nameof(RowLoopFixture.RowSum), 4)]
     [CpuBudget(26, 1660, 28, 546, 26, 156, 26, 156, nameof(RowLoopFixture.Fill), 4)]
     [CpuBudget(28, 1736, 32, 678, 28, 164, 28, 164, nameof(RowLoopFixture.Scan), 1)]
     [CpuBudget(18, 1976, 20, 590, 18, 132, 18, 132, nameof(RowLoopFixture.Packed), 4)]
@@ -137,7 +137,11 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
         Assert.Equal(loops, code.Count(i => i.Kind == M68kInstructionKind.Dbcc));
         if (loops == 0) return;
         if (rows == 65536 || loops == 1)
-            Assert.Contains(code, i => (i.Opcode & 0xF1FF) == 0x303C && i.ExtensionWord == 65535);
+        {
+            // MOVEQ #-1 supplies $FFFF to the actual DBRA counter.
+            var counter = code.Last(i => i.Kind == M68kInstructionKind.Dbcc).Opcode & 7;
+            Assert.Contains(code, i => i.Opcode == (0x70FF | counter << 9));
+        }
         if (rows > 4097) return;
         var bus = new TestBus(0x110000);
         a.Link(0x10000, new Dictionary<string, uint>()).Bytes.CopyTo(bus.Memory, 0x10000);
@@ -167,8 +171,8 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(38, 5348, 40, 2326, 38, 392, 38, 392, nameof(RowLoopFixture.Q15))]
-    [CpuBudget(30, 5320, 58, 3286, 30, 389, 30, 389, nameof(RowLoopFixture.Q15Fixed))]
+    [CpuBudget(36, 5344, 40, 2326, 36, 391, 36, 391, nameof(RowLoopFixture.Q15))]
+    [CpuBudget(30, 5320, 32, 2320, 30, 389, 30, 389, nameof(RowLoopFixture.Q15Fixed))]
     public void Q15WordStores(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry)
     {
@@ -211,7 +215,7 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(16, 138, 16, 39, 16, 6, 16, 6, nameof(RowLoopFixture.Q15Full))]
+    [CpuBudget(16, 134, 16, 37, 16, 6, 16, 6, nameof(RowLoopFixture.Q15Full))]
     [CpuBudget(18, 108, 18, 38, 18, 7, 18, 7, nameof(RowLoopFixture.Q15Narrow))]
     public void Q15ResultWidth(M68kCpuTarget cpuTarget, M68kCpuModel model, int byteBudget, int cycleBudget,
         string entry)
@@ -277,6 +281,8 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
         var a = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        M68kBudgetChecks.AssertAllocation(image);
+        M68kBudgetChecks.AssertStackFree(a);
         output.WriteLine(a.RenderAssembly(cpuTarget));
         return image;
     }

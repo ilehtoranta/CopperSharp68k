@@ -13,6 +13,7 @@ public sealed class M68kLiteralAddressOffsetTests
 	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000)]
 	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020)]
 	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060)]
 	public void FoldedOffsetsKeepRelocationDataRegistersAndObservedFlags(M68kCpuTarget target, M68kCpuModel model)
 	{
 		foreach (var storage in new[] { "emitted", "deferred", "external" })

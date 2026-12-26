@@ -208,11 +208,83 @@ internal sealed partial class M68kPeepholeOptimizer
         }
     }
 
+    // On the 000 and 020 a MOVEQ plus a short register operation
+    // can save the second extension word without costing a cycle.
+    private bool TryBuildShortLiteral(M68kEmittedInstruction op, M68kInstructionDataflow flow)
+    {
+        if ((op.Opcode & 0xF1FF) != 0x203C || op.Length != 6 ||
+            _cpu is not (M68kCpuTarget.M68000 or M68kCpuTarget.M68020) ||
+            !PlainOperand(op) || RisksLoopPadding(op.Offset + 6, 2) ||
+            !CanFoldAcrossUnreferencedIlLabels(op.Offset, op.Offset + 6) ||
+            _assembler.HasRequestedAlignmentInRange(op.Offset + 1, op.Offset + 6) ||
+            _assembler.HasReturnAddressInRange(op.Offset + 1, op.Offset + 6) ||
+            !flow.TryGetFacts(op.Offset, out var facts)) return false;
+
+        int dest = op.Opcode >> 9 & 7, value = unchecked((int)op.ExtensionLong);
+        if (value is >= -128 and <= 127) return false;
+        int swapped = unchecked((int)System.Numerics.BitOperations.RotateLeft(op.ExtensionLong, 16));
+        if (swapped is >= -128 and <= 127) return Emit(swapped, 0x4840);
+        // NOT.B/W sets N and Z from the narrow result. Check exactly
+        // the flags observable after the original MOVE.L.
+        foreach (int mask in (ReadOnlySpan<int>)[255, 65535])
+        {
+            int seed = value ^ mask;
+            if (seed is < -128 or > 127) continue;
+            int sign = (mask + 1) >> 1;
+            if (((facts.LiveConditionsAfter & M68kConditionCodeSet.Negative) != 0 &&
+                    (value < 0) != ((value & sign) != 0)) ||
+                ((facts.LiveConditionsAfter & M68kConditionCodeSet.Zero) != 0 && (value & mask) == 0)) continue;
+            return Emit(seed, mask == 255 ? 0x4600 : 0x4640);
+        }
+        return false;
+
+        bool Emit(int seed, int operation) => ReplaceRegisterSequence(op.Offset, op.Offset + 6,
+            [0x7000 | dest << 9 | (seed & 255), operation | dest], null);
+    }
+
     // The 020 defers loop alignment until after peephole optimization.
     // Saving one word can insert an executed NOP at the next header.
     private bool RisksLoopPadding(int end, int saved) =>
         _cpu == M68kCpuTarget.M68020 && (saved & 2) != 0 &&
         _assembler.HasRequestedAlignmentInRange(end, _assembler.GetAnalysisRange().End);
+
+    // Reuse a caller-scratch register already holding a dead constant.
+    // In particular a signed power-of-two pair can reuse its mask register
+    // for the negative correction. Keep the same operation and all flags.
+    private bool TryUseReleasedLiteral(M68kEmittedInstruction op, M68kInstructionDataflow flow)
+    {
+        if (op.Length != 6 || _cpu is not (M68kCpuTarget.M68000 or M68kCpuTarget.M68020))
+            return false;
+        int kind = (op.Opcode & 0xFFF8) switch
+        {
+            0x0680 => 0xD080, // ADD
+            0x0480 => 0x9080, // SUB
+            0x0080 => 0x8080, // OR
+            0x0A80 => 0xB180, // EOR
+            _ => 0
+        };
+        int value = unchecked((int)op.ExtensionLong);
+        int end = op.Offset + op.Length;
+        if (kind == 0 || value is < -128 or > 127 or (>= -8 and <= 8) ||
+            kind is 0x8080 or 0xB180 && value > 0 ||
+            !PlainOperand(op) || RisksLoopPadding(end, 2) ||
+            !CanFoldAcrossUnreferencedIlLabels(op.Offset, end) ||
+            _assembler.HasReturnAddressInRange(op.Offset + 1, end) ||
+            !flow.TryGetFacts(op.Offset, out var facts)) return false;
+        int reg = op.Opcode & 7;
+        for (int temp = 1; temp >= 0; temp--)
+        {
+            if (temp == reg || (facts.LiveDataAfter & (1 << temp)) != 0 ||
+                !flow.GetDataValueBefore(op.Offset, temp).IsExact(out _)) continue;
+            int fields = kind == 0xB180 ? temp << 9 | reg : reg << 9 | temp;
+            _buffer.WriteWord(op.Offset, 0x7000 | temp << 9 | (value & 255));
+            _buffer.WriteWord(op.Offset + 2, kind | fields);
+            MoveLabelsToOffset(op.Offset + 2, end, op.Offset);
+            _buffer.RemoveBytes(op.Offset + 4, 2);
+            return true;
+        }
+        return false;
+    }
 
     // A zero replacement deletes an equal copy. Otherwise the register
     // opcode replaces the immediate instruction and its extension words.

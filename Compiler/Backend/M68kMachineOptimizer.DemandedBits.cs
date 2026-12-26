@@ -10,6 +10,47 @@ namespace CopperSharp.Compiler.Backend;
 
 internal static partial class M68kMachineOptimizer
 {
+	// A temporary 64-bit extension followed by unchecked truncation
+	// exposes only the original 32-bit value. Keep the final SSA
+	// definition and its register constraints. Requiring an adjacent,
+	// single-use chain avoids extending an input across unrelated work.
+	private static bool TryDiscardWideTemporary(M68kMachineFunction function, M68kMachineBlock block,
+		int index, ref Dictionary<int, int>? uses, out int source)
+	{
+		source = -1;
+		var narrow = block.Instructions[index];
+		if (narrow.Operation != Op.Convert || narrow.SourceInstruction?.OpCode is not { } op ||
+			(op != OpCodes.Conv_I4 && op != OpCodes.Conv_U4 && op != OpCodes.Conv_I && op != OpCodes.Conv_U) ||
+			narrow.Uses is not [var pair] || narrow.Definitions is not [var result] ||
+			!Scalar(result) || !Plain(narrow)) return false;
+
+		for (int n = index - 1; n >= 0; n--)
+		{
+			var producer = block.Instructions[n];
+			if (producer.Definitions is not [var id] || id != pair || producer.Uses is not [var input] ||
+				producer.Operation is not (Op.Copy or Op.Convert) || !Plain(producer) ||
+				function.Values[id] is not { Kind: CilStackValueKind.Int64, Width: M68kMachineValueWidth.LongPair,
+					IsGcReference: false } || function.ManagedByrefTypes.ContainsKey(id) ||
+				(uses ??= M68kConditionFlowOptimizer.BuildUseCounts(function)).GetValueOrDefault(id) != 1)
+				return false;
+			if (producer.Operation == Op.Copy)
+			{
+				pair = input;
+				continue;
+			}
+			var widen = producer.SourceInstruction?.OpCode;
+			if ((widen != OpCodes.Conv_I8 && widen != OpCodes.Conv_U8) || !Scalar(input)) return false;
+			source = input;
+			return true;
+		}
+		return false;
+
+		bool Scalar(int id) => function.Values[id] is { Kind: CilStackValueKind.Int32,
+			Width: M68kMachineValueWidth.Long, IsGcReference: false } && !function.ManagedByrefTypes.ContainsKey(id);
+		static bool Plain(M68kMachineInstruction op) => IsDeadRemovable(op) && op.Clobbers.IsEmpty &&
+			op.LogicalCall is null && op.SpillSlotIndex is null;
+	}
+
 	// Propagate observed bits backwards. A second consumer can only add
 	// requirements, including when a value flows around a loop through phis.
 	private static bool SimplifyDemandedBits(M68kMachineFunction function, MutableStatistics statistics)

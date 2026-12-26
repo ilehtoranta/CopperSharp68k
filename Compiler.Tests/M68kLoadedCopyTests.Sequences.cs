@@ -1,0 +1,3782 @@
+/*
+- Copyright (C) 2026 Ilkka Lehtoranta
+- SPDX-License-Identifier: MIT
+ */
+
+using System.Buffers.Binary;
+using Copper68k;
+using CopperSharp.Compiler.Backend;
+
+namespace CopperSharp.Compiler.Tests;
+
+public sealed partial class M68kLoadedCopyTests
+{
+    private static void EmitSequence(M68kAssembler a, string hex)
+    {
+        var bytes = Convert.FromHexString(hex);
+        for (int i = 0; i < bytes.Length; i += 2)
+            a.EmitWord(BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(i)));
+    }
+
+    // The expected encoding is also a hard check against extra scratch
+    // registers, saves, spills and loss of effective-address updates.
+    private void CheckSequence(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch = false,
+        M68kConditionCodeSet live = M68kConditionCodeSet.All, int flags = 31)
+    {
+        var a = new M68kAssembler();
+        EmitSequence(a, input);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, scratch, live, flags,
+            sameSize: input != expected && input.Length == expected.Length, keepLiteral: input == expected);
+        Assert.Equal(expected + "4E75", Convert.ToHexString(code));
+        Assert.All(a.GetInstructionStream(), op => Assert.True(op.IsDecoded));
+    }
+
+    [Theory]
+    [CpuBudget(4, 24, 4, 7, 4, 2, 4, 2, "CursorAddByte", "D0105288", "D018")]
+    [CpuBudget(4, 24, 4, 7, 4, 2, 4, 2, "CursorAndWord", "C0505488", "C058")]
+    [CpuBudget(4, 26, 4, 8, 4, 2, 4, 2, "CursorSubWord", "55889050", "9060")]
+    [CpuBudget(4, 24, 4, 7, 4, 2, 4, 2, "CursorCompare", "B0105288", "B018")]
+    [CpuBudget(4, 26, 4, 8, 4, 2, 4, 2, "CursorTest", "53884A10", "4A20")]
+    [CpuBudget(6, 32, 6, 8, 6, 3, 6, 3, "CursorOrByte", "8010D6825288", "8018D682")]
+    [CpuBudget(6, 28, 6, 7, 6, 2, 6, 2, "CursorBit", "081000055288", "08180005")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "CursorCmpi", "0C5000805488", "0C580080")]
+    [CpuBudget(4, 72, 4, 27, 4, 2, 4, 2, "CursorMul", "C1D05488", "C1D8")]
+    [CpuBudget(4, 28, 4, 7, 4, 2, 4, 2, "CursorUpdate", "D1505488", "D158")]
+    [CpuBudget(4, 30, 4, 8, 4, 2, 4, 2, "CursorXor", "5388B110", "B120")]
+    [CpuBudget(4, 36, 4, 7, 4, 2, 4, 2, "CursorQuick", "52905888", "5298")]
+    [CpuBudget(6, 28, 6, 7, 6, 2, 6, 2, "CursorLiteral", "30BC07FF5488", "30FC07FF")]
+    [CpuBudget(6, 44, 4, 8, 6, 3, 6, 3, "CursorReverseLong", "5988D190", "D1A0")]
+    [CpuBudget(6, 36, 4, 6, 4, 2, 4, 2, "CursorReverseStore", "59882080", "2100")]
+    [CpuBudget(4, 36, 4, 7, 4, 2, 4, 2, "CursorNegate", "44905888", "4498")]
+    [CpuBudget(4, 28, 4, 7, 4, 2, 4, 2, "CursorNot", "46105288", "4618")]
+    [CpuBudget(4, 30, 4, 8, 4, 2, 4, 2, "CursorReverseNegate", "55884450", "4460")]
+    [CpuBudget(6, 44, 4, 8, 6, 3, 6, 3, "CursorReverseNot", "59884690", "46A0")]
+    [CpuBudget(4, 28, 4, 6, 6, 3, 4, 2, "CursorClear", "42505488", "4258")]
+    [CpuBudget(4, 30, 4, 6, 6, 3, 4, 2, "CursorReverseClear", "53884210", "4220")]
+    [CpuBudget(4, 28, 4, 6, 6, 3, 4, 2, "CursorClearByte", "42105288", "4218")]
+    [CpuBudget(4, 36, 4, 7, 6, 3, 4, 2, "CursorClearLong", "42905888", "4298")]
+    [CpuBudget(4, 30, 4, 6, 6, 3, 4, 2, "CursorReverseClearWord", "55884250", "4260")]
+    [CpuBudget(6, 44, 4, 7, 6, 3, 6, 3, "CursorReverseClearLong", "59884290", "42A0")]
+    public void IndirectUpdates(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected)
+    {
+        if (shape.Contains("Clear", StringComparison.Ordinal) && target == M68kCpuTarget.M68040 ||
+            shape is "CursorReverseLong" or "CursorReverseNot" or "CursorReverseClearLong" && target != M68kCpuTarget.M68020 ||
+            shape == "CursorReverseStore" && target == M68kCpuTarget.M68000) expected = input;
+        CheckSequence(target, model, bytes, cycles, shape, input, expected);
+    }
+
+    [Theory]
+    [CpuBudget(4, 24, 4, 6, 4, 2, 4, 2, "FlagsStoreByte", "10C04A00", "10C0")]
+    [CpuBudget(6, 28, 6, 7, 6, 2, 6, 2, "FlagsStoreWord", "314000104A40", "31400010")]
+    [CpuBudget(6, 24, 6, 6, 6, 3, 6, 3, "FlagsSource", "220024494A80", "22002449")]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "FlagsEor", "B3424A42", "B342")]
+    [CpuBudget(4, 24, 4, 7, 4, 2, 4, 2, "FlagsOrByte", "80184A00", "8018")]
+    [CpuBudget(4, 56, 4, 27, 4, 2, 4, 2, "FlagsProduct", "C0C14A80", "C0C1")]
+    [CpuBudget(4, 20, 4, 6, 4, 2, 4, 2, "FlagsSwap", "48404A80", "4840")]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "FlagsExt", "48804A00", "4880")]
+    [CpuBudget(8, 48, 8, 10, 8, 4, 8, 4, "FlagsShift", "EA884A8056C4D880", "EA8856C4D880")]
+    [CpuBudget(8, 36, 8, 10, 8, 4, 8, 4, "FlagsAdd", "D0584A4057C4D880", "D05857C4D880")]
+    [CpuBudget(8, 44, 8, 10, 8, 4, 8, 4, "FlagsShiftSign", "E8884A805DC4D880", "E8885BC4D880")]
+    [CpuBudget(8, 34, 8, 8, 8, 4, 8, 4, "BelowOne", "0C800000000155C4D880", "4A8057C4D880")]
+    [CpuBudget(8, 34, 8, 8, 8, 4, 8, 4, "AtLeastOne", "0C4000015CC4D880", "4A405EC4D880")]
+    [CpuBudget(8, 34, 8, 8, 8, 4, 8, 4, "AboveMinusOne", "0C0000FF5EC4D880", "4A005AC4D880")]
+    [CpuBudget(8, 34, 8, 8, 8, 4, 8, 4, "BelowSign", "0C808000000055C4D880", "4A805AC4D880")]
+    [CpuBudget(8, 34, 8, 8, 8, 4, 8, 4, "AboveMaxSigned", "0C407FFF52C4D880", "4A405BC4D880")]
+    [CpuBudget(6, 24, 6, 6, 6, 3, 6, 3, "FlagsWordGuard", "48804A80", "48804A80")]
+    [CpuBudget(6, 38, 6, 8, 6, 3, 6, 3, "FlagsCarryGuard", "EA884A80", "EA884A80")]
+    [CpuBudget(6, 28, 6, 7, 6, 3, 6, 3, "FlagsWidthGuard", "10804A80", "10804A80")]
+    [CpuBudget(10, 36, 10, 9, 10, 3, 10, 3, "FlagsBoundaryGuard", "0C800000000155C4", "0C800000000155C4")]
+    public void ResultFlagsAndBoundaries(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected);
+
+    [Theory]
+    [CpuBudget(8, 32, 8, 9, 8, 4, 8, 4, "HighUnsigned", "2200424148413081", "220048413081")]
+    [CpuBudget(8, 32, 8, 9, 8, 4, 8, 4, "HighSigned", "2200484148C13081", "220048413081")]
+    [CpuBudget(10, 40, 10, 10, 10, 5, 10, 5, "HighShift", "2200E081E0813081D880", "220048413081D880")]
+    [CpuBudget(10, 36, 10, 9, 10, 5, 10, 5, "HighLogic", "2200E089E089D441D880", "22004841D441D880")]
+    [CpuBudget(6, 24, 6, 7, 6, 3, 6, 3, "HighMask", "484002800000FFFF", "42404840")]
+    [CpuBudget(6, 24, 4, 6, 4, 2, 4, 2, "ExtendByte", "488048C0", "49C0")]
+    [CpuBudget(4, 20, 4, 6, 4, 2, 4, 2, "ExtendAfterMask", "02800000FFFF48C0", "48C0")]
+    [CpuBudget(6, 24, 4, 6, 4, 2, 4, 2, "ExtendAfterByteMask", "0280000000FF488048C0", "49C0")]
+    [CpuBudget(4, 56, 4, 27, 4, 2, 4, 2, "MultiplyMasked", "02800000FFFFC0C1", "C0C1")]
+    [CpuBudget(4, 58, 4, 27, 4, 2, 4, 2, "MultiplySigned", "48C0C1C1", "C1C1")]
+    [CpuBudget(6, 62, 6, 28, 6, 3, 6, 3, "ExtendGap", "48C02449C1C1", "2449C1C1")]
+    [CpuBudget(8, 32, 8, 8, 8, 4, 8, 4, "HighAndByte", "220048C1D481", "220048C1D481")]
+    [CpuBudget(8, 32, 8, 9, 8, 4, 8, 4, "HighLiveGuard", "424048403080", "424048403080")]
+    [CpuBudget(10, 76, 10, 13, 10, 5, 10, 5, "HighExtendGuard", "2200E081E0813081", "2200E081E0813081")]
+    public void HighWordExtraction(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected)
+    {
+        if (target == M68kCpuTarget.M68000 && expected == "49C0") expected = "488048C0";
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch:
+            shape is "HighUnsigned" or "HighSigned" or "HighShift" or "HighLogic" or "HighAndByte" or "HighExtendGuard");
+    }
+
+    [Theory]
+    [CpuBudget(6, 74, 6, 28, 6, 3, 6, 3, "WordSumSquare", "48C0D3C0C1C0", "D2C0C1C0", false)]
+    [CpuBudget(6, 94, 6, 28, 6, 3, 6, 3, "WordDiffSquare", "48C093C0C0C0", "92C0C0C0", false)]
+    [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "WordSumLive", "48C0D3C0D480", "48C0D3C0D480", false)]
+    [CpuBudget(6, 32, 6, 9, 6, 3, 6, 3, "LoadWordExtend", "2218340148C2", "241848C2", true)]
+    [CpuBudget(8, 36, 8, 9, 8, 4, 8, 4, "LoadWordLive", "221834012602", "221834012602", true)]
+    [CpuBudget(8, 36, 8, 10, 8, 4, 8, 4, "LoadPartialReuse", "22102401320048C1", "2410320048C1", false)]
+    [CpuBudget(8, 32, 6, 9, 6, 3, 6, 3, "LoadByteReuse", "32101401488248C2", "3410488248C2", true)]
+    [CpuBudget(10, 44, 10, 10, 10, 5, 10, 5, "LoadPartialLive", "221024013200D481", "221024013200D481", false)]
+    public void WordOperandsAndNarrowLoads(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch)
+    {
+        if (target != M68kCpuTarget.M68000 && shape == "LoadByteReuse") expected = "341049C2";
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+    }
+
+    [Theory]
+    [CpuBudget(12, 100, 12, 31, 12, 9, 12, 9, "ReturnSum", "72007402", "D298", "70007402D09851CAFFFC")]
+    [CpuBudget(14, 118, 14, 34, 14, 12, 14, 12, "ReturnSwap", "72007402", "2018B181", "700074022218B38051CAFFFA")]
+    [CpuBudget(12, 82, 12, 25, 12, 9, 12, 9, "ReturnCounter", "72047002", "D280", "70047202D08151C9FFFC")]
+    [CpuBudget(12, 88, 12, 34, 12, 9, 12, 9, "ReturnShift", "72047002", "E1A9", "70047202E3A851C9FFFC")]
+    [CpuBudget(16, 104, 16, 35, 16, 10, 16, 10, "ReturnIndex", "720070027402", "D2700000", "700072027402D070100051CAFFFA")]
+    [CpuBudget(18, 128, 18, 38, 18, 13, 18, 13, "ReturnStoreIndex", "720070027402", "528131810000", "70007202740252803180100051CAFFF8")]
+    [CpuBudget(16, 118, 16, 37, 16, 15, 16, 15, "ReturnPacked", "72007402", "1018D000D381", "700074021218D201D18051CAFFF8")]
+    [CpuBudget(16, 118, 16, 37, 16, 15, 16, 15, "ReturnBorrow", "72007402", "1018D0009381", "700074021218D201918051CAFFF8")]
+    public void LoopReturnAssignment(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string setup, string body, string expected)
+    {
+        var a = new M68kAssembler();
+        const string loop = "method:return:BB1";
+        EmitSequence(a, setup);
+        a.Mark(loop);
+        EmitSequence(a, body);
+        a.EmitDbra(shape is "ReturnCounter" or "ReturnShift" ? 0 : 2, loop);
+        a.EmitWord(0x2001);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, true, M68kConditionCodeSet.None, 0);
+        Assert.Equal(expected + "4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(10, 32, 10, 8, 10, 4, 10, 4, "WordLiteral", "223C12348001D4419841", "323C8001D4419841", true)]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "WordQuick", "223C5678FFFFD4419841", "72FFD4419841", true)]
+    [CpuBudget(10, 74, 10, 30, 10, 4, 10, 4, "WordAddImmediate", "068012345678C1C1D480", "06405678C1C1D480", false)]
+    [CpuBudget(6, 24, 6, 6, 6, 3, 6, 3, "WordSubQuick", "048112340008D441", "5141D441", true)]
+    [CpuBudget(8, 66, 8, 29, 8, 3, 8, 3, "WordOrImmediate", "008012345678C1C1", "00405678C1C1", false)]
+    [CpuBudget(8, 66, 8, 29, 8, 3, 8, 3, "WordEorImmediate", "0A8012345678C1C1", "0A405678C1C1", false)]
+    [CpuBudget(8, 66, 8, 29, 8, 3, 8, 3, "WordAndImmediate", "028012345678C1C1", "02405678C1C1", false)]
+    [CpuBudget(4, 58, 4, 27, 4, 2, 4, 2, "WordAndIdentity", "02801234FFFFC1C1", "C1C1", false)]
+    [CpuBudget(6, 24, 6, 6, 6, 3, 6, 3, "WordInit", "72003200D441", "3200D441", true)]
+    [CpuBudget(8, 32, 8, 8, 8, 4, 8, 4, "WordInitPreserved", "72FF32003081", "72FF32003081", false)]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "WordLiteralFlags", "203C12348001", "203C12348001", false)]
+    [CpuBudget(10, 74, 10, 30, 10, 3, 10, 3, "WordAddExtend", "068012345678C1C1", "068012345678C1C1", false)]
+    public void NarrowLongLiterals(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+
+    [Theory]
+    [InlineData("live")]
+    [InlineData("entry")]
+    [InlineData("flags")]
+    [InlineData("incoming")]
+    [InlineData("effects")]
+    public void ReturnAssignmentGuards(string reason)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = new M68kAssembler();
+            if (reason != "incoming") a.EmitWord(0x7200);
+            a.EmitWord(0x7402);
+            const string loop = "method:return:BB1";
+            a.Mark(loop);
+            if (reason == "entry") a.Mark("external_entry");
+            if (reason == "effects")
+                a.SetInstructionEffects(a.Offset, new(2, 2, 1, 1, M68kConditionCodeSet.None,
+                    M68kConditionCodeSet.All, M68kMemorySet.Indirect, M68kMemorySet.None, 0, true, false));
+            a.EmitWord(0xD298); // ADD.L (A0)+,D1
+            a.EmitDbra(2, loop);
+            a.EmitWord(0x2001);
+            a.SetInstructionEffects(a.Offset, new((ushort)(reason == "live" ? 255 : 253), 0, 127, 128,
+                reason == "flags" ? M68kConditionCodeSet.Carry : M68kConditionCodeSet.None,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            a.OptimizeForCpu(target);
+            Assert.Equal(before, a.Link(0x10000, new Dictionary<string, uint>()).Bytes);
+        }
+    }
+
+    [Theory]
+    [CpuBudget(6, 36, 6, 8, 6, 3, 6, 3, "AddressLong", "22182241D880", "2258D880", true)]
+    [CpuBudget(6, 32, 6, 8, 6, 3, 6, 3, "AddressWord", "32103241D880", "3250D880", true)]
+    [CpuBudget(8, 36, 8, 10, 8, 4, 8, 4, "AddressReuse", "22182241320048C1", "2258320048C1", false)]
+    [CpuBudget(6, 32, 6, 8, 6, 3, 6, 3, "AddressFlags", "22182241", "22182241", true)]
+    [CpuBudget(8, 40, 8, 9, 8, 4, 8, 4, "AddressWidth", "22103241D880", "22103241D880", true)]
+    [CpuBudget(8, 40, 8, 9, 8, 4, 8, 4, "AddressLive", "22102241D881", "22102241D881", false)]
+    [CpuBudget(4, 26, 4, 7, 4, 2, 4, 2, "CountOnly", "02810000FFFFE2A8", "E2A8", true)]
+    [CpuBudget(6, 154, 6, 8, 6, 3, 6, 3, "CountBoundary", "0280000000FFE0A92002", "E0A92002", false)]
+    [CpuBudget(12, 50, 12, 11, 12, 4, 12, 4, "CountLive", "02810000FFFFE2A8D481", "02810000FFFFE2A8D481", false)]
+    [CpuBudget(10, 78, 10, 31, 10, 5, 10, 5, "SignedWordAddress", "48C0D3C0B2C056C4C1C1", "D2C0B2C056C4C1C1", false)]
+    [CpuBudget(8, 70, 8, 29, 8, 4, 8, 4, "SignedWordParity", "48C0D3C0B142C1C1", "D2C0B142C1C1", false)]
+    public void DirectAddressesAndCounts(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+
+    [Theory]
+    [CpuBudget(4, 22, 4, 5, 4, 2, 4, 2, "SignedCompare", "48C1B3C1", "B2C1", true)]
+    [CpuBudget(4, 26, 4, 7, 4, 2, 4, 2, "SignedCompareLoad", "321848C1B3C1", "B2D8", true)]
+    [CpuBudget(6, 30, 6, 7, 6, 2, 6, 2, "SignedCompareDisp", "3228001048C1B3C1", "B2E80010", true)]
+    [CpuBudget(6, 26, 6, 7, 6, 3, 6, 3, "SignedCompareLive", "48C1B3C1", "48C1B3C1", false)]
+    [CpuBudget(4, 26, 4, 7, 4, 2, 4, 2, "PostCompare", "B2D05488", "B2D8", false)]
+    [CpuBudget(4, 28, 4, 7, 4, 2, 4, 2, "PostAddAddress", "D2D05488", "D2D8", false)]
+    [CpuBudget(4, 32, 4, 8, 4, 2, 4, 2, "PreSubAddress", "598893D0", "93E0", false)]
+    [CpuBudget(6, 36, 6, 8, 6, 3, 6, 3, "PostAddressAlias", "D0D05488", "D0D05488", false)]
+    public void SignedCompareAndAddressUpdate(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+
+    [Theory]
+    [CpuBudget(6, 24, 6, 7, 8, 2, 8, 2, "QuickHigh", "203C00010000", "70014840")]
+    [CpuBudget(6, 24, 6, 7, 8, 2, 8, 2, "QuickHighNegative", "203CFFE0FFFF", "70E04840")]
+    [CpuBudget(8, 32, 8, 7, 10, 3, 10, 3, "QuickByteMask", "203C000000FFD480", "70004600D480")]
+    [CpuBudget(8, 32, 8, 7, 10, 3, 10, 3, "QuickWordMask", "203C0000FFFFD480", "70004640D480")]
+    [CpuBudget(8, 32, 8, 7, 10, 3, 10, 3, "QuickNegativeMask", "203CFFFFFF00D480", "70FF4600D480")]
+    [CpuBudget(8, 32, 8, 7, 10, 3, 10, 3, "QuickPartialMask", "203C0000FF83D480", "707C4640D480")]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "QuickSignLive", "203C000000FF", "203C000000FF")]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "QuickZeroLive", "203CFFFFFF00", "203CFFFFFF00")]
+    [CpuBudget(8, 32, 8, 7, 10, 3, 10, 3, "QuickExtendChain", "243C00000087D181", "74784602D181")]
+    [CpuBudget(10, 32, 10, 8, 12, 4, 12, 4, "QuickUsedLong", "203C000000A5B70028007000", "785A4604B7047000")]
+    public void QuickLiteralConstruction(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected)
+    {
+        if (target is M68kCpuTarget.M68040 or M68kCpuTarget.M68060)
+            expected = shape == "QuickUsedLong" ? "283C000000A5B7047000" : input;
+        CheckSequence(target, model, bytes, cycles, shape, input, expected);
+    }
+
+    [Theory]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "ShuffleSubtract", "2200200292802001", "9082", true, false)]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "ShuffleSingle", "220092822001", "9082", true, false)]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "ShuffleCarry", "2200200292802001", "220092822001", true, true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "ShuffleLive", "2200200292802001", "90822200", false, false)]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "ShuffleXor", "22002002B1812001", "B580", true, true)]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "ShuffleAdd", "22002002D2802001", "D082", true, false)]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "ShuffleOr", "2200200282802001", "8082", true, true)]
+    public void ArithmeticCopyBack(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch, bool carry)
+    {
+        const M68kConditionCodeSet nzx = M68kConditionCodeSet.Negative |
+            M68kConditionCodeSet.Zero | M68kConditionCodeSet.Extend;
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch,
+            carry ? M68kConditionCodeSet.All : nzx, carry ? 31 : 28);
+    }
+
+    [Theory]
+    [CpuBudget(14, 46, 14, 12, 14, 5, 14, 5, "ConstantExit", false)]
+    [CpuBudget(16, 50, 16, 13, 16, 6, 16, 6, "SavedExit", true)]
+    public void AlternateReturn(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, bool preserve)
+    {
+        var a = new M68kAssembler();
+        const string found = "method:search:BB3";
+        EmitSequence(a, "72001218"); // MOVEQ #0,D1 / MOVE.B (A0)+,D1
+        a.EmitBranch(M68kCondition.Equal, found);
+        a.EmitWord(0x70FF);
+        a.SetInstructionEffects(a.Offset, new((ushort)(preserve ? 255 : 253), 0, 127, 128,
+            M68kConditionCodeSet.None, M68kConditionCodeSet.None, M68kMemorySet.Stack,
+            M68kMemorySet.None, 4, true, false));
+        a.EmitWord(0x4E75);
+        a.Mark(found);
+        EmitSequence(a, "52812001");
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, true,
+            M68kConditionCodeSet.None, 0, keepLiteral: preserve);
+        if (!preserve) Assert.Equal("70001018670470FF4E7552804E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "UseDouble", "2401D482D3C22400", "D281D3C12400", true)]
+    [CpuBudget(8, 42, 8, 10, 8, 4, 8, 4, "UseHalf", "2401E28A20C22400", "E28920C12400", true)]
+    [CpuBudget(10, 40, 10, 8, 10, 5, 10, 5, "UseSourceLive", "2401D482D3C22400", "2401D482D3C22400", false)]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "UseResultLive", "2401D482D3C2", "2401D482D3C2", true)]
+    [CpuBudget(10, 36, 10, 8, 10, 5, 10, 5, "UseSourceClobber", "24012200D6822400", "24012200D6822400", false)]
+    public void FinalUseCopy(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+
+    [Theory]
+    [CpuBudget(10, 40, 10, 11, 10, 5, 10, 5, "ReturnZero", "93C9", "7000")]
+    [CpuBudget(10, 40, 10, 11, 10, 5, 10, 5, "ReturnMinusOne", "327CFFFF", "70FF")]
+    [CpuBudget(12, 48, 12, 12, 12, 6, 12, 6, "ReturnBaseLive", "93C9", "")]
+    [CpuBudget(12, 44, 12, 10, 12, 6, 12, 6, "ReturnOldD0", "93C9", "")]
+    public void GuardedAddressResult(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string setup, string expected)
+    {
+        var a = new M68kAssembler();
+        const string exit = "method:guard:BB2";
+        EmitSequence(a, setup);
+        a.EmitWord(shape == "ReturnOldD0" ? (ushort)0x4A80 : (ushort)0x4A18);
+        a.EmitBranch(M68kCondition.Equal, exit);
+        a.EmitWord(0x2243); // MOVEA.L D3,A1
+        a.Mark(exit);
+        a.EmitWord(0x2009);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.None, 0, deadBase: shape != "ReturnBaseLive", keepLiteral: expected == "");
+        if (expected != "") Assert.Equal(expected + "4A18670220034E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(14, 52, 14, 13, 14, 7, 14, 7, "ShareLength", "2218700030012400534232827400", "241870003002534232827400", true)]
+    [CpuBudget(16, 60, 16, 14, 16, 8, 16, 8, "ShareGap", "221870003001D6862400534232827400", "241870003002D686534232827400", true)]
+    [CpuBudget(14, 52, 14, 13, 14, 7, 14, 7, "ShareCounterLive", "221870003001240053423282", "221870003001240053423282", true)]
+    [CpuBudget(18, 64, 18, 15, 18, 9, 18, 9, "ShareSourceLive", "2218700030012400534232827400D881", "2218700030012400534232827400D881", false)]
+    [CpuBudget(18, 64, 18, 15, 18, 9, 18, 9, "ShareEarlyUse", "221870003001D6822400534232827400", "221870003001D6822400534232827400", true)]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "SignedMinMax", "48C1304291C1D880", "304290C1D880", true)]
+    [CpuBudget(10, 40, 10, 9, 10, 5, 10, 5, "SignedMinMaxLive", "48C1304291C1D880", "48C1304291C1D880", false)]
+    [CpuBudget(8, 32, 8, 8, 8, 4, 8, 4, "SignedMinMaxFlags", "48C1304291C1", "48C1304291C1", true)]
+    [CpuBudget(14, 52, 14, 13, 14, 7, 14, 7, "MaskedLength", "201802800000FFFF2400534232827400", "241870003002534232827400", false)]
+    [CpuBudget(16, 60, 16, 14, 16, 8, 16, 8, "MaskedGap", "201802800000FFFFD6842400534232827400", "241870003002D684534232827400", false)]
+    [CpuBudget(16, 60, 16, 14, 16, 6, 16, 6, "MaskedHighLive", "201802800000FFFF240053423282", "201802800000FFFF240053423282", false)]
+    [CpuBudget(20, 68, 20, 17, 20, 8, 20, 8, "MaskedNegative", "201802800000FFFF5BC32400534232827400", "201802800000FFFF5BC32400534232827400", false)]
+    [CpuBudget(16, 64, 16, 16, 16, 8, 16, 8, "OverwrittenRaw", "22187000300122112400534232827400", "2418700030022211534232827400", false)]
+    [CpuBudget(20, 76, 20, 18, 20, 10, 20, 10, "ReadBeforeOverwrite", "221870003001D68122112400534232827400", "221870003001D68122112400534232827400", false)]
+    [CpuBudget(12, 48, 12, 12, 12, 6, 12, 6, "DeadLength", "201802800000FFFF24005342328274007000", "24185342328274007000", false)]
+    [CpuBudget(18, 64, 18, 15, 18, 9, 18, 9, "ObservedLength", "201802800000FFFFD68024005342328274007000", "241870003002D6805342328274007000", false)]
+    public void WordCounterAndAddressUses(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+
+    [Theory]
+    [CpuBudget(6, 36, 6, 8, 6, 3, 6, 3, "SeparatedBase", "2218D6842241", "2258D684", true)]
+    [CpuBudget(6, 32, 6, 6, 6, 3, 6, 3, "SeparatedZero", "7200D6842241", "93C9D684", true)]
+    [CpuBudget(8, 36, 8, 9, 8, 4, 8, 4, "SeparatedRead", "221826092241", "221826092241", true)]
+    [CpuBudget(8, 40, 8, 9, 8, 4, 8, 4, "SeparatedFlags", "2218D5C42241", "2218D5C42241", true)]
+    [CpuBudget(8, 40, 8, 9, 8, 4, 8, 4, "SeparatedData", "2218D6842241", "2218D6842241", false)]
+    [CpuBudget(8, 40, 8, 9, 8, 4, 8, 4, "SeparatedUse", "2218D6812241", "2218D6812241", true)]
+    public void SeparatedAddressRegisters(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+
+    [Theory]
+    [CpuBudget(12, 52, 12, 12, 12, 6, 12, 6, "DirectBase", true)]
+    [CpuBudget(14, 56, 14, 13, 14, 7, 14, 7, "LiveOnEmpty", false)]
+    public void GuardedAddressRegisters(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, bool deadOnEmpty)
+    {
+        var a = new M68kAssembler();
+        const string exit = "method:base:BB2";
+        EmitSequence(a, "22184A80");
+        a.EmitBranch(M68kCondition.Equal, exit);
+        a.Mark("method:base:BB1");
+        EmitSequence(a, "2241D3C42A09");
+        a.Mark(exit);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, true,
+            M68kConditionCodeSet.All, 31, deadBase: deadOnEmpty, keepLiteral: !deadOnEmpty);
+        if (deadOnEmpty) Assert.Equal("22584A806704D3C42A094E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "ClearByte", "103C0000", "4200", false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "ClearWord", "303C0000", "4240", false)]
+    [CpuBudget(6, 24, 6, 6, 6, 3, 6, 3, "QuickByte", "123C0080D801", "7280D801", true)]
+    [CpuBudget(6, 24, 6, 6, 6, 3, 6, 3, "QuickWord", "323CFFFFD841", "72FFD841", true)]
+    [CpuBudget(6, 24, 6, 6, 6, 3, 6, 3, "ByteMinimum", "323C00FFD801", "72FFD801", true)]
+    [CpuBudget(8, 28, 8, 7, 8, 3, 8, 3, "WordMinimumLive", "323C00FFD801", "323C00FFD801", false)]
+    [CpuBudget(10, 32, 10, 9, 10, 4, 10, 4, "NegativeLiteralFlag", "323C00FF5BC2D801", "323C00FF5BC2D801", true)]
+    [CpuBudget(10, 32, 10, 9, 10, 4, 10, 4, "ZeroLiteralFlag", "323C010057C2D801", "323C010057C2D801", true)]
+    public void PartialLiterals(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+
+    [Theory]
+    [CpuBudget(20, 152, 20, 46, 20, 18, 20, 18, "ReturnCalculation", true)]
+    [CpuBudget(22, 156, 22, 47, 22, 19, 22, 19, "ReturnCalculationLive", false)]
+    public void ReductionWithFinalArithmetic(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, bool scratch)
+    {
+        var a = new M68kAssembler();
+        const string loop = "method:combined:BB1";
+        EmitSequence(a, "720074037000");
+        a.Mark(loop);
+        EmitSequence(a, "1018D280");
+        a.EmitDbra(2, loop);
+        EmitSequence(a, "2001D080D084");
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, scratch,
+            M68kConditionCodeSet.All, 31, keepLiteral: !scratch);
+        if (scratch) Assert.Equal("7000740372001218D08151CAFFFAD080D0844E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(6, 32, 6, 7, 6, 2, 6, 2, "ShortPointer", "327C30402251", "22783040", false)]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "ShortSignedPointer", "327C30403251", "32783040", false)]
+    [CpuBudget(6, 32, 6, 7, 6, 2, 6, 2, "ShortLong", "327C30402011", "20383040", true)]
+    [CpuBudget(6, 28, 6, 7, 6, 2, 6, 2, "ShortWord", "327C30403011", "30383040", true)]
+    [CpuBudget(6, 28, 6, 7, 6, 2, 6, 2, "ShortByte", "327C30401011", "10383040", true)]
+    [CpuBudget(8, 36, 8, 9, 8, 3, 8, 3, "ShortLive", "327C30402011", "327C30402011", false)]
+    public void AbsoluteMemoryWidths(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool deadBase)
+    {
+        var a = new M68kAssembler();
+        EmitSequence(a, input);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.All, 31, deadBase: deadBase, keepLiteral: input == expected);
+        Assert.Equal(expected + "4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(18, 68, 18, 16, 18, 8, 18, 8, "PairedLength")]
+    public void PairedAddressAndCounterPreserveAlignment(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        EmitSequence(a, "221870003001327C3040225124005342");
+        const string aligned = "method:paired:BB1";
+        a.Mark(aligned);
+        if (target == M68kCpuTarget.M68020) a.RequestLongAlignment(aligned);
+        EmitSequence(a, "30827400");
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, true,
+            M68kConditionCodeSet.All, 31);
+        Assert.Equal("241870003002227830405342308274004E75", Convert.ToHexString(code));
+        Assert.Equal(12, a.Link(0x10000, new Dictionary<string, uint>()).Labels[aligned]);
+    }
+
+    [Theory]
+    [CpuBudget(4, 36, 4, 9, 4, 2, 4, 2, "RamOr", "221082832081", "8790", true, true)]
+    [CpuBudget(4, 28, 4, 7, 4, 2, 4, 2, "RamAnd", "3210C2433081", "C750", true, true)]
+    [CpuBudget(4, 28, 4, 7, 4, 2, 4, 2, "RamXor", "1210B7011081", "B710", true, true)]
+    [CpuBudget(8, 52, 8, 10, 8, 4, 8, 4, "RamRun", "2082214300042144000841E8000C", "20C220C320C4", false, true)]
+    [CpuBudget(6, 40, 6, 8, 6, 3, 6, 3, "RamPair", "2082214300045088", "20C220C3", false, true)]
+    [CpuBudget(8, 48, 8, 10, 8, 4, 8, 4, "RamOrLive", "221082832081", "221082832081", false, true)]
+    [CpuBudget(8, 48, 8, 10, 8, 4, 8, 4, "NoRam", "221082832081", "221082832081", true, false)]
+    [CpuBudget(16, 68, 16, 14, 16, 5, 16, 5, "NoRamRun", "2082214300042144000841E8000C", "2082214300042144000841E8000C", false, false)]
+    public void NativeRamOperands(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch, bool enabled)
+    {
+        var a = new M68kAssembler {
+            GeneratedCodeSizeOptions = new() { FoldNativeRamUpdates = enabled },
+            GeneratedCodeSizeRanges = [("start", "end")]
+        };
+        a.Mark("start");
+        EmitSequence(a, input);
+        a.Mark("end");
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, scratch,
+            M68kConditionCodeSet.All, 31, keepLiteral: expected == input);
+        Assert.Equal(expected + "4E75", Convert.ToHexString(code));
+    }
+    [Theory]
+    [CpuBudget(14, 132, 14, 43, 14, 15, 14, 15, "ByteSeed", "70001018D680", true)]
+    [CpuBudget(14, 132, 14, 43, 14, 15, 14, 15, "WordSeed", "70003018D680", true)]
+    [CpuBudget(14, 132, 14, 43, 14, 15, 14, 15, "ConstantSeed", "78073018D684", true)]
+    [CpuBudget(14, 144, 14, 46, 14, 18, 14, 18, "DirtySeed", "700010188083", false)]
+    [CpuBudget(16, 168, 16, 50, 16, 18, 16, 18, "IndexedSeed", "700010300000D680", false)]
+    [CpuBudget(12, 112, 12, 34, 12, 14, 12, 14, "ObservedSeedFlags", "7000D784", false)]
+    [CpuBudget(14, 144, 14, 46, 14, 18, 14, 18, "ExternalSeed", "70001018D680", false)]
+    public void CountedLoopSeed(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string body, bool skip)
+    {
+        var a = new M68kAssembler();
+        const string loop = "method:seed:BB1";
+        a.EmitWord(0x7403);
+        a.Mark(loop);
+        EmitSequence(a, body[..4]);
+        if (shape == "ExternalSeed") a.Mark("external_entry");
+        EmitSequence(a, body[4..]);
+        a.EmitDbra(2, loop);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.All, 31, sameSize: skip, keepLiteral: !skip);
+        int displacement = (skip ? 0 : -2) - body.Length / 2;
+        Assert.Equal($"7403{body}51CA{(ushort)displacement:X4}4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [InlineData("cursorStride", "D0505288")]
+    [InlineData("cursorStack", "D057548F")]
+    [InlineData("cursorObserved", "D05022085488")]
+    [InlineData("cursorMemory", "D05024115488")]
+    [InlineData("cursorTrap", "80D05488")]
+    [InlineData("cursorEntry", "D0505488")]
+    [InlineData("cursorEffects", "D0505488")]
+    [InlineData("highIndex", "48C024300800")]
+    [InlineData("highEntry", "E080E0803080D880")]
+    [InlineData("flagsEntry", "48404A80")]
+    public void IndirectAndUpperBitsGuards(string shape, string words)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = new M68kAssembler();
+            EmitSequence(a, words[..4]);
+            if (shape.EndsWith("Entry", StringComparison.Ordinal)) a.Mark("external_entry");
+            if (shape == "cursorEffects")
+                a.SetInstructionEffects(0, new(1, 1, 1, 0, M68kConditionCodeSet.None,
+                    M68kConditionCodeSet.All, M68kMemorySet.Indirect, M68kMemorySet.None, 0, true, false));
+            EmitSequence(a, words[4..]);
+            a.SetInstructionEffects(a.Offset, new(255, 0, 127, 128, M68kConditionCodeSet.All,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            var before = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            a.OptimizeForCpu(target);
+            Assert.Equal(before, a.Link(0x10000, new Dictionary<string, uint>()).Bytes);
+        }
+    }
+
+    [Theory]
+    [CpuBudget(10, 216, 10, 70, 10, 18, 10, 18, "AddressInputAdd", "2240", "D3D8", "", "D098")]
+    [CpuBudget(10, 168, 10, 54, 10, 18, 10, 18, "AddressInputCount", "2240", "5289", "", "5280")]
+    [CpuBudget(14, 176, 14, 56, 14, 20, 14, 20, "AddressInputOld", "2240", "D3C0", "", "")]
+    [CpuBudget(12, 172, 12, 55, 12, 19, 12, 19, "AddressCount", "93C9", "5289", "7000", "5280")]
+    [CpuBudget(12, 172, 12, 55, 12, 19, 12, 19, "AddressDown", "93C9", "5389", "7000", "5380")]
+    [CpuBudget(12, 220, 12, 71, 12, 19, 12, 19, "AddressTotal", "93C9", "D3D8", "7000", "D098")]
+    [CpuBudget(12, 228, 12, 73, 12, 19, 12, 19, "AddressDiff", "2258", "93D8", "2018", "9098")]
+    [CpuBudget(14, 324, 14, 89, 14, 27, 14, 27, "AddressInPlace", "2258", "D3D020C9", "2018", "D09020C0")]
+    [CpuBudget(12, 172, 12, 55, 12, 19, 12, 19, "AddressReg", "93C9", "D3C3", "7000", "D083")]
+    [CpuBudget(12, 172, 12, 55, 12, 19, 12, 19, "AddressRegSub", "93C9", "93C3", "7000", "9083")]
+    [CpuBudget(14, 212, 14, 72, 14, 20, 14, 20, "AddressWordTotal", "93C9", "D2D8", "", "")]
+    [CpuBudget(14, 180, 14, 56, 14, 20, 14, 20, "AddressOldResult", "93C9", "D3C0", "", "")]
+    [CpuBudget(14, 180, 14, 56, 14, 20, 14, 20, "AddressCounterLive", "93C9", "5289", "", "")]
+    [CpuBudget(14, 228, 14, 72, 14, 20, 14, 20, "AddressExtend", "93C9", "D3D8", "", "")]
+    [CpuBudget(16, 268, 16, 79, 16, 35, 16, 35, "AddressCompare", "93C9", "D3C3B3C456C5", "7000", "D083B08456C5")]
+    [CpuBudget(16, 332, 16, 95, 16, 35, 16, 35, "AddressCompareMemory", "93C9", "D3C3B3D856C5", "7000", "D083B09856C5")]
+    [CpuBudget(18, 276, 18, 80, 18, 36, 18, 36, "CompareAddressWord", "93C9", "D3C3B2C456C5", "", "")]
+    [CpuBudget(18, 276, 18, 80, 18, 36, 18, 36, "CompareResultLive", "93C9", "D3C3B3C056C5", "", "")]
+    public void AddressReductions(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string seed, string body, string directSeed, string directBody)
+    {
+        var a = new M68kAssembler();
+        const string loop = "method:accumulate:BB1";
+        EmitSequence(a, seed + "7407");
+        a.Mark(loop);
+        EmitSequence(a, body);
+        a.EmitDbra(2, loop);
+        a.EmitWord(0x2009); // MOVE.L A1,D0
+        bool extend = shape == "AddressExtend";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            extend ? M68kConditionCodeSet.Extend : M68kConditionCodeSet.None, extend ? 16 : 0,
+            deadBase: shape != "AddressCounterLive", keepLiteral: directBody == "");
+        if (directBody == "") return;
+        var displacement = unchecked((ushort)(-2 - directBody.Length / 2));
+        Assert.Equal($"{directSeed}7407{directBody}51CA{displacement:X4}4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(6, 38, 6, 8, 6, 3, 6, 3, "AddressRead", "2218D3C1D880", "D3D8D880", true)]
+    [CpuBudget(6, 36, 6, 8, 6, 3, 6, 3, "AddressReadWord", "3210D2C1D880", "D2D0D880", true)]
+    [CpuBudget(8, 40, 8, 8, 8, 3, 8, 3, "AddressSubtract", "3228000692C1D880", "92E80006D880", true)]
+    [CpuBudget(8, 44, 8, 9, 8, 4, 8, 4, "AddressMemoryLive", "2218D3C1D880", "2218D3C1D880", false)]
+    [CpuBudget(6, 36, 6, 8, 6, 3, 6, 3, "AddressMemoryFlags", "2218D3C1", "2218D3C1", true)]
+    [CpuBudget(8, 44, 8, 9, 8, 4, 8, 4, "AddressMemoryBase", "2218D1C1D880", "2218D1C1D880", true)]
+    [CpuBudget(8, 40, 8, 9, 8, 4, 8, 4, "AddressReadNarrow", "3218D3C1D880", "3218D3C1D880", true)]
+    public void AddressMemoryArithmetic(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+
+    [Theory]
+    [CpuBudget(10, 78, 12, 30, 12, 4, 12, 4, "ProductBase", "C1C1", "4C010800")]
+    [CpuBudget(10, 54, 12, 49, 12, 4, 12, 4, "QuotientBase", "81C1", "4C410802")]
+    [CpuBudget(10, 46, 12, 46, 12, 4, 12, 4, "UnsignedBase", "80C1", "4C410002")]
+    public void ArithmeticBaseLifetime(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string word, string wide)
+    {
+        var a = new M68kAssembler();
+        string operation = target == M68kCpuTarget.M68000 ? word : wide;
+        EmitSequence(a, "327C304020117207" + operation);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.All, 31, deadBase: true);
+        Assert.Equal("203830407207" + operation + "4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(14, 112, 16, 35, 14, 11, 14, 11, "PaddedBase", false)]
+    [CpuBudget(20, 320, 20, 138, 20, 20, 20, 20, "PairedBase", true)]
+    [CpuBudget(16, 120, 16, 34, 16, 12, 16, 12, "RemovePadding", false)]
+    public void AlignedLoopOperands(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, bool transfer)
+    {
+        var a = new M68kAssembler();
+        const string loop = "method:aligned:BB1";
+        string extra = shape == "PaddedBase" ? "" : "D880";
+        EmitSequence(a, (transfer ? "327C3040221122417403" : "327C304020117403") + extra);
+        a.Mark(loop);
+        if (target == M68kCpuTarget.M68020) a.RequestLongAlignment(loop);
+        EmitSequence(a, transfer ? "3218C3C3D081" : "D083");
+        a.EmitDbra(2, loop);
+        bool keep = target == M68kCpuTarget.M68020 && shape == "PaddedBase";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.All, 31, deadBase: !transfer, keepLiteral: keep);
+        string setup = transfer ? "227830407403" : keep ? "327C304020117403" : "203830407403";
+        string body = transfer ? "3218C3C3D08151CAFFF8" : "D08351CAFFFC";
+        Assert.Equal(setup + extra + body + "4E75", Convert.ToHexString(code));
+    }
+
+    [Fact]
+    public void AlignedLoopWithAnIndependentEntryKeepsItsBase()
+    {
+        var a = new M68kAssembler();
+        const string entry = "method:independent:BB1", loop = "method:independent:BB2";
+        a.EmitBranch(M68kCondition.Equal, entry);
+        EmitSequence(a, "327C30402011");
+        a.Mark(entry);
+        a.EmitWord(0x7403);
+        a.Mark(loop);
+        a.RequestLongAlignment(loop);
+        a.EmitWord(0xD083);
+        a.EmitDbra(2, loop);
+        a.EmitWord(0x4E75);
+        a.OptimizeForCpu(M68kCpuTarget.M68020);
+        Assert.Contains(a.GetInstructionStream(), op => op.Opcode == 0x327C);
+    }
+
+    [Theory]
+    [CpuBudget(14, 54, 14, 13, 14, 5, 14, 5, "CarryXor", false)]
+    [CpuBudget(14, 54, 14, 13, 14, 5, 14, 5, "CarryOr", true)]
+    public void ShiftCarriesTheConditionIntoAConstantChoice(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, bool arithmetic)
+    {
+        var a = ShiftChoice(arithmetic, "");
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, true,
+            M68kConditionCodeSet.All, 31, deadData: 4);
+        Assert.StartsWith(arithmetic ? "E2806406008012345678" : "E28864060A8012345678",
+            Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [InlineData("live-temp")]
+    [InlineData("live-mask")]
+    [InlineData("wrong-bit")]
+    [InlineData("wrong-count")]
+    [InlineData("public-join")]
+    [InlineData("public-arm")]
+    [InlineData("other-entry")]
+    public void ShiftedBitChoiceRequiresPrivateArmsAndDeadTemporaries(string variant)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = ShiftChoice(false, variant);
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            Assert.DoesNotContain(a.GetInstructionStream(), op => (op.Opcode & 0xFF00) == 0x6400);
+        }
+    }
+
+    private static M68kAssembler ShiftChoice(bool arithmetic, string variant)
+    {
+        const string join = "method:choice:BB1", arm = "method:choice:BB2", exit = "method:choice:BB3";
+        var a = new M68kAssembler();
+        if (variant == "other-entry") a.EmitBranch(M68kCondition.Equal, join);
+        a.EmitWord(0x2200);
+        a.EmitWord((ushort)(variant == "wrong-count" ? 0xE489 : arithmetic ? 0xE281 : 0xE289));
+        a.EmitWord((ushort)(variant == "wrong-bit" ? 0x7402 : 0x7401));
+        a.EmitWord(0xC082);
+        a.EmitBranch(M68kCondition.NotEqual, arm);
+        a.EmitWord(0x7400);
+        a.Mark(join);
+        if (variant == "public-join") a.Mark("external:join");
+        a.EmitWord((ushort)(arithmetic ? 0x8282 : 0xB581));
+        a.EmitWord(0x2001);
+        a.EmitBranch(M68kCondition.True, exit);
+        a.Mark(arm);
+        if (variant == "public-arm") a.Mark("external:arm");
+        EmitSequence(a, "243C12345678");
+        a.EmitBranch(M68kCondition.True, join);
+        a.Mark(exit);
+        a.EmitWord((ushort)(variant == "live-mask" ? 0x2442 : variant == "live-temp" ? 0x2441 : 0x2445));
+        return a;
+    }
+
+    [Theory]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "LiteralAndByte", "C001", "02000078")]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "LiteralOrByte", "8001", "00000078")]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "LiteralXorByte", "B300", "0A000078")]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "LiteralCmpByte", "B001", "0C000078")]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "LiteralSubByte", "9001", "04000078")]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "LiteralSubWord", "9041", "04405678")]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "LiteralSubLong", "9081", "048012345678")]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "LiteralAddByte", "D001", "06000078")]
+    [CpuBudget(8, 30, 8, 7, 8, 2, 8, 2, "LiteralCmpLong", "B081", "0C8012345678")]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "LiteralAndLong", "C081", "028012345678")]
+    public void LiteralOperandsRespectConsumerWidthAcrossIlMarkers(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string operation, string expected)
+    {
+        var a = new M68kAssembler();
+        EmitSequence(a, "223C12345678");
+        a.Mark("method:literal:IL_0004");
+        EmitSequence(a, operation);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, true, M68kConditionCodeSet.All, 31);
+        Assert.Equal(expected + "4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(12, 172, 12, 55, 12, 19, 12, 19, "RotatedEntry", false, 8)]
+    [CpuBudget(18, 202, 18, 64, 18, 22, 18, 22, "DisplacedEntry", true, 8)]
+    [CpuBudget(18, 2362, 18, 784, 18, 262, 18, 262, "RotatedLastQuick", true, 128)]
+    [CpuBudget(18, 166, 18, 52, 18, 18, 18, 18, "RegisterLimitEntry", true, 6)]
+    public void RotatedCounterUsesOneBackEdge(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, bool displaced, int count)
+    {
+        var a = RotatedCounter(displaced, count, shape == "RegisterLimitEntry" ? "register" : "");
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, true, M68kConditionCodeSet.None, 0,
+            deadData: shape == "RegisterLimitEntry" ? 4 : 0);
+        Assert.Contains(a.GetInstructionStream(), op => op.Opcode == 0x51C9);
+    }
+
+    [Theory]
+    [InlineData("limit-result")]
+    [InlineData("limit-entry")]
+    [InlineData("counter-read")]
+    [InlineData("counter-result")]
+    [InlineData("live-flags")]
+    [InlineData("named")]
+    [InlineData("alternate")]
+    [InlineData("zero")]
+    [InlineData("wide")]
+    public void RotatedCounterRequiresAPrivateNonemptyLoop(string variant)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = RotatedCounter(true, variant == "zero" ? 0 : variant == "wide" ? 65537 : 8, variant);
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            Assert.DoesNotContain(a.GetInstructionStream(), op => op.Opcode == 0x51C9);
+        }
+    }
+
+    private static M68kAssembler RotatedCounter(bool displaced, int count, string variant)
+    {
+        var a = new M68kAssembler();
+        const string init = "method:counter:BB0", body = "method:counter:BB1";
+        const string test = "method:counter:BB2", exit = "method:counter:BB3";
+        if (variant == "alternate") a.EmitBranch(M68kCondition.Equal, test);
+        if (displaced) a.EmitBranch(M68kCondition.True, init);
+        else Seed();
+        a.Mark(body);
+        if (variant == "named") a.Mark("public:body");
+        a.EmitWord((ushort)(variant == "counter-read" ? 0xD081 : 0x5480));
+        a.EmitWord(0x5281);
+        a.Mark(test);
+        if (variant is "register" or "limit-entry" or "limit-result")
+        {
+            a.EmitWord((ushort)(0x7400 | count));
+            if (variant == "limit-entry") a.Mark("public:compare");
+            a.EmitWord(0xB282);
+        }
+        else
+        {
+            a.EmitWord(0x0C81);
+            a.EmitLong((uint)count);
+        }
+        a.EmitBranch(M68kCondition.LessThan, body);
+        if (displaced)
+        {
+            a.EmitBranch(M68kCondition.True, exit);
+            Seed();
+        }
+        a.Mark(exit);
+        a.EmitWord((ushort)(variant switch
+        {
+            "counter-result" => 0xD081, "limit-result" => 0xD082, "live-flags" => 0x57C0, _ => 0x2445
+        }));
+        return a;
+
+        void Seed()
+        {
+            a.Mark(init);
+            a.EmitWord(0x7200);
+            a.EmitBranch(M68kCondition.True, test);
+        }
+    }
+
+    [Theory]
+    [CpuBudget(6, 32, 6, 6, 6, 3, 6, 3, "TermsSum", "2200D282D681", "D680D682")]
+    [CpuBudget(6, 32, 6, 6, 6, 3, 6, 3, "TermsDiff", "22009282D681", "D6809682")]
+    [CpuBudget(6, 32, 6, 6, 6, 3, 6, 3, "TermsNegated", "2200D2829681", "96809682")]
+    [CpuBudget(6, 32, 6, 6, 6, 3, 6, 3, "TermsSubtractDiff", "220092829681", "9680D682")]
+    [CpuBudget(6, 32, 6, 6, 6, 3, 6, 3, "TermsLeftAlias", "2200D282D081", "D080D082")]
+    [CpuBudget(6, 32, 6, 6, 6, 3, 6, 3, "TermsRightAlias", "2202D280D081", "D080D082")]
+    public void ReassociatedTermsKeepBothInputsAndResultFlags(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected) =>
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, true,
+            M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero, 12);
+
+    [Theory]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "TermsCarry", "2200D282D681", true)]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "TermsLive", "22009282D681", false)]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "TermsTwice", "2200D280D081", true)]
+    public void ReassociatedTermsNeedDeadCarryAndScratch(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, bool scratch) =>
+        CheckSequence(target, model, bytes, cycles, shape, input, input, scratch);
+
+    [Theory]
+    [CpuBudget(8, 88, 8, 33, 8, 4, 8, 4, "ProductUpperBits", "221824413218C3D0", "24583218C3D0")]
+    [CpuBudget(8, 88, 8, 33, 8, 4, 8, 4, "ProductUpperPost", "221824413218C3D8", "24583218C3D8")]
+    [CpuBudget(8, 40, 8, 8, 8, 3, 8, 3, "ZeroBase", "327C3040201193C9", "2038304093C9")]
+    public void OverwrittenPointerAndProductInputsCanShareStorage(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected) =>
+        CheckSequence(target, model, bytes, cycles, shape, input, expected);
+
+    [Theory]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "ZeroAdd", "7200D081", "4A80")]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "ZeroSubtract", "72009081", "4A80")]
+    public void AddOrSubtractZeroRequiresDeadExtend(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected) =>
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, true,
+            M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend, 15);
+
+    [Theory]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "ZeroAddX", "7200D081", "7200D081", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "ZeroSubtractX", "72009081", "72009081", true)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "ZeroAnd", "7200C081", "7000", true)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "ZeroOr", "72008081", "4A80", true)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "ZeroXor", "7200B380", "4A80", true)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "AllAnd", "72FFC081", "4A80", true)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "AllOr", "72FF8081", "70FF", true)]
+    [CpuBudget(4, 22, 4, 5, 4, 2, 4, 2, "AllXor", "72FFB380", "4680", true)]
+    [CpuBudget(6, 34, 6, 8, 6, 3, 6, 3, "ZeroSubtractLoad", "221870009081", "20184480", true)]
+    [CpuBudget(8, 40, 8, 9, 8, 4, 8, 4, "ZeroSubtractLive", "221870009081", "221870009081", false)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "ZeroScratchLive", "7200C081", "7200C081", false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "DeadAddress", "327C30002248224A", "224A", false)]
+    [CpuBudget(8, 36, 8, 8, 8, 3, 8, 3, "LiveAddress", "327C30002011224A", "20383000224A", false)]
+    public void IdentityAndConstantResultsPreserveObservableEffects(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected, bool scratch) =>
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+
+    [Theory]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "ByteModuloAdd", "2400D4810282000000FF", "74001400D401")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "WordModuloSub", "2400948102820000FFFF", "740034009441")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "WordModuloAnd", "2400C48102820000FFFF", "74003400C441")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "ByteModuloOr", "240084810282000000FF", "740014008401")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "ByteModuloXor", "2400B3820282000000FF", "74001400B302")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "DoubleByte", "2400D4820282000000FF", "74001400D402")]
+    public void MaskedArithmeticNeedsOnlyLowInputsAndZero(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected) =>
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, false,
+            M68kConditionCodeSet.Zero, 4);
+
+    [Theory]
+    [CpuBudget(12, 44, 12, 9, 12, 4, 12, 4, "ByteModuloExtend", "2400D4810282000000FF")]
+    [CpuBudget(12, 40, 12, 9, 12, 4, 12, 4, "WordModuloSign", "2400B38202820000FFFF")]
+    [CpuBudget(12, 44, 12, 9, 12, 4, 12, 4, "WordModuloCarry", "2400948102820000FFFF")]
+    [CpuBudget(12, 44, 12, 9, 12, 4, 12, 4, "IrregularMask", "2400D48102820000FF01")]
+    public void MaskedArithmeticKeepsLiveFlagsAndNoncontiguousMasks(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input) =>
+        CheckSequence(target, model, bytes, cycles, shape, input,
+            // The final ANDI.L still sets the sign. EOR does not write X.
+            target == M68kCpuTarget.M68000 && shape == "WordModuloSign" ? "2400B34202820000FFFF" : input);
+
+    [Theory]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "AddressCopyLong", "22082001", "2008", true)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "AddressCopyWord", "22083001", "3008", true)]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "AddressAddLong", "2208D081", "D088", true)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "AddressAddWord", "2208D041", "D048", true)]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "AddressSubtractLong", "22089081", "9088", true)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "AddressSubtractWord", "22089041", "9048", true)]
+    [CpuBudget(4, 22, 4, 5, 4, 2, 4, 2, "AddressCompareLong", "2208B081", "B088", true)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "AddressCompareWord", "2208B041", "B048", true)]
+    [CpuBudget(6, 24, 6, 6, 6, 3, 6, 3, "AddressByte", "2208D001", "2208D001", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "AddressLiveData", "2208D081", "2208D081", false)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "AddressBitwise", "2208C081", "2208C081", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "AddressSelf", "2208D281", "2208D281", false)]
+    public void AddressRegisterSourcesNeedSupportedWidthsAndDeadScratch(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected, bool scratch) =>
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+
+    [Theory]
+    [CpuBudget(6, 62, 8, 10, 8, 3, 8, 3, "ScaleThree", "7203", "2200E388D081", false)]
+    [CpuBudget(6, 62, 8, 10, 8, 3, 8, 3, "ScaleSeven", "7207", "2200E7889081", false)]
+    [CpuBudget(6, 64, 8, 10, 8, 3, 8, 3, "ScaleMinusSeven", "72F9", "2200E7899081", false)]
+    [CpuBudget(8, 70, 8, 10, 10, 4, 10, 4, "ScaleAdjusted", "727F5441", "2200EF88D081", false)]
+    [CpuBudget(8, 70, 10, 28, 10, 4, 10, 4, "ScaleAdjustedX", "727F5441", "", true)]
+    [CpuBudget(6, 66, 8, 27, 8, 3, 8, 3, "ScaleFlags", "7205", "", true)]
+    public void LongProductsSelectShiftAndAddOnlyAtACycleWin(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string literal, string shift, bool live)
+    {
+        var a = new M68kAssembler();
+        string input = literal + (target == M68kCpuTarget.M68000 ? "C1C1" : "4C010800");
+        EmitSequence(a, input);
+        bool fold = target == M68kCpuTarget.M68020 && !live;
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, true,
+            live ? M68kConditionCodeSet.All : M68kConditionCodeSet.None, live ? 31 : 0,
+            sameSize: fold && literal.Length == 4, keepLiteral: !fold);
+        Assert.Equal((fold ? shift : input) + "4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "DeadOperandCopy", "2202", true)]
+    [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "DeadOperandAddress", "2208", true)]
+    [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "DeadOperandQuick", "7219", true)]
+    [CpuBudget(10, 40, 10, 9, 10, 5, 10, 5, "LiveOperandCopy", "2202", false)]
+    public void PairedResultCopiesNeedADeadDestinationAndDeadFlags(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string copy, bool dead)
+    {
+        var a = new M68kAssembler();
+        a.EmitWord(0x4A80);
+        a.EmitBranch(M68kCondition.Equal, "method:paired:BB1");
+        EmitSequence(a, copy + "D083");
+        a.Mark("method:paired:BB1");
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, dead,
+            M68kConditionCodeSet.All, 31, keepLiteral: !dead);
+        if (dead) Assert.Equal("4A806702D0834E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "UnusedConversion", false)]
+    [CpuBudget(10, 36, 10, 9, 10, 5, 10, 5, "LiveConversion", true)]
+    public void PointerDifferencesRespectIndependentEntries(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, bool incoming)
+    {
+        var a = new M68kAssembler();
+        const string label = "generated:conv-i8-nonnegative:0";
+        if (incoming)
+        {
+            a.EmitWord(0x4A80);
+            a.EmitBranch(M68kCondition.Equal, label);
+        }
+        a.EmitWord(0x2208);
+        a.Mark(label);
+        a.EmitWord(0x2001);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, true,
+            M68kConditionCodeSet.All, 31, keepLiteral: incoming);
+        if (!incoming) Assert.Equal("20084E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(6, 24, 6, 8, 6, 3, 6, 3, "SignedHighFull", true, false)]
+    [CpuBudget(6, 24, 6, 7, 6, 3, 6, 3, "UnsignedHighFull", false, false)]
+    [CpuBudget(6, 64, 6, 10, 6, 3, 6, 3, "SignedHighCarry", true, true)]
+    [CpuBudget(6, 64, 6, 10, 6, 3, 6, 3, "UnsignedHighCarry", false, true)]
+    public void FullHighWordKeepsRequiredFlags(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, bool signed, bool carry)
+    {
+        string input = signed ? "E080E080" : "E088E088";
+        var live = M68kConditionCodeSet.All;
+        if (!carry) live &= ~(M68kConditionCodeSet.Carry | M68kConditionCodeSet.Extend);
+        string expected = !carry && target is M68kCpuTarget.M68000 or M68kCpuTarget.M68020
+            ? signed ? "484048C0" : "42404840"
+            : input;
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, live: live, flags: carry ? 31 : 14);
+    }
+
+    [Theory]
+    [CpuBudget(10, 78, 10, 12, 10, 5, 10, 5, "LongCountASR", "2218B380E080EE80", "2218B380720FE2A0", true)]
+    [CpuBudget(10, 70, 10, 12, 10, 5, 10, 5, "LongCountLSR", "2218B380E088E688", "2218B380720BE2A8", true)]
+    [CpuBudget(10, 76, 10, 13, 10, 5, 10, 5, "LongCountLSL", "2218B380E188ED88", "2218B380720EE3A8", true)]
+    [CpuBudget(10, 72, 10, 13, 10, 5, 10, 5, "WordCountLSL", "2218B380E148EB48", "2218B380720DE368", true)]
+    [CpuBudget(8, 70, 8, 11, 8, 4, 8, 4, "CountNextDef", "E088EE882210", "720FE2A82210", false)]
+    [CpuBudget(10, 82, 10, 14, 10, 5, 10, 5, "LiveCountScratch", "2218B380E080EE80", "2218B380E080EE80", false)]
+    [CpuBudget(6, 62, 6, 10, 6, 3, 6, 3, "CountNoScratch", "E080EE80", "E080EE80", false)]
+    [CpuBudget(6, 58, 6, 8, 6, 3, 6, 3, "SavedCount", "720FE080EE80", "720FE2A0", false)]
+    [CpuBudget(10, 82, 10, 16, 10, 5, 10, 5, "CountOverflow", "2218B380E180EF80", "2218B380E180EF80", true)]
+    [CpuBudget(10, 78, 10, 13, 10, 5, 10, 5, "CountVDead", "2218B380E180EF80", "2218B380720FE3A0", true)]
+    public void AdjacentShiftsUseExistingRegisters(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected, bool scratch)
+    {
+        if (target is M68kCpuTarget.M68040 or M68kCpuTarget.M68060 && input.Length == expected.Length)
+            expected = input;
+        var live = M68kConditionCodeSet.All;
+        if (shape == "CountVDead") live &= ~M68kConditionCodeSet.Overflow;
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch,
+            live, shape == "CountVDead" ? 29 : 31);
+    }
+
+    [Theory]
+    [CpuBudget(16, 60, 16, 16, 16, 8, 16, 8, "ReturnByteOnly", "1018B10320049083", true)]
+    [CpuBudget(16, 60, 16, 16, 16, 8, 16, 8, "ReturnWordOnly", "3018B14320049083", true)]
+    [CpuBudget(18, 68, 18, 17, 18, 9, 18, 9, "ReturnHighLive", "3018280020049083", false)]
+    [CpuBudget(20, 76, 20, 18, 20, 10, 20, 10, "ReturnBitsConsumed", "3018D68020049083", false)]
+    public void GuardedPartialResult(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string body, bool safe)
+    {
+        var a = new M68kAssembler();
+        const string exit = "method:partial:BB2";
+        EmitSequence(a, "93C94A10"); // zero result unless a sample is present
+        a.EmitBranch(M68kCondition.Equal, exit);
+        EmitSequence(a, body);
+        a.EmitWord(0x2240); // MOVEA.L D0,A1
+        a.Mark(exit);
+        a.EmitWord(0x2009);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.None, 0, deadBase: true, keepLiteral: shape == "ReturnBitsConsumed");
+        if (safe) Assert.Equal("70004A106708" + body + "4E75", Convert.ToHexString(code));
+        if (shape == "ReturnHighLive")
+            Assert.Equal("93C94A106708301828009083224020094E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "LiveReturnTemp", "28002004", "2800")]
+    [CpuBudget(8, 32, 8, 8, 8, 4, 8, 4, "ReturnViaBranch", "2A002005", "2A00")]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "ReturnAlias", "20042800", "2004")]
+    public void LiveResultCopy(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected)
+    {
+        if (shape != "ReturnViaBranch")
+        {
+            CheckSequence(target, model, bytes, cycles, shape, input, expected);
+            return;
+        }
+
+        var a = new M68kAssembler();
+        EmitSequence(a, input);
+        a.EmitBranch(M68kCondition.Equal, "method:returns:BB2");
+        a.EmitWord(0x7A01); // the fallthrough alone kills D5
+        a.Mark("method:returns:BB2");
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31);
+        Assert.Equal(expected + "67027A014E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(10, 78, 10, 26, 10, 2, 10, 2, "LeftProduct", "2200", "4C3C0800127B56F7", true)]
+    [CpuBudget(10, 90, 12, 29, 12, 3, 12, 3, "LeftProductEA", "2218", "20184C3C0800127B56F7", true)]
+    [CpuBudget(10, 78, 14, 30, 14, 4, 14, 4, "LeftProductLive", "2200", "", false)]
+    [CpuBudget(8, 74, 8, 10, 10, 4, 10, 4, "LeftScale", "2200", "2200E588D081", true)]
+    [CpuBudget(10, 78, 14, 30, 14, 4, 14, 4, "LeftProductEntry", "2200", "", true)]
+    public void LiteralLeftProduct(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string source, string direct, bool scratch)
+    {
+        var a = new M68kAssembler();
+        bool scale = shape == "LeftScale";
+        string literal = scale ? "7005" : target == M68kCpuTarget.M68000 ? "303C56F7" : "203C127B56F7";
+        string product = target == M68kCpuTarget.M68000 ? "C1C1" : "4C010800";
+        EmitSequence(a, source);
+        if (shape == "LeftProductEntry") a.Mark("product_entry");
+        if (shape == "LeftProduct") a.Mark("method:product:BB0000");
+        EmitSequence(a, literal + product);
+        bool fold = target != M68kCpuTarget.M68000 && direct != "" && (!scale || target == M68kCpuTarget.M68020);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, scratch,
+            scale ? M68kConditionCodeSet.None : M68kConditionCodeSet.All, scale ? 0 : 31, keepLiteral: !fold);
+        Assert.Equal((fold ? direct : source + literal + product) + "4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(12, 48, 12, 12, 12, 6, 12, 6, "ReverseOffset", "201872003200200153413281", "22187000300153413281", true)]
+    [CpuBudget(14, 52, 14, 13, 14, 7, 14, 7, "ReverseKeepHigh", "201872003200200153413281", "201872003200200153413281", false)]
+    [CpuBudget(14, 52, 14, 12, 14, 7, 14, 7, "ReverseUseHigh", "20187200320020015341D481", "20187200320020015341D481", true)]
+    [CpuBudget(12, 48, 12, 12, 12, 6, 12, 6, "ReverseStep", "201872003200200155413281", "22187000300155413281", true)]
+    public void ReverseOffsetSharesTheRawCounter(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected, bool scratch)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+
+    [Theory]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "ExchangeAdd", "C188D1C0C188", "D088", false)]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "ExchangeSub", "C58993C2C589", "9489", false)]
+    [CpuBudget(4, 22, 4, 5, 4, 2, 4, 2, "ExchangeCompare", "C188B1C0C188", "B088", true)]
+    [CpuBudget(8, 36, 8, 9, 8, 4, 8, 4, "ExchangeFlags", "C188D1C0C188", "C188D1C0C188", true)]
+    [CpuBudget(8, 36, 8, 9, 8, 4, 8, 4, "ExchangeOther", "C188D1C2C188", "C188D1C2C188", false)]
+    [CpuBudget(8, 36, 8, 9, 8, 4, 8, 4, "ExchangeWord", "C188D0C0C188", "C188D0C0C188", false)]
+    public void PairedExchangesPreserveAddressAndLiveFlags(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected, bool flags)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, false,
+            flags ? M68kConditionCodeSet.All : M68kConditionCodeSet.None, flags ? 31 : 0);
+
+    [Theory]
+    [CpuBudget(18, 160, 18, 35, 18, 21, 18, 21, "CarryAcrossLoop", "D483")]
+    [CpuBudget(18, 160, 18, 35, 18, 21, 18, 21, "CarryAcrossXor", "B782")]
+    [CpuBudget(18, 166, 18, 44, 18, 21, 18, 21, "CarryAcrossShift", "E38A")]
+    public void CarryTheAccumulatorInDataUntilExit(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string update)
+    {
+        var a = AddressCarryLoop(update);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31);
+        M68kBudgetChecks.AssertStackFree(a);
+        Assert.EndsWith("24424E75", Convert.ToHexString(code), StringComparison.Ordinal);
+        Assert.DoesNotContain("240A", Convert.ToHexString(code), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("entry")]
+    [InlineData("flags")]
+    [InlineData("read")]
+    [InlineData("write")]
+    [InlineData("data")]
+    [InlineData("seed")]
+    public void AddressCarryNeedsUninterruptedCopies(string guard)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = AddressCarryLoop("D483", guard);
+            a.SetInstructionEffects(a.Offset, new(255, 0, 127, 128, M68kConditionCodeSet.All,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            Assert.Contains(a.GetInstructionStream(), i => i.Opcode == 0x240A);
+        }
+    }
+
+    private static M68kAssembler AddressCarryLoop(string update, string guard = "")
+    {
+        const string loop = "method:carry:BB1", exit = "method:carry:BB2";
+        var a = new M68kAssembler();
+        EmitSequence(a, "7803C084"); // 0..3 trips from D0
+        a.EmitWord(guard == "seed" ? (ushort)0x2443 : (ushort)0x2442);
+        a.Mark(loop);
+        a.EmitWord(0x4A80); // TST.L D0
+        a.EmitBranch(M68kCondition.Equal, exit);
+        if (guard == "entry") a.Mark("external_entry");
+        if (guard == "write") a.EmitWord(0x528A); // ADDQ.L #1,A2
+        if (guard == "read") a.EmitWord(0x280A); // MOVE.L A2,D4
+        if (guard == "data") a.EmitWord(0x3410); // MOVE.W (A0),D2
+        a.EmitWord(0x240A); // MOVE.L A2,D2
+        if (guard == "flags") a.EmitWord(0x56C5); // SNE D5
+        EmitSequence(a, update);
+        a.EmitWord(0x5380); // SUBQ.L #1,D0
+        a.EmitWord(0x2442); // MOVEA.L D2,A2
+        a.EmitBranch(M68kCondition.True, loop);
+        a.Mark(exit);
+        return a;
+    }
+
+    [Theory]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "FoldSignedWord", "303C75300640271048C0", "203CFFFF9C40", false, false)]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "FoldWordPart", "303C753006402710", "303C9C40", false, false)]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "FoldBytePart", "103C00FC06000008", "103C0004", false, false)]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "FoldWrap", "203C1234FFFF5240", "203C12340000", false, false)]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "FoldPartialMix", "203C12345678103C00F85200", "203C123456F9", false, false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "FoldMoveAndAdd", "72FA700AD2001001", "7004", true, false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "FoldSignedProd", "720370FEC1C1", "70FA", true, false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "FoldUnsignedProd", "72177005C0C1", "7073", true, false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "FoldASR", "70C0E640", "70F8", false, false)]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "FoldLSR", "70FFE24848C05280", "203C00008000", false, false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "FoldNEG", "702A4400488048C0", "70D6", false, false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "FoldOr", "700172048001", "7005", true, false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "FoldAnd", "700572FDC001", "7005", true, false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "FoldXor", "70057203B300", "7006", true, false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "FoldSub", "700572039001", "7002", true, false)]
+    [CpuBudget(12, 40, 12, 9, 12, 3, 12, 3, "UnknownHigh", "303C0099068000020001", "303C0099068000020001", false, false)]
+    [CpuBudget(8, 70, 8, 29, 8, 4, 8, 4, "ObserveFactor", "72177005C0C1", "72177005C0C1", false, false)]
+    [CpuBudget(6, 24, 6, 6, 6, 3, 6, 3, "ObserveCarry", "707F5200", "707F5200", false, true)]
+    [CpuBudget(10, 32, 10, 8, 10, 3, 10, 3, "ObserveOverflow", "303C753006402710", "303C753006402710", false, true)]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "FoldDoubled", "203C0000012CD080", "203C00000258", false, false)]
+    [CpuBudget(12, 44, 12, 9, 12, 4, 12, 4, "DoubleExtend", "203C0000012CD080D181", "203C0000012CD080D181", false, false)]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "FoldLongNegative", "203C0000F3204480", "203CFFFF0CE0", false, false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "FoldPartialSource", "323C007A70001001", "707A", true, false)]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "FoldSwap", "203C000012344840", "203C12340000", false, false)]
+    [CpuBudget(10, 34, 10, 9, 10, 4, 10, 4, "FoldDirtyUpper", "103C000244804E71", "103C000244804E71", false, false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "BytePair", "22001002D001", "D002", true, true)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "WordPair", "32003002C041", "C042", true, true)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "OrPair", "120010028001", "8002", true, true)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "EorPair", "22003002B340", "B540", true, true)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "SubtractPair", "2200300292403001", "9042", true, false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "SubtractWidePair", "2200100292002001", "9002", true, false)]
+    [CpuBudget(10, 32, 10, 8, 10, 5, 10, 5, "PairCarry", "2200300292403001", "2200300292403001", true, true)]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "PairTempLive", "22001002D001", "22001002D001", false, true)]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "PairUpperLive", "22002002D001", "22002002D001", true, true)]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "PairUnknownWord", "12003002D041", "12003002D041", true, true)]
+    [CpuBudget(6, 24, 6, 6, 6, 3, 6, 3, "PairOlderSample", "22001001D001", "2200D001", true, true)]
+    [CpuBudget(6, 28, 6, 8, 6, 3, 6, 3, "ShiftRestored", "2202E2412001", "2002E240", true, false)]
+    [CpuBudget(8, 32, 8, 9, 8, 4, 8, 4, "ShiftLive", "2202E2412001", "2202E2412001", false, false)]
+    [CpuBudget(8, 32, 8, 9, 8, 4, 8, 4, "ShiftFinalFlags", "2202E2412001", "2202E2412001", true, true)]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "ShiftLiveOperand", "2202D2802001", "2202D2802001", true, true)]
+    [CpuBudget(8, 32, 8, 9, 8, 4, 8, 4, "MultiRetarget", "2208E241D2432001", "2008E240D043", true, false)]
+    [CpuBudget(12, 76, 12, 33, 12, 6, 12, 6, "UpperReused", "2208E241200112034881C2C2", "2008E24012034881C2C2", false, false)]
+    [CpuBudget(10, 36, 10, 10, 10, 5, 10, 5, "UpperRetained", "2208E24120011203", "2208E24120011203", false, false)]
+    [CpuBudget(6, 24, 6, 6, 6, 3, 6, 3, "RetargetAndAdd", "2208D2022001", "2008D002", true, false)]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "WordWithAddress", "2208924970003001", "700030089049", true, false)]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "MovedWord", "2202D24370003001", "70003002D043", true, false)]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "MovedOr", "2202820370001001", "700010028003", true, true)]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "MovedXor", "2202B70170001001", "70001002B700", true, true)]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "MovedTwice", "2202D24170003001", "70003002D040", true, false)]
+    [CpuBudget(10, 32, 10, 8, 10, 5, 10, 5, "OlderRight", "2202924070003001", "2202924070003001", true, false)]
+    [CpuBudget(10, 32, 10, 8, 10, 5, 10, 5, "OutputCarry", "2202924370003001", "2202924370003001", true, true)]
+    [CpuBudget(10, 32, 10, 8, 10, 5, 10, 5, "RetainInput", "2202D24370003001", "2202D24370003001", false, false)]
+    [CpuBudget(10, 32, 10, 8, 10, 5, 10, 5, "KeepAddressLow", "2208D20370001001", "2208D20370001001", true, false)]
+    public void FoldKnownRegisterCalculationsAtTheirActualWidth(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected, bool scratch, bool flags)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch,
+            flags ? M68kConditionCodeSet.All : M68kConditionCodeSet.None, flags ? 31 : 0);
+
+    [Theory]
+    [CpuBudget(12, 48, 12, 12, 12, 4, 12, 4, "IndexSeries", 3, 4, 0)]
+    [CpuBudget(12, 50, 12, 12, 12, 4, 12, 4, "AddressSeries", -3, 8, 0)]
+    [CpuBudget(12, 50, 12, 12, 12, 4, 12, 4, "SteppedSeries", 0, 8, 3)]
+    [CpuBudget(12, 50, 12, 12, 12, 4, 12, 4, "ReversedSeries", 4, 8, -2)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "DoubledSeries", -1, 2, 0)]
+    [CpuBudget(12, 56, 12, 12, 12, 4, 12, 4, "BoundSeries", 0, 64, 0)]
+    [CpuBudget(10, 44, 10, 8, 10, 5, 10, 5, "TripleSeries", 0, 3, 0)]
+    [CpuBudget(14, 56, 14, 13, 14, 5, 14, 5, "ShortSeries", 3, 5, 0)]
+    [CpuBudget(14, 58, 14, 13, 14, 5, 14, 5, "MinusSeries", 0, 7, -2)]
+    [CpuBudget(14, 58, 14, 13, 14, 5, 14, 5, "PlusSeries", 5, 9, 3)]
+    [CpuBudget(16, 64, 16, 14, 16, 6, 16, 6, "EvenSeries", 5, 12, 0)]
+    [CpuBudget(16, 68, 16, 14, 16, 6, 16, 6, "AddressMinusSeries", 3, 30, 0)]
+    [CpuBudget(14, 64, 14, 13, 14, 5, 14, 5, "LongSeries", -9, 63, 0)]
+    [CpuBudget(16, 70, 16, 14, 16, 6, 16, 6, "TailSeries", -9, 96, -2)]
+    public void SumAnArithmeticProgression(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, int seed, int count, int step)
+    {
+        var a = new M68kAssembler();
+        a.EmitWord((ushort)(0x7200 | (byte)seed));
+        a.EmitWord(0x7400);
+        bool address = shape is "AddressSeries" or "AddressMinusSeries";
+        bool inRegister = address || shape == "BoundSeries";
+        if (inRegister) a.EmitWord((ushort)(0x7800 | count));
+        a.Mark("method:series:BB1");
+        if (address)
+            EmitSequence(a, "2608D682D283"); // D1 += A0 + D2
+        else
+        {
+            a.EmitWord(0xD280); // ADD.L D0,D1
+            a.EmitWord(step switch
+            {
+                3 => 0x5680, -2 => 0x5580, // update the sample
+                _ => 0xD282 // ADD.L D2,D1
+            });
+        }
+        a.EmitWord(0x5282);
+        if (inRegister) a.EmitWord(0xB484); // CMP.L D4,D2
+        else
+        {
+            a.EmitWord(0x0C42);
+            a.EmitWord((ushort)count);
+        }
+        a.EmitBranch(M68kCondition.CarrySet, "method:series:BB1");
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.None, 0, deadData: 4 | (step == 0 ? 0 : 1) |
+                (inRegister ? 16 : 0) | (address ? 8 : 0));
+        Assert.DoesNotContain(a.GetInstructionStream(), op => op.Kind is
+            M68kInstructionKind.ConditionalBranch or M68kInstructionKind.Dbcc);
+        Assert.InRange(code.Length, 1, count is 2 or 4 or 8 or 64 ? 12 : 16);
+    }
+
+    [Theory]
+    [InlineData("live-index")]
+    [InlineData("live-sample")]
+    [InlineData("live-limit")]
+    [InlineData("live-flags")]
+    [InlineData("entry")]
+    [InlineData("interior")]
+    [InlineData("count")]
+    [InlineData("narrow")]
+    [InlineData("side-effect")]
+    [InlineData("alias")]
+    public void KeepObservableProgressionSteps(string guard)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = new M68kAssembler();
+            EmitSequence(a, "72007400"); // sum and index
+            a.EmitWord(guard == "count" ? (ushort)0x780B : (ushort)0x7808);
+            a.Mark("method:series:BB1");
+            if (guard == "entry") a.Mark("other_entry");
+            a.EmitWord(guard switch
+            {
+                "narrow" => 0xD240, "alias" => 0xD281, _ => 0xD280
+            });
+            if (guard == "interior") a.Mark("export");
+            if (guard == "side-effect") a.EmitWord(0x2081); // MOVE.L D1,(A0)
+            a.EmitWord(0x5280);
+            a.EmitWord(0x5282);
+            a.EmitWord(0xB484);
+            a.EmitBranch(M68kCondition.CarrySet, "method:series:BB1");
+            int live = guard switch { "live-index" => 4, "live-sample" => 1, "live-limit" => 16, _ => 0 };
+            a.SetInstructionEffects(a.Offset, new((ushort)(2 | live), 0, 127, 128,
+                guard == "live-flags" ? M68kConditionCodeSet.All : M68kConditionCodeSet.None,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            Assert.Contains(a.GetInstructionStream(), op => op.Kind is
+                M68kInstructionKind.ConditionalBranch or M68kInstructionKind.Dbcc);
+        }
+    }
+
+    [Theory]
+    [CpuBudget(4, 28, 4, 7, 4, 2, 4, 2, "LoadPastBase", "22582009", "2018", true, false)]
+    [CpuBudget(6, 32, 6, 8, 6, 3, 6, 3, "HoldAddress", "22582009", "22582009", false, false)]
+    [CpuBudget(6, 32, 6, 8, 6, 3, 6, 3, "AddressOnEntry", "22582009", "22582009", true, true)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "DataViaAddress", "22422009", "2002", true, false)]
+    [CpuBudget(6, 28, 6, 8, 6, 3, 6, 3, "KeepWordLoad", "32582009", "32582009", true, false)]
+    [CpuBudget(8, 36, 8, 8, 8, 2, 8, 2, "SymbolBase", "2279", "203900003040", true, false)]
+    [CpuBudget(8, 36, 8, 8, 8, 2, 8, 2, "SymbolData", "2239", "203900003040", false, false)]
+    [CpuBudget(10, 40, 10, 9, 10, 3, 10, 3, "SymbolEntry", "2239", "2239000030402001", false, true)]
+    public void ReturnALongLoadDirectly(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool deadBase, bool entry)
+    {
+        var a = new M68kAssembler();
+        bool symbol = shape.StartsWith("Symbol", StringComparison.Ordinal);
+        bool temp = symbol && !deadBase;
+        EmitSequence(a, symbol ? input : input[..4]);
+        if (symbol) a.EmitAddress("sample", external: true, addend: 64);
+        if (entry) a.Mark("external_entry");
+        a.EmitWord(temp ? (ushort)0x2001 : (ushort)0x2009);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, temp,
+            M68kConditionCodeSet.All, 31, deadBase: deadBase, keepLiteral: entry || expected == input,
+            symbols: new Dictionary<string, uint> { ["sample"] = 0x3000 });
+        Assert.Equal(expected + "4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "CompoundSum", "2241D3C52009D085", "2001D085D085", false, false)]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "CompoundDifference", "224293C526099680", "260296859680", false, false)]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "CompoundAddress", "2242D3C82609D680", "2602D688D680", false, false)]
+    [CpuBudget(6, 32, 6, 6, 6, 3, 6, 3, "CompoundInPlace", "2243D3C22609D680", "D682D680", false, false)]
+    [CpuBudget(8, 50, 8, 11, 8, 4, 8, 4, "CompoundMemory", "2258D3D82609D680", "2618D698D680", false, false)]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "CompoundBump", "224252892609D680", "26025283D680", false, false)]
+    [CpuBudget(10, 48, 10, 9, 10, 5, 10, 5, "CompoundStore", "2242D3C420C92609D680", "2602D68420C3D680", false, false)]
+    [CpuBudget(10, 40, 10, 8, 10, 5, 10, 5, "CompoundOld", "2242D3C32609D680", "2242D3C32609D680", false, false)]
+    [CpuBudget(10, 40, 10, 8, 10, 5, 10, 5, "CompoundLive", "2242D3C52609D680", "2242D3C52609D680", true, false)]
+    [CpuBudget(10, 40, 10, 8, 10, 5, 10, 5, "CompoundCarry", "2242D3C52609D780", "2242D3C52609D780", false, false)]
+    [CpuBudget(10, 40, 10, 8, 10, 5, 10, 5, "CompoundEntry", "2242D3C52609D680", "2242D3C52609D680", false, true)]
+    [CpuBudget(10, 38, 10, 8, 10, 5, 10, 5, "CompoundExtend", "2242D3C52609B680", "2242D3C52609B680", false, false)]
+    public void AccumulateBeforeAnotherUse(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool live, bool entry)
+    {
+        var a = new M68kAssembler();
+        EmitSequence(a, input[..8]);
+        if (entry) a.Mark("external_entry");
+        EmitSequence(a, input[8..]);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.All, 31, deadBase: !live, keepLiteral: input == expected);
+        Assert.Equal(expected + "4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(18, 192, 18, 46, 18, 18, 18, 18, "StepByte", 1, false)]
+    [CpuBudget(18, 192, 18, 46, 18, 18, 18, 18, "StepWord", 2, false)]
+    [CpuBudget(18, 208, 18, 46, 18, 18, 18, 18, "StepLong", 4, false)]
+    [CpuBudget(18, 176, 18, 46, 18, 18, 18, 18, "StepReadByte", 1, true)]
+    [CpuBudget(18, 176, 18, 46, 18, 18, 18, 18, "StepReadWord", 2, true)]
+    [CpuBudget(18, 192, 18, 50, 18, 18, 18, 18, "StepReadLong", 4, true)]
+    public void CountAcrossRelocatedMemory(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, int width, bool read)
+    {
+        var a = StaticLoop(width, read);
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, true, M68kConditionCodeSet.None, 0,
+            deadData: read ? 0 : 4, symbols: new Dictionary<string, uint> { ["state"] = 0x3000 });
+        M68kBudgetChecks.AssertStackFree(a);
+        Assert.Contains(a.GetInstructionStream(), op => op.Opcode == 0x51C9);
+    }
+
+    [Theory]
+    [InlineData("counter-read")]
+    [InlineData("counter-write")]
+    [InlineData("other-entry")]
+    [InlineData("exit-flags")]
+    [InlineData("skip-step")]
+    public void CountRequiresAnIndependentLatchCopy(string variant)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = StaticLoop(4, false, variant);
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            Assert.DoesNotContain(a.GetInstructionStream(), op => op.Kind == M68kInstructionKind.Dbcc);
+        }
+    }
+
+    private static M68kAssembler StaticLoop(int width, bool read, string variant = "")
+    {
+        var a = new M68kAssembler();
+        const string test = "method:state:BB1", exit = "method:state:BB3", copy = "method:state:BB2";
+        int size = width switch { 1 => 0x1000, 2 => 0x3000, _ => 0x2000 };
+        a.EmitWord(0x7200);
+        a.Mark(test);
+        a.EmitWord(0x0C81);
+        a.EmitLong(4);
+        a.EmitBranch(M68kCondition.GreaterOrEqual, exit);
+        if (!read) EmitSequence(a, "24005282"); // D2 = D0 + 1
+        a.EmitWord((ushort)(size | (read ? 0x439 : 0x3C2)));
+        a.EmitAddress("state", external: true, addend: 64);
+        a.EmitWord((ushort)(read ? 0xD682 : 0xD680));
+        if (variant == "skip-step") a.EmitBranch(M68kCondition.Equal, copy);
+        a.EmitWord(0x5281);
+        a.Mark(copy);
+        if (variant == "other-entry") a.Mark("public:latch");
+        a.EmitWord((ushort)(variant switch
+        {
+            "counter-read" => 0x2001, "counter-write" => 0x2202, _ => read ? 0x2003 : 0x2002
+        }));
+        a.EmitBranch(M68kCondition.True, test);
+        a.Mark(exit);
+        if (variant == "exit-flags") a.EmitWord(0x57C0);
+        return a;
+    }
+
+    [Theory]
+    [CpuBudget(8, 44, 8, 8, 8, 4, 8, 4, "StepAdd", "220052812081D4802001", "D48052802080", true, 0)]
+    [CpuBudget(8, 40, 8, 8, 8, 4, 8, 4, "StepDiff", "22005B8130C194802001", "94805B8030C0", true, 0)]
+    [CpuBudget(10, 48, 10, 9, 10, 4, 10, 4, "StepOr", "220052812141000884802001", "8480528021400008", true, 31)]
+    [CpuBudget(8, 44, 8, 8, 8, 4, 8, 4, "StepAnd", "220052812081C4802001", "C48052802080", true, 31)]
+    [CpuBudget(8, 40, 8, 8, 8, 4, 8, 4, "StepByteCarry", "22005281108184802001", "848052801080", true, 16)]
+    [CpuBudget(12, 52, 12, 10, 12, 6, 12, 6, "StepCarryObserved", "220052812081D4802001", "220052812081D4802001", true, 16)]
+    [CpuBudget(12, 48, 12, 10, 12, 6, 12, 6, "StepSignObserved", "22005281108184802001", "22005281108184802001", true, 31)]
+    [CpuBudget(12, 52, 12, 10, 12, 6, 12, 6, "StepStillLive", "220052812081D4802001", "220052812081D4802001", false, 0)]
+    [CpuBudget(8, 44, 8, 8, 8, 4, 8, 4, "StepUseNew", "220052812081D4812001", "52802080D480", true, 0)]
+    [CpuBudget(6, 36, 6, 7, 6, 3, 6, 3, "StepOldSum", "220052812081D0802001", "52802080", true, 0)]
+    [CpuBudget(10, 48, 10, 9, 10, 5, 10, 5, "StepClobber", "220052812081D2802001", "220052812081D081", true, 0)]
+    [CpuBudget(6, 36, 6, 7, 6, 3, 6, 3, "StepDirect", "2200528120812001", "52802080", true, 31)]
+    [CpuBudget(6, 32, 6, 7, 6, 3, 6, 3, "StepDecrease", "2200538130C12001", "538030C0", true, 16)]
+    [CpuBudget(10, 44, 10, 9, 10, 5, 10, 5, "StepNewValueLive", "2200528120812001", "2200528120812001", false, 31)]
+    [CpuBudget(10, 40, 10, 9, 10, 5, 10, 5, "StepNarrowSign", "2200528130812001", "2200528130812001", true, 31)]
+    public void StoredInductionValueAndReduction(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch, int flags)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch,
+            flags == 31 ? M68kConditionCodeSet.All : flags == 16 ? M68kConditionCodeSet.Extend :
+                M68kConditionCodeSet.None, flags);
+
+    [Theory]
+    [CpuBudget(16, 72, 16, 15, 16, 4, 16, 4, "RelocatedInput", false, "203900003040ED880680000007E0")]
+    [CpuBudget(18, 76, 18, 15, 18, 5, 18, 5, "RelocatedOutput", true, "2002ED8823C0000030400680000007E0")]
+    [CpuBudget(18, 76, 18, 16, 18, 5, 18, 5, "RelocatedStillLive", false, "223900003040ED890681000007E02001")]
+    [CpuBudget(18, 76, 18, 16, 18, 5, 18, 5, "RelocatedEntry", false, "223900003040ED890681000007E02001")]
+    [CpuBudget(20, 80, 20, 16, 20, 6, 20, 6, "RelocatedFlags", true, "2202ED8923C1000030400681000007E02001")]
+    public void ReturnCalculationKeepsAbsoluteOperand(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, bool store, string expected)
+    {
+        var a = new M68kAssembler();
+        EmitSequence(a, store ? "2202ED8923C1" : "2239");
+        a.EmitAddress("sample", external: true, addend: 64);
+        if (shape == "RelocatedEntry") a.Mark("external_entry");
+        if (!store) a.EmitWord(0xED89);
+        EmitSequence(a, "0681000007E02001");
+        bool flags = shape == "RelocatedFlags";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, shape != "RelocatedStillLive",
+            flags ? M68kConditionCodeSet.All : M68kConditionCodeSet.Extend, flags ? 31 : 16,
+            keepLiteral: shape is not ("RelocatedInput" or "RelocatedOutput"),
+            symbols: new Dictionary<string, uint> { ["sample"] = 0x3000 });
+        Assert.Equal(expected + "4E75", Convert.ToHexString(code));
+    }
+    [Theory]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "AndByteKillsExtension", "48800240007F", "0240007F", false)]
+    [CpuBudget(8, 28, 8, 7, 8, 3, 8, 3, "AndByteKeepsSign", "48800240017F", "48800240017F", false)]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "OrWordKillsExtension", "48800040FF12", "0040FF12", false)]
+    [CpuBudget(8, 28, 8, 7, 8, 3, 8, 3, "OrWordKeepsSign", "48800040FE12", "48800040FE12", false)]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "OrLongKillsExtension", "48C00080FFFF0034", "0080FFFF0034", false)]
+    [CpuBudget(10, 36, 10, 9, 10, 3, 10, 3, "OrLongKeepsSign", "48C00080FFFE0034", "48C00080FFFE0034", false)]
+    [CpuBudget(8, 28, 8, 8, 8, 3, 8, 3, "NarrowMaskKeepsUpper", "48C0024003FF", "48C0024003FF", false)]
+    [CpuBudget(10, 38, 10, 10, 10, 3, 10, 3, "WordIndexIgnoresUpper", "0241000648C110301000", "0241000610301000", true)]
+    [CpuBudget(10, 38, 10, 10, 10, 3, 10, 3, "IndexExtensionBecomesWord", "0241000648C110301800", "0241000610301000", true)]
+    [CpuBudget(10, 38, 10, 10, 10, 3, 10, 3, "WordIndexStoresByte", "0241000648C113811000", "0241000613811000", true)]
+    [CpuBudget(12, 46, 12, 12, 12, 4, 12, 4, "WordIndexStoresWhole", "0241000648C123811000", "0241000648C123811000", true)]
+    [CpuBudget(10, 38, 10, 10, 10, 3, 10, 3, "WordIndexAndMask", "0241000648C10241000310301000", "0241000210301000", true)]
+    [CpuBudget(14, 54, 14, 12, 14, 4, 14, 4, "IndexRequiresLong", "02810000FFFF568110301800", "02810000FFFF568110301800", true)]
+    public void MaskedInputsAndWordIndexes(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch)
+    {
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+    }
+
+
+    [Theory]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "DirectAddAddressLong", "2208D3C12009", "D3C82009", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "DirectAddAddressWord", "2208D2C12009", "D2C82009", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "DirectSubAddressLong", "220893C12009", "93C82009", true)]
+    [CpuBudget(6, 28, 6, 7, 6, 3, 6, 3, "DirectSubAddressWord", "220892C12009", "92C82009", true)]
+    [CpuBudget(4, 22, 4, 5, 4, 2, 4, 2, "DirectCmpAddressLong", "2208B3C1", "B3C8", true)]
+    [CpuBudget(4, 22, 4, 5, 4, 2, 4, 2, "DirectCmpAddressWord", "2208B2C1", "B2C8", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "AddressSourceAddFlags", "2208D3C1", "2208D3C1", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "AddressSourceSubFlags", "220893C1", "220893C1", true)]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "AddressSourceLiveCopy", "2208D3C12009", "2208D3C12009", false)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "AddressSourceSameName", "2209D1C12008", "D1C92008", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "AddressSourceSelf", "2208D1C12008", "D1C82008", true)]
+    public void DirectAddressSources(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch)
+    {
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+    }
+
+    [Theory]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "LeaDisplacementCopy", "43E8000441D1", "5888", true)]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "LeaSameAddress", "43E8000443D1", "43E80004", false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "LeaSameSource", "43D041D1", "41D0", true)]
+    [CpuBudget(8, 28, 8, 7, 8, 3, 8, 3, "LeaKeepBoth", "43E8000441D1", "43E8000441D1", false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "LeaStackSlot", "43D741D1", "41D7", true)]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "LeaDisplacedAgain", "43E8000441E90002", "5C88", true)]
+    [CpuBudget(10, 32, 10, 8, 10, 3, 10, 3, "LeaNoWrap", "43E87FFF41E97FFF", "43E87FFF41E97FFF", true)]
+    public void RepeatedLea(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool deadBase)
+    {
+        var a = new M68kAssembler();
+        EmitSequence(a, input);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.All, 31, deadBase: deadBase, keepLiteral: input == expected);
+        Assert.Equal(expected + "4E75", Convert.ToHexString(code));
+    }
+
+    private static M68kAssembler BoundSavedInBody(string guard)
+    {
+        const string head = "method:step:BB1", body = "method:step:BB2", done = "method:step:BB3";
+        var a = new M68kAssembler();
+        a.EmitWord(0x2600); // D3 = length
+        a.EmitWord(guard == "mask" ? (ushort)0x72FF : (ushort)0x7207);
+        EmitSequence(a, "C6817A00780074FC"); // mask the length, clear sum and index, mask = -4
+        a.EmitBranch(M68kCondition.True, head);
+        a.Mark(body);
+        if (guard == "entry") a.Mark("other_entry");
+        if (guard == "index") a.EmitWord(0xDA84);
+        if (guard == "saved") a.EmitWord(0xDA86);
+        if (guard == "original") a.EmitWord(0xDA83);
+        if (guard == "memory") a.EmitWord(0x2085);
+        EmitSequence(a, "2607C682DA8356875284"); // sum += sample & mask, sample += 3, index++
+        a.EmitWord(guard == "restore" ? (ushort)0x2605 : (ushort)0x2606);
+        a.Mark(head);
+        a.EmitWord(0xB883);
+        a.EmitBranch(M68kCondition.CarryClear, done);
+        a.EmitWord(guard == "save" ? (ushort)0x2C02 : (ushort)0x2C03);
+        a.EmitBranch(M68kCondition.True, body);
+        a.Mark(done);
+        return a;
+    }
+
+    [Theory]
+    [CpuBudget(30, 326, 30, 77, 30, 44, 30, 44, "RecycledBound")]
+    public void RecycleLoopBound(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
+    {
+        var a = BoundSavedInBody("");
+        CheckRegisterSequence(a, target, model, bytes, cycles, name, false,
+            M68kConditionCodeSet.None, 0, deadData: 4 | 8 | 16 | 64);
+        Assert.Contains(a.GetInstructionStream(), op => op.Kind == M68kInstructionKind.Dbcc);
+    }
+
+    [Theory]
+    [InlineData("index")]
+    [InlineData("saved")]
+    [InlineData("original")]
+    [InlineData("save")]
+    [InlineData("restore")]
+    [InlineData("mask")]
+    [InlineData("memory")]
+    [InlineData("entry")]
+    [InlineData("live-index")]
+    [InlineData("live-saved")]
+    [InlineData("live-bound")]
+    [InlineData("live-setup")]
+    [InlineData("flags")]
+    public void KeepVisibleBoundTransfers(string guard)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = BoundSavedInBody(guard);
+            int live = guard switch
+            {
+                "live-index" => 16, "live-saved" => 64, "live-bound" => 8, "live-setup" => 4, _ => 0
+            };
+            a.SetInstructionEffects(a.Offset, new((ushort)(32 | live), 0, 128, 128,
+                guard == "flags" ? M68kConditionCodeSet.All : M68kConditionCodeSet.None,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            Assert.DoesNotContain(a.GetInstructionStream(), op => op.Kind == M68kInstructionKind.Dbcc);
+        }
+    }
+
+    [Theory]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "CommuteMask", "2001721FC081", "701FC081", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "CommuteSum", "2001722FD081", "702FD081", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "CommuteXor", "200172E3B380", "70E3B380", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "CommuteOr", "200172908081", "70908081", true)]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "KeepLiteralOperand", "2001721FC081", "2001721FC081", false)]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "KeepHighSum", "2001722FD041", "2001722FD041", true)]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "KeepOrder", "200172239081", "200172239081", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "KeepOtherOperand", "2001721FC082", "2001C082", true)]
+    public void CommutedQuickOperand(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch)
+    {
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+    }
+
+    private static M68kAssembler ScaledCount(string guard)
+    {
+        const string head = "method:stride:BB1", done = "method:stride:BB3";
+        var a = new M68kAssembler();
+        a.EmitWord(0x2800); // D4 = length
+        a.EmitWord(guard == "mask" ? (ushort)0x72FF : (ushort)0x7207);
+        EmitSequence(a, "C8817607"); // AND.L D1,D4 / MOVEQ #7,D3
+        a.Mark(head);
+        a.EmitWord(0x7003);
+        a.EmitWord(guard == "signed" ? (ushort)0xC1C4 : (ushort)0xC0C4); // MULU.W D4,D0
+        a.EmitWord(0x2200);
+        a.EmitWord(guard == "origin" ? (ushort)0x5C81 : (ushort)0x5E81);
+        a.EmitWord(0xB681);
+        a.EmitBranch(M68kCondition.CarryClear, done);
+        if (guard == "entry") a.Mark("other_entry");
+        if (guard == "factor") a.EmitWord(0xD480);
+        if (guard == "count") a.EmitWord(0xD484);
+        if (guard == "bound") a.EmitWord(0xD481);
+        if (guard == "index") a.EmitWord(0x5683);
+        EmitSequence(a, "D483B782"); // sum = (sum + index) ^ index
+        a.EmitWord(guard == "step" ? (ushort)0x5483 : (ushort)0x5683);
+        a.EmitBranch(M68kCondition.True, head);
+        a.Mark(done);
+        return a;
+    }
+
+    [Theory]
+    [CpuBudget(22, 282, 22, 67, 22, 34, 22, 34, "ScaledTripCount")]
+    public void RecycleScaledBound(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
+    {
+        var a = ScaledCount("");
+        CheckRegisterSequence(a, target, model, bytes, cycles, name, true,
+            M68kConditionCodeSet.None, 0, deadData: 1 | 8 | 16);
+        Assert.Contains(a.GetInstructionStream(), op => op.Kind == M68kInstructionKind.Dbcc);
+    }
+
+    [Theory]
+    [InlineData("origin")]
+    [InlineData("step")]
+    [InlineData("mask")]
+    [InlineData("signed")]
+    [InlineData("entry")]
+    [InlineData("index")]
+    [InlineData("count")]
+    [InlineData("factor")]
+    [InlineData("bound")]
+    [InlineData("live-index")]
+    [InlineData("live-count")]
+    [InlineData("live-product")]
+    [InlineData("live-limit")]
+    [InlineData("flags")]
+    public void KeepVisibleScaledBound(string guard)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = ScaledCount(guard);
+            int live = guard switch
+            {
+                "live-index" => 8, "live-count" => 16, "live-product" => 1, "live-limit" => 2, _ => 0
+            };
+            a.SetInstructionEffects(a.Offset, new((ushort)(4 | live), 0, 128, 128,
+                guard == "flags" ? M68kConditionCodeSet.All : M68kConditionCodeSet.None,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            Assert.Contains(a.GetInstructionStream(), op => op.Opcode is 0xC0C4 or 0xC1C4);
+        }
+    }
+    private static M68kAssembler IndexTerms(int variant, string guard)
+    {
+        const string loop = "method:terms:BB1", exit = "method:terms:BB3";
+        var a = new M68kAssembler();
+        a.EmitWord(0x2C00); // D6 = length
+        a.EmitWord(guard == "mask" ? (ushort)0x72FF : (ushort)0x7207);
+        EmitSequence(a, "CC817800"); // length &= 7, index = 0
+        if (variant < 3) a.EmitWord(0x7604); // other = 4
+        a.Mark(loop);
+        a.EmitWord(0xB886);
+        a.EmitBranch(M68kCondition.CarryClear, exit);
+        if (guard == "entry") a.Mark("external_entry");
+        if (variant < 3)
+        {
+            EmitSequence(a, "2203B581"); // other ^ base
+            if (variant != 0)
+            {
+                a.EmitWord(guard == "source" ? (ushort)0x2003 : (ushort)0x2004);
+                a.EmitWord(guard == "shift" ? (ushort)0xE988 : variant == 1 ? (ushort)0xD080 : (ushort)0xE788);
+                a.EmitWord(guard == "bias" ? (ushort)0x5881 : (ushort)0x5880);
+            }
+            else a.EmitWord(0x2003);
+            EmitSequence(a, "D280DA81");
+            if (guard == "temporary") a.EmitWord(0xDA80);
+        }
+        else
+        {
+            if (guard == "partial") a.EmitWord(0x3202);
+            else EmitSequence(a, "223C000000FF");
+            a.EmitWord(guard switch
+            {
+                "dependent" => 0xC285, "index" => 0xC284, "count" => 0xC286,
+                "load" => 0xC291, "write" => 0xD481, _ => 0xC282
+            });
+            EmitSequence(a, "E189D284"); // ((base & 255) << 8) + index
+            a.EmitWord(variant switch { 3 => 0xDA81, 4 => 0xB385, _ => 0x9A81 });
+        }
+        a.EmitWord(guard == "step" ? (ushort)0x5484 : (ushort)0x5284);
+        if (variant < 3) a.EmitWord(0x5683);
+        a.EmitBranch(M68kCondition.True, loop);
+        a.Mark(exit);
+        return a;
+    }
+
+    [Theory]
+    [CpuBudget(26, 366, 26, 81, 26, 48, 26, 48, "TwinProgression", 0)]
+    [CpuBudget(30, 426, 30, 89, 30, 56, 30, 56, "PairedOffset", 1)]
+    [CpuBudget(30, 426, 30, 89, 30, 56, 30, 56, "PairedShift", 2)]
+    [CpuBudget(26, 262, 26, 66, 28, 29, 28, 29, "FixedSeries", 3)]
+    [CpuBudget(26, 262, 26, 66, 28, 29, 28, 29, "FixedSeriesXor", 4)]
+    [CpuBudget(26, 262, 26, 66, 28, 29, 28, 29, "FixedSeriesMinus", 5)]
+    public void ReduceIndexTerms(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string name, int variant)
+    {
+        var a = IndexTerms(variant, "");
+        int dead = (1 << 4) | (1 << 6) | (variant < 3 ? 9 : 0);
+        CheckRegisterSequence(a, target, model, bytes, cycles, name, true,
+            M68kConditionCodeSet.None, 0, deadData: dead);
+        Assert.Contains(a.GetInstructionStream(), op => op.Kind == M68kInstructionKind.Dbcc);
+    }
+
+    [Theory]
+    [InlineData(1, "entry")]
+    [InlineData(1, "mask")]
+    [InlineData(1, "step")]
+    [InlineData(1, "temporary")]
+    [InlineData(1, "shift")]
+    [InlineData(1, "bias")]
+    [InlineData(1, "live-other")]
+    [InlineData(1, "live-index")]
+    [InlineData(1, "live-count")]
+    [InlineData(1, "live-flags")]
+    [InlineData(3, "entry")]
+    [InlineData(3, "mask")]
+    [InlineData(3, "step")]
+    [InlineData(3, "partial")]
+    [InlineData(3, "dependent")]
+    [InlineData(3, "index")]
+    [InlineData(3, "count")]
+    [InlineData(3, "load")]
+    [InlineData(3, "write")]
+    [InlineData(3, "live-sample")]
+    [InlineData(3, "live-flags")]
+    public void KeepVisibleIndexTerms(int variant, string guard)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = IndexTerms(variant, guard);
+            int live = guard switch
+            {
+                "live-other" => 8, "live-index" => 16, "live-count" => 64, "live-sample" => 2, _ => 0
+            };
+            a.SetInstructionEffects(a.Offset, new((ushort)(32 | live), 0, 128, 128,
+                guard == "live-flags" ? M68kConditionCodeSet.All : M68kConditionCodeSet.None,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            if (variant == 3)
+                Assert.Contains(a.GetInstructionStream(), op => op.Opcode == 0xD284);
+            else Assert.DoesNotContain(a.GetInstructionStream(), op => op.Kind == M68kInstructionKind.Dbcc);
+        }
+    }
+
+    private static M68kAssembler FinalStride(int update, bool compare, string guard)
+    {
+        const string body = "method:stride:BB1", test = "method:stride:BB2";
+        var a = new M68kAssembler();
+        a.EmitWord(0x2800); // D4 = length
+        a.EmitWord(guard == "mask" ? (ushort)0x72FF : (ushort)0x7207);
+        EmitSequence(a, "C8817400");
+        a.EmitBranch(M68kCondition.True, test);
+        a.Mark(body);
+        if (guard == "entry") a.Mark("external_entry");
+        if (update == 0) EmitSequence(a, "2205D282D681"); // D3 += D5 + D2
+        else a.EmitWord((ushort)update);
+        a.EmitWord(guard == "step" ? (ushort)0x5482 : (ushort)0x5282);
+        a.Mark(test);
+        if (compare)
+        {
+            a.EmitWord(0xB484);
+            a.EmitBranch(M68kCondition.CarrySet, body);
+        }
+        else a.EmitDbra(4, body);
+        return a;
+    }
+
+    [Theory]
+    [CpuBudget(10, 48, 10, 11, 10, 5, 10, 5, "ForwardStride", 22659, false)]
+    [CpuBudget(10, 48, 10, 11, 10, 5, 10, 5, "NegativeStride", 22915, false)]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "SingleStride", 21123, false)]
+    [CpuBudget(10, 40, 10, 8, 10, 5, 10, 5, "ReverseTwo", 21891, false)]
+    [CpuBudget(10, 50, 10, 11, 10, 5, 10, 5, "ReverseEight", 20867, false)]
+    [CpuBudget(10, 48, 10, 11, 10, 5, 10, 5, "CompareStride", 22659, true)]
+    [CpuBudget(18, 238, 18, 65, 18, 27, 18, 27, "UseFinalIndex", 0, false)]
+    public void ReduceFinalStride(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string name, int update, bool compare)
+    {
+        var a = FinalStride(update, compare, "");
+        int dead = update == 0 ? 32 : 4;
+        CheckRegisterSequence(a, target, model, bytes, cycles, name, true,
+            M68kConditionCodeSet.None, 0, deadData: dead | 16);
+        Assert.Equal(update == 0, a.GetInstructionStream().Any(op => op.Kind == M68kInstructionKind.Dbcc));
+        if (update == 0) Assert.Contains(a.GetInstructionStream(), op => op.Opcode == 0x5285);
+    }
+
+    [Theory]
+    [InlineData(0x5883, "mask")]
+    [InlineData(0x5883, "entry")]
+    [InlineData(0x5883, "step")]
+    [InlineData(0x5883, "result")]
+    [InlineData(0x5883, "counter")]
+    [InlineData(0x5883, "flags")]
+    [InlineData(0x5683, "odd")]
+    [InlineData(0x5884, "bound")]
+    [InlineData(0x5843, "partial")]
+    [InlineData(0x0, "mask")]
+    [InlineData(0x0, "entry")]
+    [InlineData(0x0, "step")]
+    [InlineData(0x0, "base")]
+    [InlineData(0x0, "sample")]
+    [InlineData(0x0, "flags")]
+    public void PreserveVisibleStride(int update, string guard)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = FinalStride(update, false, guard);
+            int live = guard switch { "counter" => 16, "result" => 4, "base" => 32, "sample" => 2, _ => 0 };
+            if (update == 0) live |= 4;
+            a.SetInstructionEffects(a.Offset, new((ushort)(8 | live), 0, 128, 128,
+                guard == "flags" ? M68kConditionCodeSet.All : M68kConditionCodeSet.None,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            Assert.Contains(a.GetInstructionStream(), op => op.Kind == M68kInstructionKind.Dbcc);
+            if (update == 0) Assert.Contains(a.GetInstructionStream(), op => op.Opcode is 0x5282 or 0x5482);
+        }
+    }
+
+    private static M68kAssembler GuardedAccumulator(bool add, string guard)
+    {
+        const string body = "method:acc:BB1", exit = "method:acc:BB2";
+        var a = new M68kAssembler();
+        EmitSequence(a, "28007207C881");
+        if (add) EmitSequence(a, "327CFFFF"); // A1 = -1
+        else a.EmitWord(0x93C9); // A1 = 0
+        if (guard == "seed") a.EmitWord(0xDA81);
+        if (guard == "clobber") a.EmitWord(0x2210); // independent read of (A0)
+        a.EmitWord(0x5344);
+        a.EmitBranch(M68kCondition.CarrySet, exit);
+        if (guard == "entry") a.Mark("external_entry");
+        a.EmitWord(0x2209);
+        a.Mark(body);
+        if (guard == "used") a.EmitWord(0xDA89);
+        if (guard == "overwritten") a.EmitWord(0x2242);
+        if (guard == "skip") a.EmitBranch(M68kCondition.Equal, exit);
+        a.EmitWord(add ? (ushort)0xC282 : (ushort)0x8282);
+        a.EmitWord(0xD682);
+        a.EmitDbra(4, body);
+        a.EmitWord(0x2241);
+        a.Mark(exit);
+        if (guard == "join") a.Mark("side_exit");
+        if (add) a.EmitWord(0xD683);
+        a.EmitWord(guard == "alias" ? (ushort)0xD3C1 : add ? (ushort)0xD3C3 : (ushort)0x93C3);
+        a.EmitWord(add ? (ushort)0x2209 : (ushort)0x2009);
+        return a;
+    }
+
+    [Theory]
+    [CpuBudget(24, 246, 24, 62, 24, 29, 24, 29, "GuardedWordSum", true)]
+    [CpuBudget(22, 238, 22, 61, 22, 28, 22, 28, "GuardedDifference", false)]
+    public void AccumulateAcrossGuard(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string name, bool add)
+    {
+        var a = GuardedAccumulator(add, "");
+        CheckRegisterSequence(a, target, model, bytes, cycles, name, !add,
+            M68kConditionCodeSet.None, 0, deadBase: true);
+        Assert.DoesNotContain(a.GetInstructionStream(), op => op.Opcode is 0x2209 or 0x2241);
+    }
+
+    [Theory]
+    [InlineData("seed")]
+    [InlineData("clobber")]
+    [InlineData("entry")]
+    [InlineData("used")]
+    [InlineData("overwritten")]
+    [InlineData("skip")]
+    [InlineData("join")]
+    [InlineData("alias")]
+    [InlineData("address")]
+    [InlineData("data")]
+    [InlineData("flags")]
+    public void KeepVisibleGuardedAccumulator(string guard)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = GuardedAccumulator(false, guard);
+            a.SetInstructionEffects(a.Offset, new((ushort)(guard == "data" ? 43 : 41), 0,
+                (ushort)(guard == "address" ? 130 : 128), 128,
+                guard == "flags" ? M68kConditionCodeSet.All : M68kConditionCodeSet.None,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            Assert.Contains(a.GetInstructionStream(), op => op.Opcode == 0x2209);
+        }
+    }
+
+    private static M68kAssembler IndexReduction(ushort update, bool signed, string guard)
+    {
+        const string loop = "method:sum:BB1", exit = "method:sum:BB2";
+        var a = new M68kAssembler();
+        a.EmitWord(0x2800); // D4 = length
+        a.EmitWord(0x0284);
+        a.EmitLong(signed ? 0x80000007u : 7u);
+        a.EmitWord(0x7600);
+        a.EmitWord(guard == "seed" ? (ushort)0x2A03 : (ushort)0x2A02);
+        a.Mark(loop);
+        a.EmitWord(0xB684);
+        a.EmitBranch(signed ? M68kCondition.GreaterOrEqual : M68kCondition.CarryClear, exit);
+        if (guard == "entry") a.Mark("external_entry");
+        a.EmitWord(update);
+        a.EmitWord(guard == "step" ? (ushort)0x5483 : (ushort)0x5283);
+        a.EmitBranch(M68kCondition.True, loop);
+        a.Mark(exit);
+        return a;
+    }
+
+    [Theory]
+    [CpuBudget(16, 288, 16, 60, 20, 34, 20, 34, "SumIndices", 55939, false)]
+    [CpuBudget(20, 296, 20, 62, 20, 34, 20, 34, "SignedSumIndices", 55939, true)]
+    [CpuBudget(20, 296, 20, 62, 20, 34, 20, 34, "SubtractIndices", 39555, true)]
+    [CpuBudget(16, 288, 16, 60, 20, 34, 20, 34, "AndIndices", 51843, false)]
+    [CpuBudget(20, 296, 20, 62, 20, 34, 20, 34, "OrIndices", 35459, true)]
+    [CpuBudget(16, 288, 16, 60, 20, 34, 20, 34, "XorIndices", 46981, false)]
+    public void ReduceDescendingIndices(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, int update, bool signed)
+    {
+        var a = IndexReduction((ushort)update, signed, "");
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.None, 0,
+            deadData: 24);
+        Assert.Contains(a.GetInstructionStream(), op => op.Opcode == 0x5384);
+    }
+
+    [Theory]
+    [InlineData("seed")]
+    [InlineData("entry")]
+    [InlineData("step")]
+    [InlineData("live-length")]
+    [InlineData("live-index")]
+    [InlineData("live-flags")]
+    [InlineData("narrow")]
+    [InlineData("memory")]
+    [InlineData("clobber")]
+    [InlineData("source")]
+    public void KeepVisibleAscendingIndex(string guard)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = IndexReduction(guard switch
+            {
+                "narrow" => 0xDA43, "memory" => 0x2083, "clobber" => 0xD883, "source" => 0xDA84,
+                _ => 0xDA83
+            }, false, guard);
+            int live = guard switch { "live-length" => 16, "live-index" => 8, _ => 0 };
+            a.SetInstructionEffects(a.Offset, new((ushort)(32 | live), 0, 128, 128,
+                guard == "live-flags" ? M68kConditionCodeSet.All : M68kConditionCodeSet.None,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            Assert.DoesNotContain(a.GetInstructionStream(), op => op.Opcode == 0x5384);
+        }
+    }
+
+    [Theory]
+    [CpuBudget(6, 28, 6, 7, 6, 3, 6, 3, "WordAdd", "D28030C1", "D24030C1", false)]
+    [CpuBudget(6, 28, 6, 7, 6, 3, 6, 3, "WordSubtract", "928030C1", "924030C1", false)]
+    [CpuBudget(6, 28, 6, 7, 6, 3, 6, 3, "WordAnd", "C28030C1", "C24030C1", false)]
+    [CpuBudget(6, 28, 6, 7, 6, 3, 6, 3, "WordOr", "828030C1", "824030C1", false)]
+    [CpuBudget(6, 28, 6, 7, 6, 3, 6, 3, "WordXor", "B18130C1", "B14130C1", false)]
+    [CpuBudget(6, 28, 6, 7, 6, 3, 6, 3, "WordNot", "468130C1", "464130C1", false)]
+    [CpuBudget(6, 28, 6, 7, 6, 3, 6, 3, "WordNegate", "448130C1", "444130C1", false)]
+    [CpuBudget(6, 28, 6, 7, 6, 3, 6, 3, "WordAddQuick", "528130C1", "524130C1", false)]
+    [CpuBudget(6, 28, 6, 7, 6, 3, 6, 3, "StoreWordSubQuick", "518130C1", "514130C1", false)]
+    [CpuBudget(6, 34, 6, 10, 6, 3, 6, 3, "WordArithmeticLeft", "E58130C1", "E54130C1", false)]
+    [CpuBudget(6, 34, 6, 10, 6, 3, 6, 3, "WordLogicalLeft", "E58930C1", "E54930C1", false)]
+    [CpuBudget(6, 34, 6, 9, 6, 3, 6, 3, "ByteArithmeticRight", "E48110C1", "E44110C1", false)]
+    [CpuBudget(6, 34, 6, 9, 6, 3, 6, 3, "ByteLogicalRight", "E48910C1", "E44910C1", false)]
+    [CpuBudget(6, 46, 6, 9, 6, 3, 6, 3, "ByteTopBits", "E08910C1", "E04910C1", false)]
+    [CpuBudget(6, 48, 6, 9, 6, 3, 6, 3, "KeepMiddleBits", "E08930C1", "E08930C1", false)]
+    [CpuBudget(6, 36, 6, 7, 6, 3, 6, 3, "KeepLongSum", "D28020C1", "D28020C1", false)]
+    [CpuBudget(6, 158, 6, 9, 6, 3, 6, 3, "KeepShiftCount", "E0A910C1", "E0A910C1", false)]
+    [CpuBudget(6, 32, 6, 7, 6, 3, 6, 3, "KeepExtendOutput", "528130C1", "528130C1", true)]
+    [CpuBudget(6, 36, 6, 10, 6, 3, 6, 3, "KeepShiftExtend", "E58930C1", "E58930C1", true)]
+    public void NarrowArithmeticForStore(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string word, bool extend)
+    {
+        CheckSequence(target, model, bytes, cycles, shape, input, target == M68kCpuTarget.M68000 ? word : input,
+            true, extend ? M68kConditionCodeSet.Extend : M68kConditionCodeSet.None, extend ? 16 : 0);
+    }
+
+    private static M68kAssembler LogicalBranch(int op, uint mask, int condition, string guard)
+    {
+        const string done = "method:checked:BB1";
+        var a = new M68kAssembler();
+        a.EmitWord((ushort)op);
+        if (op < 0x1000)
+        {
+            if ((op & 0xC0) == 0x80) a.EmitLong(mask);
+            else a.EmitWord((ushort)mask);
+        }
+        if (guard == "join") a.Mark("public_decision");
+        a.EmitBranch((M68kCondition)condition, done);
+        if (guard == "entry") a.Mark("public_arm");
+        a.EmitWord(guard == "overflow" ? (ushort)0x4AFC : (ushort)0x5282);
+        a.Mark(done);
+        return a;
+    }
+
+    [Theory]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "NoMaskedOverflow", 0x0280, 0xFFFFu, 10)]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "NonnegativeByte", 0x0200, 0x71u, 12)]
+    [CpuBudget(8, 32, 8, 7, 8, 3, 8, 3, "NonnegativeWord", 0x0240, 0x4112u, 11)]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "NegativeWord", 0x0040, 0x8234u, 13)]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "NonzeroLong", 0x0080, 0x40000000u, 6)]
+    [CpuBudget(8, 32, 8, 7, 8, 3, 8, 3, "NegativeByte", 0x0000, 0x80u, 14)]
+    [CpuBudget(4, 28, 4, 7, 4, 2, 4, 2, "ShiftIsNonnegative", 0xE488, 0x0u, 10)]
+    [CpuBudget(6, 36, 6, 7, 6, 3, 6, 3, "ShiftDoesNotOverflow", 0xE648, 0x0u, 9)]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "MaskClearsCarry", 0x0280, 0x80000007u, 4)]
+    public void ReuseKnownLogicalFlags(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, int op, uint mask, int condition)
+    {
+        var a = LogicalBranch(op, mask, condition, shape == "NoMaskedOverflow" ? "overflow" : "");
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31);
+        Assert.DoesNotContain(a.GetInstructionStream(), i => i.Kind == M68kInstructionKind.ConditionalBranch);
+    }
+
+    [Theory]
+    [InlineData(0x0280, 0x80000003u, 10, "variable-sign")]
+    [InlineData(0x0280, 0xFFFFu, 6, "variable-zero")]
+    [InlineData(0x0080, 0x4000u, 10, "positive-mask")]
+    [InlineData(0xE488, 0u, 4, "carry")]
+    [InlineData(0xE4A8, 0u, 10, "register-count")]
+    [InlineData(0xE480, 0u, 10, "signed-shift")]
+    [InlineData(0x0280, 0xFFFFu, 10, "entry")]
+    [InlineData(0x0280, 0xFFFFu, 10, "join")]
+    public void KeepConditionalLogicalBranches(int op, uint mask, int condition, string guard)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = LogicalBranch(op, mask, condition, guard);
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            Assert.Contains(a.GetInstructionStream(), i => i.Kind == M68kInstructionKind.ConditionalBranch);
+        }
+    }
+
+    [Theory]
+    [CpuBudget(28, 120, 28, 24, 28, 14, 28, 14, "LongScaleInput", 3)]
+    [CpuBudget(30, 124, 30, 25, 30, 15, 30, 15, "LiveScaleSource", 2)]
+    [CpuBudget(30, 124, 30, 25, 30, 15, 30, 15, "LiveScaleCopy", 1)]
+    public void ReuseLastInputThroughShiftAndAddChain(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, int dead)
+    {
+        const string input = "2200B981240148424242D481D482D481E78AD481E78AD481D482D481";
+        var a = new M68kAssembler();
+        EmitSequence(a, input);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.All, 31, keepLiteral: dead != 3, deadData: dead);
+        const string direct = "B980240048424242D480D482D480E78AD480E78AD480D482D480";
+        Assert.Equal((dead == 3 ? direct : input) + "4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(22, 164, 22, 41, 22, 17, 22, 17, "PairedCursors", true)]
+    [CpuBudget(26, 172, 26, 43, 26, 19, 26, 19, "LiveCursorSources", false)]
+    public void KeepBothCursorLoadsAligned(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, bool dead)
+    {
+        const string loop = "method:cursors:BB1";
+        const string loads = "283830402638304474037A0124442643";
+        var a = new M68kAssembler();
+        EmitSequence(a, loads);
+        a.Mark(loop);
+        if (target == M68kCpuTarget.M68020) a.RequestLongAlignment(loop);
+        EmitSequence(a, "D5C097C1"); // ADDA.L D0,A2 and SUBA.L D1,A3
+        a.EmitDbra(2, loop);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.All, 31, keepLiteral: !dead, deadData: dead ? 24 : 0);
+        string setup = dead ? "247830402678304474037A01" : loads;
+        Assert.Equal(setup + "D5C097C151CAFFFA4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(26, 262, 26, 83, 28, 36, 28, 36, "PackedOldTest", false)]
+    [CpuBudget(26, 262, 32, 87, 28, 36, 28, 36, "PackedHeader", true)]
+    public void KeepOnlyTheSurvivingLoopAlignment(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, bool alignBody)
+    {
+        const string body = "method:packing:BB1", test = "method:packing:BB2";
+        var a = new M68kAssembler();
+        EmitSequence(a, "2608280002840000000774007200"); // base, bounded length, prefix, index
+        a.EmitBranch(M68kCondition.True, test);
+        a.Mark(body);
+        EmitSequence(a, "E38A2243D3C170001011EE8084805281");
+        a.Mark(test);
+        a.EmitWord(0xB284);
+        a.EmitBranch(M68kCondition.LessThan, body);
+        if (target == M68kCpuTarget.M68020)
+        {
+            a.RequestLongAlignment(test);
+            if (alignBody) a.RequestLongAlignment(body);
+        }
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.None, 0, deadBase: true, deadData: 19);
+        Assert.Contains(a.GetInstructionStream(), i => (i.Opcode & 0xFFF8) == 0x51C8);
+        if (target == M68kCpuTarget.M68020)
+        {
+            Assert.Equal(alignBody, a.HasRequestedAlignmentInRange(0, code.Length));
+            Assert.False(a.HasRequestedAlignmentInRange(code.Length - 2, code.Length));
+        }
+    }
+
+    [Theory]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "SubtractNegatedByte", "44009200", "D200")]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "SubtractNegatedWord", "44409240", "D240")]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "SubtractNegatedLong", "44809280", "D280")]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "AddNegatedByte", "4400D200", "9200")]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "AddNegatedWord", "4440D240", "9240")]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "AddNegatedLong", "4480D280", "9280")]
+    [CpuBudget(6, 30, 6, 6, 6, 3, 6, 3, "LiveNegatedValue", "4480D280", "4480D280")]
+    [CpuBudget(6, 30, 6, 6, 6, 3, 6, 3, "LiveNegateFlags", "44809280", "44809280")]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "WordSignExtension", "4440D2C0", "4440D2C0")]
+    [CpuBudget(6, 30, 6, 6, 6, 3, 6, 3, "NegatedTwice", "4480D080", "4480D080")]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "NegateChangesWidth", "4400D280", "4400D280")]
+    public void ReverseArithmeticWithNegatedSource(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected)
+    {
+        var a = new M68kAssembler();
+        EmitSequence(a, input);
+        bool sideFlags = shape == "LiveNegateFlags";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            sideFlags ? M68kConditionCodeSet.All : M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero,
+            sideFlags ? 31 : 12, keepLiteral: input == expected,
+            deadData: shape is "LiveNegatedValue" or "NegatedTwice" ? 0 : 1);
+        Assert.Equal(expected + "4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(10, 40, 10, 8, 12, 4, 12, 4, "PowerCorrection", "720FC0810680FFFFFFF0", "720FC08172F0D081")]
+    [CpuBudget(10, 40, 10, 8, 12, 4, 12, 4, "ReleasedAddend", "720FC08106800000002A", "720FC081722AD081")]
+    [CpuBudget(10, 40, 10, 8, 12, 4, 12, 4, "ReleasedSubtrahend", "720FC08104800000002A", "720FC081722A9081")]
+    [CpuBudget(10, 40, 10, 8, 12, 4, 12, 4, "ReleasedOrMask", "720FC0810080FFFFFFF0", "720FC08172F08081")]
+    [CpuBudget(10, 40, 10, 8, 12, 4, 12, 4, "ReleasedXorMask", "720FC0810A80FFFFFFF0", "720FC08172F0B380")]
+    [CpuBudget(12, 44, 12, 9, 12, 4, 12, 4, "KeepActiveMask", "720FC0810680FFFFFFF0", "720FC0810680FFFFFFF0")]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "NoReleasedRegister", "06800000002A", "06800000002A")]
+    [CpuBudget(12, 44, 12, 9, 12, 4, 12, 4, "OutsideQuickRange", "720FC081068000000080", "720FC081068000000080")]
+    public void ReuseReleasedConstantWithoutExtraScratch(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected) =>
+        CheckSequence(target, model, bytes, cycles, shape, input,
+            target is M68kCpuTarget.M68000 or M68kCpuTarget.M68020 ? expected : input,
+            shape != "KeepActiveMask");
+
+    [Theory]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "SeedAddResult", "720D2400D481", "740DD480", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "SeedOrResult", "72E424008481", "74E48480", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "SeedAndResult", "72252400C481", "7425C480", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "SeedXorResult", "72FB2400B382", "74FBB182", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "CopyFirstAdd", "2400720DD481", "740DD480", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "CopyFirstXor", "240072E4B382", "74E4B182", true)]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "LiveSeed", "720D2400D481", "720D2400D481", false)]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "OrderedDifference", "720D24009481", "720D24009481", true)]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "SeedPartialCopy", "720D3400D481", "720D3400D481", true)]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "SeedWordAdd", "720D2400D441", "720D2400D441", true)]
+    public void StartCommutativeResultWithItsLiteral(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected, bool scratch) =>
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+
+    [Theory]
+    [CpuBudget(14, 56, 14, 13, 14, 5, 14, 5, "XorFields", "2602B183", 4, -32, true)]
+    [CpuBudget(12, 56, 12, 12, 12, 5, 12, 5, "XorPermutation", "2600B583", 64, 0, true)]
+    [CpuBudget(12, 58, 12, 12, 12, 5, 12, 5, "XorFullMask", "2602B183", 128, 67, true)]
+    [CpuBudget(10, 44, 10, 8, 10, 5, 10, 5, "XorSmallSeed", "2602B183", 2, 4, true)]
+    [CpuBudget(10, 48, 10, 11, 10, 5, 10, 5, "AndFields", "2602C680", 8, -7, true)]
+    [CpuBudget(8, 48, 8, 10, 8, 4, 8, 4, "AndMask", "2600C682", 128, 0, true)]
+    [CpuBudget(14, 52, 14, 10, 14, 6, 14, 6, "OrFields", "26028680", 4, 12, true)]
+    [CpuBudget(14, 60, 14, 13, 14, 6, 14, 6, "OrMask", "26008682", 32, -3, true)]
+    [CpuBudget(10, 36, 10, 8, 10, 4, 10, 4, "OrFieldPair", "26028680", 2, 0, true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "MaskPair", "2602C680", 2, 0, true)]
+    [CpuBudget(20, 344, 20, 68, 20, 45, 20, 45, "IncompleteXor", "2602B183", 7, 1, false)]
+    [CpuBudget(20, 574, 20, 113, 20, 75, 20, 75, "PartialOr", "26028680", 12, -1, false)]
+    [CpuBudget(20, 390, 20, 77, 20, 51, 20, 51, "LiveField", "2602B183", 8, 0, false)]
+    [CpuBudget(20, 390, 20, 77, 20, 51, 20, 51, "LiveFieldIndex", "2602C680", 8, 0, false)]
+    [CpuBudget(20, 390, 20, 77, 20, 51, 20, 51, "LiveFieldFlags", "26028680", 8, 0, false)]
+    [CpuBudget(20, 206, 20, 41, 20, 27, 20, 27, "AliasedField", "2602B383", 4, 0, false)]
+    public void ReduceCompleteIndexBitPatterns(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, int count, int seed, bool fold)
+    {
+        const string loop = "method:fields:BB1";
+        var a = new M68kAssembler();
+        a.EmitWord((ushort)(0x7200 | (byte)seed));
+        a.EmitWord(0x7400);
+        a.Mark(loop);
+        EmitSequence(a, input); // D3 = index OP sample, in either operand order
+        EmitSequence(a, "D28352820C42"); // sum += D3, ++index, CMP.W
+        a.EmitWord((ushort)count);
+        a.EmitBranch(M68kCondition.CarrySet, loop);
+        bool flags = shape == "LiveFieldFlags";
+        int dead = shape switch { "LiveField" => 4, "LiveFieldIndex" => 8, _ => 12 };
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            flags ? M68kConditionCodeSet.All : M68kConditionCodeSet.None, flags ? 31 : 0,
+            deadData: dead, keepLiteral: !fold);
+        Assert.Equal(fold, !a.GetInstructionStream().Any(op => op.Kind is
+            M68kInstructionKind.ConditionalBranch or M68kInstructionKind.Dbcc));
+    }
+
+    [Theory]
+    [CpuBudget(18, 320, 18, 61, 22, 41, 22, 41, "BottomXor", "2A03B185", false, true)]
+    [CpuBudget(22, 328, 22, 63, 22, 41, 22, 41, "BottomAnd", "2A00CA83", true, true)]
+    [CpuBudget(22, 328, 22, 63, 22, 41, 22, 41, "BottomOr", "2A038A80", true, true)]
+    [CpuBudget(18, 320, 18, 61, 22, 41, 22, 41, "BottomXorRight", "2A00B785", false, true)]
+    [CpuBudget(20, 300, 20, 56, 20, 34, 20, 34, "BottomAdd", "2A03DA80", true, true)]
+    [CpuBudget(24, 316, 24, 59, 22, 41, 22, 41, "BottomXorTop", "2A03B185", true, true)]
+    [CpuBudget(26, 372, 26, 71, 26, 49, 26, 49, "BottomActiveIndex", "2A03B185", true, false)]
+    [CpuBudget(26, 372, 26, 71, 26, 49, 26, 49, "BottomActiveBound", "2A03B185", true, false)]
+    [CpuBudget(26, 372, 26, 71, 26, 49, 26, 49, "BottomActiveSample", "2A03B185", true, false)]
+    [CpuBudget(26, 372, 26, 71, 26, 49, 26, 49, "BottomUsesBound", "2A03B985", true, false)]
+    [CpuBudget(26, 372, 26, 71, 26, 49, 26, 49, "BottomUsesSum", "2A03B585", true, false)]
+    [CpuBudget(26, 372, 26, 71, 26, 49, 26, 49, "BottomExternal", "2A03B185", true, false)]
+    [CpuBudget(26, 372, 26, 71, 26, 49, 26, 49, "BottomFlags", "2A03B185", true, false)]
+    public void ReduceMappedIndicesInReverseOrder(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, bool signed, bool reverse)
+    {
+        const string test = "method:mapped:BB1", body = "method:mapped:BB2", exit = "method:mapped:BB3";
+        bool top = shape == "BottomXorTop";
+        var a = new M68kAssembler();
+        a.EmitWord(0x2800); // D4 = masked length
+        a.EmitWord(0x0284);
+        a.EmitLong(signed ? 0x80000007u : 7u);
+        a.EmitWord(0x7600);
+        if (top)
+        {
+            a.Mark(test);
+            a.EmitWord(0xB684);
+            a.EmitBranch(M68kCondition.GreaterOrEqual, exit);
+        }
+        else a.EmitBranch(M68kCondition.True, test);
+        a.Mark(body);
+        EmitSequence(a, input); // D5 = f(D3, D0)
+        if (shape == "BottomExternal") a.Mark("external_entry");
+        a.EmitWord(0xD485);
+        a.EmitWord(0x5283);
+        if (top) a.EmitBranch(M68kCondition.True, test);
+        else
+        {
+            a.Mark(test);
+            a.EmitWord(0xB684);
+            a.EmitBranch(signed ? M68kCondition.LessThan : M68kCondition.CarrySet, body);
+        }
+        a.Mark(exit);
+        int dead = shape switch
+        {
+            "BottomActiveIndex" => 48, "BottomActiveBound" => 40, "BottomActiveSample" => 24, _ => 56
+        };
+        bool flags = shape == "BottomFlags";
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            flags ? M68kConditionCodeSet.All : M68kConditionCodeSet.None, flags ? 31 : 0,
+            deadData: dead, keepLiteral: !reverse);
+        Assert.Equal(reverse, a.GetInstructionStream().Any(op => op.Opcode == 0x5384));
+    }
+
+    [Theory]
+    [CpuBudget(22, 166, 22, 45, 22, 18, 22, 18, "ScanQuotient", false)]
+    [CpuBudget(22, 144, 22, 33, 22, 14, 22, 14, "LongScanQuotient", true)]
+    [CpuBudget(26, 176, 26, 48, 26, 19, 26, 19, "OddScanDelta", false)]
+    [CpuBudget(26, 178, 26, 48, 26, 19, 26, 19, "WrongScanScale", false)]
+    [CpuBudget(26, 176, 26, 48, 26, 19, 26, 19, "ObserveScanCarry", false)]
+    [CpuBudget(26, 176, 26, 48, 26, 19, 26, 19, "IncomingScan", false)]
+    [CpuBudget(26, 154, 26, 36, 26, 15, 26, 15, "DifferentScanOrigin", true)]
+    [CpuBudget(22, 166, 22, 45, 22, 18, 22, 18, "NativeScanQuotient", false)]
+    [CpuBudget(22, 144, 22, 33, 22, 14, 22, 14, "NativeLongQuotient", true)]
+    [CpuBudget(22, 144, 26, 72, 26, 15, 26, 15, "ScanRemainder", true)]
+    [CpuBudget(22, 166, 26, 84, 26, 19, 26, 19, "ScanDivisor", false)]
+    public void RemoveDivisionOnlyFromExactScanDistances(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, bool wide)
+    {
+        bool native = target != M68kCpuTarget.M68000 &&
+            shape is ("NativeScanQuotient" or "NativeLongQuotient" or "ScanRemainder" or "ScanDivisor");
+        bool fold = shape is "ScanQuotient" or "LongScanQuotient" or "NativeScanQuotient" or "NativeLongQuotient" ||
+            !native && shape is ("ScanRemainder" or "ScanDivisor");
+        var a = new M68kAssembler();
+        string loop = shape == "IncomingScan" ? "external_entry" : "method:distance:BB1";
+        EmitSequence(a, "42A8000822082241"); // zero at +8, D1 = A0, A1 = D1
+        a.Mark(loop);
+        a.EmitWord(wide ? (ushort)0x4A99 : (ushort)0x4A59);
+        a.EmitBranch(M68kCondition.NotEqual, loop);
+        int width = wide ? 4 : 2;
+        a.EmitWord((ushort)(0x5189 | (shape == "OddScanDelta" ? 1 : width) << 9));
+        a.EmitWord(shape == "DifferentScanOrigin" ? (ushort)0x93C2 : (ushort)0x93C1);
+        a.EmitWord(0x2009);
+        if (native)
+        {
+            a.EmitWord((ushort)(0x7200 | width));
+            EmitSequence(a, "4C410802");
+        }
+        else
+        {
+            if (shape == "WrongScanScale") width = 4;
+            a.EmitBranch(M68kCondition.Plus, "divide");
+            a.EmitWord((ushort)(0x5080 | (width - 1) << 9));
+            a.Mark("divide");
+            a.EmitWord(width == 2 ? (ushort)0xE280 : (ushort)0xE480);
+        }
+        bool carry = shape == "ObserveScanCarry";
+        int dead = !native ? 0 : shape == "ScanDivisor" ? 4 : shape == "ScanRemainder" ? 2 : 6;
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            carry ? M68kConditionCodeSet.Carry : M68kConditionCodeSet.None, carry ? 1 : 0,
+            deadData: dead, keepLiteral: !fold);
+        Assert.Equal(fold, !a.GetInstructionStream().Any(i =>
+            (i.Opcode & 0xFF00) == 0x6A00 || i.Opcode == 0x4C41));
+    }
+
+    [Theory]
+    [CpuBudget(10, 36, 8, 9, 8, 4, 8, 4, "InvertSet")]
+    [CpuBudget(10, 36, 8, 9, 8, 4, 8, 4, "RepeatSet")]
+    [CpuBudget(8, 30, 8, 8, 8, 4, 8, 4, "InvertDeadFlags")]
+    [CpuBudget(18, 54, 14, 14, 14, 7, 14, 7, "KeepSetSource")]
+    [CpuBudget(8, 28, 8, 8, 8, 4, 8, 4, "InvertZeroUpper")]
+    public void CombineCanonicalComparisonsAcrossExtensions(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        bool source = shape == "KeepSetSource", scratch = shape == "InvertDeadFlags";
+        bool invert = shape != "RepeatSet", clear = shape == "InvertZeroUpper";
+        string extend = target == M68kCpuTarget.M68000 ? "488048C0" : "49C0";
+        string first = source ? target == M68kCpuTarget.M68000 ? "57C1488148C14481" : "57C149C14481"
+            : (clear ? "7000" : "") + "57C0" + extend + "4480";
+        string input = first + (invert ? "57C0" : "56C0") + extend + "4480";
+        string expected = source ? input : scratch ? "56C17001C001" :
+            clear ? "700056C04400" : (invert ? "56C0" : "57C0") + extend + "4480";
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch,
+            scratch ? M68kConditionCodeSet.None : M68kConditionCodeSet.All, scratch ? 0 : 31);
+    }
+
+    [Theory]
+    [CpuBudget(14, 38, 14, 9, 14, 4, 14, 4, "ReturnXor", 0xB580)]
+    [CpuBudget(14, 38, 14, 9, 14, 4, 14, 4, "ReturnAdd", 0xD082)]
+    [CpuBudget(14, 38, 14, 9, 14, 4, 14, 4, "ReturnSubtract", 0x9082)]
+    [CpuBudget(14, 38, 14, 9, 14, 4, 14, 4, "ReturnAnd", 0xC082)]
+    [CpuBudget(14, 38, 14, 9, 14, 4, 14, 4, "ReturnOr", 0x8082)]
+    [CpuBudget(14, 52, 14, 13, 14, 6, 14, 6, "ReturnLive", 0xB580)]
+    [CpuBudget(14, 52, 14, 13, 14, 6, 14, 6, "ReturnBoth", 0xD482)]
+    [CpuBudget(14, 52, 14, 13, 14, 6, 14, 6, "ReturnIncoming", 0xB580)]
+    public void ForwardDyingOperandIntoPrivateReturn(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, int opcode)
+    {
+        const string alternate = "method:fast:BB1", common = "method:fast:BB2";
+        int dead = shape == "ReturnLive" ? 0 : 4;
+        bool fold = dead != 0 && shape is not ("ReturnBoth" or "ReturnIncoming");
+        var a = new M68kAssembler();
+        a.EmitWord(0x4A80);
+        a.EmitBranch(M68kCondition.Plus, alternate);
+        a.Mark(common);
+        a.EmitWord((ushort)opcode);
+        a.SetInstructionEffects(a.Offset, new((ushort)(255 & ~dead), 0, 127, 128, M68kConditionCodeSet.All,
+            M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+        a.EmitWord(0x4E75);
+        a.Mark(alternate);
+        a.EmitWord(0x2401);
+        if (shape == "ReturnIncoming") a.Mark("external_jump");
+        a.EmitBranch(M68kCondition.True, common);
+        a.Mark("external_stop");
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31,
+            sameSize: fold, keepLiteral: !fold, deadData: dead);
+    }
+
+    [Theory]
+    [CpuBudget(10, 44, 10, 11, 10, 5, 10, 5, "DirectWordRead", "221874003401534232827400", "2418534232827400", true)]
+    [CpuBudget(12, 48, 12, 12, 12, 6, 12, 6, "DirectWordSourceLive", "221874003401534232827400", "22183401534232827400", false)]
+    [CpuBudget(12, 48, 12, 12, 12, 6, 12, 6, "DirectWordUpperLive", "22187400340153423282", "22187400340153423282", true)]
+    [CpuBudget(14, 52, 14, 14, 14, 7, 14, 7, "DirectWordSignLive", "2218740034015BC3524232827400", "221834015BC3524232827400", true)]
+    [CpuBudget(14, 52, 14, 14, 14, 7, 14, 7, "DirectWordZeroLive", "22187400340157C3524232827400", "2218340157C3524232827400", true)]
+    [CpuBudget(10, 44, 10, 11, 10, 5, 10, 5, "DirectWordSignedExtension", "22187400340148C2D6827400", "241848C2D6827400", true)]
+    public void ReadLongDirectlyForWordConsumers(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, string expected, bool scratch)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+
+    [Theory]
+    [CpuBudget(8, 74, 8, 28, 8, 3, 8, 3, "UnsignedProgression", "2602C6C0", 64, 0, true)]
+    [CpuBudget(12, 86, 12, 31, 12, 4, 12, 4, "SignedProgression", "2600C7C2", 11, -120, true)]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "ProgressionPair", "2600C6C2", 2, 3, true)]
+    [CpuBudget(8, 32, 8, 8, 8, 4, 8, 4, "NegativePair", "2602C7C0", 2, -1, true)]
+    [CpuBudget(8, 98, 8, 29, 8, 4, 8, 4, "TriangularSeed", "2600C6C2", 16, 1, true)]
+    [CpuBudget(14, 94, 14, 31, 14, 4, 14, 4, "UnsignedTriangle", "2602C6C0", 256, -17, true)]
+    [CpuBudget(14, 82, 14, 31, 14, 4, 14, 4, "SignedTriangle", "2600C7C2", 256, 87, true)]
+    [CpuBudget(8, 66, 12, 27, 12, 3, 12, 3, "LongTriangle", "2600C7C2", 256, 0, true)]
+    [CpuBudget(6, 90, 8, 27, 8, 3, 8, 3, "ShortTriangle", "2602C6C0", 5, 0, true)]
+    [CpuBudget(20, 27778, 20, 7972, 20, 1545, 20, 1545, "OverTriangle", "2602C6C0", 257, 0, false)]
+    [CpuBudget(20, 1318, 20, 377, 20, 75, 20, 75, "LiveProduct", "2602C6C0", 12, 0, false)]
+    [CpuBudget(20, 582, 20, 222, 20, 45, 20, 45, "ObserveProductFlags", "2600C7C2", 7, 1, false)]
+    [CpuBudget(20, 686, 20, 253, 20, 51, 20, 51, "DependentProduct", "2602C6C1", 8, 5, false)]
+    [CpuBudget(20, 654, 20, 253, 20, 51, 20, 51, "RepeatedProductIndex", "2602C6C2", 8, -1, false)]
+    public void SumIndexProductsWithTheOriginalOperandWidth(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, int count, int seed, bool fold)
+    {
+        if (target != M68kCpuTarget.M68000)
+        {
+            if (shape == "LongTriangle") input = "26004C023800";
+            if (shape == "ShortTriangle") input = "26024C003800";
+        }
+        const string loop = "method:products:BB1";
+        var a = new M68kAssembler();
+        a.EmitWord((ushort)(0x7200 | (byte)seed));
+        a.EmitWord(0x7400);
+        a.Mark(loop);
+        EmitSequence(a, input); // D3 = index * sample
+        EmitSequence(a, "D28352820C42"); // sum += D3, ++index, CMP.W
+        a.EmitWord((ushort)count);
+        a.EmitBranch(M68kCondition.CarrySet, loop);
+        bool flags = shape == "ObserveProductFlags";
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            flags ? M68kConditionCodeSet.All : M68kConditionCodeSet.None, flags ? 31 : 0,
+            deadData: shape == "LiveProduct" ? 4 : 12, keepLiteral: !fold);
+        Assert.Equal(fold, !a.GetInstructionStream().Any(op => op.Kind is
+            M68kInstructionKind.ConditionalBranch or M68kInstructionKind.Dbcc));
+    }
+
+    [Theory]
+    [CpuBudget(6, 30, 8, 8, 6, 3, 6, 3, "LowBitSelfSet", "0800000056C0", "E20855C0", false, false)]
+    [CpuBudget(6, 30, 8, 8, 6, 3, 6, 3, "LowBitSelfClear", "0800000057C0", "E20854C0", false, false)]
+    [CpuBudget(6, 30, 8, 8, 6, 3, 6, 3, "LowBitDeadTemp", "0801000056C0", "E20955C0", true, false)]
+    [CpuBudget(8, 32, 8, 8, 8, 3, 8, 3, "KeepLowBitOperand", "0801000056C0", "0801000056C0", false, false)]
+    [CpuBudget(8, 32, 8, 8, 8, 3, 8, 3, "KeepLowBitFlags", "0800000056C0", "0800000056C0", false, true)]
+    [CpuBudget(8, 32, 8, 8, 8, 3, 8, 3, "KeepOtherBit", "0800000156C0", "0800000156C0", false, false)]
+    public void TestLowBitsInTheCarryFlag(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected, bool scratch, bool flags)
+        => CheckSequence(target, model, bytes, cycles, shape, input,
+            target == M68kCpuTarget.M68020 ? input : expected, scratch,
+            flags ? M68kConditionCodeSet.All : M68kConditionCodeSet.None, flags ? 31 : 0);
+
+    [Theory]
+    [CpuBudget(20, 64, 22, 15, 20, 7, 20, 7, "HoistedSum", 0xD081, true)]
+    [CpuBudget(20, 64, 22, 15, 20, 7, 20, 7, "HoistedAnd", 0xC081, true)]
+    [CpuBudget(20, 64, 22, 15, 20, 7, 20, 7, "HoistedOr", 0x8081, true)]
+    [CpuBudget(20, 64, 22, 15, 20, 7, 20, 7, "HoistedXor", 0xB380, true)]
+    [CpuBudget(24, 66, 24, 15, 24, 7, 24, 7, "HoistWithRead", 0xD081, false)]
+    [CpuBudget(26, 66, 26, 15, 26, 8, 26, 8, "HoistWithFlags", 0xD081, false)]
+    [CpuBudget(24, 66, 24, 15, 24, 7, 24, 7, "HoistWithEntry", 0xD081, false)]
+    [CpuBudget(22, 62, 22, 14, 22, 7, 22, 7, "HoistWithCompare", 0xD081, false)]
+    [CpuBudget(24, 66, 24, 15, 24, 7, 24, 7, "HoistWithDifference", 0x9081, false)]
+    [CpuBudget(24, 66, 24, 15, 24, 7, 24, 7, "HoistWithSavedInput", 0xD083, false)]
+    public void HoistWithoutClobberingTheTestedValue(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, int opcode, bool fold)
+    {
+        const string alternate = "method:hoist:BB1", common = "method:hoist:BB3";
+        int dead = shape switch { "HoistWithRead" => 1, "HoistWithSavedInput" => 9, _ => 3 };
+        var a = new M68kAssembler();
+        EmitSequence(a, shape == "HoistWithCompare" ? "B081" : "08000000");
+        a.EmitBranch(M68kCondition.NotEqual, alternate);
+        a.Mark("method:hoist:BB2");
+        a.EmitWord((ushort)opcode);
+        if (shape == "HoistWithFlags") a.EmitWord(0x57C5);
+        EmitSequence(a, "7407B182"); // D2 = 7 ^ D0
+        a.Mark(common);
+        if (shape == "HoistWithEntry") a.Mark("external_suffix");
+        a.EmitWord(0xD480); // shared ADD.L D0,D2
+        a.SetInstructionEffects(a.Offset, new((ushort)(255 & ~dead), 0, 127, 128, M68kConditionCodeSet.All,
+            M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+        a.EmitWord(0x4E75);
+        a.Mark(alternate);
+        a.EmitWord((ushort)opcode);
+        a.EmitWord(0x2400);
+        a.EmitBranch(M68kCondition.True, common);
+        a.Mark("external_stop");
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31,
+            keepLiteral: !fold, deadData: dead);
+        if (fold)
+            Assert.Contains(a.GetInstructionStream(), i =>
+                i.Opcode == (target == M68kCpuTarget.M68020 ? 0x0800 : 0xE208));
+    }
+
+    [Theory]
+    [CpuBudget(8, 78, 8, 30, 8, 3, 8, 3, "ReturnUnsignedProduct", "3218C2FC07E02001", "3018C0FC07E0", true)]
+    [CpuBudget(8, 76, 8, 30, 8, 3, 8, 3, "ReturnSignedProduct", "3218C3FCFF432001", "3018C1FCFF43", true)]
+    [CpuBudget(6, 66, 6, 30, 6, 3, 6, 3, "ReturnSignedOperand", "3218C3C32001", "3018C1C3", true)]
+    [CpuBudget(10, 82, 10, 31, 10, 4, 10, 4, "ReturnWordMiddleLive", "1218C2FC07E02001", "1218C2FC07E02001", true)]
+    [CpuBudget(10, 82, 10, 31, 10, 4, 10, 4, "ReturnWordProductLive", "3218C2FC07E02001", "3218C2FC07E02001", false)]
+    public void ReturnProductsOnlyAfterBothInputsAreDefined(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected, bool scratch)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch,
+            M68kConditionCodeSet.None, 0);
+
+    [Theory]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "RegisterProduct", "723F702FC0C1", "203C00000B91", true)]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "NegativeConstantProduct", "729D7029C1C1", "203CFFFFF025", true)]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "ImmediateWordProduct", "702FC0FC003F", "203C00000B91", false)]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "NegativeImmediateProduct", "7029C1FCFF9D", "203CFFFFF025", false)]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "UnsignedImmediateProduct", "70FFC0FCFFFF", "203CFFFE0001", false)]
+    [CpuBudget(8, 74, 8, 29, 8, 4, 8, 4, "UseBothConstants", "723F702FC0C1", "723F702FC0C1", false)]
+    [CpuBudget(10, 78, 10, 29, 10, 3, 10, 3, "UncertainUpperProduct", "103C002FC0FC003F", "103C002FC0FC003F", false)]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "WideConstantInputs", "203C1234FFFFC1FC0002", "70FE", false)]
+    public void ReplaceWordProductsAtEqualSizeOnlyWithKnownInputs(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected, bool scratch)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+
+    [Theory]
+    [CpuBudget(6, 32, 6, 7, 6, 2, 6, 2, "ForwardProductOffset", false, false)]
+    [CpuBudget(6, 32, 6, 7, 6, 2, 6, 2, "BackwardProductOffset", true, false)]
+    [CpuBudget(8, 36, 8, 9, 8, 3, 8, 3, "KeepProductAddress", false, true)]
+    public void ReadAtFoldedProductDisplacements(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, bool subtract, bool live)
+    {
+        var a = new M68kAssembler();
+        EmitSequence(a, "723F7004C0C1"); // 63 * 4
+        a.EmitWord(subtract ? (ushort)0x93C0 : (ushort)0xD3C0);
+        a.EmitWord(0x2011);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, true,
+            M68kConditionCodeSet.All, 31, deadBase: !live);
+        Assert.Equal(live ? "43E900FC20114E75" : subtract ? "2029FF044E75" : "202900FC4E75",
+            Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "InPlaceXor", "22007007B380", "0A000007", "7207B380", true, false)]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "InPlaceOr", "220070298081", "00000029", "72298081", true, false)]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "InPlaceAnd", "22007083C081", "02000083", "7283C081", true, false)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "InPlaceSign", "22007007B380", "7207B380", "7207B380", true, true)]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "InPlaceAdd", "22007002D081", "5480", "5480", true, true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "InPlaceLongAdd", "2200700BD081", "720BD081", "720BD081", true, true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "InPlaceWideAnd", "22007003C081", "7203C081", "7203C081", true, true)]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "KeepTemporary", "22007007B380", "22007007B380", "22007007B380", false, true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "OtherInputFirst", "220074078481", "74078480", "74078480", true, true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "OtherConstantFirst", "74072200B382", "7407B182", "7407B182", true, true)]
+    public void ReassignLiteralWithoutOverwritingItsOtherInput(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected, string expected020, bool scratch, bool flags)
+        => CheckSequence(target, model, bytes, cycles, shape, input,
+            target == M68kCpuTarget.M68020 ? expected020 : expected, scratch,
+            flags ? M68kConditionCodeSet.All : M68kConditionCodeSet.Carry | M68kConditionCodeSet.Overflow |
+                M68kConditionCodeSet.Extend, flags ? 31 : 19);
+
+    [Theory]
+    [CpuBudget(12, 52, 12, 12, 12, 4, 12, 4, "PretestedSeries", true)]
+    [CpuBudget(6, 90, 6, 28, 6, 3, 6, 3, "PretestedProduct", true)]
+    [CpuBudget(12, 52, 12, 12, 12, 4, 12, 4, "PretestedShort", true)]
+    [CpuBudget(22, 756, 22, 141, 22, 103, 22, 103, "PretestedIndex", false)]
+    [CpuBudget(22, 756, 22, 141, 22, 103, 22, 103, "PretestedEntry", false)]
+    [CpuBudget(22, 720, 22, 134, 22, 98, 22, 98, "PretestedStep", false)]
+    [CpuBudget(22, 52, 22, 13, 22, 7, 22, 7, "PretestedZero", false)]
+    public void FoldInitialJumpOnlyToTheFirstComparison(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, bool fold)
+    {
+        const string body = "method:pretest:BB1", test = "method:pretest:BB2";
+        var a = new M68kAssembler();
+        EmitSequence(a, "72007400"); // initial sum and index
+        bool immediate = shape == "PretestedShort";
+        if (!immediate) a.EmitWord(shape == "PretestedZero" ? (ushort)0x7800 : (ushort)0x7810);
+        a.EmitBranch(M68kCondition.True, test);
+        a.Mark(body);
+        EmitSequence(a, shape == "PretestedProduct" ? "2602C6C0D283" : "2608D682D283");
+        if (shape == "PretestedStep") a.Mark(test);
+        a.EmitWord(0x5282);
+        if (shape != "PretestedStep") a.Mark(test);
+        if (shape == "PretestedEntry") a.Mark("external_test");
+        if (immediate) EmitSequence(a, "0C420010");
+        else a.EmitWord(0xB484);
+        a.EmitBranch(M68kCondition.CarrySet, body);
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.None, 0,
+            deadData: shape == "PretestedIndex" ? 24 : 28, keepLiteral: !fold);
+        Assert.Equal(fold, !a.GetInstructionStream().Any(op =>
+            op.Kind is M68kInstructionKind.ConditionalBranch or M68kInstructionKind.Dbcc));
+    }
+
+    [Theory]
+    [CpuBudget(8, 82, 8, 30, 8, 3, 8, 3, "NarrowWordMarker", false, false)]
+    [CpuBudget(10, 86, 10, 31, 10, 4, 10, 4, "NarrowWordEntry", true, false)]
+    [CpuBudget(10, 86, 10, 31, 10, 4, 10, 4, "NarrowWordLive", false, true)]
+    public void ForwardLongReadThroughRetiredWordLoopMarkers(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, bool external, bool live)
+    {
+        var a = new M68kAssembler();
+        a.EmitWord(0x2218);
+        a.Mark("method:product:BB1");
+        a.Mark("method:product:BB2");
+        if (external) a.Mark("external_entry");
+        EmitSequence(a, "3001C0FC07E0");
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, !live,
+            M68kConditionCodeSet.All, 31, keepLiteral: external || live);
+        Assert.Equal(external || live ? "22183001C0FC07E04E75" : "2018C0FC07E04E75",
+            Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "EntryXor", false, false)]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "ExternalXor", true, false)]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "EntryXorLive", false, true)]
+    public void ReassignArgumentAtPrivateBlockEntry(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, bool external, bool live)
+    {
+        var a = new M68kAssembler();
+        a.Mark("method:argument");
+        a.EmitWord(0x2200);
+        a.Mark("method:argument:BB0000");
+        if (external) a.Mark("shared_entry");
+        EmitSequence(a, "7007B380");
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, !live,
+            M68kConditionCodeSet.Carry | M68kConditionCodeSet.Overflow | M68kConditionCodeSet.Extend,
+            19, keepLiteral: external || live);
+        string expected = external || live ? "22007007B380" :
+            target == M68kCpuTarget.M68020 ? "7207B380" : "0A000007";
+        Assert.Equal(expected + "4E75", Convert.ToHexString(code));
+    }
+    [Theory]
+    [CpuBudget(10, 36, 12, 13, 12, 4, 12, 4, "ExtractUpperSeventeen", "4840E39802800001FFFF", "D04042404840D180", 15)]
+    [CpuBudget(12, 46, 12, 13, 12, 4, 12, 4, "ShiftKeepExtend", "4840E39802800001FFFF", "4840E39802800001FFFF", 31)]
+    [CpuBudget(12, 46, 12, 13, 12, 4, 12, 4, "ShiftKeepMask", "4840E39802800003FFFF", "4840E39802800003FFFF", 15)]
+    [CpuBudget(6, 32, 6, 6, 6, 3, 6, 3, "Shift31Sign", "E080E080E080EE80", "D0809180", 10)]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "Shift31Right", "E088E088E088EE88", "D0807000D100", 14)]
+    [CpuBudget(8, 38, 8, 12, 8, 4, 8, 4, "Shift31Left", "E188E188E188EF88", "E2087000E290", 14)]
+    [CpuBudget(10, 70, 10, 20, 10, 5, 10, 5, "Shift31LeftLiveFlags", "E188E188E188EF88", "E188E188E188EF88", 31)]
+    [CpuBudget(10, 66, 10, 13, 10, 5, 10, 5, "Shift31RightLiveFlags", "E088E088E088EE88", "42404840E088EE88", 31)]
+    [CpuBudget(10, 66, 8, 13, 8, 4, 8, 4, "Shift31StickyZero", "E080E080E080EE80", "484048C0E080EE80", 14)]
+    public void TransferOneBitThroughExtend(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected, int flags)
+    {
+        if (input.StartsWith("4840", StringComparison.Ordinal) && target != M68kCpuTarget.M68000 ||
+            (expected is "42404840E088EE88" or "484048C0E080EE80") &&
+            target is M68kCpuTarget.M68040 or M68kCpuTarget.M68060) expected = input;
+        if (shape == "Shift31LeftLiveFlags" && target == M68kCpuTarget.M68000) expected = "48404240E188EF88";
+        if (shape == "Shift31RightLiveFlags" && target == M68kCpuTarget.M68000) expected = "42404840E048EE48";
+        if (shape == "Shift31StickyZero") expected = target == M68kCpuTarget.M68000
+            ? "4840E040EE4048C0" : "E19849C0EE80";
+        var live = M68kConditionCodeSet.Negative | M68kConditionCodeSet.Overflow;
+        if ((flags & 4) != 0) live |= M68kConditionCodeSet.Zero;
+        if ((flags & 1) != 0) live |= M68kConditionCodeSet.Carry;
+        if ((flags & 16) != 0) live |= M68kConditionCodeSet.Extend;
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, false, live, flags);
+    }
+    [Theory]
+    [CpuBudget(16, 134, 16, 40, 16, 12, 16, 12, "CursorLastLong")]
+    [CpuBudget(16, 114, 16, 40, 16, 12, 16, 12, "CursorLastWord")]
+    [CpuBudget(16, 114, 16, 40, 16, 12, 16, 12, "CursorLastByte")]
+    [CpuBudget(16, 132, 16, 39, 16, 12, 16, 12, "CursorNextLong")]
+    [CpuBudget(16, 134, 16, 44, 16, 12, 16, 12, "CursorLastRead")]
+    [CpuBudget(18, 116, 18, 40, 18, 13, 18, 13, "CursorFirstWord")]
+    [CpuBudget(16, 132, 16, 38, 16, 12, 16, 12, "CursorLiveBasis")]
+    [CpuBudget(20, 140, 20, 40, 20, 13, 20, 13, "CursorLiveCursor")]
+    [CpuBudget(22, 196, 22, 52, 22, 17, 22, 17, "CursorUseBasis")]
+    [CpuBudget(22, 104, 22, 28, 22, 11, 22, 11, "CursorRecount")]
+    [CpuBudget(22, 188, 22, 52, 22, 17, 22, 17, "CursorExtraRead")]
+    [CpuBudget(20, 140, 20, 40, 20, 13, 20, 13, "CursorSecondEntry")]
+    [CpuBudget(20, 136, 20, 40, 20, 13, 20, 13, "CursorOtherWidth")]
+    [CpuBudget(24, 148, 24, 42, 24, 14, 24, 14, "CursorCounterUnknown")]
+    public void ReadFromFixedCountStreamExit(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        const string loop = "method:cursor:BB0001";
+        int width = shape switch { "CursorLastByte" => 1, "CursorLastWord" or "CursorFirstWord" => 2, _ => 4 };
+        int size = width switch { 1 => 0x1000, 2 => 0x3000, _ => 0x2000 };
+        if (shape == "CursorCounterUnknown") EmitSequence(a, "220002410003");
+        else a.EmitWord(0x7203);
+        a.EmitWord(0x2248); // MOVEA.L A0,A1
+        a.Mark(loop);
+        if (shape == "CursorUseBasis") a.EmitWord(0xD090);
+        if (shape == "CursorRecount") a.EmitWord(0x5341);
+        if (shape == "CursorExtraRead") a.EmitWord(0x2419);
+        if (shape == "CursorSecondEntry") a.Mark("external_cursor");
+        a.EmitWord((ushort)(shape == "CursorLastRead" ? 0x2419 : size | 0x2C0));
+        a.EmitDbra(1, loop);
+        a.EmitWord((ushort)(shape == "CursorOtherWidth" ? 0x3028 : size | 0x28));
+        a.EmitWord((ushort)(shape switch { "CursorNextLong" => 16, "CursorFirstWord" => 0, _ => 3 * width }));
+        if (shape != "CursorLiveBasis") EmitSequence(a, "307C3000");
+        bool fold = shape is "CursorLastLong" or "CursorLastWord" or "CursorLastByte" or
+            "CursorNextLong" or "CursorLastRead";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.All, 31, deadBase: shape != "CursorLiveCursor", keepLiteral: !fold && shape != "CursorFirstWord");
+        // The zero displacement can still disappear on its own.
+        if (shape == "CursorFirstWord")
+            Assert.Equal("7203224832C051C9FFFC3010307C30004E75", Convert.ToHexString(code));
+        if (fold)
+        {
+            int read = size | (shape == "CursorNextLong" ? 0x10 : 0x20);
+            int step = shape == "CursorLastRead" ? 0x2418 : size | 0xC0;
+            Assert.Equal($"7203{step:X4}51C9FFFC{read:X4}307C30004E75", Convert.ToHexString(code));
+        }
+    }
+    [Theory]
+    [CpuBudget(30, 352, 26, 115, 26, 23, 26, 23, "SquaresPair")]
+    [CpuBudget(30, 352, 32, 128, 32, 30, 32, 30, "SquaresKeepFlags")]
+    [CpuBudget(30, 352, 32, 128, 32, 30, 32, 30, "SquaresKeepAddress")]
+    [CpuBudget(30, 352, 32, 128, 32, 30, 32, 30, "SquaresShared")]
+    [CpuBudget(30, 358, 32, 128, 32, 30, 32, 30, "SquaresAdd")]
+    [CpuBudget(30, 352, 30, 131, 30, 30, 30, 30, "SquaresSmallProduct")]
+    public void ReassignSignedDifferenceAndAccumulator(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        bool native = target != M68kCpuTarget.M68000 && shape != "SquaresSmallProduct";
+        bool fold = native && shape == "SquaresPair";
+        var a = new M68kAssembler();
+        const string loop = "method:squares:BB0001", end = "method:squares:BB0002";
+        EmitSequence(a, "740393C95342");
+        a.EmitBranch(M68kCondition.CarrySet, end);
+        a.Mark(loop);
+        EmitSequence(a, "321848C1");
+        if (shape == "SquaresShared") a.Mark("external_square");
+        EmitSequence(a, "301848C0");
+        a.EmitWord((ushort)(shape == "SquaresAdd" ? 0xD280 : 0x9280));
+        EmitSequence(a, native ? "4C011800" : "C3C1");
+        a.EmitWord(0xD3C1);
+        a.EmitDbra(2, loop);
+        a.Mark(end);
+        a.EmitWord(0x2009);
+        // A word multiply can otherwise discard extensions on its own.
+        bool flags = !native || shape == "SquaresKeepFlags";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            flags ? M68kConditionCodeSet.All : M68kConditionCodeSet.None, flags ? 31 : 0,
+            deadBase: shape != "SquaresKeepAddress", keepLiteral: !fold);
+        if (fold) Assert.Contains("325892D822094C011800D08151CA", Convert.ToHexString(code));
+    }
+    [Theory]
+    [CpuBudget(8, 32, 8, 10, 8, 4, 8, 4, "UnsignedSeventeen", "E088E088E288", "42404840E248", "42404840E288", "E088E088E288", 31)]
+    [CpuBudget(8, 38, 8, 10, 8, 4, 8, 4, "UnsignedTwenty", "E088E088E888", "42404840E848", "42404840E888", "E088E088E888", 31)]
+    [CpuBudget(8, 46, 8, 10, 8, 4, 8, 4, "UnsignedTwentyFour", "E088E088E088", "42404840E048", "42404840E088", "E088E088E088", 31)]
+    [CpuBudget(10, 54, 10, 11, 10, 3, 10, 3, "UnsignedTwentyFive", "E088E088E088E288", "EF9802800000007F", "EF9802800000007F", "EF9802800000007F", 14)]
+    [CpuBudget(10, 44, 10, 11, 10, 3, 10, 3, "UnsignedThirty", "E088E088E088EC88", "E598028000000003", "E598028000000003", "E598028000000003", 14)]
+    [CpuBudget(10, 54, 10, 13, 10, 5, 10, 5, "UnsignedTwentyFiveCarry", "E088E088E088E288", "42404840E048E248", "42404840E088E288", "E088E088E088E288", 31)]
+    [CpuBudget(10, 64, 10, 13, 10, 5, 10, 5, "UnsignedThirtyExtend", "E088E088E088EC88", "42404840E048EC48", "42404840E088EC88", "E088E088E088EC88", 30)]
+    [CpuBudget(8, 32, 8, 11, 8, 4, 8, 4, "SignedSeventeen", "E080E080E280", "4840E24048C0", "484048C0E280", "E080E080E280", 30)]
+    [CpuBudget(8, 38, 8, 11, 8, 4, 8, 4, "SignedTwenty", "E080E080E880", "4840E84048C0", "484048C0E880", "E080E080E880", 30)]
+    [CpuBudget(8, 46, 6, 10, 6, 3, 6, 3, "SignedTwentyFour", "E080E080E080", "4840E04048C0", "E19849C0", "E19849C0", 14)]
+    [CpuBudget(8, 48, 8, 11, 8, 4, 8, 4, "SignedTwentyFourCarry", "E080E080E080", "484048C0E080", "484048C0E080", "E080E080E080", 31)]
+    [CpuBudget(8, 46, 8, 11, 8, 4, 8, 4, "SignedTwentyFourExtend", "E080E080E080", "4840E04048C0", "484048C0E080", "E080E080E080", 30)]
+    [CpuBudget(10, 54, 8, 13, 8, 4, 8, 4, "SignedTwentyFive", "E080E080E080E280", "4840E040E24048C0", "E19849C0E280", "E19849C0E280", 30)]
+    [CpuBudget(10, 66, 8, 13, 8, 4, 8, 4, "SignedTwentyNineCarry", "E080E080E080EA80", "484048C0E080EA80", "E19849C0EA80", "E19849C0EA80", 31)]
+    [CpuBudget(8, 38, 8, 16, 8, 4, 8, 4, "LeftTwenty", "E188E188E988", "E94848404240", "E188E188E988", "E188E188E988", 18)]
+    [CpuBudget(8, 40, 8, 16, 8, 4, 8, 4, "LeftTwentyZero", "E188E188E988", "48404240E988", "E188E188E988", "E188E188E988", 4)]
+    [CpuBudget(8, 40, 8, 16, 8, 4, 8, 4, "LeftTwentyNegative", "E188E188E988", "48404240E988", "E188E188E988", "E188E188E988", 8)]
+    [CpuBudget(8, 40, 8, 16, 8, 4, 8, 4, "LeftTwentyCarry", "E188E188E988", "48404240E988", "E188E188E988", "E188E188E988", 1)]
+    [CpuBudget(10, 54, 10, 11, 10, 3, 10, 3, "LeftTwentyFive", "E188E188E188E388", "EE980280FE000000", "EE980280FE000000", "EE980280FE000000", 14)]
+    [CpuBudget(10, 46, 10, 11, 10, 3, 10, 3, "LeftTwentyNine", "E188E188E188EB88", "E6980280E0000000", "E6980280E0000000", "E6980280E0000000", 14)]
+    [CpuBudget(10, 62, 10, 20, 10, 5, 10, 5, "LeftTwentyNineExtend", "E188E188E188EB88", "E148EB4848404240", "E188E188E188EB88", "E188E188E188EB88", 18)]
+    [CpuBudget(8, 48, 8, 11, 8, 4, 8, 4, "NoMixedHalf", "E080E080E089", "484048C0E089", "484048C0E089", "E080E080E089", 31)]
+    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "UnsignedExchange", "42404840EA88", "42404840EA48", "42404840EA88", "42404840EA88", 31)]
+    [CpuBudget(8, 40, 8, 11, 8, 4, 8, 4, "SignedExchange", "484048C0EA80", "4840EA4048C0", "484048C0EA80", "484048C0EA80", 30)]
+    [CpuBudget(8, 40, 8, 11, 8, 4, 8, 4, "LeftExchange", "48404240EB88", "EB4848404240", "48404240EB88", "48404240EB88", 18)]
+    public void ShiftLongInChunks(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string originalCpu, string secondCpu,
+        string laterCpus, int flags)
+    {
+        string expected = target switch
+        {
+            M68kCpuTarget.M68000 => originalCpu,
+            M68kCpuTarget.M68020 => secondCpu,
+            _ => laterCpus
+        };
+        var live = M68kConditionCodeSet.None;
+        if ((flags & 1) != 0) live |= M68kConditionCodeSet.Carry;
+        if ((flags & 2) != 0) live |= M68kConditionCodeSet.Overflow;
+        if ((flags & 4) != 0) live |= M68kConditionCodeSet.Zero;
+        if ((flags & 8) != 0) live |= M68kConditionCodeSet.Negative;
+        if ((flags & 16) != 0) live |= M68kConditionCodeSet.Extend;
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, false, live, flags);
+    }
+
+    [Theory]
+    [CpuBudget(10, 48, 10, 10, 10, 4, 10, 4, "SameObject", "43D022802341000445D0", "45D0248025410004")]
+    [CpuBudget(14, 48, 14, 13, 14, 5, 14, 5, "UpdatedWordField", "43E800043611D6403343000445E80004", "45E800043612D64035430004")]
+    [CpuBudget(16, 72, 16, 15, 16, 6, 16, 6, "UpdatedLongField", "43D72411202F0004D0832340000441D7", "41D72410202F0004D08321400004")]
+    [CpuBudget(12, 52, 12, 12, 12, 4, 12, 4, "FrameArgument", "43EF000424112340000441EF0004", "41EF0004241021400004")]
+    [CpuBudget(8, 44, 8, 10, 8, 4, 8, 4, "RepeatedArgument", "43D02280241143D0", "43D022802411")]
+    [CpuBudget(16, 60, 16, 13, 16, 5, 16, 5, "OtherField", "43E8000422802341000445E80008", "43E8000422802341000445E80008")]
+    [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "LiveObject", "43D0228045D0", "43D0228045D0")]
+    [CpuBudget(14, 60, 14, 12, 14, 6, 14, 6, "ObjectModified", "43D0228023410004548845D0", "43D0228023410004548845D0")]
+    [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "PostIncrementObject", "43D022C045D0", "43D022C045D0")]
+    [CpuBudget(12, 52, 12, 11, 12, 5, 12, 5, "ArgumentObserved", "43D0228A2341000445D0", "43D0228A2341000445D0")]
+    [CpuBudget(14, 56, 14, 12, 14, 6, 14, 6, "KeepArgument", "43D0240A22802341000445D0", "43D0240A22802341000445D0")]
+    [CpuBudget(16, 64, 16, 13, 16, 7, 16, 7, "ArgumentDefined", "43D0548A240A22802341000445D0", "43D0548A240A22802341000445D0")]
+    [CpuBudget(10, 40, 10, 9, 10, 5, 10, 5, "UseAddressAsData", "43D02409228045D0", "43D02409228045D0")]
+    [CpuBudget(12, 52, 12, 11, 12, 5, 12, 5, "OtherObjectEntry", "43D022802341000445D0", "43D022802341000445D0")]
+    [CpuBudget(12, 52, 12, 11, 12, 5, 12, 5, "ObjectReentry", "43D022802341000445D0", "43D022802341000445D0")]
+    [CpuBudget(12, 52, 12, 11, 12, 5, 12, 5, "UnrelatedObject", "43D022802341000445D7", "43D022802341000445D7")]
+    public void ShareObjectAddress(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected)
+    {
+        var a = new M68kAssembler();
+        EmitSequence(a, input);
+        if (shape == "OtherObjectEntry") a.AddGeneratedBranchLabel("external_reader", 2);
+        if (shape == "ObjectReentry") a.AddGeneratedBranchLabel("external_lea", a.Offset - 2);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.All, 31, deadBase: shape != "LiveObject", keepLiteral: input == expected);
+        Assert.Equal(expected + "4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(6, 48, 6, 8, 6, 3, 6, 3, "ScratchRight10", "E088E488", "720AE2A8", "720AE2A8", "E088E488", true)]
+    [CpuBudget(6, 54, 6, 9, 6, 3, 6, 3, "ScratchLeft13", "E188EB88", "720DE3A8", "720DE3A8", "E188EB88", true)]
+    [CpuBudget(6, 56, 6, 8, 6, 3, 6, 3, "ScratchSigned14", "E080EC80", "720EE2A0", "720EE2A0", "E080EC80", true)]
+    [CpuBudget(6, 64, 6, 9, 6, 3, 6, 3, "ScratchLeft16", "E188E188", "E188E188", "7210E3A8", "E188E188", true)]
+    [CpuBudget(8, 38, 6, 8, 6, 3, 6, 3, "ScratchRight20", "E088E088E888", "42404840E848", "7214E2A8", "7214E2A8", true)]
+    [CpuBudget(8, 40, 6, 9, 6, 3, 6, 3, "ScratchLeft20", "E188E188E988", "48404240E988", "7214E3A8", "7214E3A8", true)]
+    [CpuBudget(8, 40, 6, 8, 6, 3, 6, 3, "ScratchSigned20", "E080E080E880", "484048C0E880", "7214E2A0", "7214E2A0", true)]
+    [CpuBudget(10, 60, 6, 8, 6, 3, 6, 3, "ScratchRight29", "E088E088E088EA88", "42404840720DE268", "721DE2A8", "721DE2A8", true)]
+    [CpuBudget(10, 62, 6, 9, 6, 3, 6, 3, "ScratchLeft29", "E188E188E188EB88", "48404240720DE3A8", "721DE3A8", "721DE3A8", true)]
+    [CpuBudget(10, 58, 6, 8, 6, 3, 6, 3, "ScratchSigned27", "E080E080E080E680", "484048C0720BE2A0", "721BE2A0", "721BE2A0", true)]
+    [CpuBudget(8, 48, 6, 8, 6, 3, 6, 3, "ScratchSigned24", "E080E080E080", "484048C0E080", "7218E2A0", "7218E2A0", true)]
+    [CpuBudget(10, 66, 6, 8, 6, 3, 6, 3, "ScratchSigned31", "E080E080E080EE80", "484048C0720FE2A0", "721FE2A0", "721FE2A0", true)]
+    [CpuBudget(10, 64, 6, 8, 6, 3, 6, 3, "ScratchRight31", "E088E088E088EE88", "42404840720FE268", "721FE2A8", "721FE2A8", true)]
+    [CpuBudget(10, 66, 6, 9, 6, 3, 6, 3, "ScratchLeft31", "E188E188E188EF88", "48404240720FE3A8", "721FE3A8", "721FE3A8", true)]
+    [CpuBudget(10, 36, 6, 8, 6, 3, 6, 3, "LoadedRight17", "7211E088E088E288", "721142404840E248", "7211E2A8", "7211E2A8", false)]
+    [CpuBudget(10, 42, 6, 8, 6, 3, 6, 3, "LoadedSigned19", "7213E080E080E680", "7213484048C0E680", "7213E2A0", "7213E2A0", false)]
+    [CpuBudget(10, 50, 6, 9, 6, 3, 6, 3, "LoadedLeft23", "7217E188E188EF88", "721748404240EF88", "7217E3A8", "7217E3A8", false)]
+    [CpuBudget(6, 50, 6, 12, 6, 3, 6, 3, "ScratchAslOverflow", "E180E380", "E180E380", "E180E380", "E180E380", true)]
+    [CpuBudget(6, 46, 6, 8, 6, 3, 6, 3, "ScratchWordRight10", "E048E448", "720AE268", "E048E448", "E048E448", true)]
+    [CpuBudget(6, 50, 6, 8, 6, 3, 6, 3, "ScratchWordSigned12", "E040E840", "720CE260", "720CE260", "E040E840", true)]
+    [CpuBudget(6, 56, 6, 9, 6, 3, 6, 3, "ScratchWordLeft15", "E148EF48", "720FE368", "720FE368", "E148EF48", true)]
+    [CpuBudget(6, 58, 6, 9, 6, 3, 6, 3, "ScratchWordLeft16", "E148E148", "7210E368", "7210E368", "E148E148", true)]
+    [CpuBudget(6, 58, 6, 8, 6, 3, 6, 3, "ScratchWordRight16", "E048E048", "7210E268", "E048E048", "E048E048", true)]
+    [CpuBudget(6, 54, 6, 9, 6, 3, 6, 3, "ScratchRol13", "E198EB98", "720DE3B8", "720DE3B8", "E198EB98", true)]
+    [CpuBudget(6, 60, 6, 9, 6, 3, 6, 3, "ScratchRor16", "E098E098", "7210E2B8", "7210E2B8", "E098E098", true)]
+    [CpuBudget(6, 62, 6, 12, 6, 3, 6, 3, "ScratchAsl15", "E180EF80", "E180EF80", "E180EF80", "E180EF80", true)]
+    [CpuBudget(12, 70, 6, 8, 6, 3, 6, 3, "LoadedRight31", "721FE088E088E088EE88", "721F42404840E048EE48", "721FE2A8", "721FE2A8", false)]
+    [CpuBudget(12, 74, 6, 8, 6, 3, 6, 3, "LoadedSigned31", "721FE080E080E080EE80", "721F484048C0E080EE80", "721FE2A0", "721FE2A0", false)]
+    [CpuBudget(6, 46, 6, 8, 6, 3, 6, 3, "LoadedWordRight10", "720AE048E448", "720AE268", "720AE268", "720AE268", false)]
+    [CpuBudget(6, 58, 6, 8, 6, 3, 6, 3, "LoadedWordRight16", "7210E048E048", "7210E268", "7210E268", "7210E268", false)]
+    public void ShiftWithAvailableCount(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string originalCpu, string secondCpu,
+        string laterCpus, bool scratch)
+    {
+        string expected = target switch
+        {
+            M68kCpuTarget.M68000 => originalCpu,
+            M68kCpuTarget.M68020 => secondCpu,
+            _ => laterCpus
+        };
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
+    }
+
+    [Theory]
+    [CpuBudget(14, 196, 14, 53, 14, 21, 14, 21, "ShiftedByteStore", 0xE680, 0x10C0, "")]
+    [CpuBudget(14, 188, 14, 53, 14, 21, 14, 21, "ShiftedWordStore", 0xE488, 0x30C0, "")]
+    [CpuBudget(14, 204, 14, 53, 14, 21, 14, 21, "ShiftedLongStore", 0xE480, 0x20C0, "")]
+    [CpuBudget(18, 212, 18, 55, 18, 23, 18, 23, "ShiftedLiveCount", 0xE480, 0x20C0, "scratch")]
+    [CpuBudget(18, 212, 18, 55, 18, 23, 18, 23, "ShiftedLiveBase", 0xE480, 0x20C0, "base")]
+    [CpuBudget(18, 212, 18, 55, 18, 23, 18, 23, "ShiftedLiveFlags", 0xE480, 0x20C0, "flags")]
+    [CpuBudget(20, 244, 20, 59, 20, 27, 20, 27, "ShiftedLiveValue", 0xE480, 0x20C0, "value")]
+    [CpuBudget(18, 212, 18, 55, 18, 23, 18, 23, "ShiftedStoreEntry", 0xE480, 0x20C0, "entry")]
+    [CpuBudget(18, 212, 18, 55, 18, 23, 18, 23, "ShiftedVariable", 0xE4A0, 0x20C0, "variable")]
+    public void ShiftACopyOfTheRunningSum(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, int shift, int store, string guard)
+    {
+        const string loop = "method:mean:BB1";
+        var a = new M68kAssembler();
+        a.EmitWord(0x2240); // MOVEA.L D0,A1
+        a.Mark(loop);
+        a.EmitWord(0xD3C2); // ADDA.L D2,A1
+        a.EmitWord(0x2009);
+        a.EmitWord((ushort)shift);
+        if (guard == "entry") a.Mark("external_entry");
+        a.EmitWord((ushort)store);
+        if (guard == "value") a.EmitWord(0xDA80); // ADD.L D0,D5
+        a.EmitDbra(3, loop);
+        a.EmitWord(0x2009); // return the full sum
+        bool flags = guard == "flags";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, guard != "scratch",
+            flags ? M68kConditionCodeSet.All : M68kConditionCodeSet.Extend, flags ? 31 : 16,
+            deadBase: guard != "base", keepLiteral: guard != "");
+        if (guard == "")
+            Assert.Equal($"D0822200{shift + 1:X4}{store + 1:X4}51CBFFF64E75", Convert.ToHexString(code));
+        M68kBudgetChecks.AssertStackFree(a);
+    }
+
+    [Theory]
+    [CpuBudget(16, 108, 16, 35, 16, 11, 16, 11, "ReusedBaseAddress", 0x2250)]
+    [CpuBudget(16, 108, 16, 35, 16, 11, 16, 11, "ReusedBaseData", 0x2A10)]
+    [CpuBudget(16, 104, 16, 35, 16, 11, 16, 11, "ReusedBaseWord", 0x3A10)]
+    public void LoadCursorAcrossTemporaryBase(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, int read)
+    {
+        const string loop = "method:base:BB1";
+        var a = new M68kAssembler();
+        EmitSequence(a, "24383040307C3080"); // D2 = pointer, A0 = temporary base
+        a.EmitWord((ushort)read);
+        a.EmitWord(0x2042); // MOVEA.L D2,A0
+        a.Mark(loop);
+        if (target == M68kCpuTarget.M68020) a.RequestLongAlignment(loop);
+        a.EmitWord(0xD840);
+        a.EmitDbra(3, loop);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.All, 31, deadData: 4);
+        Assert.StartsWith($"20783040{read + 0x28:X4}3080", Convert.ToHexString(code), StringComparison.Ordinal);
+        Assert.Equal(8, a.Labels[loop]);
+        M68kBudgetChecks.AssertStackFree(a);
+    }
+
+    [Theory]
+    [InlineData("cursor")]
+    [InlineData("entry")]
+    [InlineData("data")]
+    [InlineData("result")]
+    public void CannotReuseInterferingPointerBase(string guard)
+    {
+        const string loop = "method:protected:BB1";
+        var a = new M68kAssembler();
+        EmitSequence(a, "24383040307C3080");
+        if (guard == "entry") a.Mark("external_entry");
+        a.EmitWord(guard switch
+        {
+            "cursor" => (ushort)0x2050, // A0 overwritten by the read
+            "data" => (ushort)0x3410,   // D2 receives the low word
+            _ => (ushort)0x2250
+        });
+        a.EmitWord(0x2042);
+        a.Mark(loop);
+        a.RequestLongAlignment(loop);
+        a.EmitWord(0xD840);
+        a.EmitDbra(3, loop);
+        CheckRegisterSequence(a, M68kCpuTarget.M68020, M68kCpuModel.M68020, 20, 200, "base-" + guard, false,
+            M68kConditionCodeSet.All, 31, keepLiteral: true, deadData: guard == "result" ? 0 : 4);
+    }
+
+    [Theory]
+    [CpuBudget(8, 40, 8, 7, 8, 4, 8, 4, "ReturnPairAdd", "D280D682B7812001", "D081D682B780")]
+    [CpuBudget(8, 40, 8, 7, 8, 4, 8, 4, "ReturnPairAnd", "C280D682B7812001", "C081D682B780")]
+    [CpuBudget(8, 40, 8, 7, 8, 4, 8, 4, "ReturnPairOr", "8280D682B7812001", "8081D682B780")]
+    [CpuBudget(8, 40, 8, 7, 8, 4, 8, 4, "ReturnPairXor", "B181D682D2832001", "B380D682D083")]
+    [CpuBudget(10, 44, 10, 8, 10, 5, 10, 5, "ReturnPairLive", "D280D680B7812001", "D280D680B7812001")]
+    [CpuBudget(10, 44, 10, 8, 10, 5, 10, 5, "ReturnPairSubtract", "9280D682B7812001", "9280D682B7812001")]
+    [CpuBudget(10, 40, 10, 8, 10, 5, 10, 5, "ReturnPairUpper", "D240D682B7812001", "D240D682B7812001")]
+    public void StartReturnRegisterExchangeWithLiveInputs(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, true, M68kConditionCodeSet.Extend, 16);
+
+    private static M68kAssembler CappedLoop(int cap, string guard)
+    {
+        const string test = "method:capped:BB1", step = "method:capped:BB2", done = "method:capped:BB3";
+        var a = new M68kAssembler();
+        EmitSequence(a, "02800000000F7600"); // length 0..15, index zero
+        if (cap <= 127) a.EmitWord((ushort)(0x7200 | cap));
+        else { a.EmitWord(0x223C); a.EmitLong((uint)cap); }
+        a.EmitBranch(M68kCondition.True, test);
+        a.Mark(step);
+        a.EmitWord(0x5283);
+        a.Mark(test);
+        a.EmitWord(0xB680);
+        a.EmitBranch(M68kCondition.CarryClear, done);
+        a.EmitWord(0xB681);
+        a.EmitBranch(guard == "signed" ? M68kCondition.GreaterOrEqual : M68kCondition.CarryClear, step);
+        if (guard == "entry") a.Mark("external_entry");
+        a.EmitWord(guard switch
+        {
+            "index" => (ushort)0xD883,
+            "read" => (ushort)0xD890,
+            "carry" => (ushort)0xD982,
+            "length" => (ushort)0xD880,
+            _ => (ushort)0xD882
+        });
+        if (guard == "pair") a.EmitWord(0xB985);
+        a.EmitBranch(M68kCondition.True, step);
+        a.Mark(done);
+        return a;
+    }
+
+    [Theory]
+    [CpuBudget(18, 70, 18, 17, 20, 7, 20, 7, "CappedOne", 1, "")]
+    [CpuBudget(18, 226, 18, 59, 20, 25, 20, 25, "CappedSeven", 7, "")]
+    [CpuBudget(20, 282, 20, 66, 22, 32, 22, 32, "CappedPair", 7, "pair")]
+    [CpuBudget(18, 432, 18, 112, 20, 49, 20, 49, "CappedFull", 65536, "")]
+    [CpuBudget(20, 436, 20, 113, 22, 49, 22, 49, "CappedWide", 129, "")]
+    public void StopUpdatingAtEitherLimit(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, int cap, string guard)
+    {
+        var a = CappedLoop(cap, guard);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, true,
+            M68kConditionCodeSet.None, 0, deadData: 9);
+        Assert.Contains("538057C9", Convert.ToHexString(code), StringComparison.Ordinal);
+        M68kBudgetChecks.AssertStackFree(a);
+    }
+
+    [Theory]
+    [InlineData("zero")]
+    [InlineData("large")]
+    [InlineData("read")]
+    [InlineData("index")]
+    [InlineData("entry")]
+    [InlineData("carry")]
+    [InlineData("length")]
+    [InlineData("signed")]
+    [InlineData("live")]
+    [InlineData("flags")]
+    public void OnlyPrivateUnsignedReductionsMayStopEarly(string guard)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = CappedLoop(guard == "zero" ? 0 : guard == "large" ? 65537 : 7, guard);
+            a.SetInstructionEffects(a.Offset, new((ushort)(guard == "live" ? 255 : 244), 0, 255, 128,
+                guard == "flags" ? M68kConditionCodeSet.All : M68kConditionCodeSet.None,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            Assert.DoesNotContain(a.GetInstructionStream(), x => (x.Opcode & 0xFFF8) == 0x57C8);
+        }
+    }
+
+    [Theory]
+    [CpuBudget(10, 44, 10, 9, 10, 4, 10, 4, "RepeatedAddOne", 0xD480, 1, "")]
+    [CpuBudget(10, 460, 10, 89, 10, 4, 10, 4, "RepeatedAddMany", 0xD480, 17, "")]
+    [CpuBudget(10, 148, 10, 29, 10, 4, 10, 4, "RepeatedAddInput", 0xD480, 5, "input")]
+    [CpuBudget(10, 226, 10, 44, 10, 4, 10, 4, "RepeatedSubtract", 0x9480, 8, "")]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "RepeatedAnd", 0xC480, 5, "")]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "RepeatedOr", 0x8440, 3, "")]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "RepeatedByte", 0xC400, 4, "word")]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "RepeatedWord", 0x8440, 2, "word")]
+    [CpuBudget(10, 148, 10, 29, 10, 17, 10, 17, "RepeatedCountLive", 0xD480, 5, "count")]
+    [CpuBudget(10, 148, 10, 29, 10, 17, 10, 17, "RepeatedCarry", 0xD480, 5, "flags")]
+    [CpuBudget(10, 148, 10, 29, 10, 17, 10, 17, "RepeatedEntry", 0xD480, 5, "entry")]
+    [CpuBudget(10, 128, 10, 29, 10, 17, 10, 17, "RepeatedNarrow", 0xD440, 5, "")]
+    public void ReplacePrivateRepeatedRegisterUpdate(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, int update, int trips, string guard)
+    {
+        const string loop = "method:repeated:BB1";
+        var a = new M68kAssembler();
+        a.EmitWord((ushort)(0x7600 | (guard == "word" ? trips - 1 : trips)));
+        a.Mark(loop);
+        a.EmitWord((ushort)update);
+        if (guard == "word") a.EmitDbra(3, loop);
+        else
+        {
+            if (guard == "entry") a.Mark("external_entry");
+            a.EmitWord(0x5383);
+            a.EmitBranch(M68kCondition.NotEqual, loop);
+        }
+        bool flags = guard is "flags" or "word";
+        bool product = target is M68kCpuTarget.M68040 or M68kCpuTarget.M68060 &&
+            update is 0xD480 or 0x9480 && guard is "" or "input";
+        bool logical = update >> 12 is 8 or 12;
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            flags ? M68kConditionCodeSet.All : M68kConditionCodeSet.None, flags ? 31 : 0,
+            sameSize: product, keepLiteral: !product && !logical,
+            deadData: guard == "count" ? 1 : guard == "input" ? 8 : 9);
+        if (product)
+            Assert.Contains(guard == "input" ? "4C003800" : "4C030800", Convert.ToHexString(code));
+        if (logical)
+            Assert.DoesNotContain(a.GetInstructionStream(), x => x.Kind is M68kInstructionKind.Dbcc
+                or M68kInstructionKind.ConditionalBranch);
+        M68kBudgetChecks.AssertStackFree(a);
+    }
+
+    [Theory]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "LiveInputAddress", "2200D3C1", "D3C0", false)]
+    [CpuBudget(6, 32, 6, 7, 6, 3, 6, 3, "LiveInputStore", "220030C1D481", "30C0D480", true)]
+    [CpuBudget(8, 40, 8, 7, 8, 4, 8, 4, "LiveInputMultiple", "2200D3C1D481B783", "D3C0D480B783", true)]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "LiveInputWrite", "22005281D481", "22005281D481", true)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "LiveInputFlags", "2200D3C1", "2200D3C1", true)]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "ReturnThroughInput", "22002A09BB8152862001", "2A09BB805286", false)]
+    [CpuBudget(12, 44, 12, 9, 12, 6, 12, 6, "ReturnThroughFlags", "22002A09BB8152862001", "22002A09BB8152862001", true)]
+    [CpuBudget(12, 48, 12, 9, 12, 6, 12, 6, "ReturnOverRead", "2200C282D680B7812001", "2200C282D680B7812001", false)]
+    public void CoalesceReadOnlyUsesAndCopyBack(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected, bool flags)
+        => CheckSequence(target, model, bytes, cycles, shape, input, expected, true,
+            flags ? M68kConditionCodeSet.All : M68kConditionCodeSet.Extend, flags ? 31 : 16);
+
+    private static M68kAssembler AdvancingArgument(uint count, bool signed, string guard)
+    {
+        const string test = "method:arg:BB1", exit = "method:arg:BB2";
+        var a = new M68kAssembler();
+        a.EmitWord(0x2A00); // MOVE.L D0,D5
+        a.EmitWord(0x0A84);
+        a.EmitLong(0xA5550004 ^ count); // full-width count in D4
+        EmitSequence(a, "7C007400");
+        a.Mark(test);
+        a.EmitWord(0xB484);
+        a.EmitBranch(signed ? M68kCondition.GreaterOrEqual : M68kCondition.CarryClear, exit);
+        a.EmitWord(0x2005);
+        if (guard == "entry") a.Mark("external_entry");
+        a.EmitWord(0xD082);
+        if (guard != "unknown")
+            a.SetInstructionEffects(a.Offset, new M68kInstructionEffects(
+                (ushort)(guard == "argument" ? 33 : 1), (ushort)(guard == "clobber" ? 35 : 3),
+                0xFC, 3, M68kConditionCodeSet.None, M68kConditionCodeSet.All,
+                M68kMemorySet.All, M68kMemorySet.All, 0, true, false));
+        a.EmitBsr("method:sample");
+        a.EmitWord((ushort)(guard == "use" ? 0xDC82 : 0xDC80));
+        a.EmitWord(0x5282);
+        a.EmitBranch(M68kCondition.True, test);
+        a.Mark(exit);
+        a.EmitBranch(M68kCondition.True, "method:arg:BB3");
+        a.Mark("method:sample");
+        EmitSequence(a, "56804E75");
+        a.Mark("method:arg:BB3");
+        return a;
+    }
+
+    [Theory]
+    [CpuBudget(32, 370, 32, 75, 32, 38, 32, 38, "ArgumentLoop", 4, false)]
+    [CpuBudget(32, 54, 32, 13, 32, 6, 32, 6, "ArgumentEmpty", 0, false)]
+    [CpuBudget(32, 54, 32, 13, 32, 6, 32, 6, "ArgumentNegative", int.MinValue, true)]
+    [CpuBudget(32, 610, 32, 123, 32, 62, 32, 62, "ArgumentSigned", 7, true)]
+    public void AdvanceScalarCallArgument(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, int count, bool signed)
+    {
+        var a = AdvancingArgument(unchecked((uint)count), signed, "");
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.None,
+            0, deadData: 0x34);
+        var ops = a.GetInstructionStream();
+        Assert.Contains(ops, x => x.Opcode == 0x5285);
+        Assert.Contains(ops, x => x.Opcode == 0x5384);
+        Assert.Single(ops.Where(x => x.Kind == M68kInstructionKind.Call));
+    }
+
+    [Theory]
+    [InlineData("unknown")]
+    [InlineData("argument")]
+    [InlineData("entry")]
+    [InlineData("clobber")]
+    [InlineData("use")]
+    [InlineData("visible")]
+    [InlineData("flags")]
+    public void CallLoopMustOwnTheAdvancingArgument(string guard)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = AdvancingArgument(5, false, guard);
+            a.SetInstructionEffects(a.Offset, new((ushort)(guard == "visible" ? 0xFF : 0xCB), 0, 255, 128,
+                guard == "flags" ? M68kConditionCodeSet.All : M68kConditionCodeSet.None,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            Assert.DoesNotContain(a.GetInstructionStream(), x => x.Opcode == 0x5285);
+        }
+    }
+
+
+    [Theory]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "InplaceByteMask", "000000FFC081", "0280000000FF")]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "InplaceMask", "23458ABCC081", "028023458ABC")]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "ArgumentLongOr", "23458ABC8081", "008023458ABC")]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "ArgumentLongXor", "23458ABCB380", "0A8023458ABC")]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "ArgumentLongAdd", "23458ABCD081", "068023458ABC")]
+    public void FuseLongArgumentLiteral(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string suffix, string expected)
+    {
+        if (target == M68kCpuTarget.M68000 && shape == "InplaceByteMask") expected = "720012002001";
+        CheckSequence(target, model, bytes, cycles, shape, "2200203C" + suffix, expected, true);
+    }
+
+    [Theory]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "FirstBlockUpdate", "56812001", "5680", true)]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "FirstBlockXor", "B5812001", "B580", true)]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "FirstBlockVisible", "56812001", "220056812001", false)]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "FirstBlockLiteral", "203C23458ABCD081", "068023458ABC", true)]
+    [CpuBudget(12, 40, 12, 9, 12, 4, 12, 4, "LiveLiteralInput", "203C23458ABCD081", "2200203C23458ABCD081", false)]
+    [CpuBudget(12, 40, 12, 9, 12, 4, 12, 4, "IndependentEntry", "203C23458ABCD081", "2200203C23458ABCD081", true)]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "IndependentCopy", "56812001", "220056812001", true)]
+    public void PreserveRegisterArgumentBoundaries(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string suffix, string expected, bool scratch)
+    {
+        var a = new M68kAssembler();
+        a.EmitWord(0x2200);
+        a.Mark(shape.StartsWith("Independent", StringComparison.Ordinal) ? "external_entry" : "method:entry:BB0");
+        EmitSequence(a, suffix);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, scratch,
+            M68kConditionCodeSet.Extend, 16, keepLiteral: expected == "2200" + suffix);
+        Assert.Equal(expected + "4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(16, 44, 16, 11, 16, 7, 16, 7, "PairedSeeds", "220070017A02307C000378047C0026012405",
+        "260070017402307C000378047C00")]
+    [CpuBudget(6, 24, 6, 6, 6, 3, 6, 3, "InputSeed", "220070012601", "26007001")]
+    [CpuBudget(6, 24, 6, 6, 6, 3, 6, 3, "PreheaderConstant", "720478032601", "76047803")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "UsedDestination", "2200D0832601", "2200D0832601")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "OtherSeedInput", "2200D0812601", "2200D0812601")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "SeedReturned", "220070012601", "220070012601")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "CopiedFlags", "220070012601", "220070012601")]
+    public void AssignPreheaderValuesDirectly(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, string expected)
+    {
+        var a = new M68kAssembler();
+        EmitSequence(a, input);
+        bool flags = shape == "CopiedFlags";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, shape != "SeedReturned",
+            flags ? M68kConditionCodeSet.All : M68kConditionCodeSet.Extend, flags ? 31 : 16,
+            deadData: shape == "PairedSeeds" ? 32 : 0, keepLiteral: input == expected);
+        Assert.Equal(expected + "4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "SeparatedSum", "7200B580D081", false)]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "SeparatedDifference", "7200B5809081", false)]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "SeparatedAnd", "72FFB580C081", true)]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "SeparatedOr", "7200B5808081", true)]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "SeparatedXor", "7200B580B380", true)]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "IdentityCarry", "7200B580D081", true)]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "IdentityTouched", "7200B380D081", false)]
+    public void RemovePreservedIdentity(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string input, bool extend)
+        => CheckSequence(target, model, bytes, cycles, shape, input,
+            shape.StartsWith("Identity", StringComparison.Ordinal) ? input : "B580", true,
+            extend ? M68kConditionCodeSet.Extend : M68kConditionCodeSet.None, extend ? 16 : 0);
+
+    [Theory]
+    [CpuBudget(10, 66, 10, 14, 10, 5, 10, 5, "PreservedIdentity", "")]
+    [CpuBudget(16, 86, 16, 17, 16, 8, 16, 8, "ArgumentIdentity", "input")]
+    [CpuBudget(14, 78, 14, 16, 14, 7, 14, 7, "ClobberedIdentity", "output")]
+    [CpuBudget(14, 78, 14, 16, 14, 7, 14, 7, "ExportedIdentity", "visible")]
+    [CpuBudget(14, 78, 14, 16, 14, 7, 14, 7, "OpaqueIdentity", "unknown")]
+    [CpuBudget(14, 78, 14, 16, 14, 7, 14, 7, "EnteredIdentity", "entry")]
+    public void OnlyElideIdentityAcrossPreservingCall(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string guard)
+    {
+        var a = new M68kAssembler();
+        EmitSequence(a, "7600B580");
+        if (guard != "unknown")
+            a.SetInstructionEffects(a.Offset, new M68kInstructionEffects(
+                (ushort)(guard == "input" ? 9 : 1), (ushort)(guard == "output" ? 11 : 3),
+                0xFC, 3, M68kConditionCodeSet.None, M68kConditionCodeSet.All,
+                M68kMemorySet.All, M68kMemorySet.All, 0, true, false));
+        a.EmitBsr("method:sample");
+        if (guard == "entry") a.Mark("external_entry");
+        a.EmitWord(0xD083);
+        a.EmitBranch(M68kCondition.True, "method:entry:BB1");
+        a.Mark("method:sample");
+        // Make the helper honor its declared D3 use or clobber.
+        if (guard == "input") a.EmitWord(0xD083);
+        if (guard == "output") a.EmitWord(0x7605);
+        EmitSequence(a, "56804E75");
+        a.Mark("method:entry:BB1");
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.None, 0,
+            deadData: guard == "visible" ? 0 : 8);
+        var ops = a.GetInstructionStream();
+        Assert.Equal(guard != "", ops.Any(x => x.Opcode == 0xD083));
+        Assert.Single(ops.Where(x => x.Kind == M68kInstructionKind.Call));
+    }
+
+    [Theory]
+    [CpuBudget(14, 62, 14, 15, 14, 5, 14, 5, "IndexedCount", "52B11000", true)]
+    [CpuBudget(14, 54, 14, 14, 14, 5, 14, 5, "IndexedDecrement", "53711000", true)]
+    [CpuBudget(16, 66, 16, 16, 16, 6, 16, 6, "LongIndex", "52B11800", false)]
+    [CpuBudget(18, 70, 18, 17, 18, 7, 18, 7, "ExposedIndex", "52B110002601", false)]
+    public void ReassignPointerBeforeIndexedUpdate(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string update, bool fold)
+    {
+        const string copy = "22082241", index = "12180241007E";
+        CheckSequence(target, model, bytes, cycles, shape, copy + index + update,
+            (fold ? "2248" : copy) + index + update, true);
+    }
+
+    [Theory]
+    [CpuBudget(12, 52, 12, 11, 12, 5, 12, 5, "GuardedMask", "")]
+    [CpuBudget(14, 56, 14, 12, 14, 6, 14, 6, "GuardedAddressLive", "address")]
+    [CpuBudget(14, 56, 14, 12, 14, 6, 14, 6, "GuardedDataLive", "data")]
+    [CpuBudget(14, 56, 14, 12, 14, 6, 14, 6, "GuardedMaskEntry", "entry")]
+    [CpuBudget(16, 60, 16, 14, 16, 7, 16, 7, "GuardedMaskFlags", "flags")]
+    public void MaskTransferCanBypassAnEmptyLoop(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string guard)
+    {
+        var a = new M68kAssembler();
+        a.EmitWord(0x2278);
+        a.EmitWord(0x3040); // MOVEA.L $3040.W,A1
+        a.EmitWord(0x5340);
+        a.EmitBranch(M68kCondition.CarrySet, "method:mask:BB2");
+        if (guard == "entry") a.Mark("external_entry");
+        a.EmitWord(0x2209);
+        if (guard == "flags") a.EmitWord(0x57C3);
+        a.EmitWord(0xC481);
+        a.Mark("method:mask:BB2");
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, guard != "data",
+            M68kConditionCodeSet.None, 0, deadBase: guard != "address", keepLiteral: guard != "");
+        Assert.Equal(guard == "" ? "2238" : "2278", Convert.ToHexString(code.AsSpan(0, 2)));
+    }
+
+    private static M68kAssembler StoredPrefix(string variation)
+    {
+        const string body = "method:prefix:BB1", end = "method:prefix:BB2";
+        var a = new M68kAssembler();
+        bool bytes = variation is "byte" or "sub" or "scratch" or "flags" or "entry" or "base";
+        EmitSequence(a, "2400028200000007"); // D2 = input & 7
+        EmitSequence(a, variation == "zero" ? "93C9" : "227830C0");
+        a.EmitWord(0x5342);
+        a.EmitBranch(M68kCondition.CarrySet, end);
+        a.EmitWord(0x7000);
+        a.Mark(body);
+        a.EmitWord((ushort)(bytes ? 0x1010 : 0x3010));
+        a.EmitWord((ushort)(variation == "sub" ? 0x93C0 : 0xD3C0));
+        if (variation == "entry") a.Mark("external_entry");
+        EmitSequence(a, bytes ? "220910C1" : variation == "long" ? "20C9" : "30C9");
+        a.EmitDbra(2, body);
+        a.Mark(end);
+        a.EmitWord(0x2009);
+        return a;
+    }
+
+    [Theory]
+    [CpuBudget(26, 302, 26, 91, 30, 35, 30, 35, "FusedBytePrefix", "byte")]
+    [CpuBudget(26, 302, 26, 91, 30, 35, 30, 35, "FusedSubPrefix", "sub")]
+    [CpuBudget(26, 302, 26, 91, 30, 35, 30, 35, "FusedWordPrefix", "word")]
+    [CpuBudget(26, 330, 26, 91, 30, 35, 30, 35, "FusedLongPrefix", "long")]
+    [CpuBudget(24, 290, 24, 89, 28, 35, 28, 35, "FusedZeroPrefix", "zero")]
+    public void RetainFullPrefixAcrossNarrowStores(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string variation)
+    {
+        var a = StoredPrefix(variation);
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, true, M68kConditionCodeSet.None, 0, deadBase: true);
+        var ops = a.GetInstructionStream();
+        Assert.DoesNotContain(ops, x => x.Opcode == 0x2009 || x.Opcode == 0x2209);
+        Assert.Contains(ops, x => x.Opcode == (variation == "sub" ? 0x9081 : 0xD081));
+    }
+
+    [Theory]
+    [InlineData("scratch")]
+    [InlineData("flags")]
+    [InlineData("entry")]
+    [InlineData("base")]
+    public void StoredPrefixKeepsVisibleRegistersAndFlags(string variation)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = StoredPrefix(variation);
+            a.SetInstructionEffects(a.Offset, new((ushort)(variation == "scratch" ? 255 : 253), 0,
+                (ushort)(variation == "base" ? 127 : 125), 128,
+                variation == "flags" ? M68kConditionCodeSet.Extend : M68kConditionCodeSet.None,
+                M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            Assert.Contains(a.GetInstructionStream(), x => x.Opcode == 0x2009);
+        }
+    }
+
+    [Theory]
+    [CpuBudget(10, 42, 10, 10, 12, 3, 12, 3, "SharedStoreByte", 0x1381, 0x1800)]
+    [CpuBudget(10, 42, 10, 10, 12, 3, 12, 3, "SharedStoreWord", 0x3381, 0x1000)]
+    [CpuBudget(10, 46, 10, 10, 12, 3, 12, 3, "SharedStoreLong", 0x2381, 0x1000)]
+    public void StoreValueAndIndexUseTheSameOriginalInput(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, int opcode, int extension)
+    {
+        var a = new M68kAssembler();
+        EmitSequence(a, "02800000003E2200");
+        a.EmitWord((ushort)opcode);
+        a.EmitWord((ushort)extension);
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, true, M68kConditionCodeSet.All, 31);
+        Assert.Contains(a.GetInstructionStream(), op => op.Opcode == (opcode & ~7) &&
+            op.ExtensionWord == (extension & 0xFFF));
+    }
+    [Theory]
+    [CpuBudget(22, 1084, 22, 331, 22, 125, 22, 125, "IndexedPositive")]
+    [CpuBudget(18, 1076, 18, 329, 18, 124, 18, 124, "IndexedZero")]
+    [CpuBudget(22, 1084, 22, 331, 22, 125, 22, 125, "IndexedNegative")]
+    [CpuBudget(20, 118, 20, 34, 20, 14, 20, 14, "IndexedSmall")]
+    [CpuBudget(28, 3328, 22, 531, 24, 245, 24, 245, "IndexedLiveBase")]
+    [CpuBudget(28, 3328, 22, 531, 24, 245, 24, 245, "IndexedLiveStep")]
+    [CpuBudget(28, 3328, 26, 731, 28, 325, 28, 325, "IndexedLiveScale")]
+    [CpuBudget(28, 3328, 22, 531, 24, 245, 24, 245, "IndexedLiveX")]
+    [CpuBudget(28, 3328, 22, 531, 24, 245, 24, 245, "IndexedOtherSource")]
+    [CpuBudget(28, 1688, 22, 271, 24, 125, 24, 125, "IndexedOtherStep")]
+    [CpuBudget(28, 3328, 22, 531, 24, 245, 24, 245, "IndexedOtherSum")]
+    [CpuBudget(28, 3328, 22, 531, 24, 245, 24, 245, "IndexedInterior")]
+    [CpuBudget(28, 3248, 26, 731, 28, 325, 28, 325, "IndexedBadScale")]
+    [CpuBudget(24, 38, 20, 10, 20, 5, 20, 5, "IndexedEmpty")]
+    [CpuBudget(26, 3164, 22, 531, 22, 286, 22, 286, "IndexedLiveLimit")]
+    public void StreamFixedIndexStoresWithoutReorderingWrites(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        const string loop = "method:indexed:BB1", exit = "method:indexed:BB2";
+        var a = new M68kAssembler();
+        int count = shape switch { "IndexedSmall" => 3, "IndexedEmpty" => 0, _ => 40 };
+        int offset = shape switch { "IndexedZero" => 0, "IndexedNegative" => -18, _ => 12 };
+        bool scaled = target != M68kCpuTarget.M68000 && shape is not ("IndexedLiveScale" or "IndexedBadScale");
+        bool literal = target == M68kCpuTarget.M68020 || shape == "IndexedLiveLimit";
+        EmitSequence(a, "70007200");
+        a.Mark(loop);
+        if (literal)
+        {
+            a.EmitWord((ushort)(0x7600 | count));
+            a.EmitWord(0xB283);
+        }
+        else
+        {
+            a.EmitWord(0x0C81);
+            a.EmitLong((uint)count);
+        }
+        a.EmitBranch(M68kCondition.GreaterOrEqual, exit);
+        if (!scaled)
+        {
+            a.EmitWord(0x2401);
+            a.EmitWord(shape == "IndexedBadScale" ? (ushort)0xE38A : (ushort)0xE58A);
+        }
+        if (shape == "IndexedInterior") a.Mark("external_store");
+        a.EmitWord(shape == "IndexedOtherSource" ? (ushort)0x2384 : (ushort)0x2381);
+        a.EmitWord((ushort)((scaled ? 0x1C00 : 0x2800) | (offset & 255)));
+        a.EmitWord(shape == "IndexedOtherSum" ? (ushort)0xD084 : (ushort)0xD081);
+        a.EmitWord(shape == "IndexedOtherStep" ? (ushort)0x5481 : (ushort)0x5281);
+        a.EmitBranch(M68kCondition.True, loop);
+        a.Mark(exit);
+        bool fold = shape is "IndexedPositive" or "IndexedZero" or "IndexedNegative" or "IndexedSmall";
+        bool x = shape == "IndexedLiveX";
+        int dead = (shape == "IndexedLiveScale" ? 0 : 4) | (shape == "IndexedLiveLimit" ? 0 : 8);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, shape != "IndexedLiveStep",
+            x ? M68kConditionCodeSet.Extend : M68kConditionCodeSet.None, x ? 16 : 0,
+            deadBase: shape != "IndexedLiveBase", deadData: dead,
+            sameSize: target == M68kCpuTarget.M68020 && shape is "IndexedPositive" or "IndexedNegative",
+            keepLiteral: !fold && shape != "IndexedEmpty");
+        if (shape == "IndexedEmpty")
+        {
+            Assert.Contains(a.GetInstructionStream(), op => op.Opcode == 0x4A81);
+            Assert.DoesNotContain(a.GetInstructionStream(), op => op.Kind == M68kInstructionKind.Dbcc);
+        }
+        if (fold)
+        {
+            string setup = offset == 0 ? "" : $"43E9{offset & 65535:X4}";
+            string result = count == 3 ? "7003" : "303C030C";
+            Assert.Equal($"70{count - 1:X2}7200{setup}22C1524151C8FFFA{result}4E75", Convert.ToHexString(code));
+        }
+    }
+
+    private static M68kAssembler PaddedLoopGuard(int bodyWords, string barrier)
+    {
+        const string body = "method:padded:BB1", exit = "method:padded:BB2";
+        var a = new M68kAssembler();
+        a.Mark("method:padded");
+        EmitSequence(a, "320070005341"); // input count in D1.W, result in D0
+        a.Mark("guard");
+        a.EmitBranch(M68kCondition.CarrySet, exit);
+        a.MarkAnalysisAnchor("method:padded:BB0:end");
+        if (barrier == "return") a.MarkReturnAddress("pinned");
+        if (barrier == "anchor") a.MarkAnalysisAnchor("point");
+        if (barrier == "ordinary") a.EmitWord(0x4E71);
+        a.RequestLongAlignment(body);
+        a.Mark(body);
+        for (int j = 0; j < bodyWords; j++) a.EmitWord(0x5280);
+        a.EmitDbra(1, body);
+        a.Mark(exit);
+        a.EmitWord(0x4E75);
+        if (barrier == "addend") a.EmitAddress("guard", addend: 2);
+        return a;
+    }
+
+    [Theory]
+    [CpuBudget(16, 292, 16, 94, 16, 33, 16, 33, "PaddedExit")]
+    [CpuBudget(136, 7012, 136, 934, 136, 873, 136, 873, "PaddedBoundary")]
+    public void GuardAndPaddingShrinkTogether(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        int words = shape == "PaddedExit" ? 1 : 61;
+        var a = PaddedLoopGuard(words, "");
+        var symbols = new Dictionary<string, uint>();
+        var before = PaddedLoopGuard(words, "return").Link(0x10000, symbols).Bytes;
+        var linked = a.Link(0x10000, symbols);
+        var code = linked.Bytes;
+        Assert.Equal(8, linked.Labels["method:padded:BB1"]);
+        Assert.Equal(8, linked.AnalysisAnchors["method:padded:BB0:end"]);
+        Assert.Equal(code, a.Link(0x10000, symbols).Bytes);
+        Assert.Equal(0x65, code[6]);
+        Assert.Equal(2 * words + 4, code[7]);
+        Assert.Equal(before.Length - 4, code.Length);
+        long peak = 0, prior = 0;
+        foreach (uint length in new uint[] { 0, 1, 2, 7, 0xA555000E })
+        {
+            var original = Execute(before, model, 128, 31, length);
+            var result = Execute(code, model, 128, 31, length);
+            Assert.Equal((uint)(words * (ushort)length), result.Registers[0]);
+            Assert.Equal(original.Registers, result.Registers);
+            Assert.Equal(original.Flags, result.Flags);
+            Assert.Equal(original.Accesses, result.Accesses);
+            Assert.Equal(original.Memory, result.Memory);
+            Assert.True(result.Cycles <= original.Cycles);
+            prior = Math.Max(prior, original.Cycles);
+            peak = Math.Max(peak, result.Cycles);
+        }
+        output.WriteLine($"BENCH {target} {shape} {code.Length} {peak} {before.Length} {prior} {Convert.ToHexString(code)}");
+        Assert.InRange(code.Length, 1, bytes);
+        Assert.InRange(peak, 1, cycles);
+    }
+
+    [Theory]
+    [InlineData(62, "range")]
+    [InlineData(1, "return")]
+    [InlineData(1, "anchor")]
+    [InlineData(1, "ordinary")]
+    [InlineData(1, "addend")]
+    public void PaddingRequiresPrivateOwnedWordAndReachableExit(int words, string barrier)
+    {
+        var a = PaddedLoopGuard(words, barrier);
+        var code = a.Link(0x10000, new Dictionary<string, uint>());
+        Assert.Equal(12, code.Labels["method:padded:BB1"]);
+        Assert.Equal(0x65, code.Bytes[6]);
+        Assert.Equal(0, code.Bytes[7]);
+        Assert.Equal(0x4E, code.Bytes[10]);
+        Assert.Equal(0x71, code.Bytes[11]);
+    }
+
+    [Theory]
+    [CpuBudget(6, 36, 6, 9, 6, 3, 6, 3, "StrideImmediate", "E58806800000000C", "5680E588")]
+    [CpuBudget(6, 32, 6, 6, 6, 3, 6, 3, "StrideAdd", "D08006800000000C", "5C80D080")]
+    [CpuBudget(6, 38, 6, 9, 6, 3, 6, 3, "StrideSubtract", "E780048000000040", "5180E780")]
+    [CpuBudget(6, 48, 6, 9, 6, 3, 6, 3, "StrideShiftEight", "E188068000000800", "5080E188")]
+    [CpuBudget(6, 36, 6, 9, 6, 3, 6, 3, "StrideReverse", "E5880680FFFFFFF4", "5780E588")]
+    [CpuBudget(6, 36, 6, 9, 6, 3, 6, 3, "StrideRegister", "E588720CD081", "5680E588")]
+    [CpuBudget(6, 36, 6, 9, 6, 3, 6, 3, "StrideRegisterSub", "E588720C9081", "5780E588")]
+    [CpuBudget(10, 44, 10, 11, 10, 3, 10, 3, "StrideNonMultiple", "E58806800000000B", "")]
+    [CpuBudget(10, 44, 10, 11, 10, 3, 10, 3, "StrideTooLarge", "E588068000000084", "")]
+    [CpuBudget(10, 44, 10, 10, 10, 3, 10, 3, "StrideLogicalRight", "E48806800000000C", "")]
+    [CpuBudget(10, 42, 10, 11, 10, 3, 10, 3, "StrideWord", "E54806800000000C", "")]
+    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "StrideObserved", "E588720CD081", "")]
+    [CpuBudget(10, 44, 10, 11, 10, 3, 10, 3, "StrideCarry", "E58806800000000C", "")]
+    [CpuBudget(10, 44, 10, 11, 10, 3, 10, 3, "StrideOverflow", "E58806800000000C", "")]
+    [CpuBudget(10, 44, 10, 11, 10, 3, 10, 3, "StrideExtend", "E58806800000000C", "")]
+    [CpuBudget(10, 44, 10, 11, 10, 3, 10, 3, "StrideBoundary", "E58806800000000C", "")]
+    public void AddSmallDisplacementBeforeScaling(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string sequence, string replacement)
+    {
+        var a = new M68kAssembler();
+        EmitSequence(a, sequence[..4]);
+        if (shape == "StrideBoundary") a.Mark("external_displacement");
+        EmitSequence(a, sequence[4..]);
+        var (flags, mask) = shape switch
+        {
+            "StrideCarry" => (M68kConditionCodeSet.Carry, 1),
+            "StrideOverflow" => (M68kConditionCodeSet.Overflow, 2),
+            "StrideExtend" => (M68kConditionCodeSet.Extend, 16),
+            _ => (M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero, 12)
+        };
+        bool dead = shape is "StrideRegister" or "StrideRegisterSub";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, dead, flags, mask,
+            keepLiteral: replacement.Length == 0);
+        if (replacement.Length != 0) Assert.Equal(replacement + "4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(12, 52, 12, 14, 12, 5, 12, 5, "FrameAdd", 0xD680, 0xD1AF)]
+    [CpuBudget(12, 52, 12, 14, 12, 5, 12, 5, "FrameSub", 0x9680, 0x91AF)]
+    [CpuBudget(12, 52, 12, 12, 12, 5, 12, 5, "FrameQuick", 0x5683, 0x56AF)]
+    [CpuBudget(12, 52, 12, 12, 12, 5, 12, 5, "FrameMinus", 0x5383, 0x53AF)]
+    [CpuBudget(12, 52, 12, 14, 12, 5, 12, 5, "FrameDirect", 0xD680, 0xD1AF)]
+    [CpuBudget(18, 68, 18, 14, 18, 7, 18, 7, "FrameLiveValue", 0xD680, 0)]
+    [CpuBudget(20, 72, 20, 15, 20, 8, 20, 8, "FrameLiveBase", 0xD680, 0)]
+    [CpuBudget(18, 68, 18, 14, 18, 7, 18, 7, "FrameOverflow", 0xD680, 0)]
+    [CpuBudget(18, 68, 18, 14, 18, 7, 18, 7, "FrameCarry", 0xD680, 0)]
+    [CpuBudget(18, 68, 18, 14, 18, 7, 18, 7, "FrameAlias", 0xD683, 0)]
+    [CpuBudget(18, 68, 18, 14, 18, 7, 18, 7, "FrameSlot", 0xD680, 0)]
+    [CpuBudget(20, 72, 20, 15, 20, 8, 20, 8, "FrameEntry", 0xD680, 0)]
+    public void StackUpdateKeepsReadAndWriteInTheSameSlot(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, int operation, int folded)
+    {
+        var a = new M68kAssembler();
+        // Keep the synthetic frame inside the trace bus's monitored range.
+        EmitSequence(a, "220F2E49"); // save SP in D1, SP = A1
+        if (shape != "FrameDirect") a.EmitWord(0x43D7);
+        EmitSequence(a, "262F0004");
+        if (shape == "FrameEntry") a.Mark("external_operation");
+        a.EmitWord((ushort)operation);
+        a.EmitWord(shape == "FrameDirect" ? (ushort)0x2F43 : (ushort)0x2343);
+        a.EmitWord(shape == "FrameSlot" ? (ushort)8 : (ushort)4);
+        a.EmitWord(0x2E41); // restore SP
+        var live = M68kConditionCodeSet.Extend | M68kConditionCodeSet.Zero | M68kConditionCodeSet.Negative;
+        if (shape == "FrameCarry") live |= M68kConditionCodeSet.Carry;
+        if (shape == "FrameOverflow") live |= M68kConditionCodeSet.Overflow;
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, true, live,
+            shape == "FrameCarry" ? 29 : shape == "FrameOverflow" ? 30 : 28,
+            deadBase: shape != "FrameLiveBase", keepLiteral: shape is "FrameLiveBase" or "FrameEntry",
+            deadData: shape == "FrameLiveValue" ? 0 : 8);
+        if (folded != 0)
+            Assert.Equal($"220F2E49{folded:X4}00042E414E75", Convert.ToHexString(code));
+        else if (shape is not ("FrameLiveBase" or "FrameEntry"))
+        {
+            // The address copy is redundant even when the update is not.
+            int displacement = shape == "FrameSlot" ? 8 : 4;
+            Assert.Equal($"220F2E49262F0004{operation:X4}2F43{displacement:X4}2E414E75", Convert.ToHexString(code));
+        }
+    }
+
+    [Theory]
+    [CpuBudget(10, 38, 10, 9, 10, 5, 10, 5, "MinLoop")]
+    [CpuBudget(10, 38, 10, 9, 10, 5, 10, 5, "MinLoopZero")]
+    [CpuBudget(10, 38, 10, 9, 10, 5, 10, 5, "MinLoopOne")]
+    [CpuBudget(28, 958, 28, 195, 28, 128, 28, 128, "MinLoopLiveInput")]
+    [CpuBudget(28, 958, 28, 195, 28, 128, 28, 128, "MinLoopLiveIndex")]
+    [CpuBudget(28, 958, 28, 195, 28, 128, 28, 128, "MinLoopFlags")]
+    [CpuBudget(28, 958, 28, 195, 28, 128, 28, 128, "MinLoopEntry")]
+    [CpuBudget(28, 958, 28, 195, 28, 128, 28, 128, "MinLoopStride")]
+    [CpuBudget(28, 958, 28, 195, 28, 128, 28, 128, "MinLoopSign")]
+    [CpuBudget(28, 958, 28, 195, 28, 128, 28, 128, "MinLoopNoStep")]
+    [CpuBudget(30, 1138, 30, 225, 30, 143, 30, 143, "MinLoopStore")]
+    public void CountUntilEitherUnsignedInputIsExhausted(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        const string test = "method:min:BB1", step = "method:min:BB2", done = "method:min:BB3";
+        var a = new M68kAssembler();
+        int n = shape switch { "MinLoopZero" => 0, "MinLoopOne" => 1, _ => 15 };
+        a.EmitWord((ushort)(0x7600 | n));
+        EmitSequence(a, "220070007400"); // remaining input, total, index
+        a.EmitBranch(M68kCondition.True, test);
+        a.Mark(step);
+        a.EmitWord(0x5282);
+        a.Mark(test);
+        a.EmitWord(0xB483);
+        a.EmitBranch(shape == "MinLoopSign" ? M68kCondition.GreaterOrEqual : M68kCondition.CarryClear, done);
+        a.EmitWord(0x4A81);
+        a.EmitBranch(M68kCondition.Equal, step);
+        if (shape == "MinLoopEntry") a.Mark("external_count");
+        a.EmitWord(shape == "MinLoopStride" ? (ushort)0x5480 : (ushort)0x5280);
+        if (shape == "MinLoopStore") a.EmitWord(0x2080);
+        a.EmitWord(shape == "MinLoopNoStep" ? (ushort)0x5281 : (ushort)0x5381);
+        a.EmitBranch(M68kCondition.True, step);
+        a.Mark(done);
+        bool fold = shape is "MinLoop" or "MinLoopZero" or "MinLoopOne";
+        bool live = shape == "MinLoopFlags";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape,
+            shape != "MinLoopLiveInput", live ? M68kConditionCodeSet.All : M68kConditionCodeSet.None,
+            live ? 31 : 0, deadData: shape == "MinLoopLiveIndex" ? 0 : 4, keepLiteral: !fold);
+        if (fold) Assert.Equal($"76{n:X2}B083630220034E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(14, 420, 14, 82, 14, 49, 14, 49, "OneBasedSum")]
+    [CpuBudget(14, 420, 14, 82, 14, 49, 14, 49, "OneBasedDifference")]
+    [CpuBudget(14, 420, 14, 82, 14, 49, 14, 49, "OneBasedXor")]
+    [CpuBudget(14, 420, 14, 82, 14, 49, 14, 49, "OneBasedOr")]
+    [CpuBudget(14, 420, 14, 82, 14, 49, 14, 49, "OneBasedAnd")]
+    [CpuBudget(18, 432, 18, 85, 18, 51, 18, 51, "OneBasedGuard")]
+    [CpuBudget(14, 34, 14, 9, 14, 4, 14, 4, "OneBasedNegative")]
+    [CpuBudget(14, 34, 14, 9, 14, 4, 14, 4, "OneBasedZero")]
+    [CpuBudget(24, 832, 24, 163, 24, 112, 24, 112, "OneBasedLiveTemp")]
+    [CpuBudget(24, 832, 24, 163, 24, 112, 24, 112, "OneBasedLiveIndex")]
+    [CpuBudget(24, 832, 24, 163, 24, 112, 24, 112, "OneBasedLiveFlags")]
+    [CpuBudget(24, 468, 24, 93, 24, 63, 24, 63, "OneBasedOtherStep")]
+    [CpuBudget(24, 832, 24, 163, 24, 112, 24, 112, "OneBasedEntry")]
+    [CpuBudget(24, 832, 24, 163, 24, 112, 24, 112, "OneBasedTwo")]
+    public void ReduceInclusiveIndicesWithAFallingCount(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        const string test = "method:inclusive:BB1", exit = "method:inclusive:BB2";
+        var a = new M68kAssembler();
+        int n = shape switch { "OneBasedZero" => 0, "OneBasedNegative" => 128, _ => 15 };
+        a.EmitWord((ushort)(0x7600 | n));
+        a.EmitWord(0x7200);
+        if (shape is "OneBasedGuard" or "OneBasedLiveTemp" or "OneBasedLiveIndex" or "OneBasedLiveFlags" or
+            "OneBasedEntry" or "OneBasedOtherStep" or "OneBasedTwo")
+        {
+            a.EmitWord(0x4A80);
+            a.EmitBranch(M68kCondition.Equal, exit);
+        }
+        a.Mark(test);
+        a.EmitWord(0xB283);
+        a.EmitBranch(shape == "OneBasedNegative" ? M68kCondition.GreaterOrEqual : M68kCondition.CarryClear, exit);
+        a.EmitWord(0x2401);
+        a.EmitWord(shape == "OneBasedTwo" ? (ushort)0x5482 : (ushort)0x5282);
+        if (shape == "OneBasedEntry") a.Mark("external_one");
+        a.EmitWord(shape switch
+        {
+            "OneBasedDifference" => (ushort)0x9082,
+            "OneBasedXor" => (ushort)0xB580,
+            "OneBasedOr" => (ushort)0x8082,
+            "OneBasedAnd" => (ushort)0xC082,
+            _ => (ushort)0xD082
+        });
+        a.EmitWord(shape == "OneBasedOtherStep" ? (ushort)0x5481 : (ushort)0x5281);
+        a.EmitBranch(M68kCondition.True, test);
+        a.Mark(exit);
+        bool fold = shape is "OneBasedSum" or "OneBasedDifference" or "OneBasedXor" or "OneBasedOr" or
+            "OneBasedAnd" or "OneBasedGuard" or "OneBasedNegative" or "OneBasedZero";
+        bool live = shape == "OneBasedLiveFlags";
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape,
+            shape != "OneBasedLiveIndex", live ? M68kConditionCodeSet.All : M68kConditionCodeSet.None,
+            live ? 31 : 0, deadData: shape == "OneBasedLiveTemp" ? 0 : 4, keepLiteral: !fold);
+        if (fold)
+            Assert.Contains(a.GetInstructionStream(), op => op.Opcode == 0x5381);
+    }
+
+    [Theory]
+    [CpuBudget(8, 34, 8, 8, 8, 4, 8, 4, "PruneAll")]
+    [CpuBudget(14, 66, 14, 14, 14, 7, 14, 7, "PruneSome")]
+    [CpuBudget(28, 150, 28, 35, 28, 12, 28, 12, "PruneLive")]
+    [CpuBudget(16, 102, 16, 29, 16, 6, 16, 6, "PruneEntry")]
+    [CpuBudget(18, 114, 18, 32, 18, 7, 18, 7, "PruneMemory")]
+    [CpuBudget(18, 106, 18, 30, 18, 7, 18, 7, "PruneAddress")]
+    public void KeepOnlyWrittenCalleeRegistersInPrivateLeaves(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        const string done = "method:saves:BB2";
+        var a = new M68kAssembler();
+        a.Mark("method:saves");
+        EmitSequence(a, "48E73800"); // save D2-D4
+        if (shape is "PruneSome" or "PruneLive") a.EmitWord(0x5282);
+        if (shape == "PruneLive") EmitSequence(a, "52835284D082D083D084");
+        if (shape == "PruneMemory") a.EmitWord(0x2010);
+        if (shape == "PruneAddress") a.EmitWord(0x220F);
+        a.EmitWord(0xB081);
+        a.EmitBranch(M68kCondition.LowerOrSame, done);
+        if (shape == "PruneEntry") a.Mark("external_leaf");
+        a.EmitWord(0x2001);
+        a.Mark(done);
+        EmitSequence(a, "4CDF001C");
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            shape == "PruneSome" ? M68kConditionCodeSet.Extend : M68kConditionCodeSet.All,
+            shape == "PruneSome" ? 16 : 31, keepLiteral: shape is not ("PruneAll" or "PruneSome"));
+        if (shape == "PruneAll") Assert.Equal("B081630220014E75", Convert.ToHexString(code));
+        if (shape == "PruneSome")
+            Assert.Equal("2F025282B08163022001241F4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(4, 22, 4, 6, 4, 2, 4, 2, "SwapAddressHold")]
+    [CpuBudget(4, 22, 4, 6, 4, 2, 4, 2, "SwapDataHold")]
+    [CpuBudget(6, 30, 6, 7, 6, 3, 6, 3, "SwapAddressStep")]
+    [CpuBudget(6, 30, 6, 7, 6, 3, 6, 3, "SwapDataStep")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "SwapLiveTemp")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "SwapLiveFlags")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "SwapEntry")]
+    [CpuBudget(10, 36, 10, 8, 10, 5, 10, 5, "SwapSourceStep")]
+    [CpuBudget(10, 36, 10, 8, 10, 5, 10, 5, "SwapOutputStep")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "SwapLiveAddress")]
+    public void ExchangeTwoLongRegistersAcrossAnIndependentStep(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        bool data = shape is "SwapDataHold" or "SwapDataStep" or "SwapLiveTemp";
+        bool step = shape.EndsWith("Step", StringComparison.Ordinal);
+        bool fold = shape is "SwapAddressHold" or "SwapDataHold" or "SwapAddressStep" or "SwapDataStep";
+        bool live = shape == "SwapLiveFlags";
+        var a = new M68kAssembler();
+        a.EmitWord(data ? (ushort)0x2200 : (ushort)0x2240);
+        if (shape == "SwapEntry") a.Mark("external_swap");
+        a.EmitWord(0x2003);
+        if (step)
+            a.EmitWord(shape switch
+            {
+                "SwapSourceStep" => (ushort)0x5283,
+                "SwapOutputStep" => (ushort)0x5280,
+                _ => (ushort)0x5282
+            });
+        a.EmitWord(data ? (ushort)0x2601 : (ushort)0x2609);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape,
+            data && shape != "SwapLiveTemp", live ? M68kConditionCodeSet.All : M68kConditionCodeSet.Extend,
+            live ? 31 : 16, deadBase: !data && shape != "SwapLiveAddress", keepLiteral: !fold);
+        if (fold) Assert.Equal(step ? "C14352824E75" : "C1434E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(24, 92, 24, 20, 24, 10, 24, 10, "ChangingStackIndex")]
+    [CpuBudget(20, 72, 20, 15, 20, 8, 20, 8, "ChangingStackInput")]
+    [CpuBudget(18, 68, 18, 14, 18, 7, 18, 7, "DirectStackEntry")]
+    [CpuBudget(20, 72, 20, 15, 20, 8, 20, 8, "StackNegativeX")]
+    public void FuseOnlyIdenticalStackAddressesAndArithmetic(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        EmitSequence(a, "240F2E49");
+        if (shape == "ChangingStackIndex")
+        {
+            // The load itself changes D1.W. The store goes to SP + 6.
+            EmitSequence(a, "72042E8172002237100054812F811000");
+        }
+        else
+        {
+            EmitSequence(a, "222F0004");
+            if (shape == "DirectStackEntry") a.Mark("external_stack");
+            if (shape == "ChangingStackInput") a.EmitWord(0x7203);
+            if (shape == "StackNegativeX") a.EmitWord(0x70FE);
+            EmitSequence(a, "D2802F410004");
+        }
+        a.EmitWord(0x2E42);
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, true,
+            M68kConditionCodeSet.All, 31, deadData: 4, keepLiteral: true);
+    }
+
+    [Theory]
+    [CpuBudget(12, 52, 12, 12, 12, 6, 12, 6, "WinningSentinel")]
+    [CpuBudget(14, 56, 14, 13, 14, 7, 14, 7, "WinningScratch")]
+    [CpuBudget(14, 56, 14, 13, 14, 7, 14, 7, "WinningExtend")]
+    [CpuBudget(16, 64, 16, 16, 16, 8, 16, 8, "WinningClobber")]
+    [CpuBudget(14, 56, 14, 13, 14, 7, 14, 7, "WinningOtherStep")]
+    [CpuBudget(14, 56, 14, 13, 14, 7, 14, 7, "WinningEntry")]
+    public void ReturnIndexFromGuardedSeed(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape)
+    {
+        var a = new M68kAssembler();
+        const string exit = "method:winner:BB2";
+        EmitSequence(a, "327CFFFF4A18");
+        a.EmitBranch(M68kCondition.Equal, exit);
+        if (shape == "WinningClobber") a.EmitWord(0x1018);
+        if (shape == "WinningEntry") a.Mark("other_entry");
+        a.EmitWord(0x9682);
+        a.EmitWord(shape == "WinningOtherStep" ? (ushort)0x5583 : (ushort)0x5383);
+        a.EmitWord(0x2243);
+        a.Mark(exit);
+        a.EmitWord(0x2009);
+        bool x = shape == "WinningExtend";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            x ? M68kConditionCodeSet.Extend : M68kConditionCodeSet.None, x ? 16 : 0,
+            deadBase: true, deadData: shape == "WinningScratch" ? 0 : 8);
+        Assert.Equal(shape == "WinningSentinel", Convert.ToHexString(code).EndsWith("D0834E75", StringComparison.Ordinal));
+    }
+
+}

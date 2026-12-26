@@ -42,9 +42,10 @@ public sealed class GeneratedCodeSizeExecutionTests
     [Theory, MemberData(nameof(RawCases))]
     public void RegistersFlagsMemoryAndStackAgree(ushort[] words, int flags)
     {
-        var before = Raw(words, false);
-        var after = Raw(words, true);
-        foreach (var model in new[] { M68kCpuModel.M68000, M68kCpuModel.M68020, M68kCpuModel.M68040 }) {
+        bool liveResult = words[0] is not (0x1010 or 0x0280);
+        var before = Raw(words, false, liveResult);
+        var after = Raw(words, true, liveResult);
+        foreach (var model in new[] { M68kCpuModel.M68000, M68kCpuModel.M68020, M68kCpuModel.M68040, M68kCpuModel.M68060 }) {
             var a = Run(before, model, flags);
             var b = Run(after, model, flags);
             // D0 is dead in the test/store fixtures, and A1 is an address
@@ -55,7 +56,8 @@ public sealed class GeneratedCodeSizeExecutionTests
             Assert.Equal(a.PrivateStack, b.PrivateStack);
             Assert.Equal(a.Reserved, b.Reserved);
             Assert.Equal(a.Accesses, b.Accesses);
-            if (words[0] is not (0x1010 or 0x0280)) Assert.Equal(a.D0, b.D0);
+            if (liveResult) Assert.Equal(a.D0, b.D0);
+            if (words[0] == 0x2248) Assert.Equal(0xFFu, a.D0);
         }
     }
 
@@ -339,7 +341,7 @@ public sealed class GeneratedCodeSizeExecutionTests
         Assert.True(candidate.Code.Length < baseline.Code.Length, $"LoopPhi baseline {baseline.Code.Length}; candidate {candidate.Code.Length}");
     }
 
-    private static LinkedCode Raw(ushort[] words, bool enabled)
+    private static LinkedCode Raw(ushort[] words, bool enabled, bool liveResult = false)
     {
         var assembler = new M68kAssembler {
             GeneratedCodeSizeOptions = enabled ? new() { RemoveRedundantTransport = true, CompactPrivateStackCopies = true,
@@ -348,7 +350,9 @@ public sealed class GeneratedCodeSizeExecutionTests
         };
         assembler.Mark("start");
         foreach (var word in words) assembler.EmitWord(word);
-        assembler.SetInstructionEffects(assembler.Offset - 2, new(0x00fc, 0, 0x00fc, 0x80,
+        // Both runs apply the normal peepholes. Keep D0 live at RTS
+        // whenever the test observes it, including after a partial MOVE.
+        assembler.SetInstructionEffects(assembler.Offset - 2, new((ushort)(liveResult ? 0x00fd : 0x00fc), 0, 0x00fc, 0x80,
             M68kConditionCodeSet.All, M68kConditionCodeSet.None, M68kMemorySet.Stack,
             M68kMemorySet.None, 4, true, false));
         assembler.Mark("end");

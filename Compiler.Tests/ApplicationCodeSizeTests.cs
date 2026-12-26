@@ -87,13 +87,26 @@ public sealed partial class CompilerExecutionTests
 				Assert.Equal(baseline.Image, result.Image);
 			else
 			{
-				Assert.True(result.Image.Length < baseline.Image.Length);
+				// A two-byte instruction saving can become alignment padding
+				// before the next data object in a HUNK. Require a strict
+				// reduction in executable code and bound the whole image too.
+				int maxCode = policy.ShareReturnSequences ? policy.RemoveApplicationRegisterMoves ? 2794 : 2796 : 2802;
+				int maxImage = policy.ShareReturnSequences ? policy.RemoveApplicationRegisterMoves ? 4560 : 4564 : 4572;
+				Assert.InRange(RomCodeBytes(result), 1, Math.Min(maxCode, RomCodeBytes(baseline) - 2));
+				Assert.InRange(result.Image.Length, 1, Math.Min(maxImage, baseline.Image.Length));
 				Assert.Equal(policy.RemoveApplicationRegisterMoves,
 					result.Map.Contains("GENERATED-SIZE-REWRITE pass=RemoveApplicationRegisterMoves", StringComparison.Ordinal));
 				Assert.Equal(policy.ShareReturnSequences,
 					!result.Map.Contains("terminal-net-bytes-saved=0 ", StringComparison.Ordinal));
 				Assert.DoesNotContain("__m68k_shared_epilogue_", result.Map);
 			}
+		}
+
+		static int RomCodeBytes(M68kCompilationResult compiled)
+		{
+			var match = System.Text.RegularExpressions.Regex.Match(compiled.Map, @"rom-code-bytes=(\d+)");
+			Assert.True(match.Success);
+			return int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
 		}
 	}
 

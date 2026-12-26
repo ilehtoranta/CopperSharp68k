@@ -26,6 +26,8 @@ public sealed class NativeBitTestAndClearTests
     [Theory]
     [InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000)]
     [InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020)]
+    [InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040)]
+    [InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060)]
     public void ByteClearIsOneInstructionAndReportsThePreviousBit(M68kCpuTarget target, M68kCpuModel model)
     {
         foreach (var mode in new[] { M68kPeepholeOptimizationMode.Disabled, M68kPeepholeOptimizationMode.FixedPoint })

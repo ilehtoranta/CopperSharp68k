@@ -665,7 +665,7 @@ internal sealed class M68kConditionProvenanceAnalysis
 				0x0000 or 0x0200 or 0x0A00;
 			return true;
 		}
-		if ((opcode & 0xFFC0) is 0x4880 or 0x48C0 or 0x49C0 ||
+		if ((opcode & 0xFFF8) is 0x4880 or 0x48C0 or 0x49C0 ||
 			(opcode & 0xFFC0) is 0x4600 or 0x4640 or 0x4680)
 		{
 			clearOverflowCarry = true;
@@ -698,6 +698,9 @@ internal sealed class M68kConditionProvenanceAnalysis
 
 	private static int InstructionWidth(ushort opcode)
 	{
+		// EXT.W leaves the high word intact. Its opcode uses a different
+		// size encoding from the ordinary arithmetic instructions.
+		if ((opcode & 0xFFF8) == 0x4880) return 2;
 		if ((opcode & 0xF000) == 0x1000)
 		{
 			return 1;

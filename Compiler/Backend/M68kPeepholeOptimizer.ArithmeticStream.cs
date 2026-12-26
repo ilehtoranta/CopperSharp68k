@@ -7,6 +7,9 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // LEA d16(An),Am can advance even a longword output by this many samples.
+    private const int MaxWindowOrigin = short.MaxValue / 4;
+
     // One entry, one DBcc and short local branches. Keep setup outside
     // both the back edge and the empty-input path.
     private sealed class ArithmeticStream
@@ -16,6 +19,7 @@ internal sealed partial class M68kPeepholeOptimizer
         public readonly List<(int Site, int Target, string Label)> Branches = [];
         public int SpareData;
         public int Finish;
+        public int? FinishExtension;
         public int ExitCondition = 1; // DBF (DBRA) unless an explicit early exit matches.
 
         public int Branch(int condition)
@@ -28,17 +32,27 @@ internal sealed partial class M68kPeepholeOptimizer
         public void Join(int site, string label) => Branches.Add((site, Body.Count, label));
     }
 
+    // Only borrow an address temporary that the original loop wrote.
+    // Exclude the live-out set, stream bases and all selected cursors.
+    private static int StreamWordAccumulator(int written, int bases, int used)
+    {
+        int free = 0x3F & (written >> 8) & ~(used | (bases >> 8));
+        return free == 0 ? -1 : System.Numerics.BitOperations.TrailingZeroCount((uint)free);
+    }
+
     private bool ReadScanLimit(IReadOnlyList<M68kEmittedInstruction> code, int start, int index,
         ref int at, M68kInstructionDataflow flow, out int bound, out int count)
     {
         bound = -1;
         count = 0;
-        if (at + 3 >= code.Count) return false;
+        // A terminal loop may end in just CMP, Bcc, RTS. Check room
+        // for the compare again after consuming an optional index copy.
+        if (at + 2 >= code.Count) return false;
         int left = index;
         if ((code[at].Opcode & 0xF1FF) == (0x2000 | index))
         {
             left = code[at++].Opcode >> 9 & 7;
-            if (left == index) return false;
+            if (left == index || at + 2 >= code.Count) return false;
         }
         if (left >= 8) return false;
         if (code[at].Opcode == (0x0C80 | left))
@@ -46,7 +60,7 @@ internal sealed partial class M68kPeepholeOptimizer
         else if (TryReadLoopLimit(code[at], out int limit, out count))
         {
             at++;
-            if (limit == index || limit == left || code[at++].Opcode != (0xB080 | left << 9 | limit)) return false;
+            if (at + 2 >= code.Count || limit == index || limit == left || code[at++].Opcode != (0xB080 | left << 9 | limit)) return false;
         }
         else
         {
@@ -55,10 +69,10 @@ internal sealed partial class M68kPeepholeOptimizer
             if ((code[at].Opcode & 0xF1F8) == 0x2000)
             {
                 right = code[at++].Opcode >> 9 & 7;
-                if (right == index || right == left) return false;
+                if (at + 2 >= code.Count || right == index || right == left) return false;
             }
             return bound != index && bound != left && code[at++].Opcode == (0xB080 | left << 9 | right) &&
-                HasUnsignedWordBound(code, start, bound, flow, out _, 16);
+                HasUnsignedWordBound(code, start, bound, flow, out _, 16, acceptQuickMask: true);
         }
         return count is > 0 and <= 65536;
     }
@@ -86,11 +100,18 @@ internal sealed partial class M68kPeepholeOptimizer
         var check = code[at++];
         if (at >= code.Count || check.TargetOffset is not { } to) return false;
         int first = bottom ? start + 2 : at;
+        if (bottom && code[first].Opcode == 0x4E71 &&
+            _assembler.HasAlignmentPaddingAt(code[first + 1].Offset)) first++;
         if (bottom ? (check.Opcode & 0xFF00) is not (0x6D00 or 0x6500) || to != code[first].Offset :
             (check.Opcode & 0xFF00) is not (0x6C00 or 0x6400) || to <= check.Offset || to - check.Offset > 128)
             return false;
         int end = bottom ? at : InstructionIndexAtOrAfter(code, to);
         int step = bottom ? test - 1 : end - 2;
+        // A previous layout pass may already have aligned the old
+        // comparison. Skip only padding owned by that label. Its entry
+        // and instruction effects are still checked by the full scan.
+        if (bottom && code[step].Opcode == 0x4E71 &&
+            _assembler.HasAlignmentPaddingAt(code[test].Offset)) step--;
         if (end >= code.Count || step < first + 3 || code[step].Opcode != (0x5280 | index) ||
             !bottom && (code[end].Offset != to || (code[end - 1].Opcode & 0xFF00) != 0x6000 ||
                 code[end - 1].TargetOffset != entry.Offset)) return false;
@@ -101,7 +122,9 @@ internal sealed partial class M68kPeepholeOptimizer
             TryFoldLimitedDistance(code, start, end, first, step, index, bound, count, stop, repeat, flow))
             return true;
         if (origin == 0 && (bottom && code[step - 3].Kind == M68kInstructionKind.ConditionalBranch ||
-            step >= first + 6 && (code[step - 5].Opcode & 0xF0F8) == 0x50C0))
+            step >= first + 6 && (code[step - 5].Opcode & 0xF0F8) == 0x50C0 ||
+            step >= first + 5 && (code[step - 4].Opcode & 0xF0F8) == 0x50C0 &&
+            (code[step - 3].Opcode & 0xFFF8) == 0x49C0))
             return TryFoldThresholdMask(code, start, end, first, step, index, bound, count, stop, repeat, flow);
         if (!HasSingleLoopEntry(begin, exit, repeat, begin, code[end - 1].Offset)) return false;
         List<BranchFixup> branches = [stop, repeat];
@@ -147,7 +170,8 @@ internal sealed partial class M68kPeepholeOptimizer
             }
             if (op.Kind != M68kInstructionKind.Normal || !flow.TryGetFacts(op.Offset, out var facts) ||
                 facts.Effects.IsBarrier || i != flagConsumer && i != secondFlagConsumer &&
-                    facts.Effects.ReadsConditions != M68kConditionCodeSet.None)
+                    facts.Effects.ReadsConditions != M68kConditionCodeSet.None &&
+                    !IsShiftWithDeadExtend(op.Opcode, facts))
                 return false;
             int defs = facts.Effects.DefinesData | facts.Effects.DefinesAddress << 8;
             if (i != start && i != step && (defs & (1 << index)) != 0) return false;
@@ -156,19 +180,32 @@ internal sealed partial class M68kPeepholeOptimizer
         return bound < 0 || (written & (1 << bound)) == 0;
     }
 
+    // Register-count AS/LS may preserve X at count zero. The data result
+    // never depends on X, unlike a rotate through extend.
+    private static bool IsShiftWithDeadExtend(int op, M68kInstructionDataflowFacts facts) =>
+        (op & 0xF030) == 0xE020 && (op & 0xC0) != 0xC0 &&
+        facts.Effects.ReadsConditions == M68kConditionCodeSet.Extend &&
+        (facts.LiveConditionsAfter & M68kConditionCodeSet.Extend) == 0;
+
     private bool EmitArithmeticStream(int begin, int exit, int counter, int bound, int count,
         ArithmeticStream plan, string loop, string done, List<BranchFixup> branches,
-        int cold = 0, int coldEnd = 0, int origin = 0, bool longCountdown = false)
+        int cold = 0, int coldEnd = 0, int origin = 0, bool longCountdown = false, bool testLongLength = false)
     {
+        if (testLongLength && (bound < 0 || longCountdown || origin != 0)) return false;
         if (bound < 0 && (count -= origin) <= 0) return false;
         if (longCountdown && (bound < 0 || counter == bound || origin != 0 || plan.ExitCondition != 1))
             return false;
         int seed = bound >= 0 ? (counter == bound ? 6 : 8) : count <= 128 ? 2 : 4;
-        if (longCountdown) seed = 6;
-        if (bound >= 0 && origin == 8) seed += 2;
+        if (longCountdown || testLongLength) seed = 6;
+        if (bound >= 0 && origin >= 8) seed += 2;
         if (plan.Finish != 0) seed += 2;
+        if (plan.FinishExtension.HasValue) seed += 2;
         if (counter >= 8 || seed + 2 * (plan.Setup.Count + plan.Body.Count) + 4 > exit - begin ||
             plan.Body.Count > 60 || plan.Branches.Any(b => b.Target <= b.Site + 1)) return false;
+        // A bottom-tested loop can move its old test label to the
+        // empty exit. Preserve the DBcc header and retire the
+        // alignment of the eliminated compare.
+        _assembler.RetireLoopAlignments(begin, exit, loop);
         MoveLabelsToOffset(begin + 2, exit, begin);
         foreach (var branch in branches) _buffer.Branches.Remove(branch);
         if (coldEnd > cold)
@@ -177,9 +214,9 @@ internal sealed partial class M68kPeepholeOptimizer
             _buffer.RemoveBytes(cold, coldEnd - cold);
         }
         int at = begin;
-        if (longCountdown)
+        if (longCountdown || testLongLength)
         {
-            Write(0x2000 | counter << 9 | bound);
+            Write(testLongLength ? 0x4A80 | bound : 0x2000 | counter << 9 | bound);
             _buffer.Labels[done] = exit;
             _buffer.Branches.Add(new(at, done));
             Write(0x6700); Write(0);
@@ -187,13 +224,18 @@ internal sealed partial class M68kPeepholeOptimizer
         else if (bound >= 0)
         {
             if (bound != counter) Write(0x2000 | counter << 9 | bound);
-            // SUBQ encodes 1..8. For origin eight, reject count <= 8
-            // before the final decrement to DBRA's trips-minus-one.
-            Write(0x5140 | (Math.Min(origin + 1, 8) & 7) << 9 | counter);
+            // Bias to trips minus one. For a span of eight, two quick
+            // operations keep the short-input path cheap on the 000/020.
+            // A word immediate uses the same space and one fewer instruction
+            // on the 040/060. Larger spans always need the immediate.
+            bool split = origin == 8 && _cpu is M68kCpuTarget.M68000 or M68kCpuTarget.M68020;
+            if (origin < 8 || split)
+                Write(0x5140 | (Math.Min(origin + 1, 8) & 7) << 9 | counter);
+            else { Write(0x0440 | counter); Write(origin + 1); }
             _buffer.Labels[done] = exit;
             _buffer.Branches.Add(new(at, done));
-            Write(origin == 8 ? 0x6300 : 0x6500); Write(0);
-            if (origin == 8) Write(0x5340 | counter);
+            Write(split ? 0x6300 : 0x6500); Write(0);
+            if (split) Write(0x5340 | counter);
         }
         else if (count <= 128) Write(0x7000 | counter << 9 | (count - 1));
         else { Write(0x303C | counter << 9); Write(count - 1); }
@@ -223,6 +265,7 @@ internal sealed partial class M68kPeepholeOptimizer
             Write(0x50C8 | plan.ExitCondition << 8 | counter); Write(0);
         }
         if (plan.Finish != 0) Write(plan.Finish);
+        if (plan.FinishExtension is int extension) Write(extension);
         if (at < exit) _buffer.RemoveBytes(at, exit - at);
         return true;
 
@@ -242,8 +285,31 @@ internal sealed partial class M68kPeepholeOptimizer
 
     private readonly record struct StreamSample(StreamPointer Pointer, int Value, bool Signed);
 
-    private static bool ReadStreamSample(IReadOnlyList<M68kEmittedInstruction> code,
-        ref int at, int end, StreamPointer pointer, out StreamSample sample, bool allowOffset = false)
+    // The 68020+ emitter uses EXTB.L for a signed byte. Also accept
+    // the two extensions when an earlier pass kept them separate.
+    private bool ReadSampleExtension(IReadOnlyList<M68kEmittedInstruction> code, ref int at,
+        int end, int stride, int value, bool wordResult = false)
+    {
+        if (at >= end) return false;
+        int pos = at;
+        if (stride == 1 && _cpu != M68kCpuTarget.M68000 && code[pos].Opcode == (0x49C0 | value))
+        {
+            at++;
+            return true;
+        }
+        if (stride == 1 && code[pos++].Opcode != (0x4880 | value)) return false;
+        if (pos < end && code[pos].Opcode == (0x48C0 | value)) pos++;
+        else if (!wordResult || stride != 1) return false;
+        at = pos;
+        return true;
+    }
+
+    private List<int> SampleExtensions(int stride, int value) =>
+        stride != 1 ? [0x48C0 | value] : _cpu == M68kCpuTarget.M68000
+            ? [0x4880 | value, 0x48C0 | value] : [0x49C0 | value];
+
+    private bool ReadStreamSample(IReadOnlyList<M68kEmittedInstruction> code,
+        ref int at, int end, StreamPointer pointer, out StreamSample sample, bool allowOffset = false, int zeroAboveByte = -1)
     {
         sample = default;
         if (at >= end || !allowOffset && pointer.Offset != 0 || pointer.Stride is not (1 or 2 or 4)) return false;
@@ -252,13 +318,12 @@ internal sealed partial class M68kPeepholeOptimizer
         if (clear) at++;
         if (at >= end || code[at++].Opcode != (StreamMove(pointer.Stride) | value << 9 | pointer.LoadMode))
             return false;
-        bool signed = !clear && pointer.Stride < 4;
+        bool signed = !clear && value != zeroAboveByte && pointer.Stride < 4;
         if (signed)
         {
             if (at < end && (code[at].Opcode & 0xF1FF) == (0x2000 | value))
                 value = code[at++].Opcode >> 9 & 7;
-            if (pointer.Stride == 1 && (at >= end || code[at++].Opcode != (0x4880 | value))) return false;
-            if (at >= end || code[at++].Opcode != (0x48C0 | value)) return false;
+            if (!ReadSampleExtension(code, ref at, end, pointer.Stride, value)) return false;
         }
         sample = new(pointer, value, signed);
         return true;

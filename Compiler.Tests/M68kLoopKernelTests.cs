@@ -14,18 +14,18 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kLoopKernelTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(32, 2388, 36, 661, 32, 265, 32, 265, nameof(KernelFixture.Totals))]
-    [CpuBudget(58, 6392, 60, 1435, 58, 912, 58, 912, nameof(KernelFixture.Compound))]
+    [CpuBudget(28, 2128, 28, 593, 28, 200, 28, 200, nameof(KernelFixture.Totals))]
+    [CpuBudget(38, 2156, 40, 599, 38, 205, 38, 205, nameof(KernelFixture.Compound))]
     [CpuBudget(18, 1464, 20, 590, 18, 132, 18, 132, nameof(KernelFixture.Copy))]
     [CpuBudget(18, 1976, 20, 590, 18, 132, 18, 132, nameof(KernelFixture.CopyLong))]
     [CpuBudget(18, 1464, 20, 590, 18, 132, 18, 132, nameof(KernelFixture.CopyWord))]
     [CpuBudget(16, 1196, 16, 458, 16, 132, 16, 132, nameof(KernelFixture.Fill))]
-    [CpuBudget(20, 1204, 20, 460, 20, 132, 20, 132, nameof(KernelFixture.FillWord))]
-    [CpuBudget(34, 1478, 36, 656, 34, 134, 34, 134, nameof(KernelFixture.Mismatch))]
-    [CpuBudget(32, 1210, 36, 526, 32, 134, 32, 134, nameof(KernelFixture.Find))]
-    [CpuBudget(50, 1522, 56, 667, 50, 141, 50, 141, nameof(KernelFixture.Runtime))]
-    [CpuBudget(36, 1544, 40, 686, 36, 140, 36, 140, nameof(KernelFixture.Uneven))]
-    [CpuBudget(74, 1596, 70, 333, 72, 157, 72, 157, nameof(KernelFixture.Escaped))]
+    [CpuBudget(18, 1200, 20, 460, 18, 132, 18, 132, nameof(KernelFixture.FillWord))]
+    [CpuBudget(28, 1478, 28, 656, 28, 134, 28, 134, nameof(KernelFixture.Mismatch))]
+    [CpuBudget(24, 1206, 24, 525, 24, 133, 24, 133, nameof(KernelFixture.Find))]
+    [CpuBudget(40, 1514, 40, 664, 40, 139, 40, 139, nameof(KernelFixture.Runtime))]
+    [CpuBudget(30, 1544, 30, 686, 30, 140, 30, 140, nameof(KernelFixture.Uneven))]
+    [CpuBudget(50, 1144, 52, 268, 50, 105, 50, 105, nameof(KernelFixture.Escaped))]
     [CpuBudget(18, 536, 20, 158, 18, 36, 18, 36, nameof(KernelFixture.Copy), true)]
     [CpuBudget(18, 1016, 20, 302, 18, 68, 18, 68, nameof(KernelFixture.CopyWord), true)]
     [CpuBudget(20, 404, 20, 124, 20, 36, 20, 36, nameof(KernelFixture.Fill), true)]
@@ -50,6 +50,7 @@ public sealed class M68kLoopKernelTests(ITestOutputHelper output)
         output.WriteLine(a.RenderAssembly(cpuTarget));
         var bus = new TestBus(0x81000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
+        M68kBudgetChecks.AssertAllocation(image);
         Assert.InRange(image.Code.Length, 1, maxBytes);
         const int source = 0x20000, destination = 0x40000;
         if (entry == nameof(KernelFixture.Escaped))

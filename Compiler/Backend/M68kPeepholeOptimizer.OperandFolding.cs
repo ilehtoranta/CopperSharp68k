@@ -15,28 +15,85 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             var first = code[i];
             var use = code[i + 1];
-            if (TryReuseResultFlags(code, i, flow) ||
+            if (TryFoldShiftedBitChoice(code, i, flow) ||
+                TryReverseIndexReduction(code, i, flow) ||
+                TryFoldRepeatedUpdate(code, i, flow) ||
+                TryFoldOneBasedReduction(code, i, flow) ||
+                TryFoldLimitedCount(code, i, flow) ||
+                TryPruneLeafSaves(code, i, flow) ||
+                TryFoldCappedReduction(code, i, flow) ||
+                TryFoldFinalStride(code, i, flow) ||
+                TryFoldIndexTerms(code, i, flow) ||
+                TryFoldScaledBound(code, i, flow) ||
+                TryFoldSavedBound(code, i, flow) ||
+                TryFoldIndexStores(code, i, flow) ||
+                TryFoldLinearReduction(code, i, flow) ||
+                TryFoldProgression(code, i, flow) ||
+                TryFoldRotatedCounter(code, i, flow) ||
+                TryReuseResultFlags(code, i, flow) ||
                 TryFuseArithmeticSign(code, i, flow) ||
                 TryFoldProvenBranch(code, i, flow) ||
                 TryFuseGuardedSubtract(code, i, flow) ||
+                TryTestBoundary(code, i, flow) ||
                 TryFoldSignBit(code, i, flow) ||
                 TryHoistBranchOperation(code, i, flow) ||
                 TryFoldBranchFallthrough(code, i) ||
                 TryMergeBranchSuffix(code, i) ||
+                TryFoldReturnOperand(code, i, flow) ||
                 TryReassignCommutativeDestination(code, i, flow) ||
                 TryPropagateUnaryOperand(code, i, flow) ||
                 TryCancelRegisterArithmetic(code, i, flow) ||
+                TryFoldScaledDisplacement(code, i, flow) ||
                 TryFoldModularImmediate(code, i, flow) ||
                 TryFoldImmediateChain(code, i, flow) ||
+                TryFoldRegisterConstants(code, i, flow) ||
                 TryRemoveOverwrittenPart(code, i, flow) ||
+                // The shared-sample recognizer needs the original EXT.L.
+                (first.Opcode & 0xFFF8) == 0x48C0 &&
+                    TryFoldSignedAddressOperand(code, i, flow, afterLoops: true) ||
+                TryFoldLongShift(code, i, flow) ||
+                TryDiscardUnusedUpperBits(code, i, flow) ||
+                TryUseShiftCountRegister(code, i, flow) ||
+                TryFoldAddressSource(code, i, flow) ||
+                TryShareEffectiveAddress(code, i, flow) ||
+                TryReuseLoopCursor(code, i, flow) ||
+                TryFoldSeparatedAddressCopy(code, i, flow) ||
+                TryFoldShortAddressLoad(code, i, flow) ||
+                TryFoldScannedDistance(code, i, flow) ||
+                TrySkipLoopSeed(code, i, flow) ||
+                TryShareWordCounterLoad(code, i, flow) ||
+                TryRetargetNarrowCopy(code, i, flow) ||
+                TryFoldMaskedArithmetic(code, i, flow) ||
+                TryStartNarrowArithmetic(code, i, flow) ||
+                TryFoldNeutralOperand(code, i, flow) ||
+                TryDropCarriedIdentity(code, i, flow) ||
+                TryDiscardRegisterSeed(code, i, flow) ||
+                TryFoldLongOperand(code, i, flow) ||
+                TryFoldLiteralOperand(first, use, flow) ||
+                TryQuickPartialLiteral(code, i, flow) ||
+                TryNarrowDeadImmediate(code, i, flow) ||
+                TryFoldAccumulatorTerms(code, i, flow) ||
+                TryFoldStoredStep(code, i, flow) ||
+                TryFoldRegisterExchange(code, i, flow) ||
+                TryBypassRegisterShuffle(code, i, flow) ||
+                TryKeepGuardedAccumulator(code, i, flow) ||
+                TryReturnGuardedResult(code, i, flow) ||
+                TryAssignSquareAccumulator(code, i, flow) ||
+                TryAssignPrefixResult(code, i, flow) ||
+                TryAssignAddressAccumulator(code, i, flow) ||
+                TryAssignSeedRegisters(code, i, flow) ||
+                TryRetargetCalculation(code, i, flow) ||
+                TryCoalesceLastUse(code, i, flow) ||
+                TryAssignReturnRegister(code, i, flow) ||
                 TryDeriveRegisterConstant(code, i, flow) ||
                 TryReuseRegisterValue(code, i, flow) ||
+                TryUseReleasedLiteral(first, flow) ||
+                TryBuildShortLiteral(first, flow) ||
                 TryNarrowCommonPrefix(code, i, flow) ||
                 TryReuseEffectiveAddress(code, i, flow) ||
                 TryFoldBaseDisplacement(code, i, flow) ||
                 // Normalization can reuse matching flags without a TST.
                 TryRemoveNormalization(code, i, flow) ||
-                TryRemoveUpperInitialization(code, i, flow) ||
                 TryRemoveKnownExtension(code, i, flow) ||
                 TryCancelKnownShifts(code, i, flow) ||
                 TryFoldKnownMask(code, i, flow)) return true;
@@ -103,6 +160,59 @@ internal sealed partial class M68kPeepholeOptimizer
                 written |= effects.WritesConditions;
                 prior = next;
             }
+        }
+        // First give normalization a chance to replace a long mask with
+        // a test (or nothing). Dropping the initial MOVEQ too early can
+        // leave a six-byte ANDI.L to re-establish the upper bits and NZ.
+        for (int i = 0; i + 1 < code.Count; i++)
+            if (TryRemoveUpperInitialization(code, i, flow)) return true;
+        if (_cpu == M68kCpuTarget.M68000)
+            for (int i = 0; i + 1 < code.Count; i++)
+                if (TryNarrowDeadCalculation(code, i, flow)) return true;
+        if (_cpu == M68kCpuTarget.M68020)
+            for (int i = 0; i + 2 < code.Count; i++)
+                if (TryFoldAlignedLoopRead(code, i, flow)) return true;
+        return false;
+    }
+
+    // A short absolute read saves two modeled 68020 cycles, exactly
+    // the cost of an alignment NOP. Only use this fallback when it can
+    // remove padding. Require the read on every path into the padding
+    // and try the paired, padding-free rewrites first.
+    private bool TryFoldAlignedLoopRead(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (code[i].Length != 4 || !CanFoldShortAddressLoad(code, i, flow)) return false;
+        if (!ConsumesLoopPadding(code, i + 2, code[i + 1].Offset + 2, flow)) return false;
+        ApplyShortAddressLoad(code[i], code[i + 1]);
+        return true;
+    }
+
+    private bool ConsumesLoopPadding(IReadOnlyList<M68kEmittedInstruction> code, int first,
+        int previous, M68kInstructionDataflow flow)
+    {
+        for (int n = first; n < code.Count && n <= first + 18; n++)
+        {
+            var op = code[n];
+            if (op.Offset != previous) return false;
+            if (_assembler.HasRequestedAlignmentInRange(op.Offset, op.Offset + 1))
+            {
+                if ((op.Offset & 2) == 0 && !_assembler.HasAlignmentPaddingAt(op.Offset)) return false;
+                for (int p = n; p < code.Count && p < n + 48; p++)
+                {
+                    if (code[p].Kind == M68kInstructionKind.Dbcc && code[p].TargetOffset == op.Offset &&
+                        TryGetBranch(code[p].Offset, out _))
+                        return true;
+                    if (code[p].Kind == M68kInstructionKind.Return) break;
+                }
+                return false;
+            }
+            var incoming = flow.PredecessorsOf(n);
+            if (incoming is not [var before] || before != n - 1 || !HasOnlyLocalEntries(op, code, incoming) ||
+                !op.IsDecoded || HasInternalLabel(op) || _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                op.Kind is not (M68kInstructionKind.Normal or M68kInstructionKind.ConditionalBranch) ||
+                _assembler.HasRequestedAlignmentInRange(op.Offset + 1, op.Offset + op.Length)) return false;
+            previous += op.Length;
         }
         return false;
     }
@@ -489,6 +599,100 @@ internal sealed partial class M68kPeepholeOptimizer
         int maxSize = mask == 255 ? 0 : 1;
         return (word >> 12) is 8 or 9 or 12 or 13 && (word >> 9 & 7) == reg &&
             (word >> 6 & 7) <= maxSize;
+    }
+
+    private bool TryFoldShortAddressLoad(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow, bool beforeLoops = false)
+    {
+        var address = code[i];
+        var read = code[i + 1];
+        // Preserve the established patterns for loop recognition, then
+        // consider all CPU models and all three widths after selection.
+        if (beforeLoops && _cpu != M68kCpuTarget.M68000 &&
+            (address.Length != 6 || (read.Opcode & 0xF1F8) != 0x2010)) return false;
+        if (beforeLoops && (read.Opcode & 0xF1F8) is not (0x2010 or 0x2050)) return false;
+        if (!CanFoldShortAddressLoad(code, i, flow, afterLoops: !beforeLoops) || RisksLoopPadding(read.Offset + 2, address.Length - 2))
+            return false;
+        ApplyShortAddressLoad(address, read);
+        return true;
+    }
+
+    private bool CanFoldShortAddressLoad(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow, bool afterLoops = false)
+    {
+        var address = code[i];
+        var read = code[i + 1];
+        int temp = address.Opcode >> 9 & 7;
+        if (temp == 7 || read.Length != 2 || (read.Opcode & 63) != (0x10 | temp) ||
+            !((address.Opcode & 0xF1FF) == 0x307C && address.Length == 4 ||
+              (address.Opcode & 0xF1FF) == 0x207C && address.Length == 6 && IsSignedWord(address.ExtensionLong)))
+            return false;
+        bool movea = (read.Opcode & 0xF1F8) is 0x2050 or 0x3050;
+        if (movea ? (read.Opcode >> 9 & 7) == 7 : DataMoveWidth(read.Opcode) == 0) return false;
+        // An eliminated loop can leave private block labels on the read.
+        // Query actual incoming edges and keep both operands free of fixups.
+        return !HasAddressFixup(address) && CanForwardLoadedRegister(code, i, flow) &&
+            flow.TryGetFacts(read.Offset, out var facts) &&
+            ((facts.LiveAddressAfter & ~facts.Effects.DefinesAddress & (1 << temp)) == 0 ||
+             afterLoops && ClearedBeforeUse());
+
+        // Preserve the original live ranges for cursor selection. Later
+        // a long self-subtraction can kill the old address, even when
+        // independent register initializations precede it.
+        bool ClearedBeforeUse()
+        {
+            for (int p = i + 2; p < code.Count && p <= i + 6; p++)
+            {
+                var op = code[p];
+                if (op.Offset != code[p - 1].Offset + code[p - 1].Length || !PlainOperand(op) ||
+                    !flow.TryGetFacts(op.Offset, out var f) || f.Effects.IsBarrier) return false;
+                if (op.Opcode == (0x91C8 | temp << 9 | temp)) return true;
+                if (((f.Effects.UsesAddress | f.Effects.DefinesAddress) & (1 << temp)) != 0) return false;
+            }
+            return false;
+        }
+    }
+
+    private int ShortAddressPartner(IReadOnlyList<M68kEmittedInstruction> code, int start, int end,
+        M68kInstructionDataflow flow)
+    {
+        for (int p = start; p + 1 < end; p++)
+            if (code[p].Length == 4 && CanFoldShortAddressLoad(code, p, flow))
+                return p;
+        return -1;
+    }
+
+    private void ApplyShortAddressLoad(M68kEmittedInstruction address, M68kEmittedInstruction read)
+    {
+        // Absolute short and MOVEA.W sign-extend the same 16 bits. Retain
+        // the memory width and destination, including a self-overwriting base.
+        MoveLabelsToOffset(read.Offset, read.Offset + 2, address.Offset);
+        _buffer.WriteWord(address.Offset, (read.Opcode & 0xFFC0) | 0x38);
+        _buffer.WriteWord(address.Offset + 2, address.Length == 4 ? address.ExtensionWord : (ushort)address.ExtensionLong);
+        _buffer.RemoveBytes(address.Offset + 4, address.Length - 2);
+    }
+
+    // Constant materialization may straddle an IL marker. Preserve the
+    // register form for loop recognition, then fold a final use even
+    // when the consumer reads only the low byte or word.
+    private bool TryFoldLiteralOperand(M68kEmittedInstruction load, M68kEmittedInstruction use,
+        M68kInstructionDataflow flow)
+    {
+        int temp = load.Opcode >> 9 & 7;
+        if ((load.Opcode & 0xF1FF) != 0x203C || load.Length != 6 || use.Length != 2 ||
+            unchecked((int)load.ExtensionLong) is >= sbyte.MinValue and <= sbyte.MaxValue ||
+            !TryGetImmediateDataOperation(use.Opcode, temp, out ushort opcode, out int width, afterLoops: true) ||
+            !flow.TryGetFacts(use.Offset, out var output) || (output.LiveDataAfter & (1 << temp)) != 0 ||
+            !CanFoldOperands(load, use) || RisksLoopPadding(use.Offset + 2, width == 4 ? 2 : 4))
+            return false;
+
+        MoveLabelsToOffset(load.Offset + 2, use.Offset + 2, load.Offset);
+        _buffer.WriteWord(load.Offset, opcode);
+        if (width < 4)
+            _buffer.WriteWord(load.Offset + 2, (int)(load.ExtensionLong & (width == 1 ? 255u : 65535u)));
+        int end = load.Offset + (width == 4 ? 6 : 4);
+        _buffer.RemoveBytes(end, use.Offset + 2 - end);
+        return true;
     }
 
     private bool PlainOperand(M68kEmittedInstruction op) =>

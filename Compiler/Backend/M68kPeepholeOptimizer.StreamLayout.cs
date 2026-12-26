@@ -22,6 +22,13 @@ internal sealed partial class M68kPeepholeOptimizer
         if (!TryScaledIndex(code, ref at, end, index, true, out int offset, out int stride,
             out int displacement, allowDecrement)) return false;
         int temp = offset == index ? 0 : 1 << offset;
+        return TryStreamAddress(code, ref at, end, offset, stride, displacement, temp, out pointer);
+    }
+
+    private static bool TryStreamAddress(IReadOnlyList<M68kEmittedInstruction> code, ref int at, int end,
+        int offset, int stride, int displacement, int temp, out StreamPointer pointer)
+    {
+        pointer = default;
         var op = code[at];
         if ((op.Opcode & 0xF1F0) == 0x2040)
         {
@@ -63,7 +70,7 @@ internal sealed partial class M68kPeepholeOptimizer
 
     // Keep distinct cursors and preserve the original read and write
     // widths, including when a narrowing store discards high bits.
-    private static ParallelPointers? PlanStreamConversion(IReadOnlyList<M68kEmittedInstruction> code,
+    private ParallelPointers? PlanStreamConversion(IReadOnlyList<M68kEmittedInstruction> code,
         int first, int end, int index, int counter, int liveAddresses, int liveData)
     {
         if (end - first is < 5 or > 12) return null;
@@ -83,14 +90,8 @@ internal sealed partial class M68kPeepholeOptimizer
         if (at >= end - 1 || code[at++].Opcode != (Family(src.Stride) | value << 9 | src.LoadMode))
             return null;
         bool signed = !clear && src.Stride < dst.Stride;
-        if (signed)
-        {
-            if (src.Stride == 1 && (at >= end - 1 || code[at++].Opcode != (0x4880 | value))) return null;
-            // The emitter can sign-extend all the way to 32 bits even
-            // when the destination only observes the low word.
-            if (at < end - 1 && code[at].Opcode == (0x48C0 | value)) at++;
-            else if (dst.Stride == 4) return null;
-        }
+        if (signed && !ReadSampleExtension(code, ref at, end - 1, src.Stride, value,
+            wordResult: dst.Stride == 2)) return null;
         if (at != end - 1) return null;
         int reserved = (1 << index) | (1 << counter);
         int bases = (1 << dst.Base) | (1 << src.Base);
@@ -113,8 +114,8 @@ internal sealed partial class M68kPeepholeOptimizer
         }
         if (clear && src.Stride < dst.Stride) setup.Add(0x7000 | value << 9);
         var body = new List<int> { Family(src.Stride) | value << 9 | 0x18 | input };
-        if (signed && src.Stride == 1) body.Add(0x4880 | value);
-        if (signed && dst.Stride == 4) body.Add(0x48C0 | value);
+        if (signed && dst.Stride == 2) body.Add(0x4880 | value);
+        else if (signed) body.AddRange(SampleExtensions(src.Stride, value));
         body.Add(write | value);
         return new(setup, body);
 
@@ -183,7 +184,12 @@ internal sealed partial class M68kPeepholeOptimizer
 
     // The byte key may be masked before scaling. The final table access
     // either feeds the store (optionally through EOR), or an accumulator.
-    private static ParallelPointers? PlanLookup(IReadOnlyList<M68kEmittedInstruction> code,
+    // All callers prove the index is a zero-extended byte and stride
+    // is 1, 2 or 4. Brief indexed addressing scales after word extension.
+    private int ByteIndexScale(int width) => _cpu == M68kCpuTarget.M68000 ? 0 :
+        width switch { 2 => 0x0200, 4 => 0x0400, _ => 0 };
+
+    private ParallelPointers? PlanLookup(IReadOnlyList<M68kEmittedInstruction> code,
         int first, int end, int index, int counter, int liveAddresses, int liveData)
     {
         if (end - first is < 8 or > 18) return null;
@@ -276,14 +282,19 @@ internal sealed partial class M68kPeepholeOptimizer
         if (src < 0 || dst < 0 || lookup < 0) return null;
 
         var body = new List<int>();
-        // AND.W clears the high byte of the index. Unmasked byte tables
-        // keep it clear across iterations, including a byte-sized EOR.
+        // A byte key is always in 0..255, so scaling its word index in
+        // the brief EA cannot overflow. Only a wider load back into the
+        // key (the XOR path) then requires clearing it on each iteration.
+        int scaleBits = ByteIndexScale(width);
+        bool scaled = scaleBits != 0;
+        int extension = key << 12 | scaleBits;
         if (mask >= 0) setup.Add(0x7000 | value << 9 | mask);
-        else (width == 1 ? setup : body).Add(0x7000 | key << 9);
+        else if (width == 1 || scaled && xor < 0) setup.Add(0x7000 | key << 9);
+        else body.Add(0x7000 | key << 9);
         body.Add(0x1018 | key << 9 | src);
         if (mask >= 0) body.Add(0xC040 | key << 9 | value);
-        if (width == 2) body.Add(0xD040 | key << 9 | key);
-        if (width == 4) body.Add(0xE548 | key);
+        if (!scaled && width == 2) body.Add(0xD040 | key << 9 | key);
+        if (!scaled && width == 4) body.Add(0xE548 | key);
         int finish = 0;
         if (sum)
         {
@@ -297,19 +308,19 @@ internal sealed partial class M68kPeepholeOptimizer
                 finish = 0x2008 | acc << 9 | dest;
             }
             body.Add((width == 2 ? 0xD0F0 : 0xD1F0) | dest << 9 | lookup);
-            body.Add(key << 12);
+            body.Add(extension);
         }
         else if (xor >= 0)
         {
             body.Add(family | key << 9 | 0x30 | lookup);
-            body.Add(key << 12);
+            body.Add(extension);
             body.Add(0xB100 | xor << 9 | size | key);
             body.Add(family | dst << 9 | 0xC0 | key);
         }
         else
         {
             body.Add(family | dst << 9 | 0xF0 | lookup);
-            body.Add(key << 12);
+            body.Add(extension);
         }
         return new(setup, body, Finish: finish);
     }

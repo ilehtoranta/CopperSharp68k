@@ -17,7 +17,8 @@ internal sealed partial class M68kPeepholeOptimizer
         int store = code[step - 1].Opcode, value = store & 7;
         if ((store & 0xF1F8) != 0x1080) return false;
         bool split = code[step - 3].Kind == M68kInstructionKind.ConditionalBranch;
-        int test = step - (split ? 3 : 5);
+        int test = step - (split ? 3 : code[step - 3].Opcode == (0x49C0 | value) ? 4 : 5);
+        if (test < at) return false;
         bool invert = false, boolean = !split;
         List<BranchFixup> branches = [stop, repeat];
         if (split)
@@ -49,10 +50,14 @@ internal sealed partial class M68kPeepholeOptimizer
             if (((invert ? high : low) & 255) != 0 || mask is not (1 or 255)) return false;
             boolean = mask == 1;
         }
-        else if ((code[test].Opcode & 0xF0FF) != (0x50C0 | value) ||
-            code[test + 1].Opcode != (0x4880 | value) || code[test + 2].Opcode != (0x48C0 | value) ||
-            code[test + 3].Opcode != (0x4480 | value) ||
-            !HasSingleLoopEntry(begin, exit, repeat, begin, code[end - 1].Offset)) return false;
+        else
+        {
+            int ext = test + 1;
+            if ((code[test].Opcode & 0xF0FF) != (0x50C0 | value) ||
+                !ReadSampleExtension(code, ref ext, step - 2, 1, value) || ext != step - 2 ||
+                code[ext].Opcode != (0x4480 | value) ||
+                !HasSingleLoopEntry(begin, exit, repeat, begin, code[end - 1].Offset)) return false;
+        }
 
         if (!TryStreamPointer(code, ref at, test, index, out var dst) || dst.Scratch == 0 ||
             dst.Offset != 0 || dst.Stride != 1 || dst.Cursor != (store >> 9 & 7) ||

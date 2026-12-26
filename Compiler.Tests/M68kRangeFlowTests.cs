@@ -15,18 +15,18 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kRangeFlowTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(32, 120, 32, 27, 32, 12, 32, 12, nameof(RangeFlowFixture.Argument))]
-    [CpuBudget(22, 100, 22, 22, 22, 9, 22, 9, nameof(RangeFlowFixture.Result))]
-    [CpuBudget(56, 260, 56, 59, 56, 26, 56, 26, nameof(RangeFlowFixture.Mixed))]
+    [CpuBudget(22, 96, 22, 22, 22, 7, 22, 7, nameof(RangeFlowFixture.Argument))]
+    [CpuBudget(20, 96, 20, 21, 20, 8, 20, 8, nameof(RangeFlowFixture.Result))]
+    [CpuBudget(52, 248, 52, 56, 54, 24, 54, 24, nameof(RangeFlowFixture.Mixed))]
     [CpuBudget(22, 106, 22, 23, 22, 9, 22, 9, nameof(RangeFlowFixture.Clear))]
-    [CpuBudget(26, 118, 26, 27, 26, 11, 26, 11, nameof(RangeFlowFixture.Partial))]
+    [CpuBudget(24, 114, 24, 26, 24, 11, 24, 11, nameof(RangeFlowFixture.Partial))]
     [CpuBudget(34, 150, 34, 34, 34, 13, 34, 13, nameof(RangeFlowFixture.Correlated))]
-    [CpuBudget(54, 238, 54, 68, 54, 22, 54, 22, nameof(RangeFlowFixture.Different))]
+    [CpuBudget(52, 230, 52, 67, 52, 21, 52, 21, nameof(RangeFlowFixture.Different))]
     [CpuBudget(34, 160, 34, 37, 34, 14, 34, 14, nameof(RangeFlowFixture.Converge))]
-    [CpuBudget(26, 104, 24, 24, 26, 9, 26, 9, nameof(RangeFlowFixture.Signed))]
-    [CpuBudget(42, 128, 40, 31, 40, 12, 40, 12, nameof(RangeFlowFixture.CrossZero))]
-    [CpuBudget(64, 196, 64, 46, 64, 17, 64, 17, nameof(RangeFlowFixture.FullSplit))]
-    [CpuBudget(64, 218, 64, 51, 64, 21, 64, 21, nameof(RangeFlowFixture.PartialSplit))]
+    [CpuBudget(26, 104, 24, 24, 22, 7, 22, 7, nameof(RangeFlowFixture.Signed))]
+    [CpuBudget(40, 124, 38, 30, 38, 11, 38, 11, nameof(RangeFlowFixture.CrossZero))]
+    [CpuBudget(60, 192, 60, 45, 60, 17, 60, 17, nameof(RangeFlowFixture.FullSplit))]
+    [CpuBudget(60, 214, 56, 48, 56, 19, 56, 19, nameof(RangeFlowFixture.PartialSplit))]
     [CpuBudget(36, 1014, 44, 285, 36, 141, 36, 141, nameof(RangeFlowFixture.LoopPhi))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
@@ -39,6 +39,7 @@ public sealed class M68kRangeFlowTests(ITestOutputHelper output)
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         output.WriteLine($"ASM {target} {name} {Convert.ToHexString(image.Code)}");
+        M68kBudgetChecks.AssertAllocation(image);
         Assert.InRange(image.Code.Length, 1, bytes);
         var bus = new TestBus(0x100000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);

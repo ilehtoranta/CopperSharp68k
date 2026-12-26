@@ -94,7 +94,7 @@ internal sealed partial class M68kPeepholeOptimizer
         int read = AllocateStreamCursor(src, bases, src.Scratch, ref used, plan.Setup);
         int write = AllocateStreamCursor(dst, bases, dst.Scratch, ref used, plan.Setup);
         if (read < 0 || write < 0) return false;
-        int free = 255 & ~(live | bases | (1 << result) | (1 << bound));
+        int free = written & 255 & ~(live | bases | (1 << result) | (1 << bound));
         int counter = ((live | bases) & (1 << bound)) == 0 ? bound : TakeStreamData(ref free, written);
         int value = TakeStreamData(ref free, written);
         if (counter < 0 || value < 0) return false;
@@ -117,7 +117,7 @@ internal sealed partial class M68kPeepholeOptimizer
         return EmitArithmeticStream(begin, exit, counter, bound, 0, plan, back.Target, done.Target, branches);
     }
 
-    private static bool ReadLimb(IReadOnlyList<M68kEmittedInstruction> code, ref int at, int end,
+    private bool ReadLimb(IReadOnlyList<M68kEmittedInstruction> code, ref int at, int end,
         int index, out StreamSample sample)
     {
         sample = default;
@@ -145,20 +145,29 @@ internal sealed partial class M68kPeepholeOptimizer
         StreamPointer dst, int value, int carry, out bool right)
     {
         right = false;
-        if (at + 7 > end) return false;
+        if (at + 6 > end) return false;
         int tmp = code[at].Opcode >> 9 & 7;
         bool word = dst.Stride == 2;
         var b = new RunBody(code, at);
         if (!RunBody.Distinct(tmp, value, carry) ||
             !b.Match(3, (word ? 0x3080 : 0x2080) | dst.Cursor << 9 | tmp)) return false;
         right = b[1].Opcode == (0xE288 | tmp);
+        int shift = right ? 0xE288 | tmp : (word ? 0xE348 : 0xE388) | tmp;
+        if (!right && !word && b[1].Opcode == (0xD080 | tmp << 9 | tmp)) shift = b[1].Opcode;
         if (!b.Match(0, (word && !right ? 0x3000 : 0x2000) | tmp << 9 | value,
-            right ? 0xE288 | tmp : word ? 0xE348 | tmp : 0xD080 | tmp << 9 | tmp,
-            (word ? 0x8040 : 0x8080) | tmp << 9 | carry)) return false;
+            shift, (word ? 0x8040 : 0x8080) | tmp << 9 | carry)) return false;
+
         // The carried bit is either 0/1 or already in the top position.
+        // Later targets can use repeated immediate shifts by 8 and 7
+        // instead of the 68000 SWAP sequence.
+        if (right && !b.Match(4, 0x7001 | tmp << 9, 0xC080 | value << 9 | tmp)) return false;
+        int tail = right ? 6 : 4;
+        int byEight = (right ? 0xE188 : 0xE088) | value;
+        if (end - at == tail + (word ? 2 : 4) &&
+            (word || b.Match(tail, byEight, byEight)) &&
+            b.Match(end - at - 2, byEight, byEight | 0xE00)) return true;
         if (right)
         {
-            if (!b.Match(4, 0x7001 | tmp << 9, 0xC080 | value << 9 | tmp)) return false;
             if (word) return end - at == 9 && b.Match(6, 0x4840 | value, 0xE298 | value,
                 0x0240 | value) && b[8].ExtensionWord == 0x8000;
             return end - at == 10 && b.Match(6, 0x4840 | value, 0x4240 | value, 0xE188 | value, 0xEF88 | value);
@@ -168,12 +177,12 @@ internal sealed partial class M68kPeepholeOptimizer
         return end - at == 8 && b.Match(4, 0x4240 | value, 0x4840 | value, 0xE088 | value, 0xEE88 | value);
     }
 
-    private static bool MatchLongCarry(IReadOnlyList<M68kEmittedInstruction> code, int at, int end,
+    private bool MatchLongCarry(IReadOnlyList<M68kEmittedInstruction> code, int at, int end,
         int index, StreamSample x, int y, int carry, out bool sub, out int flag1, out int flag2)
     {
         sub = false;
         flag1 = flag2 = -1;
-        if (end - at < 20) return false;
+        if (end - at < 17) return false;
         var b = new RunBody(code, at);
         int a = x.Value, part = b.Dest(0), sum = b.Dest(2);
         sub = (b[1].Opcode & 0xF000) == 0x9000;
@@ -186,16 +195,17 @@ internal sealed partial class M68kPeepholeOptimizer
                 sub ? 0xB080 | tmp << 9 | y : 0xB080 | part << 9 | tmp)) return false;
         // Unsigned comparison of both partial operations. The two
         // canonical booleans are ORed into the next iteration's carry.
-        flag1 = at + 6;
-        flag2 = at + 12;
-        if (!Boolean(b, 6, firstFlag) || !b.Match(10, 0x2000 | y << 9 | part,
-                sub ? 0xB080 | y << 9 | carry : 0xB080 | sum << 9 | y) ||
-            !Boolean(b, 12, y)) return false;
-        if (sub && !b.Match(16, 0x2000 | carry << 9 | tmp)) return false;
-        at += sub ? 17 : 16;
-        if (code[at++].Opcode != (0x8080 | carry << 9 | y) ||
+        at += 6;
+        flag1 = at;
+        if (!Boolean(ref at, firstFlag) || at + 2 >= end ||
+            code[at++].Opcode != (0x2000 | y << 9 | part) ||
+            code[at++].Opcode != (sub ? 0xB080 | y << 9 | carry : 0xB080 | sum << 9 | y)) return false;
+        flag2 = at;
+        if (!Boolean(ref at, y) || sub && (at >= end || code[at++].Opcode != (0x2000 | carry << 9 | tmp)))
+            return false;
+        if (at >= end || code[at++].Opcode != (0x8080 | carry << 9 | y) ||
             !TryScaledIndex(code, ref at, end, index, true, out int offset, out int scale, out int displacement) ||
-            scale != 4 || displacement != 0 || offset >= 8 || offset == sum || offset == carry) return false;
+            scale != 4 || displacement != 0 || offset >= 8 || offset == sum || offset == carry || at >= end) return false;
         int cursor = code[at].Opcode >> 9 & 7;
         if (cursor == 7) return false;
         if (at + 1 == end)
@@ -205,7 +215,9 @@ internal sealed partial class M68kPeepholeOptimizer
             code[at++].Opcode == (0xD1C0 | cursor << 9 | offset) &&
             code[at].Opcode == (0x2080 | cursor << 9 | sum);
 
-        static bool Boolean(RunBody body, int i, int reg) =>
-            body.Match(i, 0x55C0 | reg, 0x4880 | reg, 0x48C0 | reg, 0x4480 | reg);
+        bool Boolean(ref int pos, int reg) =>
+            pos < end && code[pos++].Opcode == (0x55C0 | reg) &&
+            ReadSampleExtension(code, ref pos, end, 1, reg) &&
+            pos < end && code[pos++].Opcode == (0x4480 | reg);
     }
 }

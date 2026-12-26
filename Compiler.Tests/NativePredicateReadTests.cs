@@ -52,13 +52,21 @@ public sealed class NativePredicateReadTests
         }
     }
     [Theory]
-    [InlineData(M68kCpuModel.M68000, M68kPeepholeOptimizationMode.FixedPoint)]
-    [InlineData(M68kCpuModel.M68000, M68kPeepholeOptimizationMode.Disabled)]
-    [InlineData(M68kCpuModel.M68020, M68kPeepholeOptimizationMode.FixedPoint)]
-    [InlineData(M68kCpuModel.M68020, M68kPeepholeOptimizationMode.Disabled)]
-    public void RegisterFreeEntryTestsTheFlagWithoutMaterializingAMask(M68kCpuModel model, M68kPeepholeOptimizationMode mode)
+    [InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, M68kPeepholeOptimizationMode.FixedPoint)]
+    [InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, M68kPeepholeOptimizationMode.Disabled)]
+    [InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68020, M68kPeepholeOptimizationMode.FixedPoint)]
+    [InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68020, M68kPeepholeOptimizationMode.Disabled)]
+    [InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, M68kPeepholeOptimizationMode.FixedPoint)]
+    [InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, M68kPeepholeOptimizationMode.Disabled)]
+    [InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, M68kPeepholeOptimizationMode.FixedPoint)]
+    [InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, M68kPeepholeOptimizationMode.Disabled)]
+    [InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, M68kPeepholeOptimizationMode.FixedPoint)]
+    [InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, M68kPeepholeOptimizationMode.Disabled)]
+    public void RegisterFreeEntryTestsTheFlagWithoutMaterializingAMask(M68kCpuTarget target, M68kCpuModel model,
+        M68kPeepholeOptimizationMode mode)
     {
         var result = AmigaM68kCompiler.Compile(new() {
+            Cpu = target,
             AssemblyPath = typeof(InternalRegisterAbiFixture).Assembly.Location,
             EntryPoint = typeof(InternalRegisterAbiFixture).FullName + "::Empty",
             IncludedExportNames = ["abi.bitflag"], RuntimeProfile = M68kRuntimeProfile.Freestanding,
@@ -73,8 +81,17 @@ public sealed class NativePredicateReadTests
         uint entry = 0x10000 + result.Symbols.Single(s => s.Name == "abi.bitflag").Address;
 #if !DEBUG
         // Debug C# IL can retain predicate temporaries and change this shape.
-        Assert.Equal(0x0801, bus.ReadWord(entry)); // BTST #0,D1, no saved-register frame
-        Assert.Equal(0, bus.ReadWord(entry + 2));
+        if (mode == M68kPeepholeOptimizationMode.FixedPoint && target != M68kCpuTarget.M68020)
+        {
+            // D1 is dead. Put its low bit in C and branch without a saved-register frame.
+            Assert.Equal(0xE209, bus.ReadWord(entry)); // LSR.B #1,D1
+            Assert.True((bus.ReadWord(entry + 2) >> 8) is 0x64 or 0x65);
+        }
+        else
+        {
+            Assert.Equal(0x0801, bus.ReadWord(entry)); // BTST #0,D1
+            Assert.Equal(0, bus.ReadWord(entry + 2));
+        }
 #endif
         using var cpu = M68kCoreFactory.Default.Create(model, bus);
         foreach (uint flags in new uint[] { 0, 1, 2, 0x80000000, 0xFFFFFFFE, 0xFFFFFFFF }) {

@@ -1,0 +1,610 @@
+/*
+- Copyright (C) 2026 Ilkka Lehtoranta
+- SPDX-License-Identifier: MIT
+ */
+
+namespace CopperSharp.Compiler.Backend;
+
+internal sealed partial class M68kPeepholeOptimizer
+{
+    // Leave the seed on the entry path, but return directly to the
+    // sample load or first consumer on later iterations. A partial MOVE
+    // replaces the same low bits every time. Its address must be independent
+    // of the old sample. Do not move an aligned loop head or the zero guard.
+    private bool TrySkipLoopSeed(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var tail = code[i];
+        if (tail.Kind != M68kInstructionKind.Dbcc || tail.TargetOffset is not int at ||
+            at >= tail.Offset || tail.Offset - at > 96 ||
+            !TryGetInstructionIndex(code, at, out int head) || head + 1 >= i ||
+            !TryGetBranch(tail.Offset, out var repeat)) return false;
+        var seed = code[head];
+        int reg = seed.Opcode >> 9 & 7;
+        if ((seed.Opcode & 0xF100) != 0x7000 || (tail.Opcode & 7) == reg ||
+            !PlainOperand(seed) || !flow.TryGetFacts(at, out var entry) ||
+            (entry.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
+            _assembler.HasRequestedAlignmentInRange(at, at + 2)) return false;
+
+        for (int n = head + 1; n <= i; n++)
+        {
+            var op = code[n];
+            var incoming = flow.PredecessorsOf(n);
+            if (!op.IsDecoded || code[n - 1].Offset + code[n - 1].Length != op.Offset ||
+                HasInternalLabel(op) || HasAddressFixup(op) || !HasOnlyLocalEntries(op, code, incoming) ||
+                _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                !flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier) return false;
+            foreach (int p in incoming)
+                if (p < head || p >= n) return false;
+            if (n == i) break;
+            if (op.Kind == M68kInstructionKind.ConditionalBranch)
+            {
+                if (op.TargetOffset is not int target || target <= op.Offset || target > tail.Offset ||
+                    !TryGetBranch(op.Offset, out _)) return false;
+            }
+            else if (op.Kind != M68kInstructionKind.Normal) return false;
+            if ((facts.Effects.DefinesData & (1 << reg)) == 0) continue;
+            if (n != head + 1 || DataMoveWidth(op.Opcode) is not (1 or 2) ||
+                (op.Opcode >> 9 & 7) != reg || (op.Opcode & 63) is < 16 or > 47) return false;
+        }
+
+        string label = $"generated:loop-sample:{at:X}";
+        if (_buffer.Labels.ContainsKey(label)) return false;
+        _assembler.AddGeneratedBranchLabel(label, at + 2);
+        _buffer.Branches[_buffer.Branches.IndexOf(repeat)] = repeat with { Target = label };
+        _referencedLabelNames.Add(label);
+        _unrelocatableLabelNames.Add(label);
+        return true;
+    }
+
+    // A routine can return its zero-extended length while DBcc consumes
+    // only a word. Read the original longword into the counter and copy
+    // its word into the cleared result, leaving all memory accesses intact.
+    private bool TryShareWordCounterLoad(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var load = code[i];
+        if (i + 3 >= code.Count || DataMoveWidth(load.Opcode) != 4 ||
+            (load.Opcode & 63) is < 16 or > 57) return false;
+        var normalize = code[i + 1];
+        int raw = load.Opcode >> 9 & 7;
+        bool masked = normalize.Opcode == (0x0280 | raw) && normalize.ExtensionLong == 65535;
+        int length = masked ? raw : normalize.Opcode >> 9 & 7;
+        if (!CanFoldOperands(load, normalize)) return false;
+        if (masked)
+        {
+            // MOVE.W sets N from bit 15, whereas ANDI.L #$FFFF clears it.
+            if (!flow.TryGetFacts(normalize.Offset, out var mask) ||
+                (mask.LiveConditionsAfter & M68kConditionCodeSet.Negative) != 0) return false;
+        }
+        else if (raw == length || normalize.Opcode != (0x7000 | length << 9) ||
+            code[i + 2].Opcode != (0x3000 | length << 9 | raw) ||
+            !CanFoldOperands(normalize, code[i + 2])) return false;
+        // A word-only consumer (for example a packet length tested
+        // and decremented with TST.W and SUBQ.W) needs neither a clear
+        // nor a copy. Keep the original long access, including its EA,
+        // and check the upper half on every reachable path.
+        if (!masked && normalize.Length == 2 && code[i + 2].Length == 2 &&
+            code[i + 3].Offset == normalize.Offset + 4 &&
+            flow.TryGetFacts(code[i + 2].Offset, out var word) &&
+            (word.LiveDataAfter & (1 << raw)) == 0 &&
+            (word.LiveConditionsAfter & (M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero)) == 0 &&
+            !_assembler.HasRequestedAlignmentInRange(load.Offset + 1, code[i + 2].Offset + 2) &&
+            BitsAreUnobserved(flow, code, i + 3, length, 0xFFFF0000, generatedOnly: false))
+        {
+            _buffer.WriteWord(load.Offset, (load.Opcode & 0xF1FF) | length << 9);
+            MoveLabelsToOffset(normalize.Offset, normalize.Offset + 4, load.Offset);
+            _buffer.RemoveBytes(normalize.Offset, 4);
+            return true;
+        }
+        int used = 1 << length;
+        bool rawOverwritten = false, lengthRead = false;
+        for (int n = i + (masked ? 2 : 3); n + 1 < code.Count && n <= i + 10; n++)
+        {
+            var op = code[n];
+            if (code[n - 1].Offset + code[n - 1].Length != op.Offset || !PlainOperand(op) ||
+                !flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier) return false;
+            if ((op.Opcode & 0xF1FF) == (0x2000 | length))
+            {
+                int copy = op.Opcode >> 9 & 7, end = op.Offset + 2;
+                // Reverse traversals often copy the normalized length
+                // back to the load register for pointer arithmetic and
+                // decrement the other copy. Put the long read in the
+                // word counter and normalize directly into the offset.
+                bool reverse = !masked && n == i + 3 && copy == raw &&
+                    (code[n + 1].Opcode & 0xF1FF) == (0x5140 | length);
+                int counter = reverse ? length : copy;
+                if ((used & (1 << copy)) != 0 || code[n + 1].Offset != end ||
+                    (code[n + 1].Opcode & 0xF1FF) != (0x5140 | counter) ||
+                    (facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
+                    !CanReassignLoad(code, i, n, flow, latch: -1) ||
+                    HasNamedEntry(load.Offset, end) || _assembler.HasReturnAddressInRange(load.Offset + 1, end) ||
+                    _assembler.HasRequestedAlignmentInRange(load.Offset + 1, end) ||
+                    !BitsAreUnobserved(flow, code, n + 1, counter, 0xFFFF0000, generatedOnly: false) ||
+                    (!masked && !rawOverwritten && raw != copy && (facts.LiveDataAfter & (1 << raw)) != 0 &&
+                     !BitsAreUnobserved(flow, code, n + 1, raw, uint.MaxValue, generatedOnly: false))) return false;
+                // Pair a one-word saving with an independent absolute
+                // read in the gap to preserve 68020 loop alignment.
+                int partner = -1, direct = -1;
+                if (!masked && RisksLoopPadding(end, 2))
+                {
+                    partner = ShortAddressPartner(code, i + 3, n, flow);
+                    if (partner < 0)
+                    {
+                        // An already short address can still save a word
+                        // when the read targets its final register.
+                        for (int p = i + 3; p + 1 < n; p++)
+                            if (CanRetargetNarrowCopy(code, p, flow, out direct))
+                            {
+                                partner = p;
+                                break;
+                            }
+                        if (partner < 0 && !ConsumesLoopPadding(code, n + 1, end, flow)) return false;
+                    }
+                }
+                // If only the counter consumes the normalized length, the
+                // mask (or clear and word copy) has no surviving result.
+                var last = masked ? normalize : code[i + 2];
+                int result = reverse ? raw : length;
+                bool dropLength = !lengthRead && (facts.LiveDataAfter & (1 << result)) == 0 &&
+                    flow.TryGetFacts(last.Offset, out var norm) &&
+                    (norm.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) == 0;
+                _buffer.WriteWord(load.Offset, (load.Opcode & 0xF1FF) | counter << 9);
+                MoveLabelsToOffset(op.Offset, end, end);
+                _buffer.RemoveBytes(op.Offset, 2);
+                if (partner >= 0)
+                {
+                    if (direct >= 0) ApplyRetargetedCopy(code[partner], code[partner + 1], direct);
+                    else ApplyShortAddressLoad(code[partner], code[partner + 1]);
+                }
+                if (dropLength)
+                {
+                    int after = last.Offset + last.Length;
+                    MoveLabelsToOffset(normalize.Offset, after, after);
+                    _buffer.RemoveBytes(normalize.Offset, after - normalize.Offset);
+                    return true;
+                }
+                if (masked || reverse) _buffer.WriteWord(normalize.Offset, 0x7000 | result << 9);
+                if (masked) _buffer.RemoveBytes(normalize.Offset + 4, 2);
+                _buffer.WriteWord(normalize.Offset + 2, 0x3000 | result << 9 | counter);
+                return true;
+            }
+            if ((facts.Effects.DefinesData & (1 << length)) != 0) return false;
+            used |= facts.Effects.UsesData | facts.Effects.DefinesData;
+            lengthRead |= (facts.Effects.UsesData & (1 << length)) != 0;
+            if (!masked && !rawOverwritten && (used & (1 << raw)) != 0)
+            {
+                if ((facts.Effects.UsesData & (1 << raw)) != 0 ||
+                    DataMoveWidth(op.Opcode) != 4 || (op.Opcode >> 9 & 7) != raw) return false;
+                rawOverwritten = true;
+            }
+        }
+        return false;
+    }
+
+    // When the result is reduced modulo 256 or 65536, the arithmetic
+    // can run at that width in a zeroed destination. Z agrees at either
+    // width. ADD/SUB can change X, C and V, and the narrow N can differ.
+    private bool TryFoldMaskedArithmetic(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var copy = code[i];
+        if ((copy.Opcode & 0xF1F8) != 0x2000 || i + 2 >= code.Count) return false;
+        int target = copy.Opcode >> 9 & 7;
+        var op = code[i + 1];
+        var mask = code[i + 2];
+        if ((copy.Opcode & 7) == target || mask.Opcode != (0x0280 | target) ||
+            mask.Length != 6 || mask.ExtensionLong is not (255 or 65535)) return false;
+        int kind = op.Opcode & 0xF1F8;
+        if (kind is not (0xD080 or 0x9080 or 0x8080 or 0xC080 or 0xB180) ||
+            (kind == 0xB180 ? op.Opcode & 7 : op.Opcode >> 9 & 7) != target ||
+            !CanFoldOperands(copy, op) || !CanFoldOperands(op, mask) ||
+            _assembler.HasRequestedAlignmentInRange(copy.Offset + 1, mask.Offset + 6) ||
+            !flow.TryGetFacts(mask.Offset, out var output)) return false;
+        var unsafeFlags = kind is 0xD080 or 0x9080
+            ? M68kConditionCodeSet.All & ~M68kConditionCodeSet.Zero
+            : M68kConditionCodeSet.Negative;
+        if ((output.LiveConditionsAfter & unsafeFlags) != 0) return false;
+        bool word = mask.ExtensionLong == 65535;
+        return ReplaceRegisterSequence(copy.Offset, mask.Offset + 6,
+            [0x7000 | target << 9, (word ? 0x3000 : 0x1000) | (copy.Opcode & 0x0FFF),
+                op.Opcode - (word ? 0x40 : 0x80)], null);
+    }
+
+    // MOVE.L source,tmp / op.W rhs,tmp / MOVEQ #0,dst / MOVE.W tmp,dst
+    // can start in a cleared destination. Only narrow register operands
+    // can be read after clearing dst, and all its old bits must be dead.
+    private bool TryStartNarrowArithmetic(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        int load = code[i].Opcode, input = load & 15, temp = load >> 9 & 7;
+        if ((load & 0xF1F0) != 0x2000 || input == 15 || i + 4 >= code.Count) return false;
+        int op = code[i + 1].Opcode, size = op >> 6 & 3;
+        int kind = op & 0xF130;
+        if (size >= 2 || kind is not (0xD000 or 0x9000 or 0xC000 or 0x8000 or 0xB100) ||
+            size == 0 && input >= 8 || (op & 8) != 0 && (size == 0 || kind is not (0xD000 or 0x9000)) ||
+            (kind == 0xB100 ? op & 7 : op >> 9 & 7) != temp) return false;
+        int dst = code[i + 2].Opcode >> 9 & 7;
+        int width = size == 0 ? 0x1000 : 0x3000;
+        var copy = code[i + 3];
+        int end = copy.Offset + 2;
+        if (dst == temp || dst == input || code[i + 2].Opcode != (0x7000 | dst << 9) ||
+            copy.Opcode != (width | dst << 9 | temp) || !CanFoldRegisterTransfer(code, i, i + 3) ||
+            _assembler.HasRequestedAlignmentInRange(code[i].Offset + 1, end) || RisksLoopPadding(end, 2) ||
+            !flow.TryGetFacts(code[i + 1].Offset, out var operation) ||
+            (operation.Effects.UsesData & (1 << dst)) != 0 ||
+            !flow.TryGetFacts(copy.Offset, out var output) || (output.LiveDataAfter & (1 << temp)) != 0 ||
+            (kind is 0xD000 or 0x9000 && (output.LiveConditionsAfter &
+             (M68kConditionCodeSet.Carry | M68kConditionCodeSet.Overflow)) != 0) ||
+            !TryExchangeDataFields(code[i + 1], temp, out int replacement, out _, dst))
+            return false;
+        return ReplaceRegisterSequence(code[i].Offset, end,
+            [0x7000 | dst << 9, width | dst << 9 | input, replacement], null);
+    }
+
+    // A quotient paired with a zero remainder can leave identities
+    // behind. ADD and SUB also clear X here, which TST cannot reproduce.
+    private bool TryFoldNeutralOperand(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var seed = code[i];
+        if ((seed.Opcode & 0xF1FF) is not (0x7000 or 0x70FF)) return false;
+        int temp = seed.Opcode >> 9 & 7;
+        var use = code[i + 1];
+        int end = use.Offset + 2;
+        if (use.Length != 2 || !CanFoldOperands(seed, use) ||
+            _assembler.HasRequestedAlignmentInRange(seed.Offset + 1, end) ||
+            !flow.TryGetFacts(use.Offset, out var output)) return false;
+
+        // A zero accumulator minus a newly loaded sample is just NEG.
+        // Perform the same long read, including any address update.
+        bool zero = (seed.Opcode & 255) == 0;
+        if (zero && i > 0 && (use.Opcode & 0xFFF8) == (0x9080 | temp << 9))
+        {
+            var load = code[i - 1];
+            int source = use.Opcode & 7;
+            if (source != temp && (load.Opcode & 0xFFC0) == (0x2000 | source << 9) &&
+                (load.Opcode & 63) is >= 16 and <= 57 && (output.LiveDataAfter & (1 << source)) == 0 &&
+                CanFoldOperands(load, seed) && !RisksLoopPadding(end, 2))
+            {
+                _buffer.WriteWord(load.Offset, (load.Opcode & 0xF1FF) | temp << 9);
+                MoveLabelsToOffset(use.Offset, end, seed.Offset);
+                _buffer.WriteWord(seed.Offset, 0x4480 | temp);
+                _buffer.RemoveBytes(use.Offset, 2);
+                return true;
+            }
+        }
+
+        int operation = use.Opcode & 0xF1F8;
+        bool xor = operation == 0xB180;
+        int dst = xor ? use.Opcode & 7 : use.Opcode >> 9 & 7;
+        if ((xor ? use.Opcode >> 9 & 7 : use.Opcode & 7) != temp || dst == temp ||
+            (output.LiveDataAfter & (1 << temp)) != 0) return false;
+        var live = output.LiveConditionsAfter;
+        bool arithmetic = operation is 0x9080 or 0xD080;
+        if (arithmetic && (!zero || (live & M68kConditionCodeSet.Extend) != 0)) return false;
+        int replacement;
+        if (arithmetic || zero && (xor || operation == 0x8080) || !zero && operation == 0xC080)
+        {
+            if ((live & ~M68kConditionCodeSet.Extend) == 0)
+                return ReplaceRegisterSequence(seed.Offset, end, [], null);
+            replacement = 0x4A80 | dst;
+        }
+        else if (!zero && xor) replacement = 0x4680 | dst;
+        else if (zero && operation == 0xC080 || !zero && operation == 0x8080)
+            replacement = 0x7000 | dst << 9 | (zero ? 0 : 255);
+        else return false;
+        if (RisksLoopPadding(end, 2)) return false;
+        return ReplaceRegisterSequence(seed.Offset, end, [replacement], null);
+    }
+
+    // A preserved register may carry an identity across argument setup
+    // and a returning call. Removing both ends keeps instruction alignment.
+    private bool TryDropCarriedIdentity(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var seed = code[i];
+        if ((seed.Opcode & 0xF1FF) is not (0x7000 or 0x70FF) || !PlainOperand(seed) ||
+            !flow.TryGetFacts(seed.Offset, out var first) ||
+            (first.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0) return false;
+        int temp = seed.Opcode >> 9 & 7, bit = 1 << temp;
+        for (int n = i + 1; n <= i + 8 && n < code.Count; n++)
+        {
+            var op = code[n];
+            if (op.Offset != code[n - 1].Offset + code[n - 1].Length ||
+                !flow.TryGetFacts(op.Offset, out var f)) return false;
+            if (op.Kind == M68kInstructionKind.Call)
+            {
+                if (op.IsNonReturning || !IsInternalLoopCall(op) || HasInternalLabel(op) ||
+                    !_assembler.TryGetInstructionEffects(op.Offset, out var call) || call.StackDelta != 0 ||
+                    call.IndirectBranchTargets != null || ((call.UsesData | call.DefinesData) & bit) != 0) return false;
+                continue;
+            }
+            if (!PlainOperand(op) || f.Effects.IsBarrier) return false;
+            if (((f.Effects.UsesData | f.Effects.DefinesData) & bit) == 0) continue;
+            if (n == i + 1 || op.Length != 2 || (f.LiveDataAfter & bit) != 0) return false;
+            int kind = op.Opcode & 0xF1F8;
+            var (input, dest) = LongOperands(op.Opcode);
+            if (input != temp || dest == temp ||
+                ((seed.Opcode & 255) == 0 ? kind is not (0xD080 or 0x9080 or 0x8080 or 0xB180) : kind != 0xC080))
+                return false;
+            var changed = kind is 0xD080 or 0x9080 ? M68kConditionCodeSet.All :
+                M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend;
+            int end = op.Offset + 2;
+            if ((f.LiveConditionsAfter & changed) != 0 ||
+                _assembler.HasReturnAddressInRange(seed.Offset + 1, end) || HasNamedEntry(seed.Offset, end) ||
+                _assembler.HasRequestedAlignmentInRange(seed.Offset + 1, end) ||
+                !CanReassignLoad(code, i, n, flow, latch: -1)) return false;
+            MoveLabelsToOffset(op.Offset, end, end);
+            _buffer.RemoveBytes(op.Offset, 2);
+            MoveLabelsToOffset(seed.Offset, seed.Offset + 2, seed.Offset + 2);
+            _buffer.RemoveBytes(seed.Offset, 2);
+            return true;
+        }
+        return false;
+    }
+
+    // Loop rewrites and paired divisions can leave operand copies
+    // behind. Require both liveness and a local proof that the value
+    // is overwritten or discarded by an explicitly annotated return.
+    private bool TryDiscardRegisterSeed(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var seed = code[i];
+        int reg = seed.Opcode >> 9 & 7;
+        bool data = (seed.Opcode & 0xF1F0) == 0x2000 || (seed.Opcode & 0xF100) == 0x7000;
+        if (data ? _assembler.GeneratedTransportRegistersOnly :
+            reg == 7 || (seed.Opcode & 0xF1FF) is not (0x307C or 0x207C) &&
+            (seed.Opcode & 0xF1F0) is not (0x2040 or 0x3040) &&
+            seed.Opcode != (0x91C8 | reg << 9 | reg)) return false;
+        int bit = 1 << reg, end = seed.Offset + seed.Length;
+        if (!PlainOperand(seed) || !flow.TryGetFacts(seed.Offset, out var original) ||
+            ((data ? original.LiveDataAfter : original.LiveAddressAfter) & bit) != 0 ||
+            (original.LiveConditionsAfter & original.Effects.WritesConditions) != 0 ||
+            !CanFoldAcrossUnreferencedIlLabels(seed.Offset, end) ||
+            _assembler.HasReturnAddressInRange(seed.Offset, end) || RisksLoopPadding(end, seed.Length)) return false;
+        for (int n = i + 1; n < code.Count && n <= i + 6; n++)
+        {
+            var op = code[n];
+            if (code[n - 1].Offset + code[n - 1].Length != op.Offset ||
+                !flow.TryGetFacts(op.Offset, out var facts)) return false;
+            if (op.Opcode != 0x4E75 || !data || !_assembler.TryGetInstructionEffects(op.Offset, out _))
+            {
+                if (!PlainOperand(op) || facts.Effects.IsBarrier ||
+                    ((data ? facts.Effects.UsesData : facts.Effects.UsesAddress) & bit) != 0) return false;
+                if (((data ? facts.Effects.DefinesData : facts.Effects.DefinesAddress) & bit) == 0) continue;
+            }
+            MoveLabelsToOffset(seed.Offset, end, end);
+            _buffer.RemoveBytes(seed.Offset, seed.Length);
+            return true;
+        }
+        return false;
+    }
+
+    // A long load often initializes a word counter via a data scratch
+    // which is then reused by a partial sample load. Ordinary register
+    // liveness keeps the copy because the sample preserves the high bits.
+    private bool TryRetargetNarrowCopy(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (!CanRetargetNarrowCopy(code, i, flow, out int replacement)) return false;
+        int end = code[i + 1].Offset + 2;
+        // With one removable padding word prefer the absolute short
+        // read. It saves one more modeled cycle than retargeting its copy.
+        if (RisksLoopPadding(end, 2) && (i > 0 && code[i - 1].Length == 4 &&
+            CanFoldShortAddressLoad(code, i - 1, flow) ||
+            !ConsumesLoopPadding(code, i + 2, end, flow))) return false;
+        ApplyRetargetedCopy(code[i], code[i + 1], replacement);
+        return true;
+    }
+
+    private bool CanRetargetNarrowCopy(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow, out int replacement)
+    {
+        replacement = -1;
+        var load = code[i];
+        var copy = code[i + 1];
+        int src = load.Opcode >> 9 & 7, dst = copy.Opcode >> 9 & 7;
+        int width = DataMoveWidth(load.Opcode), copied = DataMoveWidth(copy.Opcode);
+        bool address = (copy.Opcode & 0xF1F8) is 0x2040 or 0x3040;
+        if (address) copied = copy.Opcode >> 12 == 2 ? 4 : 2;
+        if (width == 0 || copied == 0 || copied > width || (load.Opcode & 63) is < 16 or > 57 ||
+            (copy.Opcode & 63) != src || !address && dst == src ||
+            !flow.TryGetFacts(copy.Offset, out var facts)) return false;
+        // Folding a fixed reduction leaves the former header labels
+        // on its first word use. Require a single actual incoming edge
+        // across these markers before retargeting the wider read.
+        if (!CanFoldOperands(load, copy) && (copied == width || !PlainOperand(load) ||
+            !CanForwardLoadedRegister(code, i, flow))) return false;
+        int end = copy.Offset + 2;
+        if (i + 2 >= code.Count || code[i + 2].Offset != end ||
+            _assembler.HasRequestedAlignmentInRange(load.Offset + 1, end)) return false;
+        // A direct MOVEA preserves all flags and must still perform
+        // exactly the same access, including any base update.
+        if (address && (dst == 7 || width != copied ||
+            (facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
+            (load.Opcode & 0x38) is 0x18 or 0x20 && (load.Opcode & 7) == dst)) return false;
+        // MOVE publishes the sign and zero flags at the transfer width.
+        // Leave the memory operand and read width exactly as emitted.
+        if (width != copied && ((facts.LiveConditionsAfter &
+            (M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero)) != 0 ||
+            !BitsAreUnobserved(flow, code, i + 2, dst, WidthMask(width) & ~WidthMask(copied), generatedOnly: false)))
+            return false;
+        if ((facts.LiveDataAfter & (1 << src)) != 0 &&
+            !BitsAreUnobserved(flow, code, i + 2, src, WidthMask(width), generatedOnly: false)) return false;
+        replacement = (load.Opcode & 0xF1FF) | dst << 9 | (address ? 0x40 : 0);
+        return true;
+    }
+
+    private void ApplyRetargetedCopy(M68kEmittedInstruction load, M68kEmittedInstruction copy, int replacement)
+    {
+        _buffer.WriteWord(load.Offset, replacement);
+        MoveLabelsToOffset(copy.Offset, copy.Offset + 2, load.Offset);
+        _buffer.RemoveBytes(copy.Offset, 2);
+    }
+
+    // An immediate zero can be cleared at the original width. Other
+    // partial literals can use MOVEQ only if the overwritten bits cannot
+    // escape and the sign and zero predicates still agree where live.
+    private bool TryQuickPartialLiteral(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var op = code[i];
+        if ((op.Opcode & 0xF1FF) is not (0x103C or 0x303C) || op.Length != 4 ||
+            !PlainOperand(op) || code[i + 1].Offset != op.Offset + 4 ||
+            !flow.TryGetFacts(op.Offset, out var facts)) return false;
+        int reg = op.Opcode >> 9 & 7, end = op.Offset + 4;
+        if (RisksLoopPadding(end, 2) && !ConsumesLoopPadding(code, i + 1, end, flow) ||
+            _assembler.HasRequestedAlignmentInRange(op.Offset + 1, end) ||
+            _assembler.HasReturnAddressInRange(op.Offset + 1, end) ||
+            !CanFoldAcrossUnreferencedIlLabels(op.Offset, end)) return false;
+        bool word = (op.Opcode >> 12) == 3;
+        int value = word ? (short)op.ExtensionWord : (sbyte)op.ExtensionWord;
+        if (value == 0)
+            return ReplaceRegisterSequence(op.Offset, end, [(word ? 0x4240 : 0x4200) | reg], null);
+        int quick = (sbyte)value;
+        if (quick == 0 && (facts.LiveConditionsAfter & M68kConditionCodeSet.Zero) != 0 ||
+            (quick < 0) != (value < 0) && (facts.LiveConditionsAfter & M68kConditionCodeSet.Negative) != 0)
+            return false;
+        uint changed = word && value == quick ? 0xFFFF0000 : 0xFFFFFF00;
+        if (!BitsAreUnobserved(flow, code, i + 1, reg, changed, generatedOnly: false)) return false;
+        return ReplaceRegisterSequence(op.Offset, end, [0x7000 | reg << 9 | (value & 255)], null);
+    }
+
+    // The 68000 has a shorter execution time for these register-only
+    // word operations. Keep right-shift outputs only below the first bit
+    // that can have come from the old high word. Run after copy and
+    // constant folding so that narrowing cannot hide a larger saving.
+    private bool TryNarrowDeadCalculation(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var inst = code[i];
+        int op = inst.Opcode, reg = op & 7;
+        uint changed = 0xFFFF0000;
+        if ((op & 0xF1F8) is 0xD080 or 0x9080 or 0xC080 or 0x8080)
+            reg = op >> 9 & 7;
+        else if ((op & 0xF0F0) == 0xE080) // Immediate AS/LS, either direction
+        {
+            int amount = op >> 9 & 7;
+            if (amount == 0) amount = 8;
+            if ((op & 0x100) == 0) changed = uint.MaxValue << (16 - amount);
+        }
+        else if ((op & 0xF1F8) is not (0xB180 or 0x5080 or 0x5180) &&
+            (op & 0xFFF8) is not (0x4480 or 0x4680)) return false;
+        if (inst.Length != 2 || inst.Offset + 2 != code[i + 1].Offset || !PlainOperand(inst) ||
+            !flow.TryGetFacts(inst.Offset, out var f) || f.Effects.IsBarrier ||
+            f.Effects.DefinesData != 1 << reg || (f.Effects.WritesConditions & f.LiveConditionsAfter) != 0 ||
+            !BitsAreUnobserved(flow, code, i + 1, reg, changed, generatedOnly: false)) return false;
+        _buffer.WriteWord(inst.Offset, op - 0x40);
+        return true;
+    }
+
+    // A DBcc counter, word reduction or narrow store can make a long
+    // literal's high word irrelevant even across branches and back edges.
+    private bool TryNarrowDeadImmediate(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var op = code[i];
+        if (op.Length != 6 || code[i + 1].Offset != op.Offset + 6) return false;
+        int kind = op.Opcode & 0xFFF8;
+        bool move = (op.Opcode & 0xF1FF) == 0x203C;
+        if (!move && kind is not (0x0080 or 0x0280 or 0x0480 or 0x0680 or 0x0A80)) return false;
+        if (_assembler.GeneratedTransportRegistersOnly && kind == 0x0280 &&
+            op.ExtensionLong is 255 or 65535) return false;
+        int reg = move ? op.Opcode >> 9 & 7 : op.Opcode & 7;
+        int end = op.Offset + 6;
+        if (!PlainOperand(op) || _assembler.HasRequestedAlignmentInRange(op.Offset + 1, end) ||
+            !CanFoldAcrossUnreferencedIlLabels(op.Offset, end) ||
+            _assembler.HasReturnAddressInRange(op.Offset, end) ||
+            !flow.TryGetFacts(op.Offset, out var facts) ||
+            (facts.LiveConditionsAfter & facts.Effects.WritesConditions) != 0 ||
+            !BitsAreUnobserved(flow, code, i + 1, reg, 0xFFFF0000, generatedOnly: false)) return false;
+
+        int low = (int)(op.ExtensionLong & 65535);
+        if (!move && low == (kind == 0x0280 ? 65535 : 0) && !RisksLoopPadding(end, 6))
+        {
+            MoveLabelsToOffset(op.Offset, end, end);
+            _buffer.RemoveBytes(op.Offset, 6);
+            return true;
+        }
+        if (move && (short)low is >= -128 and <= 127)
+            return ReplaceRegisterSequence(op.Offset, end, [0x7000 | reg << 9 | (low & 255)], null);
+        if (kind is 0x0480 or 0x0680 && low is >= 1 and <= 8)
+            return ReplaceRegisterSequence(op.Offset, end,
+                [(kind == 0x0480 ? 0x5140 : 0x5040) | (low & 7) << 9 | reg], null);
+        if (RisksLoopPadding(end, 2)) return false;
+        return ReplaceRegisterSequence(op.Offset, end,
+            [move ? 0x303C | reg << 9 : op.Opcode - 0x40, low], null);
+    }
+
+    // Prove which bits are observed after allocation. A narrow store, a
+    // word multiply or a later extension can make a full conversion redundant.
+    private bool TryDiscardUnusedUpperBits(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var first = code[i];
+        var next = code[i + 1];
+        int op = first.Opcode, reg = op & 7, kind = op & 0xFFF8;
+        if (kind is not (0x4880 or 0x48C0 or 0x49C0 or 0x0280 or 0x0240 or
+            0x4240 or 0x4840 or 0xE080 or 0xE088) || !PlainOperand(first)) return false;
+
+        bool pair = kind switch
+        {
+            0xE080 or 0xE088 => next.Opcode == op, // two right shifts by eight
+            0x4240 => next.Opcode == (0x4840 | reg),
+            0x4840 => next.Opcode == (0x0280 | reg) && next.ExtensionLong == 65535,
+            0x4880 => next.Opcode == (0x48C0 | reg) && _cpu != M68kCpuTarget.M68000,
+            _ => false
+        };
+        var last = pair ? next : first;
+        int end = last.Offset + last.Length;
+        if (pair && !CanFoldOperands(first, next) ||
+            _assembler.HasRequestedAlignmentInRange(first.Offset + 1, end) ||
+            _assembler.HasReturnAddressInRange(first.Offset + 1, end) ||
+            !CanFoldAcrossUnreferencedIlLabels(first.Offset, end) ||
+            !flow.TryGetFacts(last.Offset, out var facts)) return false;
+
+        if (pair && kind == 0x4880 && !RisksLoopPadding(end, 2))
+            return ReplaceRegisterSequence(first.Offset, end, [0x49C0 | reg], null);
+        // Zero the old low word before swapping. The final SWAP produces
+        // exactly the NZVC of the longword mask and both forms preserve X.
+        if (pair && kind == 0x4840)
+            return ReplaceRegisterSequence(first.Offset, end, [0x4240 | reg, op], null);
+
+        // A right shift by sixteen needs two eight-bit shifts. Move
+        // the high word down with sign or zero extension at the same
+        // size, preserving NZV. Both shifts also produce C and X.
+        if (pair && kind is 0xE080 or 0xE088 && _cpu is M68kCpuTarget.M68000 or M68kCpuTarget.M68020 &&
+            (facts.LiveConditionsAfter & (M68kConditionCodeSet.Carry | M68kConditionCodeSet.Extend)) == 0)
+        {
+            _buffer.WriteWord(first.Offset, (kind == 0xE080 ? 0x4840 : 0x4240) | reg);
+            _buffer.WriteWord(next.Offset, (kind == 0xE080 ? 0x48C0 : 0x4840) | reg);
+            return true;
+        }
+
+        // In application cleanup, the narrow-value pass owns these
+        // deletions and checks the configured method, EH and GC ranges.
+        if (_assembler.GeneratedTransportRegistersOnly && !pair &&
+            kind is 0x4880 or 0x48C0 or 0x0280 or 0x0240) return false;
+        uint changed = kind switch
+        {
+            0x4880 => 0xFF00,
+            0x0240 when first.ExtensionWord == 255 => 0xFF00,
+            0x48C0 => 0xFFFF0000,
+            0x49C0 => 0xFFFFFF00,
+            0x0280 when first.ExtensionLong is 255 or 65535 => ~first.ExtensionLong,
+            0x4240 or 0xE080 or 0xE088 when pair => 0xFFFF0000,
+            _ => 0
+        };
+        int use = i + (pair ? 2 : 1);
+        if (changed == 0 || use >= code.Count || code[use].Offset != end ||
+            (facts.LiveConditionsAfter & facts.Effects.WritesConditions) != 0 ||
+            RisksLoopPadding(end, pair ? 2 : first.Length) ||
+            !BitsAreUnobserved(flow, code, use, reg, changed, generatedOnly: false)) return false;
+
+        if (pair) return ReplaceRegisterSequence(first.Offset, end, [0x4840 | reg], null);
+        MoveLabelsToOffset(first.Offset, end, end);
+        _buffer.RemoveBytes(first.Offset, first.Length);
+        return true;
+    }
+}

@@ -13,7 +13,7 @@ internal sealed partial class M68kPeepholeOptimizer
 
     private ParallelPointers? PlanStreamBody(IReadOnlyList<M68kEmittedInstruction> code,
         int first, int end, int index, int counter, int limit, bool variable, ushort liveAddresses,
-        int liveData, M68kInstructionDataflow flow)
+        int liveData, M68kInstructionDataflow flow, int start)
     {
         if (index < 8 && PlanCopyOrFill(code, first, end, index, limit, liveAddresses, liveData) is { } transfer)
             return transfer;
@@ -25,9 +25,9 @@ internal sealed partial class M68kPeepholeOptimizer
             return conversion;
         if (PlanWindow(code, first, end, index, counter, liveAddresses, liveData, 0) is { } window)
             return window;
-        if (PlanSharedSample(code, first, end, index, counter, liveAddresses, liveData) is { } shared)
+        if (PlanSharedSample(code, first, end, index, counter, liveAddresses, liveData, start) is { } shared)
             return shared;
-        if (PlanNarrowReduction(code, first, end, index, counter, liveAddresses, liveData) is { } reduction)
+        if (PlanNarrowReduction(code, first, end, index, counter, liveAddresses, liveData, start) is { } reduction)
             return reduction;
         if (PlanLookup(code, first, end, index, counter, liveAddresses, liveData) is { } lookup)
             return lookup;
@@ -45,9 +45,16 @@ internal sealed partial class M68kPeepholeOptimizer
             return pair;
         if (PlanParallelPointers(code, first, end, index, counter, liveAddresses, flow) is { } streams)
             return streams;
-        if (!variable || index >= 8 ||
-            PlanPointerInduction(code, first, end, counter, liveAddresses, flow, allowStride: true) is not { } p)
-            return null;
+        return !variable || index >= 8 ? null :
+            PlanCursorAndRegisterTail(code, first, end, counter, liveAddresses, flow);
+    }
+
+    private static ParallelPointers? PlanCursorAndRegisterTail(IReadOnlyList<M68kEmittedInstruction> code,
+        int first, int end, int counter, ushort liveAddresses, M68kInstructionDataflow flow,
+        int comparedIndex = -1)
+    {
+        if (PlanPointerInduction(code, first, end, counter, liveAddresses, flow,
+            allowStride: true, comparedIndex: comparedIndex) is not { } p) return null;
 
         var plan = new ParallelPointers([], [p.Load]);
         if (p.Initialize != 0) plan.Setup.Add(p.Initialize);
@@ -184,13 +191,16 @@ internal sealed partial class M68kPeepholeOptimizer
     // the emitter scales it for the record and then for the element.
     private static bool TryScaledIndex(IReadOnlyList<M68kEmittedInstruction> code, ref int pos,
         int limit, int counter, bool allowStride, out int index, out int scale, out int displacement,
-        bool allowDecrement = false)
+        bool allowDecrement = false, int comparedIndex = -1, bool allowDestructive = false)
     {
         index = counter;
         scale = 1;
         displacement = 0;
         if (pos >= limit) return false;
-        if ((code[pos].Opcode & 0xF1FF) == (0x2000 | counter))
+        // A copy in the header can feed both the loop comparison and
+        // the first address calculation. The caller proves it dies here.
+        if (comparedIndex >= 0) index = comparedIndex;
+        else if ((code[pos].Opcode & 0xF1FF) == (0x2000 | counter))
         {
             index = code[pos++].Opcode >> 9 & 7;
             if (index == counter || pos >= limit) return false;
@@ -204,7 +214,9 @@ internal sealed partial class M68kPeepholeOptimizer
             if (scale == 0 || index == counter || pos >= limit ||
                 code[pos++].Opcode != (0xC0C0 | index << 9 | counter)) return false;
         }
-        if (index != counter)
+        // A terminal address calculation can consume the index itself.
+        // Inside an induction loop the original index must survive.
+        if (index != counter || allowDestructive)
         {
             while (pos < limit)
             {
@@ -219,6 +231,12 @@ internal sealed partial class M68kPeepholeOptimizer
                 }
                 else if (allowStride && (op & 0xF1FF) == (0x5080 | index)) displacement += immediate;
                 else if (allowDecrement && (op & 0xF1FF) == (0x5180 | index)) displacement -= immediate;
+                else if (allowDecrement && (op == (0x0480 | index) || op == (0x0680 | index)) &&
+                    code[pos].Length == 6 && code[pos].ExtensionLong <= short.MaxValue)
+                {
+                    int delta = (int)code[pos].ExtensionLong;
+                    displacement += (op & 0x0200) != 0 ? delta : -delta;
+                }
                 else break;
                 if (scale > short.MaxValue || displacement is < short.MinValue or > short.MaxValue) return false;
                 pos++;
@@ -231,11 +249,11 @@ internal sealed partial class M68kPeepholeOptimizer
     // register, speculative read or change to the order of accesses is needed.
     private static PointerInduction? PlanPointerInduction(IReadOnlyList<M68kEmittedInstruction> code,
         int body, int limit, int counter, ushort liveAddresses, M68kInstructionDataflow dataflow,
-        bool allowStride = false)
+        bool allowStride = false, int comparedIndex = -1)
     {
         int pos = body, temporaries = 0;
         if (!TryScaledIndex(code, ref pos, limit, counter, allowStride,
-            out int index, out int scale, out int displacement)) return null;
+            out int index, out int scale, out int displacement, comparedIndex: comparedIndex)) return null;
         if (index != counter)
         {
             temporaries = 1 << index;

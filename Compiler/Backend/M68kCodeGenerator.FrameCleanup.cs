@@ -9,6 +9,16 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kCodeGenerator
 {
+	private bool IsIndependentEntryCall(CilMethod caller, M68kMachineInstruction instruction)
+	{
+		var source = instruction.Origin?.SourceInstruction ?? instruction.SourceInstruction;
+		if (source is not { Operand: int } || source.OpCode != System.Reflection.Emit.OpCodes.Call ||
+			instruction.StackVarargsRegister != null || instruction.HasExplicitPlatformBase ||
+			instruction.PlatformBaseConvention != null) return false;
+		return ResolveAllocatedMachineMethod(caller, instruction).Definition is
+			{ IsImport: false, Signature.Header.IsInstance: false, Signature.ParameterTypes.Length: 0 };
+	}
+
 	private M68kAllocatedFunction RefineAllocatedPreservation(M68kAllocatedFunction allocated)
 	{
 		if (allocated.Frame.CalleeSavedRegisters.Count == 0) return allocated;
@@ -25,11 +35,18 @@ internal sealed partial class M68kCodeGenerator
 				_allocatedConstantMultiplies.ContainsKey(instruction.Id))
 			.ToDictionary(static instruction => instruction.Id, instruction =>
 			{
-				// The selected shift/add multiply reads its source and writes D2
-				// and D0 (only D0 for 0/1). D3 belongs to the unused general helper.
-				var clobbers = instruction.Clobbers.Remove(M68kRegister.D3);
-				return _allocatedConstantMultiplies[instruction.Id].Factor is -1 or 0 or 1
-					? clobbers.Remove(M68kRegister.D2) : clobbers;
+				var plan = _allocatedConstantMultiplies[instruction.Id];
+				var clobbers = instruction.Clobbers;
+				if (plan.Partial is { } layout)
+				{
+					if (!layout.Writes(3)) clobbers = clobbers.Remove(M68kRegister.D3);
+					if (!layout.Writes(2)) clobbers = clobbers.Remove(M68kRegister.D2);
+					return clobbers;
+				}
+
+				// Shift/add products use D2 and D0 (only D0 for 0/1/-1).
+				clobbers = clobbers.Remove(M68kRegister.D3);
+				return plan.Factor is -1 or 0 or 1 ? clobbers.Remove(M68kRegister.D2) : clobbers;
 			});
 		var registers = M68kAllocatedPreservationAnalysis.RequiredRegisters(
 			allocated.Function, allocated.Allocation, allocated.Frame.CalleeSavedRegisters,
@@ -76,6 +93,22 @@ internal sealed partial class M68kCodeGenerator
 			value = copied;
 		}
 		return false;
+	}
+
+	private (int Offset, int Size)? AllocatedEntryFieldStore(
+		CilMethod method, M68kAllocatedFunction allocated, M68kMachineInstruction instruction)
+	{
+		if (instruction.SourceInstruction?.OpCode != System.Reflection.Emit.OpCodes.Stfld ||
+			allocated.Function.Values[instruction.Uses[1]] is not
+				{ Kind: CilStackValueKind.Int32, IsGcReference: false }) return null;
+		var field = ResolveAllocatedField(method, instruction);
+		if (field.IsStatic || field.ExternalOffset is not null ||
+			instruction.MemorySize == 0 && _module.TryGetReferenceFreeStructLayout(
+				field.Type, field.ModuleName, out var layout) && layout.UsesAggregateTransport)
+			return null;
+		var offset = _module.IsTransparentScalarField(field) ? 0 : FieldDisplacement(field);
+		return (checked(offset + instruction.MemoryOffset),
+			(int)InstanceFieldAccessWidth(field, instruction.MemorySize));
 	}
 
 	private int AllocatedEntryLocalWriteSize(

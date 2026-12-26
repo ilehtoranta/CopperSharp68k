@@ -116,19 +116,24 @@ public sealed class M68kSingleUseTransportPeepholeTests
 		Assert.Contains("move.w\td0,12(a1)", assembly, StringComparison.Ordinal);
 	}
 
-	[Fact]
-	public void FoldsDeadZeroTransportIntoAddressSubtract()
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void FoldsDeadZeroTransportIntoAddressSubtract(bool keepAddress)
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x7000); // MOVEQ #0,D0
 		assembler.EmitWord(0x2040); // MOVEA.L D0,A0
 		assembler.EmitWord(0x2208); // MOVE.L A0,D1
-		EmitReturn(assembler, usesData: 0x00FE);
+		EmitReturn(assembler, usesData: 0x00FE, usesAddress: (ushort)(keepAddress ? 0xFD : 0xFC));
 
 		assembler.OptimizeForM68000();
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
-		Assert.Contains("suba.l\ta0,a0", assembly, StringComparison.Ordinal);
+		ushort[] expected = keepAddress
+			? [0x91C8, 0x2208, 0x4E75] // SUBA.L A0,A0 / MOVE.L A0,D1 / RTS
+			: [0x7200, 0x4E75];        // MOVEQ #0,D1 / RTS
+		Assert.Equal(expected, assembler.GetInstructionStream().Select(op => op.Opcode));
 		Assert.DoesNotContain("moveq\t#0,d0", assembly, StringComparison.Ordinal);
 		Assert.DoesNotContain("movea.l\td0,a0", assembly, StringComparison.Ordinal);
 	}

@@ -4,6 +4,7 @@
  */
 
 using System.Collections.Immutable;
+using System.Reflection.Emit;
 
 namespace CopperSharp.Compiler.Backend;
 
@@ -51,6 +52,24 @@ internal static class M68kMachineMemoryAnalysis
 			for (var index = 0; index < block.Instructions.Count; index++)
 			{
 				var instruction = block.Instructions[index];
+				if (instruction.Operation == M68kMachineOperation.ArrayLoad && !function.HasExceptionHandlers &&
+					TryForwardArrayElement(block.Instructions, index, out var arrayValue) &&
+					Integer(arrayValue) && instruction.Definitions is [var loaded] && Integer(loaded) &&
+					CanForward(function, instruction, arrayValue))
+				{
+					block.Instructions[index] = instruction with
+					{
+						Operation = M68kMachineOperation.Copy,
+						Uses = [arrayValue],
+						MemoryEffect = M68kMachineMemoryEffect.None,
+						MayThrow = false,
+						SourceInstruction = null
+					};
+					statistics.LoadsForwarded++;
+					changed = true;
+					available.Clear();
+					continue;
+				}
 				if ((instruction.MemoryEffect & M68kMachineMemoryEffect.Volatile) != 0 ||
 					loops && IsLoopBarrier(instruction))
 				{
@@ -236,6 +255,56 @@ internal static class M68kMachineMemoryAnalysis
 		bool Integer(int id) => function.Values[id] is
 			{ Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long,
 			  IsGcReference: false, PrecoloredRegister: null };
+	}
+
+	// A successful STELEM.I4 proves the same immediate LDELEM.I4/U4
+	// cannot fault. Preserve the store and all its checks. Only cross
+	// constrained operand copies, never a call or another memory access.
+	private static bool TryForwardArrayElement(IReadOnlyList<M68kMachineInstruction> code, int n, out int value)
+	{
+		value = -1;
+		var load = code[n];
+		if (load.SourceInstruction?.OpCode is not { } op || op != OpCodes.Ldelem_I4 && op != OpCodes.Ldelem_U4 ||
+			load.Uses is not [var array, var index] || load.MemoryEffect != M68kMachineMemoryEffect.Read ||
+			!Ordinary(load)) return false;
+		int p = n - 1;
+		while (p >= 0 && p >= n - 6 && SimpleCopy(code[p])) p--;
+		if (p < 0 || code[p] is not { Operation: M68kMachineOperation.ArrayStore,
+			Uses: [var owner, var position, var input], MemoryEffect: M68kMachineMemoryEffect.Write } store ||
+			store.SourceInstruction?.OpCode != OpCodes.Stelem_I4 || !Ordinary(store) ||
+			Root(n, array) != Root(p, owner) || Root(n, index) != Root(p, position)) return false;
+
+		// The constrained store and the later use can be separate
+		// copies of one SSA value (for example the induction variable).
+		input = Root(p, input);
+		// Avoid extending the stored value's live range through the load.
+		for (int k = n + 1; k < code.Count && k <= n + 8; k++)
+			if (code[k].Uses.Contains(input))
+			{
+				value = input;
+				return true;
+			}
+		return false;
+
+		int Root(int before, int id)
+		{
+			for (int j = before - 1; j >= 0 && j >= p - 6; j--)
+			{
+				if (j == p) continue;
+				if (!SimpleCopy(code[j])) break;
+				if (code[j].Definitions[0] == id) id = code[j].Uses[0];
+			}
+			return id;
+		}
+
+		static bool SimpleCopy(M68kMachineInstruction op) =>
+			op.Operation == M68kMachineOperation.Copy && op.Uses.Length == 1 && op.Definitions.Length == 1 &&
+			op.MemoryEffect == M68kMachineMemoryEffect.None && !op.MayThrow && Ordinary(op);
+
+		static bool Ordinary(M68kMachineInstruction op) =>
+			op.Clobbers == M68kRegisterSet.None && !op.IsSafepoint && op.LogicalCall == null &&
+			!op.ProducesConditionCodes && !op.ConsumesConditionCodes && op.ExactMemoryAccesses.IsDefaultOrEmpty &&
+			op.MemoryOffset == 0 && op.MemorySize == 0 && !op.TransportsManagedByrefOwner;
 	}
 
 	private static bool IsLoopBarrier(M68kMachineInstruction op) =>

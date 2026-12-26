@@ -386,4 +386,4 @@ internal readonly record struct AddressFixup(
 	bool NativeTailRestore = false,
 	bool RelaxAfterLayout = false);
 
-internal readonly record struct PcRelativeFixup(int DisplacementOffset, string Target);
+internal readonly record struct PcRelativeFixup(int DisplacementOffset, string Target, int? BriefIndexBias = null);

@@ -41,7 +41,7 @@ internal sealed partial class M68kCodeGenerator
 	private readonly Dictionary<int, M68kMachineInstruction>
 		_allocatedFoldedCopyAddresses = new();
 	private readonly Dictionary<int, int> _allocatedDirectImmediatePushes = new();
-	private readonly Dictionary<int, (int Factor, int SourceValue, int FirstFactor)>
+	private readonly Dictionary<int, ConstantProduct>
 		_allocatedConstantMultiplies = new();
 	private readonly Dictionary<int, (int Delta, int SourceValue)>
 		_allocatedQuickArithmetic = new();
@@ -1014,7 +1014,6 @@ internal sealed partial class M68kCodeGenerator
 						allocated.Function,
 						constantValue,
 						out var factor) ||
-					!TryPlanConstantProduct(factor, out var firstFactor) ||
 					!TryCollectExclusiveConstantChain(
 						instructions,
 						constantValue,
@@ -1024,10 +1023,11 @@ internal sealed partial class M68kCodeGenerator
 					continue;
 				}
 
+				// Full-width multiplication can use the constant halves
+				// directly when no cheaper shift/add chain exists.
 				var sourceValue = multiply.Uses[1 - operand];
-				_allocatedConstantMultiplies.Add(
-					multiply.Id,
-					(factor, sourceValue, firstFactor));
+				var source = allocated.Allocation.Registers[sourceValue].Register;
+				_allocatedConstantMultiplies.Add(multiply.Id, PlanConstantProduct(factor, sourceValue, source));
 				foreach (var constantInstruction in constantChain)
 				{
 					_allocatedSuppressedInstructions.Add(constantInstruction.Id);
@@ -1115,37 +1115,6 @@ internal sealed partial class M68kCodeGenerator
 				_allocatedFoldedCopyConstants.Remove(constantInstruction.Id);
 			}
 		}
-	}
-
-	private static bool TryPlanConstantProduct(int factor, out int firstFactor)
-	{
-		firstFactor = 1;
-		if (factor is 0 or 1) return true;
-		if (factor == int.MinValue) return false; // handled by power-of-two selection
-		int magnitude = Math.Abs(factor);
-		var direct = SelectConstantMultiplyPlan(magnitude);
-		int bytes = direct.EncodedBytes, cycles = direct.Cycles;
-		// Form (2^k +/- 1) * q in the existing D2/D0 pair. Each stage
-		// writes the next stage's input directly, saving both final moves.
-		// Allow for a final ADD folding into D0 on the direct path.
-		if (bytes >= 14)
-		{
-			ReadOnlySpan<int> divisors = [3, 5, 7, 9, 15, 17, 31, 33, 63, 65, 127, 129, 255, 257];
-			foreach (int divisor in divisors)
-			{
-				if (divisor >= magnitude || magnitude % divisor != 0) continue;
-				var left = SelectConstantMultiplyPlan(divisor);
-				var right = SelectConstantMultiplyPlan(magnitude / divisor);
-				int size = left.EncodedBytes + right.EncodedBytes - 4;
-				int cost = left.Cycles + right.Cycles - 8;
-				if (size > direct.EncodedBytes - 2 || cost >= direct.Cycles - 4 ||
-					size > bytes || size == bytes && cost >= cycles) continue;
-				(bytes, cycles, firstFactor) = (size, cost, divisor);
-			}
-		}
-		// Charge the final NEG.L for a negative factor and keep its chain
-		// shorter than the general three-MULU implementation.
-		return factor < 0 ? bytes + 2 <= 22 : direct.EncodedBytes <= 32 || bytes <= 22;
 	}
 
 	private static ConstantMultiplyPlan SelectConstantMultiplyPlan(int factor, bool useDoubling = true)
@@ -2157,7 +2126,7 @@ internal sealed partial class M68kCodeGenerator
 				return;
 
 			case M68kMachineOperation.ArrayAllocate:
-				EmitAllocatedArrayAllocation(method, instruction);
+				EmitAllocatedArrayAllocation(method, allocated.Function, instruction);
 				return;
 
 			case M68kMachineOperation.ArrayLoad:
@@ -2582,6 +2551,10 @@ internal sealed partial class M68kCodeGenerator
 							M68kRegister.D0,
 							M68kMachineValueWidth.Long);
 					}
+					else if (constantMultiply.Partial is { } layout)
+					{
+						EmitConstantPartialProducts(source, constantMultiply.Factor, layout);
+					}
 					else if (constantMultiply.FirstFactor != 1)
 					{
 						EmitAllocatedMultiplyByConstant(source, M68kRegister.D2, constantMultiply.FirstFactor);
@@ -2599,7 +2572,8 @@ internal sealed partial class M68kCodeGenerator
 							M68kRegister.D0,
 							M68kMachineValueWidth.Long);
 					}
-					if (constantMultiply.Factor < 0) _assembler.EmitWord(0x4480); // NEG.L D0
+					if (constantMultiply.Partial is null && constantMultiply.Factor < 0)
+						_assembler.EmitWord(0x4480); // NEG.L D0
 				}
 				else
 				{
@@ -2636,13 +2610,10 @@ internal sealed partial class M68kCodeGenerator
 					return;
 				}
 				if (TryEmitAllocatedIntegerDivide(instruction)) return;
-				EmitAllocatedGeneralDivide(
-					instruction,
-					_allocatedKnownNonNullValues.Contains(instruction.Uses[1]) ||
-					TryGetAllocatedConstant(
-						allocated.Function,
-						instruction.Uses[1],
-						out var divisor) && divisor != 0);
+				bool constantDivisor = TryGetAllocatedConstant(allocated.Function, instruction.Uses[1], out var divisor);
+				EmitAllocatedGeneralDivide(instruction,
+					_allocatedKnownNonNullValues.Contains(instruction.Uses[1]) || constantDivisor && divisor != 0,
+					constantDivisor ? divisor : null);
 				return;
 
 			case M68kMachineOperation.Shift:
@@ -3354,6 +3325,7 @@ internal sealed partial class M68kCodeGenerator
 
 	private void EmitAllocatedArrayAllocation(
 		CilMethod method,
+		M68kMachineFunction function,
 		M68kMachineInstruction instruction)
 	{
 		EnsureManagedAllocationAllowed(
@@ -3393,36 +3365,56 @@ internal sealed partial class M68kCodeGenerator
 				elementTarget);
 			_ = RuntimeTypeTestIdentityLabel(elementTarget);
 		}
-		var lengthValid = UniqueLabel("allocated_array_length_valid");
-		EmitAllocatedTest(M68kRegister.D2, M68kMachineValueWidth.Long);
-		_assembler.EmitBranch(M68kCondition.Plus, lengthValid);
-		EmitExceptionRaise(reason: 4, hasException: false);
-		_assembler.Mark(lengthValid);
 		var maximumLength = (uint.MaxValue -
 			(uint)M68kRuntimeAbi.ArrayDataOffset) / (uint)elementSize;
-		if (maximumLength < int.MaxValue)
+		// The D2 length can be a precoloured copy of a constant. Prove
+		// both checks using the runtime header size before folding either
+		// size computation. Preserve allocation, its failure path and D2.
+		int? allocationBytes = null;
+		if (instruction.Uses is [var input] && TryGetAllocatedConstant(function, input, out var length) &&
+			length >= 0 && (uint)length <= maximumLength)
 		{
-			var sizeValid = UniqueLabel("allocated_array_size_valid");
-			_assembler.EmitWord(0x0C82); // CMPI.L #maximum,D2
-			_assembler.EmitLong(maximumLength);
-			_assembler.EmitBranch(M68kCondition.LowerOrSame, sizeValid);
-			EmitExceptionRaise(reason: 4, hasException: false);
-			_assembler.Mark(sizeValid);
+			allocationBytes = unchecked(length * elementSize + M68kRuntimeAbi.ArrayDataOffset);
+			EmitAllocatedImmediate(allocationBytes.Value, M68kRegister.D0);
 		}
-		EmitAllocatedMultiplyByConstant(
-			M68kRegister.D2,
-			M68kRegister.D0,
-			elementSize);
-		EmitAllocatedAddImmediate(M68kRegister.D0, 12);
+		else
+		{
+			var lengthValid = UniqueLabel("allocated_array_length_valid");
+			EmitAllocatedTest(M68kRegister.D2, M68kMachineValueWidth.Long);
+			_assembler.EmitBranch(M68kCondition.Plus, lengthValid);
+			EmitExceptionRaise(reason: 4, hasException: false);
+			_assembler.Mark(lengthValid);
+			if (maximumLength < int.MaxValue)
+			{
+				var sizeValid = UniqueLabel("allocated_array_size_valid");
+				_assembler.EmitWord(0x0C82); // CMPI.L #maximum,D2
+				_assembler.EmitLong(maximumLength);
+				_assembler.EmitBranch(M68kCondition.LowerOrSame, sizeValid);
+				EmitExceptionRaise(reason: 4, hasException: false);
+				_assembler.Mark(sizeValid);
+			}
+			EmitAllocatedMultiplyByConstant(
+				M68kRegister.D2,
+				M68kRegister.D0,
+				elementSize);
+			EmitAllocatedAddImmediate(M68kRegister.D0, M68kRuntimeAbi.ArrayDataOffset);
+		}
 		EmitManagedAllocationFromD0();
 		_assembler.EmitWord(0x2040); // MOVEA.L D0,A0
 		_assembler.EmitWord(0x20BC); // MOVE.L #descriptor,(A0)
 		_assembler.EmitAddress(ArrayDescriptorLabel(elementType));
-		EmitAllocatedMultiplyByConstant(
-			M68kRegister.D2,
-			M68kRegister.D1,
-			elementSize);
-		EmitAllocatedAddImmediate(M68kRegister.D1, 12);
+		if (allocationBytes is int bytes)
+		{
+			EmitAllocatedImmediate(bytes, M68kRegister.D1);
+		}
+		else
+		{
+			EmitAllocatedMultiplyByConstant(
+				M68kRegister.D2,
+				M68kRegister.D1,
+				elementSize);
+			EmitAllocatedAddImmediate(M68kRegister.D1, M68kRuntimeAbi.ArrayDataOffset);
+		}
 		EmitAllocatedBaseStore(
 			M68kRegister.D1,
 			M68kRegister.A0,
@@ -4196,6 +4188,11 @@ internal sealed partial class M68kCodeGenerator
 			destination,
 			M68kMachineValueWidth.Long);
 		var plan = SelectConstantMultiplyPlan(factor, _request.Cpu == M68kCpuTarget.M68000);
+		EmitMultiplySteps(source, destination, plan);
+	}
+
+	private void EmitMultiplySteps(M68kRegister source, M68kRegister destination, ConstantMultiplyPlan plan)
+	{
 		var previousBit = plan.Terms[0].Bit;
 		for (var index = 1; index < plan.Terms.Length; index++)
 		{
@@ -5409,9 +5406,17 @@ internal sealed partial class M68kCodeGenerator
 		var initializeGcReferences = M68kCompiler.IsManagedRuntime(_request);
 		if (method.InitializeLocals || initializeGcReferences)
 		{
+			// A partial overwrite of a large contiguous clear can break a
+			// single counted run into a longer sequence of independent stores.
+			var smallFrame = allocated.Function.LocalHomes.Values.Sum(static h => h.Size / 4) < 8;
 			var overwrittenLocals = M68kFrameInitializationAnalysis.FindEntryOverwrites(
 				allocated.Function,
-				instruction => AllocatedEntryLocalWriteSize(method, allocated, instruction));
+				instruction => AllocatedEntryLocalWriteSize(method, allocated, instruction),
+				smallFrame ? instruction => AllocatedEntryFieldStore(method, allocated, instruction) : null,
+				smallFrame && !initializeGcReferences && !_usesExceptionRuntime &&
+					_memoryManagement == M68kMemoryManagement.None &&
+					_request.RuntimeProfile == M68kRuntimeProfile.Freestanding
+					? instruction => IsIndependentEntryCall(method, instruction) : null);
 			if (SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.EliminateRedundantInitialization)
 			{
 				var additional = M68kPrivateInitializationAnalysis.FindOverwrites(allocated.Function,
@@ -5877,6 +5882,7 @@ internal sealed partial class M68kCodeGenerator
 		EmitAllocatedCalleeRestores(
 			allocated.Frame.CalleeSavedRegisters,
 			allocated.Frame.FrameBytes);
+		AnnotateAllocatedInternalRegisterCallEffects(_assembler.Offset, callee, allocated, caller);
 		_assembler.EmitJmp(MethodLabel(callee), external: false, nativeTailRestore:
 			AllowsNativeTailSaveReuse(caller) && AllowsNativeTailSaveReuse(callee) &&
 			_loadedPlatformBase is null && allocated.Frame.FrameBytes == 0 && _assembler.Offset == restoreStart + 2);
@@ -6769,7 +6775,7 @@ internal sealed partial class M68kCodeGenerator
 		}
 		var internalCallOffset = _assembler.Offset;
 		_assembler.EmitCall(MethodLabel(definition));
-		AnnotateAllocatedInternalRegisterCallEffects(internalCallOffset, definition, allocated, instruction);
+		AnnotateAllocatedInternalRegisterCallEffects(internalCallOffset, definition, allocated);
 		if (!_applicationLeafMethods.Contains(definition.Identity))
 			RegisterCurrentUnwindSite(instruction.MayThrow, instruction.IsSafepoint);
 		else if (instruction.MayThrow && _usesExceptionRuntime ||
@@ -6810,18 +6816,27 @@ internal sealed partial class M68kCodeGenerator
 	}
 
 	private void AnnotateAllocatedInternalRegisterCallEffects(int offset, CilMethod method,
-		M68kAllocatedFunction allocated, M68kMachineInstruction instruction)
+		M68kAllocatedFunction allocated, CilMethod? tailCaller = null)
 	{
-		// Also publish ordinary register-only loop calls with no hidden
-		// GC/exception arguments. DBRA needs both the inputs and clobbers.
+		// Register-only calls have explicit inputs and no hidden GC or
+		// exception state. Keep opaque conventions conservative.
 		if (_usesExceptionRuntime || _memoryManagement != M68kMemoryManagement.None) return;
 		bool keepsD1 = _d1PreservingLeaves.Contains(method.Identity);
-		if (!keepsD1 && method.InternalRegisterAbi is null &&
-			(_request.RuntimeProfile != M68kRuntimeProfile.Freestanding ||
-			!allocated.Function.Blocks.Any(b => b.LoopDepth > 0 && b.Instructions.Contains(instruction)) ||
-			!GetInternalCallAbi(method).IsRegisterOnly)) return;
-		ushort data = 0, address = 0xFC; // Keep implicit preserved platform bases live.
-		foreach (var argument in GetInternalCallAbi(method).Arguments)
+		var abi = GetInternalCallAbi(method);
+		if ((tailCaller != null || !keepsD1 && method.InternalRegisterAbi is null) &&
+			(_request.RuntimeProfile != M68kRuntimeProfile.Freestanding || !abi.IsRegisterOnly ||
+			 method.PreserveScratchRegisters)) return;
+		var reserved = allocated.Function.ReservedRegisters.Bits;
+		ushort data = (ushort)(reserved & 3), address = (ushort)(0xFC | (reserved >> 8 & 3));
+		if (tailCaller != null)
+		{
+			// A tail jump also publishes the caller's restored registers.
+			// Only unreserved volatile registers absent from the argument
+			// list can be dead at this boundary.
+			data |= 0xFC;
+			if (_d1PreservingLeaves.Contains(tailCaller.Identity)) data |= 2;
+		}
+		foreach (var argument in abi.Arguments)
 		{
 			if (argument.Register is { } register) Add(register);
 			if (argument.LowRegister is { } low) Add(low);
@@ -6829,7 +6844,7 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.SetInstructionEffects(offset, new M68kInstructionEffects(
 			data, (ushort)(keepsD1 ? 1 : 3), address, 0x0003,
 			M68kConditionCodeSet.None, M68kConditionCodeSet.All,
-			M68kMemorySet.All, M68kMemorySet.All, 0, true, false));
+			M68kMemorySet.All, M68kMemorySet.All, 0, true, false) { IsRegisterTailCall = tailCaller != null });
 		void Add(M68kRegister register)
 		{
 			if (register <= M68kRegister.D7) data |= (ushort)(1 << (int)register);
@@ -13247,17 +13262,16 @@ internal sealed partial class M68kCodeGenerator
 		var selector = (int)plan.Selector;
 		var destination = (int)plan.ValueRegister;
 		var address = (int)scratch - (int)M68kRegister.A0;
-		_assembler.EmitWord((ushort)(0x4A80 | selector)); // TST.L Dselector
-		_assembler.EmitBranch(M68kCondition.Minus, fallback);
-		_assembler.EmitWord((ushort)(0x0C80 | selector)); // CMPI.L #count,Dselector
+		_assembler.EmitWord((ushort)(0x0C80 | selector)); // unsigned bounds include negative selectors
 		_assembler.EmitLong((uint)plan.Targets.Count);
 		_assembler.EmitBranch(M68kCondition.CarryClear, fallback);
-		_assembler.EmitWord((ushort)(0xD080 | (selector << 9) | selector));
-		_assembler.EmitWord((ushort)(0xD080 | (selector << 9) | selector));
+		bool packed = PackFunctionAddressTables ||
+			_request.OutputFormat == M68kOutputFormat.Hunk && _request.CodeSizeOptimizations?.RelativeFunctionAddressTables == true;
+		var index = EmitSwitchIndex(selector, 4, preserveLongAdds: packed);
 		_assembler.EmitWord((ushort)(0x41F9 | (address << 9))); // LEA table,Ascratch
 		_assembler.EmitAddress(plan.TableLabel);
 		_assembler.EmitWord((ushort)(0x2030 | (destination << 9) | address));
-		_assembler.EmitWord((ushort)(selector << 12)); // MOVE.L (Ascratch,Dselector.W),Dvalue
+		_assembler.EmitWord(index); // MOVE.L (Ascratch,Dselector.W*scale),Dvalue
 		_assembler.EmitBranch(M68kCondition.True, complete);
 		_assembler.Mark(fallback);
 		EmitAllocatedAddress(plan.FallthroughTarget, plan.ValueRegister);
@@ -13268,8 +13282,7 @@ internal sealed partial class M68kCodeGenerator
 			M68kMachineValueWidth.Long);
 		EmitAllocatedFrameTeardown(method, allocated);
 		EmitAllocatedReturn(method, allocated.Function);
-		if (PackFunctionAddressTables ||
-			_request.OutputFormat == M68kOutputFormat.Hunk && _request.CodeSizeOptimizations?.RelativeFunctionAddressTables == true)
+		if (packed)
 			_assembler.TrackHunkFunctionAddressTable(MethodLabel(method), MethodEndLabel(method),
 				plan.TableLabel, plan.Targets.Count);
 		_switchAddressTables.Add(new SwitchAddressTable(
@@ -13364,7 +13377,7 @@ internal sealed partial class M68kCodeGenerator
 			if (location.IsPair)
 				occupied |= 1u << ((int)location.Register + 1);
 		}
-		if ((occupied & (1u << (int)selector)) != 0)
+		if (_request.Cpu == M68kCpuTarget.M68000 && (occupied & (1u << (int)selector)) != 0)
 		{
 			// A dead selector may share its register with a live coalesced value,
 			// such as a loop counter. Scale the declared D0 scratch instead.
@@ -13391,22 +13404,19 @@ internal sealed partial class M68kCodeGenerator
 		var table = UniqueLabel("allocated-switch-address-table");
 		var data = (int)selector;
 		var address = (int)scratch - (int)M68kRegister.A0;
-		_assembler.EmitWord((ushort)(0x4A80 | data)); // TST.L Dselector
-		_assembler.EmitBranch(M68kCondition.Minus, edgeLabels[fallthrough]);
-		_assembler.EmitWord((ushort)(0x0C80 | data)); // CMPI.L #count,Dselector
+		_assembler.EmitWord((ushort)(0x0C80 | data)); // unsigned bounds include negative selectors
 		_assembler.EmitLong((uint)targets.Count);
 		_assembler.EmitBranch(M68kCondition.CarryClear,
 			edgeLabels[fallthrough]);
 		var destinations = targets.Select(target => edgeLabels[target]).ToArray();
-		if (_request.OutputFormat == M68kOutputFormat.Hunk && SupportsGeneratedCodeSizeProfile &&
-			_request.CodeSizeOptimizations!.NarrowOperations)
-			_assembler.MarkCompactableSwitchTable(table, destinations);
-		_assembler.EmitWord((ushort)(0xD080 | (data << 9) | data));
-		_assembler.EmitWord((ushort)(0xD080 | (data << 9) | data));
+		bool compact = _request.OutputFormat == M68kOutputFormat.Hunk && SupportsGeneratedCodeSizeProfile &&
+			_request.CodeSizeOptimizations!.NarrowOperations;
+		if (compact) _assembler.MarkCompactableSwitchTable(table, destinations);
+		var index = EmitSwitchIndex(data, 4, preserveLongAdds: compact);
 		_assembler.EmitWord((ushort)(0x41F9 | (address << 9))); // LEA table,Ascratch
 		_assembler.EmitAddress(table);
 		_assembler.EmitWord((ushort)(0x2070 | (address << 9) | address));
-		_assembler.EmitWord((ushort)(data << 12)); // (Ascratch,Dselector.W)
+		_assembler.EmitWord(index); // (Ascratch,Dselector.W*scale)
 		_assembler.EmitSwitchTableJump(address, destinations);
 		_switchAddressTables.Add(new SwitchAddressTable(table, destinations));
 		return true;

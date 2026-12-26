@@ -105,19 +105,20 @@ internal sealed partial class M68kPeepholeOptimizer
 		return offsets.Order().ToArray();
 	}
 
-	private sealed class AddressEntryBoundaryIndex
+	internal sealed class AddressEntryBoundaryIndex
 	{
 		private readonly long[] _destinations;
 		private readonly long[] _spanStarts;
 		private readonly long[] _spanMaximumEnds;
 
-		internal AddressEntryBoundaryIndex(M68kAssemblyBuffer buffer)
+		internal AddressEntryBoundaryIndex(M68kAssemblyBuffer buffer, bool addendsOnly = false)
 		{
 			var destinations = new HashSet<long>();
 			var spans = new List<(long Start, long End)>();
 			foreach (var address in buffer.Addresses)
 			{
-				if (address.External || !buffer.Labels.TryGetValue(address.Target, out var target))
+				if (address.External || addendsOnly && address.Addend == 0 ||
+					!buffer.Labels.TryGetValue(address.Target, out var target))
 					continue;
 				var destination = (long)target + address.Addend;
 				destinations.Add(destination);
@@ -212,30 +213,33 @@ internal sealed partial class M68kPeepholeOptimizer
 			var destination = second.Opcode & 7;
 			var last = instructions[lastEnd];
 			var length = last.Offset + last.Length - first.Offset;
-			if (length <= 8 ||
-				source != destination &&
-					(!dataflow.TryGetFacts(last.Offset, out var facts) ||
-					 (facts.LiveDataAfter & (1 << source)) != 0) ||
-				Enumerable.Range(index + 1, lastEnd - index).Any(position =>
-					instructions[position].Offset != first.Offset + (position - index) * 2) ||
-				!CanFoldAcrossUnreferencedIlLabels(first.Offset, last.Offset + last.Length)) continue;
+			if (!dataflow.TryGetFacts(last.Offset, out var facts) ||
+				source != destination && (facts.LiveDataAfter & (1 << source)) != 0 ||
+				!CanFoldRegisterRange(instructions, index, lastEnd)) continue;
 
-			// SEQ inverts canonical 0/1; SNE merely normalizes it again. Keep
-			// one full-width normalization so its result and all five final CCR
-			// bits agree even when an earlier pass shortened either NEG to .B.
+			// SEQ inverts a canonical boolean. SNE simply normalizes it
+			// again. NEG of zero or minus one produces identical XNZVC
+			// at byte and long widths if the final upper bytes are clear.
 			var condition = (first.Opcode >> 8) & 15;
 			if ((second.Opcode & 0xFF00) == 0x5700) condition ^= 1;
-			_buffer.WriteWord(first.Offset, 0x50C0 | (condition << 8) | destination);
-			_buffer.WriteWord(first.Offset + 2, 0x4880 | destination);
-			_buffer.WriteWord(first.Offset + 4, 0x48C0 | destination);
-			_buffer.WriteWord(first.Offset + 6, 0x4480 | destination);
-			for (var offset = first.Offset; offset < first.Offset + 8; offset += 2)
+			int set = 0x50C0 | condition << 8;
+			List<int> words;
+			if ((dataflow.GetDataValueBefore(first.Offset, destination).KnownZeroMask &
+				0xFFFF_FF00u) == 0xFFFF_FF00u)
+				words = [set | destination, 0x4400 | destination];
+			else if (facts.LiveConditionsAfter == M68kConditionCodeSet.None &&
+				destination <= 1 && (facts.LiveDataAfter & (1 << (destination ^ 1))) == 0)
 			{
-				_buffer.InstructionEffectOverrides.Remove(offset);
+				// Using the other caller-scratch register lets the compare
+				// consume its memory operand directly on all four targets.
+				int scratch = destination ^ 1;
+				words = [set | scratch, 0x7001 | destination << 9, 0xC000 | destination << 9 | scratch];
 			}
-			MoveLabelsToOffset(first.Offset + 2, first.Offset + length, first.Offset);
-			_buffer.RemoveBytes(first.Offset + 8, length - 8);
-			return true;
+			else
+				words = [set | destination, .. SampleExtensions(1, destination), 0x4480 | destination];
+			int saved = length - words.Count * 2;
+			if (saved <= 0 || RisksLoopPadding(first.Offset + length, saved)) continue;
+			return ReplaceRegisterSequence(first.Offset, first.Offset + length, words, null);
 		}
 		return false;
 
@@ -254,11 +258,10 @@ internal sealed partial class M68kPeepholeOptimizer
 				end = start + 1;
 				return true;
 			}
-			if (start + 3 >= instructions.Count ||
-				instructions[start + 1].Opcode != (0x4880 | register) ||
-				instructions[start + 2].Opcode != (0x48C0 | register) ||
-				instructions[start + 3].Opcode != (0x4480 | register)) return false;
-			end = start + 3;
+			int at = start + 1;
+			if (!ReadSampleExtension(instructions, ref at, instructions.Count, 1, register) ||
+				at >= instructions.Count || instructions[at].Opcode != (0x4480 | register)) return false;
+			end = at;
 			return true;
 		}
 	}
@@ -267,7 +270,7 @@ internal sealed partial class M68kPeepholeOptimizer
 	{
 		var instructions = _assembler.GetExecutableInstructionStream();
 		var methodEnds = ControlFlowMethodEnds();
-		var replacements = new List<M68kEmittedInstruction>();
+		var replacements = new List<(M68kEmittedInstruction Branch, int ReturnOffset)>();
 		var seen = new HashSet<int>();
 		foreach (var fixup in _buffer.Branches)
 		{
@@ -279,20 +282,70 @@ internal sealed partial class M68kPeepholeOptimizer
 				(branch.Opcode & 0xFF00) != 0x6000 ||
 				HasInternalLabel(branch) ||
 				!TryFollowPlainBranches(branch, instructions, methodEnds, seen, out var terminal) ||
-				terminal.Opcode != 0x4E75) continue;
-			replacements.Add(branch);
+				terminal.Opcode != 0x4E75 ||
+				!CanFoldAcrossUnreferencedIlLabels(branch.Offset, branch.Offset + branch.Length)) continue;
+			replacements.Add((branch, terminal.Offset));
 		}
-		if (replacements.Count == 0) return false;
-		var offsets = replacements.Select(static instruction => instruction.Offset).ToHashSet();
+		if (replacements.Count == 0) return TryRemoveUnusedReturns(instructions);
+		var offsets = replacements.Select(static pair => pair.Branch.Offset).ToHashSet();
 		_buffer.Branches.RemoveAll(branch => offsets.Contains(branch.OpcodeOffset));
-		foreach (var branch in replacements)
+		foreach (var (branch, returnOffset) in replacements)
 		{
 			_buffer.WriteWord(branch.Offset, 0x4E75);
-			_buffer.InstructionEffectOverrides.Remove(branch.Offset);
+			// The new RTS has the same ABI contract as its target.
+			if (_buffer.InstructionEffectOverrides.TryGetValue(returnOffset, out var effects))
+				_assembler.SetInstructionEffects(branch.Offset, effects);
+			else _buffer.InstructionEffectOverrides.Remove(branch.Offset);
 		}
-		_buffer.RemoveByteRanges(replacements
+		_buffer.RemoveByteRanges(replacements.Select(static pair => pair.Branch)
 			.Where(static branch => branch.Length > 2)
 			.Select(static branch => (branch.Offset + 2, branch.Length - 2)).ToArray());
+		return true;
+	}
+
+	// Inlining a branch to a bare epilogue can strand the original
+	// return after another RTS. Only coalesce private, unreachable
+	// copies. Method entries, landing pads and address-taken labels
+	// must retain their original instruction.
+	private bool TryRemoveUnusedReturns(IReadOnlyList<M68kEmittedInstruction> instructions)
+	{
+		var candidates = new HashSet<int>();
+		for (int i = 1; i < instructions.Count; i++)
+		{
+			var op = instructions[i];
+			var previous = instructions[i - 1];
+			if (op.Opcode != 0x4E75 || previous.Opcode != 0x4E75 ||
+				op.Kind != M68kInstructionKind.Return || previous.Kind != M68kInstructionKind.Return ||
+				previous.Offset + 2 != op.Offset || candidates.Contains(previous.Offset) ||
+				HasInternalLabel(op) || HasInternalLabel(previous) || RisksLoopPadding(op.Offset + 2, 2) ||
+				_assembler.HasReturnAddressInRange(op.Offset, op.Offset + 2) ||
+				_assembler.HasRequestedAlignmentInRange(op.Offset, op.Offset + 2) ||
+				(_addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer))
+					.BlocksReplacement(previous.Offset, op.Offset + 2))
+				continue;
+			candidates.Add(op.Offset);
+		}
+		if (candidates.Count == 0) return false;
+
+		// Inlining removed edges after the original label set was
+		// captured. Check the surviving fixups, including aliases.
+		var referenced = _buffer.Branches.Select(branch => branch.Target)
+			.Concat(_buffer.PcRelative.Select(reference => reference.Target))
+			.Concat(_buffer.Addresses.Select(address => address.Target)).ToHashSet(StringComparer.Ordinal);
+		var removals = new List<(int Offset, int Count)>();
+		var groups = _buffer.Labels.Where(pair => candidates.Contains(pair.Value))
+			.ToLookup(pair => pair.Value, pair => pair.Key);
+		foreach (var group in groups)
+		{
+			if (!group.Any(IsPrivateControlFlowLabel) ||
+				group.Any(name => referenced.Contains(name) || !name.StartsWith("method:", StringComparison.Ordinal) ||
+					!IsPrivateControlFlowLabel(name) && !name.Contains(":IL_", StringComparison.Ordinal)))
+				continue;
+			foreach (string name in group) _buffer.Labels[name] = group.Key - 2;
+			removals.Add((group.Key, 2));
+		}
+		if (removals.Count == 0) return false;
+		_buffer.RemoveByteRanges(removals);
 		return true;
 	}
 
@@ -329,7 +382,8 @@ internal sealed partial class M68kPeepholeOptimizer
 					M68kInstructionKind.Return) && !previous.IsNonReturning ||
 				HasInternalLabel(edge) ||
 				!TryFollowPlainBranches(edge, instructions, methodEnds, seen, out var target) ||
-				!CanRedirectControlFlowLabels(labels, target.Offset)) continue;
+				!CanRedirectControlFlowLabels(labels, target.Offset) ||
+				!CanFoldAcrossUnreferencedIlLabels(edge.Offset, edge.Offset + edge.Length)) continue;
 
 			// Keep the label names (and thus table relocations), but make them
 			// aliases of the real case. Only generated, empty edge blocks with

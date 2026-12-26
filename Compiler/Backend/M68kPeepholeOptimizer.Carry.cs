@@ -139,13 +139,15 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
-    private bool ReplaceRegisterSequence(int begin, int exit, List<int> words, BranchFixup? branch)
+    private bool ReplaceRegisterSequence(int begin, int exit, List<int> words, BranchFixup? branch,
+        bool allowEqualSize = false)
     {
-        if (words.Count * 2 >= exit - begin) return false;
+        int saved = exit - begin - words.Count * 2;
+        if (saved < 0 || saved == 0 && !allowEqualSize) return false;
         if (branch is { } fixup) _buffer.Branches.Remove(fixup);
         MoveLabelsToOffset(begin + 2, exit, begin);
         foreach (int word in words) { _buffer.WriteWord(begin, word); begin += 2; }
-        _buffer.RemoveBytes(begin, exit - begin);
+        if (saved != 0) _buffer.RemoveBytes(begin, saved);
         return true;
     }
 }

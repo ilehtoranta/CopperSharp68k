@@ -19,34 +19,36 @@ public sealed class M68kSentinelTests(ITestOutputHelper output)
     [CpuBudget(20, 1234, 22, 405, 20, 137, 20, 137, nameof(SentinelFixture.LengthChar), 2, "length")]
     [CpuBudget(20, 1496, 22, 405, 20, 137, 20, 137, nameof(SentinelFixture.LengthLong), 4, "length")]
     [CpuBudget(18, 1224, 20, 402, 18, 136, 18, 136, nameof(SentinelFixture.LengthSByte), -1, "length")]
-    [CpuBudget(16, 1216, 18, 401, 16, 135, 16, 135, nameof(SentinelFixture.EndByte), 1, "end")]
-    [CpuBudget(24, 1250, 26, 407, 24, 139, 24, 139, nameof(SentinelFixture.EndWord), 2, "end")]
-    [CpuBudget(20, 1228, 34, 702, 34, 333, 34, 333, nameof(SentinelFixture.PointerByte), 1, "pointer")]
-    [CpuBudget(28, 1252, 34, 702, 34, 333, 34, 333, nameof(SentinelFixture.PointerWord), 2, "pointer")]
+    [CpuBudget(14, 1212, 18, 401, 14, 134, 14, 134, nameof(SentinelFixture.EndByte), 1, "end")]
+    [CpuBudget(14, 1212, 18, 401, 14, 134, 14, 134, nameof(SentinelFixture.EndWord), 2, "end")]
+    [CpuBudget(14, 1472, 18, 401, 14, 134, 14, 134, nameof(SentinelFixture.EndLong), 4, "end")]
+    [CpuBudget(20, 1496, 22, 405, 20, 137, 20, 137, nameof(SentinelFixture.PointerLong), 4, "pointer")]
+    [CpuBudget(18, 1224, 20, 402, 18, 136, 18, 136, nameof(SentinelFixture.PointerByte), 1, "pointer")]
+    [CpuBudget(20, 1234, 22, 405, 20, 137, 20, 137, nameof(SentinelFixture.PointerWord), 2, "pointer")]
     [CpuBudget(28, 1252, 30, 410, 28, 140, 28, 140, nameof(SentinelFixture.SafeLength), 2, "safe")]
-    [CpuBudget(38, 2404, 42, 857, 38, 203, 38, 203, nameof(SentinelFixture.BinsByte), 1, "inc")]
-    [CpuBudget(40, 2912, 42, 918, 40, 330, 40, 330, nameof(SentinelFixture.BinsWord), 2, "inc")]
-    [CpuBudget(40, 3808, 42, 1174, 40, 330, 40, 330, nameof(SentinelFixture.BinsLong), 4, "inc")]
-    [CpuBudget(28, 2876, 30, 911, 28, 325, 28, 325, nameof(SentinelFixture.FixedBins), 2, "inc")]
-    [CpuBudget(28, 3772, 30, 1167, 28, 325, 28, 325, nameof(SentinelFixture.FixedLongBins), 4, "inc")]
-    [CpuBudget(40, 2912, 42, 918, 40, 330, 40, 330, nameof(SentinelFixture.DecBins), 2, "dec")]
-    [CpuBudget(40, 3808, 42, 1174, 40, 330, 40, 330, nameof(SentinelFixture.AddBins), 4, "add")]
-    [CpuBudget(44, 3172, 48, 985, 44, 331, 44, 331, nameof(SentinelFixture.Nibbles), 2, "nibble")]
-    [CpuBudget(44, 4068, 48, 1241, 44, 331, 44, 331, nameof(SentinelFixture.MaskedBins), 4, "mask")]
-    [CpuBudget(40, 3808, 42, 1174, 40, 330, 40, 330, nameof(SentinelFixture.Frequency), 4, "freq")]
-    [CpuBudget(42, 2916, 46, 985, 42, 267, 42, 267, nameof(SentinelFixture.BinByteMask), 1, "mask")]
-    [CpuBudget(56, 3666, 60, 1119, 56, 502, 56, 502, nameof(SentinelFixture.LimitByte), 1, "sad")]
-    [CpuBudget(56, 4020, 60, 1119, 58, 508, 58, 508, nameof(SentinelFixture.LimitWord), 2, "sad")]
-    [CpuBudget(56, 4520, 60, 1373, 58, 633, 58, 633, nameof(SentinelFixture.LimitSigned), -2, "sad")]
-    [CpuBudget(58, 4172, 92, 2421, 82, 1562, 82, 1562, nameof(SentinelFixture.LimitSByte), -1, "sad")]
-    [CpuBudget(50, 4116, 56, 1055, 52, 436, 52, 436, nameof(SentinelFixture.LimitLong), 4, "sad")]
-    [CpuBudget(46, 3630, 48, 1111, 46, 498, 46, 498, nameof(SentinelFixture.FixedLimit), 1, "sad")]
-    [CpuBudget(56, 3666, 60, 1119, 56, 502, 56, 502, nameof(SentinelFixture.LimitEqual), 1, "ge")]
-    [CpuBudget(56, 3666, 60, 1119, 56, 502, 56, 502, nameof(SentinelFixture.LimitUnsigned), 1, "unsigned")]
-    [CpuBudget(50, 5846, 52, 2458, 50, 524, 50, 524, nameof(SentinelFixture.SquareByte), 1, "square")]
-    [CpuBudget(56, 7580, 88, 3551, 82, 1551, 82, 1551, nameof(SentinelFixture.SquareSigned), -2, "square")]
-    [CpuBudget(44, 5818, 46, 2454, 44, 522, 44, 522, nameof(SentinelFixture.FixedSquare), 1, "square")]
-    [CpuBudget(50, 5846, 52, 2458, 50, 524, 50, 524, nameof(SentinelFixture.SquareEqual), 1, "squarege")]
+    [CpuBudget(34, 2396, 36, 853, 34, 201, 34, 201, nameof(SentinelFixture.BinsByte), 1, "inc")]
+    [CpuBudget(36, 2904, 36, 789, 34, 201, 34, 201, nameof(SentinelFixture.BinsWord), 2, "inc")]
+    [CpuBudget(36, 3800, 36, 853, 34, 201, 34, 201, nameof(SentinelFixture.BinsLong), 4, "inc")]
+    [CpuBudget(28, 2876, 26, 782, 26, 198, 26, 198, nameof(SentinelFixture.FixedBins), 2, "inc")]
+    [CpuBudget(28, 3772, 26, 846, 26, 198, 26, 198, nameof(SentinelFixture.FixedLongBins), 4, "inc")]
+    [CpuBudget(36, 2904, 36, 789, 34, 201, 34, 201, nameof(SentinelFixture.DecBins), 2, "dec")]
+    [CpuBudget(36, 3800, 36, 853, 34, 201, 34, 201, nameof(SentinelFixture.AddBins), 4, "add")]
+    [CpuBudget(38, 3160, 36, 915, 36, 264, 36, 264, nameof(SentinelFixture.Nibbles), 2, "nibble")]
+    [CpuBudget(38, 4056, 36, 979, 36, 264, 36, 264, nameof(SentinelFixture.MaskedBins), 4, "mask")]
+    [CpuBudget(36, 3800, 36, 853, 34, 201, 34, 201, nameof(SentinelFixture.Frequency), 4, "freq")]
+    [CpuBudget(36, 2904, 36, 979, 36, 264, 36, 264, nameof(SentinelFixture.BinByteMask), 1, "mask")]
+    [CpuBudget(42, 3382, 42, 1046, 42, 432, 42, 432, nameof(SentinelFixture.LimitByte), 1, "sad")]
+    [CpuBudget(42, 3392, 42, 1046, 42, 437, 42, 437, nameof(SentinelFixture.LimitWord), 2, "sad")]
+    [CpuBudget(42, 3390, 42, 1046, 42, 436, 42, 436, nameof(SentinelFixture.LimitSigned), -2, "sad")]
+    [CpuBudget(42, 3380, 42, 1046, 42, 431, 42, 431, nameof(SentinelFixture.LimitSByte), -1, "sad")]
+    [CpuBudget(40, 4092, 40, 1045, 40, 430, 40, 430, nameof(SentinelFixture.LimitLong), 4, "sad")]
+    [CpuBudget(36, 3358, 36, 1041, 36, 430, 36, 430, nameof(SentinelFixture.FixedLimit), 1, "sad")]
+    [CpuBudget(42, 3382, 42, 1046, 42, 432, 42, 432, nameof(SentinelFixture.LimitEqual), 1, "ge")]
+    [CpuBudget(42, 3382, 42, 1046, 42, 432, 42, 432, nameof(SentinelFixture.LimitUnsigned), 1, "unsigned")]
+    [CpuBudget(46, 5838, 46, 2455, 46, 522, 46, 522, nameof(SentinelFixture.SquareByte), 1, "square")]
+    [CpuBudget(42, 6450, 42, 2325, 42, 456, 42, 456, nameof(SentinelFixture.SquareSigned), -2, "square")]
+    [CpuBudget(38, 5806, 38, 2449, 38, 519, 38, 519, nameof(SentinelFixture.FixedSquare), 1, "square")]
+    [CpuBudget(46, 5838, 46, 2455, 46, 522, 46, 522, nameof(SentinelFixture.SquareEqual), 1, "squarege")]
     public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string name, int width, string operation)
     {
@@ -61,6 +63,8 @@ public sealed class M68kSentinelTests(ITestOutputHelper output)
         var asm = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        M68kBudgetChecks.AssertAllocation(image);
+        M68kBudgetChecks.AssertStackFree(asm);
         output.WriteLine(asm.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x100000);
@@ -188,6 +192,43 @@ public sealed class M68kSentinelTests(ITestOutputHelper output)
         a.Mark("exit");
         Return(a, variant, 4);
         Assert.Equal(fold, HasOpcode(a, variant, 0xFFF8, 0x4A18));
+    }
+
+    [Theory]
+    [InlineData("base", true)]
+    [InlineData("offset", true)]
+    [InlineData("destructive", true)]
+    [InlineData("live-offset", false)]
+    [InlineData("other-scale", false)]
+    [InlineData("other-base", false)]
+    [InlineData("external", false)]
+    public void ReuseScanEndOnlyForTheSameAddress(string variant, bool direct)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = new M68kAssembler();
+            a.EmitWord(0x7600); // index = 0
+            a.Mark("method:scan:BB1");
+            a.EmitWord(0x2003); a.EmitWord(0xE588);
+            a.EmitWord(0x2042); a.EmitWord(0xD1C0);
+            a.EmitWord(0x2010); a.EmitWord(0x4A80);
+            a.EmitBranch(M68kCondition.Equal, "method:scan:BB2");
+            a.EmitWord(0x5283);
+            a.EmitBranch(M68kCondition.True, "method:scan:BB1");
+            a.Mark("method:scan:BB2");
+            bool destructive = variant == "destructive";
+            if (!destructive) a.EmitWord(0x2003);
+            if (variant == "external") a.Mark("external_offset");
+            a.EmitWord((ushort)(destructive ? 0xE58B : variant == "other-scale" ? 0xE388 : 0xE588));
+            a.EmitWord((ushort)(destructive ? 0xD483 : variant == "offset" ? 0xD082 :
+                variant == "other-base" ? 0xD880 : 0xD480));
+            Return(a, variant, variant switch { "live-offset" => 5, "offset" => 1, "other-base" => 16, _ => 4 });
+            a.OptimizeForCpu(target);
+            var ops = M68kInstructionDataflow.Analyze(a).Instructions;
+            Assert.Equal(direct, !ops.Any(i => (i.Opcode & 0xF0F8) == 0xE088));
+            if (direct) Assert.Contains(ops, i => (i.Opcode & 0xFFF8) == 0x4A98);
+        }
     }
 
     [Theory]
@@ -336,6 +377,14 @@ public static unsafe class SentinelFixture
         return (int)(p + i);
     }
 
+    public static int EndLong()
+    {
+        var p = (uint*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int i = 0;
+        while (p[i] != 0) i++;
+        return (int)(p + i);
+    }
+
     public static int PointerByte()
     {
         var p = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
@@ -347,6 +396,14 @@ public static unsafe class SentinelFixture
     public static int PointerWord()
     {
         var p = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var cursor = p;
+        while (*cursor != 0) cursor++;
+        return (int)(cursor - p);
+    }
+
+    public static int PointerLong()
+    {
+        var p = (uint*)APTR.ReadUInt32((APTR)0x2000, 0);
         var cursor = p;
         while (*cursor != 0) cursor++;
         return (int)(cursor - p);

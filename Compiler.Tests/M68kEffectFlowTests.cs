@@ -50,35 +50,35 @@ public sealed class M68kEffectFlowTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(68, 332, 66, 71, 66, 28, 66, 28, nameof(EffectFlowFixture.ReadOnly))]
-    [CpuBudget(82, 386, 80, 83, 80, 35, 80, 35, nameof(EffectFlowFixture.Mutating))]
+    [CpuBudget(66, 328, 66, 71, 66, 28, 66, 28, nameof(EffectFlowFixture.ReadOnly))]
+    [CpuBudget(76, 374, 76, 81, 76, 33, 76, 33, nameof(EffectFlowFixture.Mutating))]
     [CpuBudget(36, 168, 36, 35, 36, 14, 36, 14, nameof(EffectFlowFixture.Masks))]
     [CpuBudget(46, 178, 46, 39, 46, 16, 46, 16, nameof(EffectFlowFixture.SplitMask))]
-    [CpuBudget(60, 342, 46, 76, 46, 18, 46, 18, nameof(EffectFlowFixture.Across))]
+    [CpuBudget(54, 330, 46, 76, 46, 18, 46, 18, nameof(EffectFlowFixture.Across))]
     [CpuBudget(52, 338, 48, 82, 48, 19, 48, 19, nameof(EffectFlowFixture.Signed))]
-    [CpuBudget(64, 482, 64, 92, 64, 22, 64, 22, nameof(EffectFlowFixture.Other))]
-    [CpuBudget(42, 278, 28, 60, 28, 10, 28, 10, nameof(EffectFlowFixture.Direct))]
-    [CpuBudget(80, 376, 78, 80, 78, 33, 78, 33, nameof(EffectFlowFixture.Disjoint))]
-    [CpuBudget(24, 132, 24, 28, 24, 11, 24, 11, nameof(EffectFlowFixture.Repeat))]
-    [CpuBudget(44, 260, 44, 56, 44, 25, 44, 25, nameof(EffectFlowFixture.Distinct))]
+    [CpuBudget(58, 466, 58, 89, 58, 21, 58, 21, nameof(EffectFlowFixture.Other))]
+    [CpuBudget(34, 258, 24, 58, 24, 8, 24, 8, nameof(EffectFlowFixture.Direct))]
+    [CpuBudget(76, 368, 78, 80, 78, 33, 78, 33, nameof(EffectFlowFixture.Disjoint))]
+    [CpuBudget(22, 124, 22, 27, 22, 9, 22, 9, nameof(EffectFlowFixture.Repeat))]
+    [CpuBudget(42, 244, 42, 54, 42, 21, 42, 21, nameof(EffectFlowFixture.Distinct))]
     [CpuBudget(32, 162, 32, 37, 32, 14, 32, 14, nameof(EffectFlowFixture.Minimum))]
-    [CpuBudget(26, 102, 26, 24, 26, 9, 26, 9, nameof(EffectFlowFixture.Limit))]
+    [CpuBudget(24, 98, 24, 23, 26, 9, 26, 9, nameof(EffectFlowFixture.Limit))]
     [CpuBudget(16, 128, 16, 28, 16, 9, 16, 9, nameof(EffectFlowFixture.ReadTwice))]
-    [CpuBudget(84, 384, 80, 84, 80, 32, 80, 32, nameof(EffectFlowFixture.StoreJoin))]
-    [CpuBudget(86, 380, 82, 83, 82, 32, 82, 32, nameof(EffectFlowFixture.DifferentField))]
-    [CpuBudget(42, 2850, 46, 569, 42, 298, 42, 298, nameof(EffectFlowFixture.LoopMask))]
-    [CpuBudget(42, 2478, 44, 474, 42, 267, 42, 267, nameof(EffectFlowFixture.Twin))]
-    [CpuBudget(92, 4846, 96, 936, 92, 663, 92, 663, nameof(EffectFlowFixture.Pressure))]
-    [CpuBudget(52, 1032, 60, 205, 52, 115, 52, 115, nameof(EffectFlowFixture.PureLoop))]
-    [CpuBudget(54, 3672, 58, 739, 54, 430, 54, 430, nameof(EffectFlowFixture.ChangingLoop))]
-    [CpuBudget(34, 284, 38, 79, 34, 29, 34, 29, nameof(EffectFlowFixture.FixedPure))]
-    [CpuBudget(50, 232, 48, 48, 48, 19, 48, 19, nameof(EffectFlowFixture.SelectField))]
-    [CpuBudget(62, 290, 60, 62, 60, 25, 60, 25, nameof(EffectFlowFixture.CombineFields))]
-    [CpuBudget(90, 1668, 92, 340, 86, 192, 86, 192, nameof(EffectFlowFixture.UpdateField))]
-    [CpuBudget(114, 5924, 116, 1230, 110, 574, 110, 574, nameof(EffectFlowFixture.Observed))]
-    [CpuBudget(34, 814, 40, 155, 34, 108, 34, 108, nameof(EffectFlowFixture.Bounded))]
-    [CpuBudget(42, 1568, 50, 294, 42, 207, 42, 207, nameof(EffectFlowFixture.Correlated))]
-    [CpuBudget(46, 1494, 56, 323, 46, 190, 46, 190, nameof(EffectFlowFixture.Partial))]
+    [CpuBudget(74, 348, 74, 77, 74, 30, 74, 30, nameof(EffectFlowFixture.StoreJoin))]
+    [CpuBudget(76, 344, 76, 76, 76, 30, 76, 30, nameof(EffectFlowFixture.DifferentField))]
+    [CpuBudget(40, 2846, 44, 568, 40, 297, 40, 297, nameof(EffectFlowFixture.LoopMask))]
+    [CpuBudget(40, 2474, 42, 473, 40, 266, 40, 266, nameof(EffectFlowFixture.Twin))]
+    [CpuBudget(72, 4182, 76, 770, 72, 497, 72, 497, nameof(EffectFlowFixture.Pressure))]
+    [CpuBudget(50, 1024, 58, 204, 44, 16, 44, 16, nameof(EffectFlowFixture.PureLoop))]
+    [CpuBudget(50, 2958, 56, 609, 50, 301, 50, 301, nameof(EffectFlowFixture.ChangingLoop))]
+    [CpuBudget(32, 276, 36, 78, 32, 27, 32, 27, nameof(EffectFlowFixture.FixedPure))]
+    [CpuBudget(48, 228, 48, 48, 48, 19, 48, 19, nameof(EffectFlowFixture.SelectField))]
+    [CpuBudget(60, 286, 60, 62, 60, 25, 60, 25, nameof(EffectFlowFixture.CombineFields))]
+    [CpuBudget(80, 1632, 88, 335, 80, 190, 80, 190, nameof(EffectFlowFixture.UpdateField))]
+    [CpuBudget(94, 5120, 102, 1193, 94, 476, 94, 476, nameof(EffectFlowFixture.Observed))]
+    [CpuBudget(18, 98, 18, 22, 18, 6, 18, 6, nameof(EffectFlowFixture.Bounded))]
+    [CpuBudget(34, 1242, 44, 260, 34, 141, 34, 141, nameof(EffectFlowFixture.Correlated))]
+    [CpuBudget(38, 330, 46, 86, 38, 34, 38, 34, nameof(EffectFlowFixture.Partial))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()
@@ -90,6 +90,7 @@ public sealed class M68kEffectFlowTests(ITestOutputHelper output)
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         output.WriteLine($"ASM {target} {name} {Convert.ToHexString(image.Code)}");
+        M68kBudgetChecks.AssertAllocation(image);
         Assert.InRange(image.Code.Length, 1, bytes);
         var bus = new TestBus(0x100000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);

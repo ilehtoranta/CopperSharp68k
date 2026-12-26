@@ -135,7 +135,7 @@ public sealed class IntegerArithmeticSelectionTests
 	[Theory]
 	[InlineData(nameof(IntegerArithmeticSelectionFixture.PowerQuotient), "lsr.l")]
 	[InlineData(nameof(IntegerArithmeticSelectionFixture.PowerRemainder), "andi.l")]
-	[InlineData(nameof(IntegerArithmeticSelectionFixture.HighPowerQuotient), "lsr.l")]
+	[InlineData(nameof(IntegerArithmeticSelectionFixture.HighPowerQuotient), "addx.b")]
 	[InlineData(nameof(IntegerArithmeticSelectionFixture.MaskedProduct), "mulu.w")]
 	[InlineData(nameof(IntegerArithmeticSelectionFixture.UpperProduct), "mulu.w")]
 	[InlineData(nameof(IntegerArithmeticSelectionFixture.SignedWordProduct), "muls.w")]
@@ -164,11 +164,11 @@ public sealed class IntegerArithmeticSelectionTests
 	[InlineData(nameof(IntegerArithmeticSelectionFixture.OutputHomeStructPair), 1)]
 	[InlineData(nameof(IntegerArithmeticSelectionFixture.OutputHomeCallMutation), 2)]
 	[InlineData(nameof(IntegerArithmeticSelectionFixture.AliasedFrameFieldMutation), 2)]
-	public void DivRemSharesOneSoftwareLoopForEachInputPair(string method, int expectedLoops)
+	public void DivRemSharesOneWordDivisionSequenceForEachInputPair(string method, int expectedPairs)
 	{
 		var result = Compile(method);
-		Assert.Equal(expectedLoops, Regex.Matches(result.Text!, @"^C68K_generated_003Adiv_loop[^\r\n]*:",
-			RegexOptions.Multiline).Count);
+		Assert.Equal(2 * expectedPairs, Regex.Matches(result.Text!, @"\bdivu\.w\t").Count);
+		Assert.DoesNotContain("_003Adiv_loop", result.Text!);
 	}
 
 	[Fact]
@@ -178,10 +178,12 @@ public sealed class IntegerArithmeticSelectionTests
 		Assert.Contains("muls.w", bounded.Text!);
 		Assert.DoesNotContain("_003Amul_loop", bounded.Text!);
 		var wide = Compile(nameof(IntegerArithmeticSelectionFixture.UnboundedDivision));
-		Assert.Contains("_003Adiv_loop", wide.Text!);
+		Assert.DoesNotContain("_003Adiv_loop", wide.Text!);
+		Assert.Equal(2, Regex.Matches(wide.Text!, @"\bdivu\.w\t").Count);
 		Assert.DoesNotContain("divs.w", wide.Text!);
 		var overflow = Compile(nameof(IntegerArithmeticSelectionFixture.OutsideSignedWordQuotient));
-		Assert.Contains("_003Adiv_loop", overflow.Text!);
+		Assert.DoesNotContain("_003Adiv_loop", overflow.Text!);
+		Assert.Equal(2, Regex.Matches(overflow.Text!, @"\bdivu\.w\t").Count);
 		Assert.DoesNotContain("divs.w", overflow.Text!);
 	}
 

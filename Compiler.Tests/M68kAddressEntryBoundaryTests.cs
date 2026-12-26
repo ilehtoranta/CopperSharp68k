@@ -173,6 +173,7 @@ public sealed class M68kAddressEntryBoundaryTests
 	[InlineData(M68kCpuTarget.M68000)]
 	[InlineData(M68kCpuTarget.M68020)]
 	[InlineData(M68kCpuTarget.M68040)]
+	[InlineData(M68kCpuTarget.M68060)]
 	public void RefreshesGlobalAliasAfterAnEarlierBooleanRewriteMovesItsTarget(M68kCpuTarget target)
 	{
 		var (assembler, buffer) = CreateTwoBooleans();
@@ -182,7 +183,10 @@ public sealed class M68kAddressEntryBoundaryTests
 		Assert.True(assembler.InstructionAnalysisRounds >= 2);
 		Assert.Equal(3, assembler.GetExecutableInstructionStream().Count(instruction =>
 			(instruction.Opcode & 0xF0F8) == 0x50C0));
-		Assert.Equal(18, buffer.Labels["outside:second-entry"]);
+		// EXTB.L saves one word per surviving extension pair on 020+.
+		int expected = target == M68kCpuTarget.M68000 ? 18 : 14;
+		Assert.Equal(expected, buffer.Labels["outside:second-entry"]);
+		Assert.Equal(expected, buffer.Labels["outside:second-entry-alias"]);
 		Assert.Equal(0x57C0, buffer.ReadWord(buffer.Labels["outside:second-entry"]));
 		Assert.Null(AddressIndex.GetValue(optimizer));
 		Assert.Null(RoundAddresses.GetValue(optimizer));

@@ -60,6 +60,7 @@ public sealed class M68kExecSlopPeepholeTests
 		assembler.EmitWord(0x203C); // MOVE.L #300,D0
 		assembler.EmitLong(300);
 		assembler.EmitWord(0xD080); // ADD.L D0,D0
+		assembler.EmitWord(0xD181); // ADDX.L D1,D0 consumes X from the addition
 		assembler.EmitWord(0x4E75); // RTS
 
 		assembler.OptimizeForM68000();
@@ -252,7 +253,8 @@ public sealed class M68kExecSlopPeepholeTests
 	[Theory]
 	[InlineData(M68kCpuTarget.M68020)]
 	[InlineData(M68kCpuTarget.M68040)]
-	public void KeepsBaseIndexAcrossReferencedControlFlowMerge(
+	[InlineData(M68kCpuTarget.M68060)]
+	public void KeepsLiveBaseIndexAcrossReferencedControlFlowMerge(
 		M68kCpuTarget cpu)
 	{
 		var assembler = new M68kAssembler();
@@ -264,6 +266,7 @@ public sealed class M68kExecSlopPeepholeTests
 		assembler.Mark("merge");
 		assembler.EmitWord(0x4C01); // MULS.L D1,D0
 		assembler.EmitWord(0x0800);
+		assembler.EmitWord(0x2810); // MOVE.L (A0),D4 requires the selected address
 		assembler.EmitWord(0x204D); // MOVEA.L A5,A0; full overwrite
 		assembler.EmitWord(0x4E75); // RTS
 
@@ -535,11 +538,16 @@ public sealed class M68kExecSlopPeepholeTests
 	[Theory]
 	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020)]
 	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, true)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, true)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, true)]
 	public void BaseIndexAcrossLongMultiplyMatchesDisabledExecutionAndConditions(
 		M68kCpuTarget target,
-		M68kCpuModel model)
+		M68kCpuModel model,
+		bool merge = false)
 	{
-		var disabledAssembler = CreateLongMultiplyAddressFixture();
+		var disabledAssembler = CreateLongMultiplyAddressFixture(merge);
 		disabledAssembler.OptimizeForCpu(
 			target,
 			peepholeOptimization: M68kPeepholeOptimizationMode.Disabled);
@@ -547,20 +555,25 @@ public sealed class M68kExecSlopPeepholeTests
 			CodeAddress,
 			new Dictionary<string, uint>());
 
-		var optimizedAssembler = CreateLongMultiplyAddressFixture();
+		var optimizedAssembler = CreateLongMultiplyAddressFixture(merge);
 		optimizedAssembler.OptimizeForCpu(target);
 		var optimizedAssembly = optimizedAssembler.RenderAssembly(target);
 		var optimized = optimizedAssembler.Link(
 			CodeAddress,
 			new Dictionary<string, uint>());
 
-		var expected = ExecuteLongMultiplyAddressFixture(disabled, model);
-		var actual = ExecuteLongMultiplyAddressFixture(optimized, model);
-
-		Assert.Equal(expected.Result, actual.Result);
-		Assert.Equal(expected.Stored, actual.Stored);
-		Assert.Equal(expected.Conditions, actual.Conditions);
-		Assert.Equal(expected.Stack, actual.Stack);
+		Assert.True(optimized.Bytes.Length < disabled.Bytes.Length);
+		foreach (bool taken in new[] { false, true })
+		{
+			var expected = ExecuteLongMultiplyAddressFixture(disabled, model, taken);
+			var actual = ExecuteLongMultiplyAddressFixture(optimized, model, taken);
+			Assert.Equal(expected.Result, actual.Result);
+			Assert.Equal(expected.Stored, actual.Stored);
+			Assert.Equal(expected.Conditions, actual.Conditions);
+			Assert.Equal(expected.Stack, actual.Stack);
+			Assert.True(actual.Cycles <= expected.Cycles);
+			Assert.Equal(merge && taken ? 8u : 5u, actual.Stored);
+		}
 		Assert.Contains("move.l\t(a5,d0.l),d2", optimizedAssembly,
 			StringComparison.Ordinal);
 		Assert.DoesNotContain("adda.l\td0,a0", optimizedAssembly,
@@ -582,14 +595,16 @@ public sealed class M68kExecSlopPeepholeTests
 		return assembler;
 	}
 
-	private static M68kAssembler CreateLongMultiplyAddressFixture()
+	private static M68kAssembler CreateLongMultiplyAddressFixture(bool merge)
 	{
 		var assembler = new M68kAssembler();
 		assembler.Mark("method:long-multiply-address");
+		if (merge) assembler.EmitBranch(M68kCondition.NotEqual, "merge");
 		assembler.EmitWord(0x204D); // MOVEA.L A5,A0
 		assembler.EmitWord(0x2002); // MOVE.L D2,D0
 		assembler.EmitWord(0xD1C0); // ADDA.L D0,A0
 		assembler.EmitWord(0x2410); // MOVE.L (A0),D2
+		if (merge) assembler.Mark("merge");
 		assembler.EmitWord(0x4C01); // MULS.L D1,D0
 		assembler.EmitWord(0x0800);
 		assembler.EmitWord(0x204C); // MOVEA.L A4,A0; full overwrite
@@ -721,9 +736,11 @@ public sealed class M68kExecSlopPeepholeTests
 		uint Result,
 		uint Stored,
 		ushort Conditions,
-		uint Stack) ExecuteLongMultiplyAddressFixture(
+		uint Stack,
+		long Cycles) ExecuteLongMultiplyAddressFixture(
 		LinkedCode linked,
-		M68kCpuModel model)
+		M68kCpuModel model,
+		bool taken)
 	{
 		const uint sourceBase = 0x0000_4000;
 		const uint storeAddress = 0x0000_5000;
@@ -735,6 +752,8 @@ public sealed class M68kExecSlopPeepholeTests
 		cpu.Reset(
 			CodeAddress + (uint)linked.Labels["method:long-multiply-address"],
 			StackPointer);
+		cpu.State.StatusRegister = taken ? (ushort)0x2700 : (ushort)0x2704;
+		cpu.State.D[0] = 11;
 		cpu.State.A[3] = storeAddress;
 		cpu.State.A[4] = 0x0000_6000;
 		cpu.State.A[5] = sourceBase;
@@ -749,7 +768,8 @@ public sealed class M68kExecSlopPeepholeTests
 					cpu.State.D[0],
 					bus.ReadLong(storeAddress),
 					(ushort)(cpu.State.StatusRegister & 0x001F),
-					cpu.State.A[7]);
+					cpu.State.A[7],
+					cpu.State.Cycles);
 			}
 			cpu.ExecuteInstruction();
 			Assert.False(cpu.State.Halted,

@@ -11,6 +11,170 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed class M68kInstructionDataflowTests
 {
+	[Theory]
+	[InlineData(0x93C9, true)]  // SUBA.L A1,A1
+	[InlineData(0x92C9, false)] // SUBA.W A1,A1
+	[InlineData(0xD3C9, false)] // ADDA.L A1,A1
+	[InlineData(0x93C8, false)] // SUBA.L A0,A1
+	public void OnlyLongSelfSubtractionClearsTheAddressInput(int opcode, bool folded)
+	{
+		var a = new M68kAssembler();
+		a.EmitWord(0x327C); a.EmitWord(0x3000);
+		a.EmitWord(0x2011); // MOVE.L (A1),D0
+		a.EmitWord(0x7600); // independent initialization
+		a.EmitWord((ushort)opcode);
+		a.EmitWord(0x2280); // MOVE.L D0,(A1)
+		a.EmitWord(0x4E75);
+		a.OptimizeForM68000();
+		Assert.Equal(folded ? 0x2038 : 0x327C, a.GetInstructionStream()[0].Opcode);
+	}
+
+	[Theory]
+	[InlineData(0x0810, "btst", true, 0)]
+	[InlineData(0x0850, "bchg", true, 0)]
+	[InlineData(0x0890, "bclr", true, 0)]
+	[InlineData(0x08D0, "bset", true, 0)]
+	[InlineData(0x0510, "btst", false, 0)]
+	[InlineData(0x0550, "bchg", false, 0)]
+	[InlineData(0x0590, "bclr", false, 0)]
+	[InlineData(0x05D0, "bset", false, 0)]
+	[InlineData(0x08DF, "bset", true, 2)]
+	[InlineData(0x05A7, "bclr", false, -2)]
+	public void MemoryBitNumberBelongsToTheOperation(int opcode, string mnemonic, bool immediate, int delta)
+	{
+		var a = new M68kAssembler();
+		a.EmitWord((ushort)opcode);
+		if (immediate) a.EmitWord(0);
+		a.EmitBranch(M68kCondition.NotEqual, "set");
+		a.EmitWord(0x701D);
+		a.EmitWord(0x4E75);
+		a.Mark("set");
+		a.EmitWord(0x7011);
+		a.EmitWord(0x4E75);
+		var code = a.GetInstructionStream();
+		Assert.True(code[0].IsDecoded);
+		Assert.Equal(immediate ? 4 : 2, code[0].Length);
+		Assert.Equal(code[0].Length, code[1].Offset);
+		Assert.Equal(M68kInstructionKind.ConditionalBranch, code[1].Kind);
+		Assert.Contains(mnemonic + (immediate ? "\t#0," : "\td2,"), a.RenderAssembly(M68kCpuTarget.M68000));
+		var e = M68kInstructionDataflow.GetEffects(code[0]);
+		Assert.Equal(M68kConditionCodeSet.Zero, e.WritesConditions);
+		Assert.Equal(immediate ? 0 : 4, e.UsesData);
+		Assert.Equal(delta, e.StackDelta);
+		Assert.Equal(delta == 0 ? M68kMemorySet.Indirect : M68kMemorySet.Stack, e.ReadsMemory);
+		Assert.Equal(mnemonic == "btst" ? M68kMemorySet.None : e.ReadsMemory, e.WritesMemory);
+	}
+
+	[Theory]
+	[InlineData(0x0000)] // ORI.B with no immediate
+	[InlineData(0x203C)] // MOVE.L with no immediate
+	public void BranchFixupCannotBecomeAnExtensionWord(int precedingWord)
+	{
+		var a = new M68kAssembler();
+		a.EmitWord((ushort)precedingWord);
+		a.EmitBranch(M68kCondition.NotEqual, "arm");
+		a.EmitWord(0x7000);
+		a.Mark("arm");
+		a.EmitWord(0x4E75);
+		var code = a.GetInstructionStream();
+		Assert.False(code[0].IsDecoded);
+		Assert.Equal(2, code[1].Offset);
+		Assert.Equal(M68kInstructionKind.ConditionalBranch, code[1].Kind);
+		Assert.Contains("bne.", a.RenderAssembly(M68kCpuTarget.M68000));
+	}
+
+	[Theory]
+	[InlineData(0, "rom_rodata,data")]
+	[InlineData(0, "ram_data,data")]
+	[InlineData(0, "ram_bss,bss")]
+	[InlineData(0x203C, "ram_bss,bss")]
+	public void DataSectionCannotExtendTheLastInstruction(int opcode, string section)
+	{
+		var a = new M68kAssembler();
+		a.EmitWord(0x4E75);
+		a.EmitWord((ushort)opcode); // padding or incomplete MOVE.L
+		if (section.StartsWith("rom_", StringComparison.Ordinal)) a.MarkDataStart();
+		else if (section.EndsWith(",data", StringComparison.Ordinal)) a.MarkWritableDataStart();
+		else a.MarkBssStart();
+		a.Mark("static:sample");
+		a.EmitWord(0);
+		a.EmitWord(0);
+		var text = a.RenderAssembly(M68kCpuTarget.M68000);
+		Assert.Contains($"\tdc.w\t${opcode:X4}\r\n\r\n\tsection\t{section}\r\nC68K_static_003Asample:", text);
+		if (section.EndsWith(",bss", StringComparison.Ordinal)) Assert.Contains("\tds.b\t4", text);
+		var last = a.GetInstructionStream().Single(x => x.Offset == 2);
+		Assert.False(last.IsDecoded);
+		Assert.Equal(2, last.Length);
+	}
+
+	[Fact]
+	public void ByteExclusiveOrConsumesOneExtensionWordAndPreservesExtend()
+	{
+		var a = new M68kAssembler();
+		a.EmitWord(0x0A01);
+		a.EmitWord(0x0080);
+		var op = Assert.Single(a.GetInstructionStream());
+		Assert.True(op.IsDecoded);
+		Assert.Equal(4, op.Length);
+		var effects = M68kInstructionDataflow.GetEffects(op);
+		Assert.Equal(2, effects.UsesData);
+		Assert.Equal(2, effects.DefinesData);
+		Assert.Equal(M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend, effects.WritesConditions);
+	}
+
+	[Theory]
+	[InlineData(0xD2C8, false)] // ADDA.W A0,A1
+	[InlineData(0xD3C8, false)] // ADDA.L A0,A1
+	[InlineData(0x92C8, false)] // SUBA.W A0,A1
+	[InlineData(0x93C8, false)] // SUBA.L A0,A1
+	[InlineData(0xB2C8, true)]  // CMPA.W A0,A1
+	[InlineData(0xB3C8, true)]  // CMPA.L A0,A1
+	public void AddressArithmeticReadsBothAddressRegisters(int opcode, bool compare)
+	{
+		var a = new M68kAssembler();
+		a.EmitWord((ushort)opcode);
+		var op = Assert.Single(a.GetInstructionStream());
+		Assert.True(op.IsDecoded);
+		var effects = M68kInstructionDataflow.GetEffects(op);
+		Assert.Equal(3, effects.UsesAddress);
+		Assert.Equal(compare ? 0 : 2, effects.DefinesAddress);
+		Assert.Equal(0, effects.UsesData | effects.DefinesData);
+		Assert.Equal(compare ? M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend :
+			M68kConditionCodeSet.None, effects.WritesConditions);
+	}
+
+	[Theory]
+	[InlineData(0x4241)] // CLR.W D1
+	[InlineData(0x4281)] // CLR.L D1
+	[InlineData(0x4601)] // NOT.B D1
+	[InlineData(0x4641)] // NOT.W D1
+	[InlineData(0x4681)] // NOT.L D1
+	public void LogicalUnaryOperationsLeaveExtendAlone(int opcode)
+	{
+		var a = new M68kAssembler();
+		a.EmitWord((ushort)opcode);
+		var op = Assert.Single(a.GetInstructionStream());
+		Assert.True(op.IsDecoded);
+		var effects = M68kInstructionDataflow.GetEffects(op);
+		Assert.Equal(M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend, effects.WritesConditions);
+	}
+
+	[Theory]
+	[InlineData(0xE2A8, true)]  // LSR.L D1,D0
+	[InlineData(0xE360, true)]  // ASL.W D1,D0
+	[InlineData(0xE288, false)] // LSR.L #1,D0
+	[InlineData(0xE2B8, true)]  // ROR.L D1,D0
+	public void ShiftCountMayPreserveExtend(int opcode, bool live)
+	{
+		var a = new M68kAssembler();
+		a.EmitWord((ushort)opcode);
+		a.EmitWord(0xD582); // ADDX.L D2,D2
+		a.EmitWord(0x4E75);
+		var flow = M68kInstructionDataflow.Analyze(a);
+		Assert.True(flow.TryGetFacts(0, out var facts));
+		Assert.Equal(live, (facts.LiveConditionsBefore & M68kConditionCodeSet.Extend) != 0);
+	}
+
 	[Fact]
 	public void IndexedMoveReadsBothIndexExtensions()
 	{
@@ -440,6 +604,44 @@ public sealed class M68kInstructionDataflowTests
 			instruction.Opcode is 0x207C or 0x227C);
 	}
 
+	[Theory]
+	[InlineData(false, false)]
+	[InlineData(true, false)]
+	[InlineData(true, true)]
+	public void TailTransferRetainsItsArgumentsAndRestoredRegisters(bool known, bool needsBase)
+	{
+		var a = new M68kAssembler();
+		a.Mark("method:caller");
+		a.EmitWord(0x307C); // MOVEA.W #$2000,A0
+		a.EmitWord(0x2000);
+		a.EmitWord(0x2010); // MOVE.L (A0),D0
+		if (known)
+			a.SetInstructionEffects(a.Offset, new M68kInstructionEffects(
+				0xFD, 3, (ushort)(needsBase ? 0xFD : 0xFC), 3,
+				M68kConditionCodeSet.None, M68kConditionCodeSet.All,
+				M68kMemorySet.All, M68kMemorySet.All, 0, true, false) { IsRegisterTailCall = true });
+		a.EmitJmp("method:callee", external: false);
+		a.Mark("method:caller:end");
+		a.Mark("method:callee");
+		if (needsBase) a.EmitWord(0xD090); // ADD.L (A0),D0
+		a.EmitWord(0x4E75);
+		a.Mark("method:callee:end");
+		a.OptimizeForCpu(M68kCpuTarget.M68000,
+			peepholeOptimization: M68kPeepholeOptimizationMode.FixedPoint);
+		var code = a.GetInstructionStream();
+		Assert.Equal(known && !needsBase ? 0x2038 : 0x307C, code[0].Opcode);
+		Assert.Equal(0x2000, code[0].ExtensionWord);
+		if (known)
+		{
+			var jump = Assert.Single(code.Where(x => x.Kind == M68kInstructionKind.UnconditionalBranch));
+			Assert.True(a.TryGetInstructionEffects(jump.Offset, out var effects));
+			Assert.Equal(0xFD, effects.UsesData);
+			Assert.Equal(needsBase ? 0xFD : 0xFC, effects.UsesAddress);
+			Assert.Equal(M68kMemorySet.All, effects.ReadsMemory);
+			Assert.True(effects.IsBarrier);
+		}
+	}
+
 	[Fact]
 	public void FixedPointPreservesArgumentsBeforeCrossMethodTailTransfer()
 	{
@@ -750,11 +952,17 @@ public sealed class M68kInstructionDataflowTests
 		assembler.EmitWord(0xC188); // EXG D0,A0
 		assembler.EmitWord(0x4E75); // RTS observes both return registers
 
-		assembler.OptimizeForM68000();
-
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
 		Assert.Equal(2, assembly.Split("exg\td0,a0", StringSplitOptions.None).Length - 1);
 		Assert.Contains("adda.l\td0,a0", assembly, StringComparison.Ordinal);
+		var flow = M68kInstructionDataflow.Analyze(assembler);
+		Assert.True(flow.TryGetFacts(0, out var exchange));
+		Assert.Equal(1, exchange.Effects.UsesData & exchange.Effects.DefinesData & 1);
+		Assert.Equal(1, exchange.Effects.UsesAddress & exchange.Effects.DefinesAddress & 1);
+
+		assembler.OptimizeForM68000();
+		Assert.Equal(new ushort[] { 0xD088, 0x4E75 },
+			assembler.GetInstructionStream().Select(instruction => instruction.Opcode));
 	}
 
 	[Fact]
@@ -1364,9 +1572,9 @@ public sealed class M68kInstructionDataflowTests
 			sizeFirstLoops: sizeFirstLoops);
 		var linked = assembler.Link(0, new Dictionary<string, uint>());
 
-		Assert.Equal(
-			0x2F3C,
-			BinaryPrimitives.ReadUInt16BigEndian(linked.Bytes.AsSpan(2)));
+		// MOVE sets the flags itself, so the preceding TST is dead. PEA
+		// could not replace the push here because BEQ still consumes Z.
+		Assert.Equal("2F3C0000002A67", Convert.ToHexString(linked.Bytes.AsSpan(0, 7)));
 	}
 
 	[Fact]
@@ -1454,11 +1662,11 @@ public sealed class M68kInstructionDataflowTests
 	[InlineData(224, true)]
 	[InlineData(222, false)]
 	[InlineData(290, false)]
-	public void Mc68020SynthesizesSwapConstantOnlyNearCacheLimit(
+	public void Mc68020SynthesizesRotateConstantOnlyNearCacheLimit(
 		int loopBytes,
 		bool expectSynthesis)
 	{
-		var assembler = CreateConstantLoop(0x00010000, loopBytes, flagsAreLive: false);
+		var assembler = CreateConstantLoop(0x01000000, loopBytes, flagsAreLive: false);
 		var sizeFirstLoops = SelectSizeFirstLoop(assembler);
 
 		assembler.OptimizeForCpu(
@@ -1472,9 +1680,21 @@ public sealed class M68kInstructionDataflowTests
 		if (expectSynthesis)
 		{
 			Assert.Equal(
-				0x4840,
+				0xE098,
 				BinaryPrimitives.ReadUInt16BigEndian(linked.Bytes.AsSpan(2)));
 		}
+	}
+
+	[Theory]
+	[InlineData(222)]
+	[InlineData(224)]
+	[InlineData(290)]
+	public void Mc68020UsesSwapLiteralAcrossLoopSizes(int loopBytes)
+	{
+		var assembler = CreateConstantLoop(0x00010000, loopBytes, flagsAreLive: false);
+		assembler.OptimizeForCpu(M68kCpuTarget.M68020, sizeFirstLoops: SelectSizeFirstLoop(assembler));
+		var linked = assembler.Link(0, new Dictionary<string, uint>());
+		Assert.Equal(0x70014840u, BinaryPrimitives.ReadUInt32BigEndian(linked.Bytes));
 	}
 
 	[Fact]
@@ -1499,9 +1719,10 @@ public sealed class M68kInstructionDataflowTests
 	[Theory]
 	[InlineData(M68kCpuTarget.M68000)]
 	[InlineData(M68kCpuTarget.M68040)]
+	[InlineData(M68kCpuTarget.M68060)]
 	public void OtherCpusDoNotUseMc68020SizeFirstConstantSynthesis(M68kCpuTarget cpu)
 	{
-		var assembler = CreateConstantLoop(0x00010000, 224, flagsAreLive: false);
+		var assembler = CreateConstantLoop(0x01000000, 224, flagsAreLive: false);
 		var sizeFirstLoops = SelectSizeFirstLoop(assembler);
 
 		assembler.OptimizeForCpu(cpu, sizeFirstLoops: sizeFirstLoops);
@@ -2350,7 +2571,7 @@ public sealed class M68kInstructionDataflowTests
 
 		Assert.Equal(new ushort[]
 		{
-			0x220A, 0x2041, 0xD1CD, 0x208C,
+			0x204A, 0xD1CD, 0x208C,
 			0x7000, 0x7200, 0x4E75,
 			0x2F02, 0x242F, 0x000C, 0x202F, 0x0008, 0x2041,
 			0x2202, 0xD1C0, 0x2081, 0x241F, 0x4E75,
@@ -2399,7 +2620,7 @@ public sealed class M68kInstructionDataflowTests
 
 		Assert.Equal(new ushort[]
 		{
-			0x220A, 0x2041, 0xD1CD, 0x200C, 0x1080,
+			0x204A, 0xD1CD, 0x200C, 0x1080,
 			0x7000, 0x7200, 0x4E75,
 			0x2F02, 0x242F, 0x000C, 0x202F, 0x0008, 0x2041,
 			0x7200, 0x1202, 0xD1C0, 0x1081, 0x241F, 0x4E75,
@@ -2448,7 +2669,7 @@ public sealed class M68kInstructionDataflowTests
 
 		Assert.Equal(new ushort[]
 		{
-			0x220A, 0x2041, 0xD1CD, 0x308C,
+			0x204A, 0xD1CD, 0x308C,
 			0x7000, 0x7200, 0x4E75,
 			0x2F02, 0x242F, 0x000C, 0x202F, 0x0008, 0x2041,
 			0x7200, 0x3202, 0xD1C0, 0x3081, 0x241F, 0x4E75,
@@ -2705,7 +2926,7 @@ public sealed class M68kInstructionDataflowTests
 	}
 
 	[Fact]
-	public void PreservesDataImmediateWhenExtendConditionIsLive()
+	public void SynthesizesDataImmediateWithoutClobberingLiveExtend()
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x243C); // MOVE.L #135,D2
@@ -2720,8 +2941,9 @@ public sealed class M68kInstructionDataflowTests
 
 		assembler.OptimizeForM68000();
 
-		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
-		Assert.Contains("move.l\t#$00000087,d2", assembly, StringComparison.Ordinal);
+		// MOVEQ #120,D2 / NOT.B D2 produces $87 and preserves X for ADDX.
+		Assert.Equal("74784602D1814E75",
+			Convert.ToHexString(assembler.Link(0, new Dictionary<string, uint>()).Bytes));
 	}
 
 	[Fact]
@@ -3409,7 +3631,7 @@ public sealed class M68kInstructionDataflowTests
 
 		var assembly = assembler.RenderAssembly(cpu);
 		Assert.Contains(
-			"movea.l\t4(a7),a0\r\n\tmovea.l\ta0,a1\r\n\tmove.l\td4,d0",
+			"movea.l\t4(a7),a0\r\n\tmove.l\ta0,d3\r\n\tmove.l\td4,d0\r\n\tmove.l\ta0,d2\r\n\trts",
 			assembly,
 			StringComparison.Ordinal);
 		Assert.DoesNotContain("move.l\t4(a7),d0", assembly, StringComparison.Ordinal);
@@ -3820,6 +4042,7 @@ public sealed class M68kInstructionDataflowTests
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x7404); // MOVEQ #4,D2
 		assembler.EmitWord(0xD482); // ADD.L D2,D2
+		assembler.EmitWord(0xD181); // ADDX.L D1,D0 observes the original carry
 		assembler.EmitWord(0x4E75); // RTS
 
 		assembler.OptimizeForM68000();
@@ -3885,6 +4108,7 @@ public sealed class M68kInstructionDataflowTests
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x7404); // MOVEQ #4,D2
 		assembler.EmitWord(0x9482); // SUB.L D2,D2
+		assembler.EmitWord(0xD181); // ADDX.L D1,D0 observes the original carry
 		assembler.EmitWord(0x4E75); // RTS
 
 		assembler.OptimizeForM68000();
@@ -3892,7 +4116,7 @@ public sealed class M68kInstructionDataflowTests
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
 		Assert.DoesNotContain("subq.l\t#4,d2", assembly, StringComparison.Ordinal);
 		Assert.Contains("moveq\t#4,d2", assembly, StringComparison.Ordinal);
-		Assert.Contains("sub.w\td2,d2", assembly, StringComparison.Ordinal);
+		Assert.Contains("sub.l\td2,d2", assembly, StringComparison.Ordinal);
 	}
 
 	[Fact]
@@ -4391,7 +4615,8 @@ public sealed class M68kInstructionDataflowTests
 		assembler.EmitLong(0x000000FF);
 		assembler.EmitWord(0x0080); // ORI.L #$0000007F,D0
 		assembler.EmitLong(0x0000007F);
-		assembler.EmitBranch(M68kCondition.Equal, "done");
+		// ORI forces a nonzero result, but the sign is still unknown.
+		assembler.EmitBranch(M68kCondition.Minus, "done");
 		assembler.EmitWord(0x4E75); // RTS
 		assembler.Mark("done");
 		assembler.EmitWord(0x4E75); // RTS
@@ -4966,6 +5191,7 @@ public sealed class M68kInstructionDataflowTests
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x700A); // MOVEQ #10,D0
+		assembler.EmitWord(0x2080); // MOVE.L D0,(A0) exposes the input before the add
 		assembler.EmitWord(0x0680); // ADDI.L #-3,D0
 		assembler.EmitLong(unchecked((uint)-3));
 		assembler.EmitWord(0x4E75); // D0 remains live
@@ -5956,14 +6182,16 @@ public sealed class M68kInstructionDataflowTests
 	}
 
 	[Theory]
-	[InlineData(0xE188)]
-	[InlineData(0xE088)]
-	public void KeepsLongShiftBySixteenWhenItsConditionCodesAreLive(ushort opcode)
+	[InlineData(0xE188, false)]
+	[InlineData(0xE088, false)]
+	[InlineData(0xE188, true)]
+	[InlineData(0xE088, true)]
+	public void ShiftsBySixteenRespectTheObservedCondition(ushort opcode, bool carry)
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(opcode); // LSL.L or LSR.L #8,D0
 		assembler.EmitWord(opcode);
-		assembler.EmitBranch(M68kCondition.Equal, "done");
+		assembler.EmitBranch(carry ? M68kCondition.CarrySet : M68kCondition.Equal, "done");
 		assembler.EmitWord(0x7201); // Preserve a distinct fallthrough.
 		assembler.Mark("done");
 		assembler.EmitWord(0x4E75); // RTS
@@ -5971,6 +6199,12 @@ public sealed class M68kInstructionDataflowTests
 		assembler.OptimizeForM68000();
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
+		if (!carry && opcode == 0xE088)
+		{
+			// SWAP publishes the same Z as the logical right shift.
+			Assert.Contains("clr.w\td0\r\n\tswap\td0\r\n\tbeq", assembly, StringComparison.Ordinal);
+			return;
+		}
 		Assert.Equal(
 			2,
 			assembly.Split(opcode == 0xE188 ? "lsl.l\t#8,d0" : "lsr.l\t#8,d0", StringSplitOptions.None).Length - 1);
@@ -6270,6 +6504,7 @@ public sealed class M68kInstructionDataflowTests
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x700A); // MOVEQ #10,D0
+		assembler.EmitWord(0x2080); // MOVE.L D0,(A0) exposes the input before the add
 		assembler.EmitWord(0x0680); // ADDI.L #20,D0
 		assembler.EmitLong(20);
 		assembler.EmitWord(0x4E75); // RTS
@@ -6287,6 +6522,7 @@ public sealed class M68kInstructionDataflowTests
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x203C); // MOVE.L #$0000FFFF,D0
 		assembler.EmitLong(0x0000_FFFF);
+		assembler.EmitWord(0x2080); // MOVE.L D0,(A0) exposes the input before the add
 		assembler.EmitWord(0x0680); // ADDI.L #1,D0
 		assembler.EmitLong(1);
 		assembler.EmitWord(0x4E75); // RTS
@@ -6351,6 +6587,7 @@ public sealed class M68kInstructionDataflowTests
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x7001); // MOVEQ #1,D0
+		assembler.EmitWord(0x2080); // MOVE.L D0,(A0) exposes the input before the add
 		assembler.EmitWord(0x0680); // ADDI.L #$FFFFFFFF,D0
 		assembler.EmitLong(0xFFFF_FFFF);
 		assembler.EmitWord(0x4E75); // RTS
@@ -6687,9 +6924,12 @@ public sealed class M68kInstructionDataflowTests
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(opcode);
 		assembler.EmitLong(immediate);
-		assembler.EmitBranch(M68kCondition.Equal, "single-bit-live:exit");
-		assembler.EmitWord(0x4E71); // NOP
-		assembler.Mark("single-bit-live:exit");
+		// A known conditional branch can be eliminated. Keep a real
+		// consumer of Z, including when ORI always sets the sign bit.
+		assembler.EmitWord(0x57C1); // SEQ D1
+		assembler.SetInstructionEffects(assembler.Offset, new(3, 0, 128, 128,
+			M68kConditionCodeSet.None, M68kConditionCodeSet.None,
+			M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
 		assembler.EmitWord(0x4E75); // RTS
 
 		assembler.OptimizeForCpu(M68kCpuTarget.M68020);
@@ -6712,6 +6952,29 @@ public sealed class M68kInstructionDataflowTests
 
 		Assert.Contains("eori.l\t#$C0000000,d0", assembly, StringComparison.Ordinal);
 		Assert.DoesNotContain("bchg", assembly, StringComparison.Ordinal);
+	}
+
+	[Theory]
+	[InlineData(0x4C01, 0x0800, false)]
+	[InlineData(0x4C41, 0x0802, true)]
+	[InlineData(0x4C41, 0x0002, true)]
+	public void LongArithmeticHasExplicitDataOperands(int opcode, int extension, bool divide)
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitWord((ushort)opcode);
+		assembler.EmitWord((ushort)extension);
+		var op = Assert.Single(assembler.GetInstructionStream());
+		Assert.True(op.IsDecoded);
+		var effects = M68kInstructionDataflow.GetEffects(op);
+		Assert.Equal(divide ? 7 : 3, effects.UsesData);
+		Assert.Equal(divide ? 5 : 1, effects.DefinesData);
+		Assert.Equal(0, effects.UsesAddress | effects.DefinesAddress);
+		Assert.Equal(M68kMemorySet.None, effects.ReadsMemory | effects.WritesMemory);
+		Assert.Equal(M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend, effects.WritesConditions);
+		Assert.Equal(divide ? M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero
+			: M68kConditionCodeSet.None, effects.ReadsConditions);
+		Assert.Equal(divide, effects.IsBarrier);
+		Assert.Equal(!divide, effects.CanRemoveWhenOutputsDead);
 	}
 
 	[Fact]
@@ -7501,7 +7764,7 @@ public sealed class M68kInstructionDataflowTests
 		var assembler = new M68kAssembler();
 		assembler.EmitWord((ushort)loadOpcode); // MOVE.size 4(A4),D0
 		assembler.EmitWord(4);
-		assembler.Mark("unwind_site"); // Unreferenced diagnostic annotation.
+		assembler.Mark("method:forward:IL_0004"); // Unreferenced diagnostic annotation.
 		assembler.EmitWord((ushort)copyOpcode); // MOVE.size D0,D1
 		assembler.EmitWord(0x7020); // MOVEQ #32,D0 ends the temporary live range.
 		assembler.EmitWord(0x4E75); // RTS
@@ -7678,7 +7941,7 @@ public sealed class M68kInstructionDataflowTests
 		assembler.OptimizeForM68000();
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
-		Assert.Contains("dc.w\t$D1C8", assembly, StringComparison.Ordinal);
+		Assert.Contains("movea.l\ta5,a0\r\n\tadda.l\ta0,a0\r\n\tmove.l\td1,(a0)", assembly, StringComparison.Ordinal);
 	}
 
 	[Fact]
@@ -7817,20 +8080,31 @@ public sealed class M68kInstructionDataflowTests
 		Assert.DoesNotContain("move.l\td2,d0", assembly, StringComparison.Ordinal);
 	}
 
-	[Fact]
-	public void KeepsDataCopyWhenStoreAddressUsesTemporaryAsIndex()
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void IndexedStoreCoalescesBothOperandsOnlyWhenTheCopyDies(bool live)
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x2002); // MOVE.L D2,D0
 		assembler.EmitWord(0x1380); // MOVE.B D0,0(A1,D0.L)
 		assembler.EmitWord(0x0800);
-		assembler.EmitWord(0x7000); // End the temporary live range.
+		if (!live) assembler.EmitWord(0x7000); // End the temporary live range.
 		assembler.EmitWord(0x4E75); // RTS
 
 		assembler.OptimizeForM68000();
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
-		Assert.Contains("move.l\td2,d0", assembly, StringComparison.Ordinal);
+		if (live)
+		{
+			Assert.Contains("move.l\td2,d0", assembly, StringComparison.Ordinal);
+			Assert.Contains("(a1,d0.l)", assembly, StringComparison.Ordinal);
+		}
+		else
+		{
+			Assert.DoesNotContain("move.l\td2,d0", assembly, StringComparison.Ordinal);
+			Assert.Contains("move.b\td2,(a1,d2.l)", assembly, StringComparison.Ordinal);
+		}
 	}
 
 	[Fact]
@@ -7890,7 +8164,7 @@ public sealed class M68kInstructionDataflowTests
 	}
 
 	[Fact]
-	public void KeepsLongImmediateWhenByteResultUpperBitsAreObserved()
+	public void RetainsZeroUpperBytesWhenByteResultIsObservedAsLong()
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x203C); // MOVE.L #$000000A5,D0
@@ -7898,13 +8172,15 @@ public sealed class M68kInstructionDataflowTests
 		assembler.EmitWord(0xB700); // EOR.B D3,D0
 		assembler.EmitWord(0x2800); // MOVE.L D0,D4 observes the upper bytes
 		assembler.EmitWord(0x7000); // End D0's live range.
+		assembler.SetInstructionEffects(assembler.Offset, new(17, 0, 0, 128, M68kConditionCodeSet.All,
+			M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
 		assembler.EmitWord(0x4E75); // RTS
 
 		assembler.OptimizeForM68000();
 
-		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
-		Assert.Contains("move.l\t#$000000A5,d0", assembly, StringComparison.Ordinal);
-		Assert.DoesNotContain("moveq\t#-91,d0", assembly, StringComparison.Ordinal);
+		// A negative MOVEQ alone would pollute D4's high bytes.
+		Assert.Equal("785A4604B70470004E75",
+			Convert.ToHexString(assembler.Link(0, new Dictionary<string, uint>()).Bytes));
 	}
 
 	[Fact]

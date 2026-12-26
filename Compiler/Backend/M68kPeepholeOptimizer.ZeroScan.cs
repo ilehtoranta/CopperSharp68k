@@ -7,6 +7,63 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // A word or long cursor advanced from its own base differs from
+    // that base by an exact multiple of the stride, even after address
+    // wraparound. Signed division needs no rounding correction here.
+    private bool TryFoldScannedDistance(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 8 >= code.Count || (code[i].Opcode & 0xF1F8) != 0x2040) return false;
+        int basis = code[i].Opcode & 7, cursor = code[i].Opcode >> 9 & 7;
+        int test = code[i + 1].Opcode;
+        int width = test == (0x4A58 | cursor) ? 2 : test == (0x4A98 | cursor) ? 4 : 0;
+        var back = code[i + 2];
+        if (cursor == 7 || width == 0 || (back.Opcode & 0xFF00) != 0x6600 ||
+            back.TargetOffset != code[i + 1].Offset || !TryGetBranch(back.Offset, out var repeat) ||
+            code[i + 3].Opcode != (0x5188 | width << 9 | cursor) ||
+            code[i + 4].Opcode != (0x91C0 | cursor << 9 | basis) ||
+            code[i + 5].Opcode != (0x2008 | cursor)) return false;
+
+        var first = code[i + 6];
+        var second = code[i + 7];
+        int shift = width == 2 ? 0xE280 : 0xE480;
+        int end = code[i + 8].Offset;
+        bool native = _cpu != M68kCpuTarget.M68000 && first.Opcode == (0x7200 | width) &&
+            second.Opcode == 0x4C41 && second.ExtensionWord == 0x0802;
+        if (native)
+        {
+            // DIVS.L D1,D2:D0 also writes the remainder.
+            if (!flow.TryGetFacts(second.Offset, out var result) || (result.LiveDataAfter & 6) != 0 ||
+                result.LiveConditionsAfter != M68kConditionCodeSet.None) return false;
+        }
+        else
+        {
+            var divide = code[i + 8];
+            if ((first.Opcode & 0xFF00) != 0x6A00 || first.TargetOffset != end ||
+                !TryGetBranch(first.Offset, out _) || second.Opcode != (0x5080 | (width - 1) << 9) ||
+                divide.Opcode != shift || !PlainOperand(divide) ||
+                !flow.TryGetFacts(divide.Offset, out var result) ||
+                (result.LiveConditionsAfter & (M68kConditionCodeSet.Extend | M68kConditionCodeSet.Carry)) != 0)
+                return false;
+        }
+        int saved = end - first.Offset - (native ? 2 : 0);
+        if (saved <= 0 || RisksLoopPadding(end, saved) ||
+            !HasSingleLoopEntry(code[i].Offset, end, repeat, back.Offset, back.Offset) ||
+            HasNamedEntry(code[i].Offset, end)) return false;
+        for (int j = i; j < i + 8; j++)
+        {
+            var op = code[j];
+            if (op.Offset + op.Length != code[j + 1].Offset || !op.IsDecoded || HasInternalLabel(op) ||
+                HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                j != i + 2 && (native || j != i + 6) && op.Kind != M68kInstructionKind.Normal)
+                return false;
+        }
+        if (native) _buffer.WriteWord(first.Offset, shift);
+        MoveLabelsToOffset(end - saved, end, native ? first.Offset : end);
+        _buffer.RemoveBytes(end - saved, saved);
+        return true;
+    }
+
     // Test exactly one element per trip. The cursor points just beyond
     // the zero, so correct it once on exit. No word-sized trip limit.
     private bool TryFoldZeroScan(IReadOnlyList<M68kEmittedInstruction> code, int start,
@@ -59,12 +116,18 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             int tail = at;
             if (TryScaledIndex(code, ref tail, code.Count, index, false, out int temp,
-                    out int scale, out _) && scale == width && temp != basis && tail + 1 < code.Count &&
-                code[tail].Opcode == (0xD080 | temp << 9 | basis))
+                    out int scale, out _, allowDestructive: true) &&
+                scale == width && temp != basis && tail + 1 < code.Count)
             {
-                address = true;
-                result = temp;
-                at = tail + 1;
+                // Allocation can add the scaled offset into the base
+                // or add the base into the scaled offset.
+                int add = code[tail].Opcode;
+                if (add == (0xD080 | temp << 9 | basis) || add == (0xD080 | basis << 9 | temp))
+                {
+                    address = true;
+                    result = add >> 9 & 7;
+                    at = tail + 1;
+                }
             }
         }
         // Compute directly in the return register when the original

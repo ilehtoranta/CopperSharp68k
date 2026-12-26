@@ -14,13 +14,13 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kStreamLoopTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(20, 2096, 20, 587, 20, 197, 20, 197, nameof(StreamLoopFixture.Stride))]
-    [CpuBudget(24, 2352, 24, 715, 24, 197, 24, 197, nameof(StreamLoopFixture.Field))]
-    [CpuBudget(22, 1720, 22, 589, 22, 134, 22, 134, nameof(StreamLoopFixture.Reverse))]
+    [CpuBudget(18, 2092, 18, 586, 18, 196, 18, 196, nameof(StreamLoopFixture.Stride))]
+    [CpuBudget(22, 2348, 22, 714, 22, 196, 22, 196, nameof(StreamLoopFixture.Field))]
+    [CpuBudget(20, 1716, 20, 588, 20, 133, 20, 133, nameof(StreamLoopFixture.Reverse))]
     [CpuBudget(26, 2120, 28, 658, 26, 134, 26, 134, nameof(StreamLoopFixture.CopyBack))]
-    [CpuBudget(40, 1516, 44, 666, 40, 140, 40, 140, nameof(StreamLoopFixture.Compare))]
-    [CpuBudget(34, 1504, 40, 665, 34, 137, 34, 137, nameof(StreamLoopFixture.CompareWords))]
-    [CpuBudget(34, 2016, 40, 665, 34, 137, 34, 137, nameof(StreamLoopFixture.CompareLongs))]
+    [CpuBudget(32, 1500, 32, 660, 32, 136, 32, 136, nameof(StreamLoopFixture.Compare))]
+    [CpuBudget(32, 1500, 32, 660, 32, 136, 32, 136, nameof(StreamLoopFixture.CompareWords))]
+    [CpuBudget(32, 2012, 32, 660, 32, 136, 32, 136, nameof(StreamLoopFixture.CompareLongs))]
     public void StreamLoops(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry)
     {
@@ -35,6 +35,8 @@ public sealed class M68kStreamLoopTests(ITestOutputHelper output)
         var a = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        M68kBudgetChecks.AssertAllocation(image);
+        M68kBudgetChecks.AssertStackFree(a);
         output.WriteLine(a.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x100000);

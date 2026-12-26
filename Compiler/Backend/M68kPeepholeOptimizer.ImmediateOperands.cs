@@ -58,6 +58,47 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // For a scaled offset, add the displacement in elements before
+    // scaling when it becomes a quick immediate. The wrapped result and
+    // N/Z agree. Carry, overflow and extend can differ.
+    private bool TryFoldScaledDisplacement(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var scale = code[i];
+        int reg = scale.Opcode & 7;
+        int shift = scale.Opcode == (0xD080 | reg << 9 | reg) ? 1 :
+            (scale.Opcode & 0xF1F0) == 0xE180 ? ImmediateShiftCount(scale.Opcode) : 0;
+        if (shift == 0) return false;
+
+        var add = code[i + 1];
+        int scratch = -1, delta;
+        if ((add.Opcode & 0xF100) == 0x7000 && i + 2 < code.Count)
+        {
+            scratch = add.Opcode >> 9 & 7;
+            if (reg == scratch || !CanFoldOperands(add, code[i + 2])) return false;
+            delta = unchecked((sbyte)add.Opcode);
+            add = code[i + 2];
+            if (add.Opcode == (0x9080 | reg << 9 | scratch)) delta = -delta;
+            else if (add.Opcode != (0xD080 | reg << 9 | scratch)) return false;
+        }
+        else
+        {
+            if (add.Length != 6 || (add.Opcode & 7) != reg ||
+                (add.Opcode & 0xFFF8) is not (0x0680 or 0x0480)) return false;
+            delta = unchecked((int)add.ExtensionLong);
+            if ((add.Opcode & 0x0200) == 0) delta = unchecked(-delta);
+        }
+
+        int amount = delta >> shift, end = add.Offset + add.Length;
+        if (amount is < -8 or 0 or > 8 || amount << shift != delta ||
+            !CanFoldOperands(scale, code[i + 1]) || !flow.TryGetFacts(add.Offset, out var output) ||
+            (output.LiveConditionsAfter & ArithmeticSideFlags) != 0 ||
+            scratch >= 0 && ((output.LiveDataAfter & (1 << scratch)) != 0 || RisksLoopPadding(end, 2)))
+            return false;
+        int quick = (amount > 0 ? 0x5080 : 0x5180) | (Math.Abs(amount) & 7) << 9 | reg;
+        return ReplaceRegisterSequence(scale.Offset, end, [quick, scale.Opcode], null);
+    }
+
     // Only the low byte/word survives the mask or store. Arithmetic in
     // that width has the same residue, but may produce a different X.
     private bool TryFoldModularImmediate(IReadOnlyList<M68kEmittedInstruction> code, int i,
@@ -122,7 +163,7 @@ internal sealed partial class M68kPeepholeOptimizer
         M68kInstructionDataflow flow)
     {
         var first = code[i];
-        if (!Decode(first, out int kind, out uint left)) return false;
+        if (!DecodeImmediate(first, out int kind, out uint left)) return false;
         int reg = first.Opcode & 7, firstSize = first.Opcode >> 6 & 3;
         uint firstMask = firstSize switch { 0 => 255, 1 => 65535, _ => uint.MaxValue };
         for (int j = i + 1; j < code.Count && j <= i + 3; j++)
@@ -136,7 +177,7 @@ internal sealed partial class M68kPeepholeOptimizer
             int size = firstSize;
             uint mask = firstMask;
             int finalSize = last.Opcode >> 6 & 3;
-            if (reg != (last.Opcode & 7) || !Decode(last, out int other, out uint right) ||
+            if (reg != (last.Opcode & 7) || !DecodeImmediate(last, out int other, out uint right) ||
                 !flow.TryGetFacts(last.Offset, out var facts)) break;
             if (size != finalSize)
             {
@@ -220,36 +261,210 @@ internal sealed partial class M68kPeepholeOptimizer
             0x200 => input & operand,
             _ => input ^ operand
         };
+    }
 
-        static bool Decode(M68kEmittedInstruction op, out int kind, out uint value)
+    private static bool DecodeImmediate(M68kEmittedInstruction op, out int kind, out uint value)
+    {
+        kind = op.Opcode & 0xFF00;
+        value = 0;
+        int size = op.Opcode >> 6 & 3;
+        if ((op.Opcode & 0x38) != 0 || size == 3) return false;
+        if (kind == 0x4600 && op.Length == 2)
         {
-            kind = op.Opcode & 0xFF00;
-            value = 0;
-            int size = op.Opcode >> 6 & 3;
-            if ((op.Opcode & 0x38) != 0 || size == 3) return false;
-            if (kind == 0x4600 && op.Length == 2)
-            {
-                kind = 0xA00;
-                value = uint.MaxValue;
-                return true;
-            }
-            if ((op.Opcode >> 12) == 5 && op.Length == 2)
-            {
-                value = (uint)(op.Opcode >> 9 & 7);
-                if (value == 0) value = 8;
-                if ((op.Opcode & 256) != 0) value = unchecked(0u - value);
-                kind = 0x600;
-                return true;
-            }
-            if (kind is not (0 or 0x200 or 0x400 or 0x600 or 0xA00) ||
-                op.Length != (size == 2 ? 6 : 4)) return false;
-            value = size == 2 ? op.ExtensionLong : op.ExtensionWord;
-            if (kind == 0x400)
-            {
-                value = unchecked(0u - value);
-                kind = 0x600;
-            }
+            kind = 0xA00;
+            value = uint.MaxValue;
             return true;
         }
+        if ((op.Opcode >> 12) == 5 && op.Length == 2)
+        {
+            value = (uint)(op.Opcode >> 9 & 7);
+            if (value == 0) value = 8;
+            if ((op.Opcode & 256) != 0) value = unchecked(0u - value);
+            kind = 0x600;
+            return true;
+        }
+        if (kind is not (0 or 0x200 or 0x400 or 0x600 or 0xA00) ||
+            op.Length != (size == 2 ? 6 : 4)) return false;
+        value = size == 2 ? op.ExtensionLong : op.ExtensionWord;
+        if (kind == 0x400)
+        {
+            value = unchecked(0u - value);
+            kind = 0x600;
+        }
+        return true;
+    }
+
+    // Allocation may expose a short constant calculation that crosses
+    // partial writes and copies. Every overwritten bit must be known.
+    // Untouched high bits still belong to the incoming register.
+    private bool TryFoldRegisterConstants(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var seed = code[i];
+        if ((seed.Opcode & 0xF100) != 0x7000 &&
+            (seed.Opcode & 0xF1FF) is not (0x103C or 0x303C or 0x203C)) return false;
+        Span<uint> values = stackalloc uint[8];
+        Span<uint> masks = stackalloc uint[8];
+        masks.Clear();
+        values.Clear();
+        int written = 0, end = 0, reg = 0;
+        bool setsExtend = false;
+        uint value = 0, mask = 0;
+        for (int j = i; j < code.Count && j < i + 32; j++)
+        {
+            var op = code[j];
+            if (j == i ? !PlainOperand(op) : !CanFoldOperands(code[j - 1], op)) break;
+            if (!flow.TryGetFacts(op.Offset, out var facts) || !facts.Effects.CanRemoveWhenOutputsDead ||
+                !EvaluateRegisterOperation(op, values, masks, out int dst, out uint bits, out uint result) ||
+                facts.Effects.DefinesData != (1 << dst)) break;
+            values[dst] = (values[dst] & ~bits) | (result & bits);
+            masks[dst] |= bits;
+            written |= 1 << dst;
+            setsExtend |= (facts.Effects.WritesConditions & M68kConditionCodeSet.Extend) != 0;
+            int live = facts.LiveDataAfter & written;
+            if (j == i || !System.Numerics.BitOperations.IsPow2((uint)live)) continue;
+
+            int output = System.Numerics.BitOperations.TrailingZeroCount((uint)live);
+            // MULU.W and MULS.W set NZVC on the long result exactly
+            // like MOVE.L. A literal of the same size still removes a
+            // multiply and can expose a short address displacement.
+            bool product = dst == output && (op.Opcode & 0xF0C0) == 0xC0C0;
+            if (!facts.ConditionsAreDeadAfter && (!product || setsExtend)) continue;
+            int length = masks[output] != uint.MaxValue ? 4 :
+                unchecked((int)values[output]) is >= -128 and <= 127 ? 2 : 6;
+            int next = op.Offset + op.Length;
+            int saved = next - seed.Offset - length;
+            if (saved < 0 || saved == 0 && !product || RisksLoopPadding(next, saved) ||
+                setsExtend && !CanDiscardExtend(code, j + 1, next, flow)) continue;
+            (end, reg, mask, value) = (next, output, masks[output], values[output]);
+        }
+        if (end == 0 || _assembler.HasRequestedAlignmentInRange(seed.Offset + 1, end) ||
+            !CanFoldAcrossUnreferencedIlLabels(seed.Offset, end)) return false;
+
+        int dest = reg << 9;
+        List<int> words = mask switch
+        {
+            255 => [0x103C | dest, (int)value],
+            65535 => [0x303C | dest, (int)value],
+            _ when unchecked((int)value) is >= -128 and <= 127 => [0x7000 | dest | (int)(value & 255)],
+            _ => [0x203C | dest, (int)(value >> 16), (int)(value & 65535)]
+        };
+        return ReplaceRegisterSequence(seed.Offset, end, words, null, allowEqualSize: true);
+    }
+
+    // A replacement MOVE never writes X. Raw assembler helpers may use
+    // an explicit arithmetic instruction to clear X before an unannotated
+    // RTS. Keep that writer unless another instruction replaces it or a
+    // declared return convention confirms X is unobserved.
+    private bool CanDiscardExtend(IReadOnlyList<M68kEmittedInstruction> code, int first,
+        int offset, M68kInstructionDataflow flow)
+    {
+        for (int i = first; i < code.Count && i < first + 32; i++)
+        {
+            var op = code[i];
+            if (op.Offset != offset || !flow.TryGetFacts(op.Offset, out var facts)) return false;
+            if (op.Kind == M68kInstructionKind.Return)
+                return _assembler.TryGetInstructionEffects(op.Offset, out var contract) &&
+                    (contract.ReadsConditions & M68kConditionCodeSet.Extend) == 0;
+            if (op.Kind != M68kInstructionKind.Normal || facts.Effects.IsBarrier) return false;
+            if ((facts.Effects.WritesConditions & M68kConditionCodeSet.Extend) != 0) return true;
+            offset += op.Length;
+        }
+        return false;
+    }
+
+    private bool EvaluateRegisterOperation(M68kEmittedInstruction op,
+        ReadOnlySpan<uint> values, ReadOnlySpan<uint> masks, out int dst, out uint bits, out uint result)
+    {
+        int word = op.Opcode, src = word & 7, size = word >> 6 & 3;
+        dst = word >> 9 & 7;
+        bits = uint.MaxValue;
+        result = 0;
+        if ((word & 0xF100) == 0x7000)
+        {
+            result = unchecked((uint)(sbyte)word);
+            return true;
+        }
+        int width = DataMoveWidth(word);
+        if (width != 0)
+        {
+            bits = WidthMask(width);
+            if ((word & 63) == 0x3C) result = width == 4 ? op.ExtensionLong : op.ExtensionWord;
+            else if ((word & 0x38) == 0 && masks[src] >= bits) result = values[src];
+            else return false;
+            return true;
+        }
+        int kind = word & 0xFFF8;
+        if (kind is 0x4880 or 0x48C0 or 0x49C0 or 0x4840)
+        {
+            if (kind == 0x49C0 && _cpu == M68kCpuTarget.M68000) return false;
+            dst = src;
+            if (kind == 0x4880) bits = 65535;
+            if (masks[src] < (kind == 0x4840 ? uint.MaxValue : kind == 0x48C0 ? 65535u : 255u)) return false;
+            result = kind switch
+            {
+                0x4840 => System.Numerics.BitOperations.RotateLeft(values[src], 16),
+                0x48C0 => unchecked((uint)(short)values[src]),
+                _ => unchecked((uint)(sbyte)values[src])
+            };
+            return true;
+        }
+        bool immediateProduct = (word & 0xF0FF) == 0xC0FC && op.Length == 4;
+        if ((word & 0xF0F8) == 0xC0C0 || immediateProduct)
+        {
+            if (masks[dst] < 65535 || !immediateProduct && masks[src] < 65535) return false;
+            uint factor = immediateProduct ? op.ExtensionWord : values[src];
+            result = (word & 0x100) == 0
+                ? unchecked((uint)(ushort)values[dst] * (ushort)factor)
+                : unchecked((uint)((short)values[dst] * (short)factor));
+            return true;
+        }
+        if (size == 3) return false;
+        bits = WidthMask(1 << size);
+        if (DecodeImmediate(op, out int operation, out uint operand))
+        {
+            dst = src;
+        }
+        else if ((word & 0xF138) is 0xD000 or 0x9000 or 0x8000 or 0xC000 or 0xB100)
+        {
+            if ((word & 0xF000) == 0xB000) (src, dst) = (dst, src);
+            if (masks[src] < bits) return false;
+            operand = values[src];
+            operation = (word & 0xF000) switch
+            {
+                0x8000 => 0, 0xC000 => 0x200, 0x9000 => 0x400, 0xD000 => 0x600, _ => 0xA00
+            };
+        }
+        else if ((word & 0xF030) == 0xE000)
+        {
+            dst = src;
+            int count = ImmediateShiftCount(word);
+            uint input = values[dst] & bits;
+            if ((word & 0x100) != 0) result = input << count;
+            else if ((word & 8) != 0) result = input >> count;
+            else
+            {
+                int sign = 32 - (8 << size);
+                result = unchecked((uint)((int)(input << sign) >> sign >> count));
+            }
+            return masks[dst] >= bits;
+        }
+        else if ((word & 0xFF38) == 0x4400)
+        {
+            dst = src;
+            result = unchecked(0u - values[dst]);
+            return masks[dst] >= bits;
+        }
+        else return false;
+        if (masks[dst] < bits) return false;
+        result = operation switch
+        {
+            0 => values[dst] | operand,
+            0x200 => values[dst] & operand,
+            0x400 => unchecked(values[dst] - operand),
+            0x600 => unchecked(values[dst] + operand),
+            _ => values[dst] ^ operand
+        };
+        return true;
     }
 }

@@ -7,18 +7,19 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
-    private static bool ReadDistanceInputs(IReadOnlyList<M68kEmittedInstruction> code,
+    private bool ReadDistanceInputs(IReadOnlyList<M68kEmittedInstruction> code,
         ref int at, int end, int index, M68kInstructionDataflow flow,
-        out StreamSample left, out StreamSample? right, out int result, bool window = false)
+        out StreamSample left, out StreamSample? right, out int result, int windowStart = -1)
     {
+        bool window = windowStart >= 0;
         left = default;
         right = null;
         result = -1;
-        if (!TryStreamPointer(code, ref at, end, index, out var src, window) ||
+        if (!TryWindowPointer(code, ref at, end, index, flow, windowStart, out var src, out _) ||
             !ReadStreamSample(code, ref at, end, src, out left, window)) return false;
         result = left.Value;
         int next = at;
-        if (!TryStreamPointer(code, ref next, end, index, out var other, window)) return true;
+        if (!TryWindowPointer(code, ref next, end, index, flow, windowStart, out var other, out int zero)) return true;
         if (other.Stride != src.Stride || !window && other.Offset != 0 || next >= end ||
             (other.Temp & (1 << result)) != 0) return false;
         if (src.Stride == 4 && code[next].Opcode == (0x9080 | result << 9 | other.LoadMode))
@@ -27,7 +28,8 @@ internal sealed partial class M68kPeepholeOptimizer
             at = next + 1;
             return true;
         }
-        if (!ReadStreamSample(code, ref next, end, other, out var second, window) || second.Signed != left.Signed)
+        if (!ReadStreamSample(code, ref next, end, other, out var second, window, left.Signed ? -1 : zero) ||
+            second.Signed != left.Signed)
             return false;
         if (!PreservesSamples(code, at, next, 1 << result, flow)) return false;
         if (next < end && (code[next].Opcode & 0xF1FF) == (0x2000 | result))
@@ -114,12 +116,8 @@ internal sealed partial class M68kPeepholeOptimizer
         int used = live >> 8;
         if (acc >= 8) used |= 1 << (acc - 8);
         var plan = new ArithmeticStream();
-        if (!EmitDistanceInputs(left, right, value, plan, bases, ref used, false)) return false;
-        // Test the sign of the truncated difference, including when
-        // SUB.L overflowed. BLT would also inspect the overflow flag.
-        int positive = plan.Branch(10);
-        plan.Body.Add((right != null && left.Pointer.Stride == 1 ? 0x4440 : 0x4480) | value);
-        plan.Join(positive, join.Target);
+        if (!EmitMagnitude(left, right, value, plan, bases, ref used, join.Target, output == null))
+            return false;
         if (output is { } sink)
         {
             int cursor = AllocateStreamCursor(sink, bases, sink.Scratch, ref used, plan.Setup);
@@ -131,6 +129,60 @@ internal sealed partial class M68kPeepholeOptimizer
             initial.Target, branches, cold, coldEnd);
     }
 
+    // In a signed word square, trade the address accumulator for the
+    // data register used by the second sample. MOVEA.W and SUBA.W now
+    // sign-extend both operands, including differences outside Int16.
+    // The sample order, long multiply, zero guard and DBcc stay intact.
+    private bool TryAssignSquareAccumulator(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (_cpu == M68kCpuTarget.M68000 || (code[i].Opcode & 0xF1F8) != 0x91C8 ||
+            i + 11 >= code.Count) return false;
+        var b = new RunBody(code, i);
+        int temp = b.Src(0), counter = b.Src(1), product = b.Dest(3), sum = b.Dest(5);
+        int left = b.Src(3), right = b.Src(5);
+        if (!RunBody.Distinct(counter, product, sum) || temp == 7 || left == 7 || right == 7 ||
+            temp == left || temp == right || !b.Match(0, 0x91C8 | temp << 9 | temp, 0x5340 | counter) ||
+            !b.Match(3, 0x3018 | product << 9 | left, 0x48C0 | product, 0x3018 | sum << 9 | right,
+                0x48C0 | sum, 0x9080 | product << 9 | sum, 0x4C00 | product, 0xD1C0 | temp << 9 | product) ||
+            b[8].Length != 4 || b[8].ExtensionWord != (0x0800 | product << 12)) return false;
+
+        bool limited = (b[10].Opcode & 0xFFF8) == (0xB1C0 | temp << 9);
+        int latch = limited ? 11 : 10;
+        if (i + latch + 1 >= code.Count || limited && b.Src(10) == sum ||
+            !b.Branch(2, 0x6500, latch + 1) || !TryGetBranch(b[2].Offset, out _) ||
+            b[latch].Kind != M68kInstructionKind.Dbcc || b[latch].TargetOffset != b[3].Offset ||
+            (b[latch].Opcode & (limited ? 0xF0FF : 0xFFFF)) != ((limited ? 0x50C8 : 0x51C8) | counter) ||
+            !TryGetBranch(b[latch].Offset, out var repeat)) return false;
+        var result = b[latch + 1];
+        int end = result.Offset + 2;
+        if (result.Opcode != (0x2008 | sum << 9 | temp) ||
+            !flow.TryGetFacts(result.Offset, out var output) ||
+            (output.LiveAddressAfter & (1 << temp)) != 0 || output.LiveConditionsAfter != M68kConditionCodeSet.None ||
+            !HasSingleLoopEntry(b[0].Offset, end, repeat, b[0].Offset, b[latch].Offset) ||
+            _assembler.HasRequestedAlignmentInRange(b[3].Offset + 1, end) || RisksLoopPadding(end, 6)) return false;
+        for (int p = 0; p <= latch + 1; p++)
+        {
+            var op = b[p];
+            if (p > 0 && b[p - 1].Offset + b[p - 1].Length != op.Offset ||
+                !op.IsDecoded || HasInternalLabel(op) || HasAddressFixup(op) ||
+                _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                p != 2 && p != latch && op.Kind != M68kInstructionKind.Normal) return false;
+        }
+
+        _buffer.WriteWord(b[0].Offset, 0x7000 | sum << 9);
+        _buffer.WriteWord(b[3].Offset, 0x3058 | temp << 9 | left);
+        _buffer.WriteWord(b[4].Offset, 0x90D8 | temp << 9 | right);
+        _buffer.WriteWord(b[5].Offset, 0x2008 | product << 9 | temp);
+        _buffer.WriteWord(b[9].Offset, 0xD080 | sum << 9 | product);
+        if (limited) _buffer.WriteWord(b[10].Offset, 0xB080 | sum << 9 | b.Src(10));
+        MoveLabelsToOffset(result.Offset, end, end);
+        _buffer.RemoveBytes(result.Offset, 2);
+        MoveLabelsToOffset(b[6].Offset, b[8].Offset, b[3].Offset);
+        _buffer.RemoveBytes(b[6].Offset, 4);
+        return true;
+    }
+
     private ArithmeticStream? PlanSquaredStream(IReadOnlyList<M68kEmittedInstruction> code, int start,
         int end, int at, int step, int index, int live, int written, M68kInstructionDataflow flow,
         string loop, out int bases)
@@ -140,10 +192,12 @@ internal sealed partial class M68kPeepholeOptimizer
         if (!ReadDistanceInputs(code, ref at, add, index, flow, out var left, out var right, out int value) ||
             right is not { } rhs || left.Pointer.Stride > 2) return null;
         bool wide = left.Pointer.Stride == 2;
+        bool native = wide && _cpu != M68kCpuTarget.M68000 && at + 2 == add &&
+            code[at + 1].Opcode == 0x4C01 && code[at + 1].ExtensionWord == 0x0800;
         if (wide)
         {
-            if (value != 1 || at + 12 != add || code[at].Opcode != 0x2001 ||
-                !IsLongProduct(code, at + 1)) return null;
+            if (value != 1 || at >= add || code[at].Opcode != 0x2001 ||
+                !native && (at + 12 != add || !IsLongProduct(code, at + 1))) return null;
         }
         else if (at + 1 != add || code[at].Opcode != (0xC1C0 | value << 9 | value)) return null;
 
@@ -153,18 +207,22 @@ internal sealed partial class M68kPeepholeOptimizer
         int used = live >> 8;
         if (acc >= 8) used |= 1 << (acc - 8);
         var plan = new ArithmeticStream();
-        if (!EmitDistanceInputs(left, right, value, plan, bases, ref used, true)) return null;
-        // A byte difference fits MULS.W. For words, take the unsigned
-        // magnitude first so even (+32767) - (-32768) squares exactly.
-        if (wide)
+        // A byte difference fits MULS.W. A word difference needs 17
+        // signed bits. Square it directly on 020+ or use the unsigned
+        // magnitude on the 68000, including (+32767) - (-32768).
+        if (wide && !native)
         {
             string multiply = loop + ":square";
-            if (_buffer.Labels.ContainsKey(multiply)) return null;
-            int positive = plan.Branch(10);
-            plan.Body.Add(0x4480 | value);
-            plan.Join(positive, multiply);
+            if (_buffer.Labels.ContainsKey(multiply) ||
+                !EmitMagnitude(left, rhs, value, plan, bases, ref used, multiply, false)) return null;
         }
-        plan.Body.Add((wide ? 0xC0C0 : 0xC1C0) | value << 9 | value);
+        else if (!EmitSquareDifference(left, rhs, value, plan, bases, used, written)) return null;
+        if (native)
+        {
+            plan.Body.Add(0x4C00 | value);
+            plan.Body.Add(0x0800 | value << 12);
+        }
+        if (!native) plan.Body.Add((wide ? 0xC0C0 : 0xC1C0) | value << 9 | value);
         plan.Body.Add((code[add].Opcode & ~7) | value);
         return plan;
     }
@@ -177,38 +235,68 @@ internal sealed partial class M68kPeepholeOptimizer
         return -1;
     }
 
-    private static bool EmitDistanceInputs(StreamSample left, StreamSample? right, int result,
-        ArithmeticStream plan, int bases, ref int used, bool square)
+    // The absolute difference of two n-bit samples fits n unsigned
+    // bits. SUB at the sample width compares the original operands.
+    // BGE uses N xor V for signed inputs, including overflow, and BCC
+    // uses the borrow for unsigned inputs. NEG at that same width then
+    // produces the magnitude even for the most negative difference.
+    private static bool EmitMagnitude(StreamSample left, StreamSample? right, int result,
+        ArithmeticStream plan, int bases, ref int used, string join, bool fullResult)
     {
         int first = AllocateStreamCursor(left.Pointer, bases, left.Pointer.Scratch, ref used, plan.Setup);
         if (first < 0) return false;
         int stride = left.Pointer.Stride;
-        bool wordDifference = stride == 1 && right != null;
-        if (stride < 4 && (!left.Signed || wordDifference && !square))
-            (square ? plan.Body : plan.Setup).Add(0x7000 | result << 9);
-        Read(first, result);
-        if (right is not { } rhs) return true;
-        int second = AllocateStreamCursor(rhs.Pointer, bases, rhs.Pointer.Scratch, ref used, plan.Setup);
-        if (second < 0) return false;
-        if (stride == 4)
-            plan.Body.Add(0x9098 | result << 9 | second);
-        else
+        int size = stride == 1 ? 0 : stride == 2 ? 0x40 : 0x80;
+        if (stride < 4 && fullResult) plan.Setup.Add(0x7000 | result << 9);
+        plan.Body.Add(StreamMove(stride) | result << 9 | 0x18 | first);
+        int condition = 10; // BPL for a single value or a wrapping long subtraction.
+        if (right is { } rhs)
         {
-            // The magnitude fits the original unsigned sample width.
-            // After NEG.L or a nonnegative difference the high bits
-            // are zero again, unless a subsequent multiply changes them.
-            if (!rhs.Signed) plan.Setup.Add(0x7000 | rhs.Value << 9);
-            Read(second, rhs.Value);
-            plan.Body.Add((wordDifference ? 0x9040 : 0x9080) | result << 9 | rhs.Value);
+            int second = AllocateStreamCursor(rhs.Pointer, bases, rhs.Pointer.Scratch, ref used, plan.Setup);
+            if (second < 0) return false;
+            plan.Body.Add(0x9018 | size | result << 9 | second);
+            if (stride < 4) condition = left.Signed ? 12 : 4;
         }
+        else if (stride < 4 && !left.Signed) return true;
+        int positive = plan.Branch(condition);
+        plan.Body.Add(0x4400 | size | result);
+        plan.Join(positive, join);
+        return true;
+    }
+
+    private static bool EmitSquareDifference(StreamSample left, StreamSample right, int result,
+        ArithmeticStream plan, int bases, int used, int written)
+    {
+        int first = AllocateStreamCursor(left.Pointer, bases, left.Pointer.Scratch, ref used, plan.Setup);
+        int second = AllocateStreamCursor(right.Pointer, bases, right.Pointer.Scratch, ref used, plan.Setup);
+        if (first < 0 || second < 0) return false;
+        int stride = left.Pointer.Stride;
+        int acc = StreamWordAccumulator(written, bases, used);
+        if (stride == 2 && left.Signed && acc >= 0)
+        {
+            // MOVEA.W and SUBA.W both sign-extend to 32 bits.
+            plan.Body.Add(0x3058 | acc << 9 | first);
+            plan.Body.Add(0x90D8 | acc << 9 | second);
+            plan.Body.Add(0x2008 | result << 9 | acc);
+            return true;
+        }
+
+        // The multiplication overwrites the result on each iteration.
+        // The independent subtrahend only needs one zero seed.
+        if (!left.Signed)
+        {
+            plan.Body.Add(0x7000 | result << 9);
+            plan.Setup.Add(0x7000 | right.Value << 9);
+        }
+        Read(first, result);
+        Read(second, right.Value);
+        plan.Body.Add((stride == 1 ? 0x9040 : 0x9080) | result << 9 | right.Value);
         return true;
 
         void Read(int cursor, int reg)
         {
             plan.Body.Add(StreamMove(stride) | reg << 9 | 0x18 | cursor);
-            if (!left.Signed) return;
-            if (stride == 1) plan.Body.Add(0x4880 | reg);
-            if (!wordDifference) plan.Body.Add(0x48C0 | reg);
+            if (left.Signed) plan.Body.Add((stride == 1 ? 0x4880 : 0x48C0) | reg);
         }
     }
 }

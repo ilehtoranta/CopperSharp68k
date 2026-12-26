@@ -49,7 +49,7 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             if (src.Stride is not (2 or 4) || (code[upper].Opcode & 0xFF00) != 0x6F00 ||
                 !PlanRangeClamp(code, at, upper, src, dst, value, replacement, live,
-                    branches[4], pass, plan)) return false;
+                    branches[4], pass, plan, written & 255 & ~(1 << value | 1 << counter))) return false;
         }
         else if (!PlanByteSaturation(code, at, upper, src, dst, value, replacement,
             live, written, pass, plan, index, ref bases)) return false;
@@ -57,9 +57,9 @@ internal sealed partial class M68kPeepholeOptimizer
         return EmitArithmeticStream(begin, exit, counter, bound, count, plan, initial.Target, stop.Target, branches);
     }
 
-    private static bool PlanRangeClamp(IReadOnlyList<M68kEmittedInstruction> code, int at, int upper,
+    private bool PlanRangeClamp(IReadOnlyList<M68kEmittedInstruction> code, int at, int upper,
         StreamPointer src, StreamPointer dst, int value, int high, int live,
-        BranchFixup lower, BranchFixup pass, ArithmeticStream plan)
+        BranchFixup lower, BranchFixup pass, ArithmeticStream plan, int free)
     {
         int raw = code[at].Opcode >> 9 & 7;
         if (code[at++].Opcode != (StreamMove(src.Stride) | raw << 9 | src.LoadMode)) return false;
@@ -84,29 +84,33 @@ internal sealed partial class M68kPeepholeOptimizer
         body.Add(StreamMove(src.Stride) | value << 9 | 0x18 | read);
         if (low == 0 && (high == 255 && dst.Stride == 1 || high == 65535 && dst.Stride == 2))
         {
-            // Unsigned comparison rejects both negatives and values
-            // above the limit. On overflow SPL produces 0 or $FF.
+            // BLS accepts all in-range values. Outside the range the
+            // signed comparison distinguishes a negative input from one
+            // above the limit, including subtraction overflow at INT_MIN.
             Compare(high);
             int inside = plan.Branch(3);
-            body.Add((word ? 0x4A40 : 0x4A80) | value);
-            body.Add(0x5AC0 | value);
+            body.Add(0x5CC0 | value); // SGE
             if (dst.Stride == 2) body.Add(0x4880 | value);
             plan.Join(inside, pass.Target);
         }
-        else if (!word && low == short.MinValue && high == short.MaxValue && dst.Stride == 2 &&
-            (code[upper - 1].Opcode & 0xFFF8) == (0xB080 | value << 9))
+        else if (free != 0 && (word
+            ? low == sbyte.MinValue && high == sbyte.MaxValue && dst.Stride == 1 &&
+                _cpu is M68kCpuTarget.M68000 or M68kCpuTarget.M68020
+            : low == short.MinValue && high == short.MaxValue && dst.Stride == 2))
         {
-            // A signed word fits iff sign-extending the low word
-            // reproduces the input. Reuse the comparison scratch.
-            int temp = code[upper - 1].Opcode & 7;
-            body.Add(0x2000 | temp << 9 | value);
-            body.Add(0x48C0 | temp);
-            body.Add(0xB080 | value << 9 | temp);
+            // The input fits exactly if sign-extending the low part
+            // reproduces it. Only reuse a register written by the old loop.
+            int temp = TakeStreamData(ref free, 1 << (code[upper - 1].Opcode & 7));
+            body.Add(StreamMove(src.Stride) | temp << 9 | value);
+            body.Add((word ? 0x4880 : 0x48C0) | temp);
+            body.Add((word ? 0xB040 : 0xB080) | value << 9 | temp);
             int fits = plan.Branch(7);
-            body.Add(0x4A80 | value);
-            body.Add(0x5AC0 | value);
-            body.Add(0x4880 | value);
-            body.Add(0x0A40 | value); body.Add(0x8000);
+            // Outside the range, SGE distinguishes both sides even
+            // when the comparison overflowed. Flip the output sign bit.
+            body.Add(0x5CC0 | value);
+            if (!word) body.Add(0x4880 | value);
+            body.Add((word ? 0x0A00 : 0x0A40) | value);
+            body.Add(word ? 0x80 : 0x8000);
             plan.Join(fits, pass.Target);
         }
         else

@@ -9,14 +9,17 @@ internal sealed partial class M68kPeepholeOptimizer
 {
     // Transport one bit through X. Keep its producer adjacent to ADDX
     // or SUBX, and require dead flags at the exit (including X and Z).
-    private static ArithmeticStream? PlanPackedBits(IReadOnlyList<M68kEmittedInstruction> code,
+    private ArithmeticStream? PlanPackedBits(IReadOnlyList<M68kEmittedInstruction> code,
         int start, int end, int first, int step, int index, int count, int live, int written,
         M68kInstructionDataflow flow, out int inputs)
     {
         inputs = 0;
         if (index >= 8 || step - first < 5) return null;
         int acc = code[first].Opcode & 7;
-        bool pack = code[first].Opcode == (0xD080 | acc << 9 | acc);
+        // The shifted prefix may be doubled by ADD.L or a single
+        // immediate ASL.L/LSL.L. The scan requires dead exit flags.
+        bool pack = code[first].Opcode == (0xD080 | acc << 9 | acc) ||
+            (code[first].Opcode & 0xFFF7) == (0xE380 | acc);
         int at = pack ? first + 1 : first;
         if (!TryStreamPointer(code, ref at, step, index, out var p) || p.Stride != 1 || p.Offset != 0 ||
             at >= step) return null;

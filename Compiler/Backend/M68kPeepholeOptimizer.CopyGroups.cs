@@ -40,45 +40,44 @@ internal sealed partial class M68kPeepholeOptimizer
         for (int n = 0; n < code.Count; n++)
         {
             var move = code[n];
-            // A long ALU memory source has the same effective-address
-            // field as MOVE. Keep the operation and its flag effects intact.
-            bool arithmetic = (move.Opcode & 0xF1F8) is 0x8090 or 0x9090 or 0xB090 or 0xC090 or 0xD090;
-            int width = arithmetic ? 4 : (move.Opcode >> 12) switch { 1 => 1, 2 => 4, 3 => 2, _ => 0 };
-            if (width == 0 || move.Length != 2) continue;
-            int source = move.Opcode >> 3 & 7, destination = move.Opcode >> 6 & 7;
-            int registerMode = width == 1 ? 0 : 1;
-            bool load = arithmetic || source == 2 && destination <= registerMode;
-            bool store = destination == 2 && source <= registerMode;
-            int address = load ? move.Opcode & 7 : move.Opcode >> 9 & 7;
-            if (!(load || store) || address == 7 ||
-                load && destination == 1 && (move.Opcode >> 9 & 7) == address ||
-                store && source == 1 && (move.Opcode & 7) == address || !Plain(move)) continue;
+            int width = IndirectAccessWidth(move.Opcode, out bool moveStore, out bool writes);
+            // The 040 model performs an extra read for auto-updating CLR.
+            // Keep the plain write and address adjustment in that case.
+            if (width == 0 || _cpu == M68kCpuTarget.M68040 && (move.Opcode & 0xFF00) == 0x4200) continue;
+            int address = moveStore ? move.Opcode >> 9 & 7 : move.Opcode & 7;
+            if (address == 7 || !PlainOperand(move)) continue;
 
             if (Fold(1) || Fold(-1)) return true;
 
             bool Fold(int direction)
             {
                 bool reverse = direction < 0;
-                // MOVE.L Dn,-(An) writes the low word first on 68000.
-                // Keep the original bus transactions even for unmarked memory.
-                if (reverse && store && width == 4 && _cpu == M68kCpuTarget.M68000) return false;
+                // The models can split predecrement writes into low and high
+                // words. Keep the original transaction even for unmarked memory.
+                if (reverse && writes && width == 4 &&
+                    (_cpu == M68kCpuTarget.M68000 || !moveStore && _cpu != M68kCpuTarget.M68020))
+                    return false;
                 for (int distance = 1; distance <= 4; distance++)
                 {
                     int j = n + direction * distance;
                     if ((uint)j >= (uint)code.Count) break;
                     var op = code[j];
-                    if (!Plain(op)) break;
-                    if (op.Length == 2 && op.Opcode == ((reverse ? 0x5188 : 0x5088) | width << 9 | address) ||
-                        op.Length == 4 && op.Opcode == (0x41E8 | address << 9 | address) &&
-                        unchecked((short)op.ExtensionWord) == direction * width)
+                    var adjacent = code[j - direction];
+                    if (!PlainOperand(op) || (reverse ? op.Offset + op.Length != adjacent.Offset :
+                        adjacent.Offset + adjacent.Length != op.Offset)) break;
+                    if (TryGetAddressAdjustment(op.Offset, out var adjustment) &&
+                        adjustment.Register == address && adjustment.Length == op.Length &&
+                        adjustment.Displacement == direction * width)
                     {
                         int start = Math.Min(move.Offset, op.Offset);
-                        int end = Math.Max(move.Offset + 2, op.Offset + op.Length);
+                        int end = Math.Max(move.Offset + move.Length, op.Offset + op.Length);
                         if (_assembler.HasReturnAddressInRange(start + 1, end) ||
+                            _assembler.HasRequestedAlignmentInRange(start + 1, end) ||
+                            RisksLoopPadding(end, op.Length) ||
                             !CanFoldAcrossUnreferencedIlLabels(start, end)) break;
                         // Mode 2 becomes 3 (postincrement) or 4 (predecrement).
                         // ADDQ/SUBQ on An and LEA leave the flags unchanged.
-                        int delta = (reverse ? 2 : 1) << (load ? 3 : 6);
+                        int delta = (reverse ? 2 : 1) << (moveStore ? 6 : 3);
                         _buffer.WriteWord(move.Offset, move.Opcode + delta);
                         MoveLabelsToOffset(op.Offset, op.Offset + op.Length, reverse ? op.Offset + op.Length : move.Offset);
                         _buffer.RemoveBytes(op.Offset, op.Length);
@@ -97,9 +96,39 @@ internal sealed partial class M68kPeepholeOptimizer
             }
         }
         return false;
+    }
 
-        bool Plain(M68kEmittedInstruction op) => op.IsDecoded && op.Kind == M68kInstructionKind.Normal &&
-            !HasInternalLabel(op) && !HasAddressFixup(op) && !_assembler.TryGetInstructionEffects(op.Offset, out _);
+    // Only MOVE encodes the destination EA in the upper field. All other
+    // accepted instructions have a single (An) operand in the low field.
+    private static int IndirectAccessWidth(int op, out bool moveStore, out bool writes)
+    {
+        moveStore = writes = false;
+        int family = op >> 12, mode = op >> 3 & 7;
+        if (family is 1 or 2 or 3)
+        {
+            int destination = op >> 6 & 7;
+            int registerMode = family == 1 ? 0 : 1;
+            moveStore = writes = destination == 2 && (mode <= registerMode || (op & 63) == 0x3C);
+            if (!moveStore && (mode != 2 || destination > registerMode)) return 0;
+            // Do not change the order in which the other operand sees An.
+            if ((moveStore ? mode : destination) == 1 && (op >> 9 & 7) == (op & 7)) return 0;
+            return family == 1 ? 1 : family == 3 ? 2 : 4;
+        }
+        if (mode != 2) return 0;
+        if ((op & 0xFFC0) == 0x0800) return 1; // BTST #bit,(An)
+        int size = op >> 6 & 3;
+        if (size == 3)
+        {
+            if (family == 12) return 2; // MULU/MULS.W
+            int other = op >> 9 & 7;
+            if (family is not (9 or 11 or 13) || other == 7 || other == (op & 7)) return 0;
+            return (op & 0x100) == 0 ? 2 : 4; // SUBA/CMPA/ADDA
+        }
+        if (family is 8 or 9 or 11 or 12 or 13) writes = (op & 0x100) != 0;
+        else if ((op & 0xFF00) is 0x0C00 or 0x4A00) writes = false; // CMPI, TST
+        else if (family == 5 || (op & 0xFF00) is 0x4200 or 0x4400 or 0x4600) writes = true;
+        else return 0;
+        return 1 << size;
     }
 
     private bool TryGroupLoadedLongMemoryCopy(M68kInstructionDataflow dataflow)

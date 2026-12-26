@@ -189,7 +189,10 @@ internal sealed partial class M68kPeepholeOptimizer
         int n = loop.Count, run = loop.Run, value = loop.Value, src = loop.Source, dst = loop.Destination;
         List<int> words = [];
         List<BranchFixup> branches = [];
-        int[] positions = new int[3];
+        bool foldLimit = loop.Encode && _cpu is M68kCpuTarget.M68000 or M68kCpuTarget.M68020;
+        string packet = $"generated:run-packet:{begin:X}";
+        if (foldLimit && _buffer.Labels.ContainsKey(packet)) return false;
+        int[] positions = new int[4];
         if (loop.Indexed)
         {
             words.Add(0x2040 | src << 9 | loop.SourceBase);
@@ -206,16 +209,33 @@ internal sealed partial class M68kPeepholeOptimizer
             words.Add(0x7001 | run << 9);
             positions[1] = words.Count;
             words.Add(0x5340 | n);
-            Branch(0x6700, 2);
-            words.Add(0x0C40 | run);
-            words.Add(255);
+            if (foldLimit)
+            {
+                // A zero length leaves the last run intact. Otherwise,
+                // increment the byte speculatively. Wrapping means the
+                // run is full, so skip the next source read.
+                Branch(0x6700, 3);
+                words.Add(0x5200 | run);
+            }
+            else
+            {
+                Branch(0x6700, 2);
+                words.Add(0x0C40 | run);
+                words.Add(255);
+            }
             Branch(0x6700, 2);
             words.Add(0xB010 | value << 9 | src);
             Branch(0x6600, 2);
             words.Add(0x5288 | src);
-            words.Add(0x5240 | run);
+            if (!foldLimit) words.Add(0x5240 | run);
             Branch(0x6000, 1);
             positions[2] = words.Count;
+            if (foldLimit)
+            {
+                // Undo the increment on a mismatch or a full packet.
+                words.Add(0x5300 | run);
+                positions[3] = words.Count;
+            }
             words.Add(0x10C0 | dst << 9 | run);
             words.Add(0x10C0 | dst << 9 | value);
             words.Add(0x4A40 | n);
@@ -242,9 +262,18 @@ internal sealed partial class M68kPeepholeOptimizer
             if (loop.Encode) words.Add(0x2008 | loop.SavedBase << 9 | dst);
         }
         if (begin + words.Count * 2 > exit - 2) return false;
+        // Keep only the outer and inner back edges aligned. The
+        // old limit test can now name a packet exit.
+        _assembler.RetireLoopAlignments(begin, exit, labels[0], labels[1]);
         MoveLabelsToOffset(begin + 2, exit, begin);
         foreach (var b in old) _buffer.Branches.Remove(b);
         for (int i = 0; i < 3; i++) _buffer.Labels[labels[i]] = begin + 2 * positions[i];
+        if (foldLimit)
+        {
+            _assembler.AddGeneratedBranchLabel(packet, begin + 2 * positions[3]);
+            _referencedLabelNames.Add(packet);
+            _unrelocatableLabelNames.Add(packet);
+        }
         if (loop.Indexed) _buffer.Labels[done] = begin + 2 * finish;
         _buffer.Branches.Add(new(begin + 2 * (skip + 1), done));
         foreach (var b in branches) _buffer.Branches.Add(b);
@@ -255,7 +284,7 @@ internal sealed partial class M68kPeepholeOptimizer
         void Branch(int op, int label)
         {
             bool dbra = (op & 0xFFF8) == 0x51C8;
-            branches.Add(new(begin + 2 * words.Count, labels[label], CanRelaxToShort: !dbra));
+            branches.Add(new(begin + 2 * words.Count, label == 3 ? packet : labels[label], CanRelaxToShort: !dbra));
             words.Add(dbra ? op : op | 2);
             if (dbra) words.Add(0);
         }

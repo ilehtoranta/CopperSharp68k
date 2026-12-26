@@ -152,16 +152,16 @@ public sealed class M68kTraversalTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(28, 2500, 32, 659, 28, 264, 28, 264, nameof(TraversalFixture.SumOr))]
-    [CpuBudget(40, 2536, 44, 601, 40, 269, 40, 269, nameof(TraversalFixture.SumXor))]
-    [CpuBudget(38, 2528, 44, 601, 40, 269, 40, 269, nameof(TraversalFixture.OrXor))]
-    [CpuBudget(30, 2244, 32, 657, 30, 265, 30, 265, nameof(TraversalFixture.SumByte))]
-    [CpuBudget(42, 2284, 44, 600, 42, 270, 42, 270, nameof(TraversalFixture.SumWord))]
-    [CpuBudget(18, 84, 16, 15, 16, 5, 16, 5, nameof(TraversalFixture.LongField))]
-    [CpuBudget(20, 84, 18, 16, 18, 6, 18, 6, nameof(TraversalFixture.WordField))]
-    [CpuBudget(20, 84, 18, 16, 18, 6, 18, 6, nameof(TraversalFixture.ByteField))]
-    [CpuBudget(18, 82, 16, 15, 16, 5, 16, 5, nameof(TraversalFixture.Offset))]
-    [CpuBudget(24, 102, 24, 20, 24, 9, 24, 9, nameof(TraversalFixture.Record))]
+    [CpuBudget(26, 2496, 28, 655, 26, 263, 26, 263, nameof(TraversalFixture.SumOr))]
+    [CpuBudget(32, 2520, 40, 597, 32, 265, 32, 265, nameof(TraversalFixture.SumXor))]
+    [CpuBudget(30, 2512, 38, 596, 30, 264, 30, 264, nameof(TraversalFixture.OrXor))]
+    [CpuBudget(26, 2236, 30, 656, 26, 263, 26, 263, nameof(TraversalFixture.SumByte))]
+    [CpuBudget(34, 2268, 44, 600, 34, 266, 34, 266, nameof(TraversalFixture.SumWord))]
+    [CpuBudget(16, 80, 14, 14, 14, 4, 14, 4, nameof(TraversalFixture.LongField))]
+    [CpuBudget(18, 80, 16, 15, 16, 5, 16, 5, nameof(TraversalFixture.WordField))]
+    [CpuBudget(18, 80, 16, 15, 16, 5, 16, 5, nameof(TraversalFixture.ByteField))]
+    [CpuBudget(16, 78, 14, 14, 14, 4, 14, 4, nameof(TraversalFixture.Offset))]
+    [CpuBudget(22, 98, 20, 17, 20, 7, 20, 7, nameof(TraversalFixture.Record))]
     [CpuBudget(20, 60, 20, 14, 20, 5, 20, 5, nameof(TraversalFixture.Range))]
     [CpuBudget(24, 76, 24, 17, 24, 8, 24, 8, nameof(TraversalFixture.Bounded))]
     [CpuBudget(20, 60, 20, 14, 20, 5, 20, 5, nameof(TraversalFixture.Outside))]
@@ -179,6 +179,7 @@ public sealed class M68kTraversalTests(ITestOutputHelper output)
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         output.WriteLine($"ASM {target} {name} {Convert.ToHexString(image.Code)}");
+        M68kBudgetChecks.AssertAllocation(image);
         Assert.InRange(image.Code.Length, 1, bytes);
         var bus = new TestBus(0x100000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);

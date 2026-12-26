@@ -25,6 +25,16 @@ public sealed class M68kStreamUpdateTests(ITestOutputHelper output)
     [InlineData("scale", "same-base", false)]
     [InlineData("scale", "wrong-shift", false)]
     [InlineData("scale", "wrong-store", false)]
+    [InlineData("copied-scale", "", true)]
+    [InlineData("copied-scale", "swap", true)]
+    [InlineData("copied-scale", "wrong-offset", false)]
+    [InlineData("copied-scale", "wrong-shift", false)]
+    [InlineData("copied-scale", "live-temp", false)]
+    [InlineData("copied-scale", "live-cursor", false)]
+    [InlineData("copied-scale", "live-gain", false)]
+    [InlineData("constant-scale", "", true)]
+    [InlineData("constant-scale", "live-compare", false)]
+    [InlineData("constant-scale", "live-temp", false)]
     [InlineData("reverse", "", true)]
     [InlineData("reverse", "live-index", false)]
     [InlineData("reverse", "live-cursor", false)]
@@ -39,7 +49,15 @@ public sealed class M68kStreamUpdateTests(ITestOutputHelper output)
         if (guard != "wide-count") { a.EmitWord(0x0285); a.EmitLong(65535); }
         a.EmitWord(reverse ? (ushort)0x5385 : (ushort)0x7400); // SUBQ.L #1,D5 or MOVEQ #0,D2
         a.Mark("test");
-        a.EmitWord(reverse ? (ushort)0x4A85 : (ushort)0xB485); // TST.L D5 or CMP.L D5,D2
+        if (kind == "copied-scale")
+        {
+            a.EmitWord(0x2002); a.EmitWord(0xB085); // MOVE.L D2,D0 / CMP.L D5,D0
+        }
+        else if (kind == "constant-scale")
+        {
+            a.EmitWord(0x2202); a.EmitWord(0x7040); a.EmitWord(0xB280); // Compare D1 with 64 in D0
+        }
+        else a.EmitWord(reverse ? (ushort)0x4A85 : (ushort)0xB485); // TST.L D5 or CMP.L D5,D2
         a.EmitBranch(reverse ? M68kCondition.LessThan : M68kCondition.GreaterOrEqual, "exit");
         if (reverse)
         {
@@ -50,7 +68,8 @@ public sealed class M68kStreamUpdateTests(ITestOutputHelper output)
         }
         else
         {
-            a.EmitWord(0x2002); a.EmitWord(0xD080); // D0 = 2 * D2
+            if (kind != "copied-scale") a.EmitWord(0x2002);
+            a.EmitWord(guard == "wrong-offset" ? (ushort)0xD081 : (ushort)0xD080); // D0 = 2 * D2
             if (kind == "update")
             {
                 a.EmitWord(0x2044); a.EmitWord(0xD1C0); a.EmitWord(0x3010);
@@ -65,15 +84,26 @@ public sealed class M68kStreamUpdateTests(ITestOutputHelper output)
                 a.EmitWord(guard == "same-base" ? (ushort)0x3030 : (ushort)0x3031);
                 a.EmitWord(0x0800); // MOVE.W (An,D0.L),D0
                 a.EmitWord(0x48C0); a.EmitWord(0x48C3); a.EmitWord(0xC1C3);
-                a.EmitWord(guard == "wrong-shift" ? (ushort)0xE080 : (ushort)0x4840);
-                a.EmitWord(0x48C0);
+                if (kind == "copied-scale" && guard != "swap")
+                {
+                    a.EmitWord(0xE080);
+                    a.EmitWord(guard == "wrong-shift" ? (ushort)0xEC80 : (ushort)0xE080);
+                }
+                else
+                {
+                    a.EmitWord(guard == "wrong-shift" ? (ushort)0xE080 : (ushort)0x4840);
+                    if (guard != "swap") a.EmitWord(0x48C0);
+                }
                 a.EmitWord(guard == "wrong-store" ? (ushort)0x3681 : (ushort)0x3680);
             }
         }
         a.EmitWord(reverse ? (ushort)0x5385 : (ushort)0x5282);
         a.EmitBranch(M68kCondition.True, "test");
         a.Mark("exit");
-        int live = guard switch { "live-gain" => 8, "live-index" => 32, "live-temp" => 1, _ => 0 };
+        int live = guard switch
+        {
+            "live-gain" => 8, "live-index" => 32, "live-temp" => 1, "live-compare" => 2, _ => 0
+        };
         a.SetInstructionEffects(a.Offset, new((ushort)live, 0, (ushort)(guard == "live-cursor" ? 129 : 128),
             128, M68kConditionCodeSet.None, M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
         a.EmitWord(0x4E75);
@@ -112,25 +142,25 @@ public sealed class M68kStreamUpdateTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(30, 2004, 32, 723, 30, 263, 30, 263, nameof(StreamUpdateFixture.Xor))]
-    [CpuBudget(28, 2768, 32, 724, 28, 262, 28, 262, nameof(StreamUpdateFixture.Add))]
-    [CpuBudget(30, 2004, 32, 723, 30, 263, 30, 263, nameof(StreamUpdateFixture.Subtract))]
-    [CpuBudget(24, 1980, 24, 717, 24, 261, 24, 261, nameof(StreamUpdateFixture.FixedOr))]
-    [CpuBudget(30, 2004, 32, 723, 30, 263, 30, 263, nameof(StreamUpdateFixture.And))]
-    [CpuBudget(24, 2752, 28, 721, 24, 261, 24, 261, nameof(StreamUpdateFixture.Increment))]
-    [CpuBudget(36, 4836, 64, 3418, 62, 1163, 62, 1163, nameof(StreamUpdateFixture.Scale))]
-    [CpuBudget(36, 5604, 38, 2262, 36, 328, 36, 328, nameof(StreamUpdateFixture.UnsignedScale))]
-    [CpuBudget(28, 4808, 58, 3478, 58, 1160, 56, 1225, nameof(StreamUpdateFixture.FixedScale))]
-    [CpuBudget(34, 1644, 36, 663, 34, 139, 34, 139, nameof(StreamUpdateFixture.ReverseCopy))]
-    [CpuBudget(36, 1652, 40, 666, 36, 140, 36, 140, nameof(StreamUpdateFixture.ReverseWords))]
-    [CpuBudget(36, 2168, 40, 669, 36, 140, 36, 140, nameof(StreamUpdateFixture.ReverseLongs))]
-    [CpuBudget(34, 1768, 38, 603, 34, 140, 34, 140, nameof(StreamUpdateFixture.ReverseSum))]
-    [CpuBudget(30, 1500, 32, 723, 30, 263, 30, 263, nameof(StreamUpdateFixture.Xor), true)]
-    [CpuBudget(24, 2000, 32, 724, 28, 262, 28, 262, nameof(StreamUpdateFixture.Add), true)]
-    [CpuBudget(30, 1500, 32, 723, 30, 263, 30, 263, nameof(StreamUpdateFixture.Subtract), true)]
-    [CpuBudget(22, 1472, 24, 717, 24, 261, 24, 261, nameof(StreamUpdateFixture.FixedOr), true)]
-    [CpuBudget(30, 1500, 32, 723, 30, 263, 30, 263, nameof(StreamUpdateFixture.And), true)]
-    [CpuBudget(20, 1984, 28, 721, 24, 261, 24, 261, nameof(StreamUpdateFixture.Increment), true)]
+    [CpuBudget(28, 2000, 32, 723, 28, 262, 28, 262, nameof(StreamUpdateFixture.Xor))]
+    [CpuBudget(28, 2768, 28, 721, 28, 262, 28, 262, nameof(StreamUpdateFixture.Add))]
+    [CpuBudget(28, 2000, 32, 723, 28, 262, 28, 262, nameof(StreamUpdateFixture.Subtract))]
+    [CpuBudget(22, 1976, 24, 717, 22, 260, 22, 260, nameof(StreamUpdateFixture.FixedOr))]
+    [CpuBudget(28, 2000, 32, 723, 28, 262, 28, 262, nameof(StreamUpdateFixture.And))]
+    [CpuBudget(24, 2752, 24, 718, 24, 261, 24, 261, nameof(StreamUpdateFixture.Increment))]
+    [CpuBudget(34, 4832, 38, 2262, 34, 327, 34, 327, nameof(StreamUpdateFixture.Scale))]
+    [CpuBudget(34, 5600, 38, 2262, 34, 327, 34, 327, nameof(StreamUpdateFixture.UnsignedScale))]
+    [CpuBudget(28, 4808, 30, 2256, 28, 325, 28, 325, nameof(StreamUpdateFixture.FixedScale))]
+    [CpuBudget(32, 1640, 36, 663, 32, 138, 32, 138, nameof(StreamUpdateFixture.ReverseCopy))]
+    [CpuBudget(34, 1648, 36, 663, 34, 139, 34, 139, nameof(StreamUpdateFixture.ReverseWords))]
+    [CpuBudget(34, 2164, 36, 666, 34, 139, 34, 139, nameof(StreamUpdateFixture.ReverseLongs))]
+    [CpuBudget(32, 1764, 36, 602, 32, 139, 32, 139, nameof(StreamUpdateFixture.ReverseSum))]
+    [CpuBudget(24, 1488, 24, 529, 24, 134, 24, 134, nameof(StreamUpdateFixture.Xor), true)]
+    [CpuBudget(24, 2000, 24, 657, 24, 134, 24, 134, nameof(StreamUpdateFixture.Add), true)]
+    [CpuBudget(24, 1488, 24, 529, 24, 134, 24, 134, nameof(StreamUpdateFixture.Subtract), true)]
+    [CpuBudget(18, 1464, 20, 526, 18, 132, 18, 132, nameof(StreamUpdateFixture.FixedOr), true)]
+    [CpuBudget(24, 1488, 24, 529, 24, 134, 24, 134, nameof(StreamUpdateFixture.And), true)]
+    [CpuBudget(20, 1984, 20, 526, 20, 133, 20, 133, nameof(StreamUpdateFixture.Increment), true)]
     public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry, bool ram = false)
     {
@@ -138,6 +168,8 @@ public sealed class M68kStreamUpdateTests(ITestOutputHelper output)
         var a = new M68kAssembler();
         for (int n = 0; n < image.Code.Length; n += 2)
             a.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
+        M68kBudgetChecks.AssertAllocation(image);
+        M68kBudgetChecks.AssertStackFree(a);
         output.WriteLine(a.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x110000);

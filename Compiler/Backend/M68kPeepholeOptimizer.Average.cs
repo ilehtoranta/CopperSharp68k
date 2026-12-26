@@ -9,7 +9,7 @@ internal sealed partial class M68kPeepholeOptimizer
 {
     // The destination is formed first and must survive both reads.
     // Only the stored bits of the final shift may escape the loop.
-    private static ArithmeticStream? PlanAverage(IReadOnlyList<M68kEmittedInstruction> code,
+    private ArithmeticStream? PlanAverage(IReadOnlyList<M68kEmittedInstruction> code,
         int at, int end, int index, int live, int written, M68kInstructionDataflow flow, out int bases)
     {
         bases = 0;
@@ -20,7 +20,7 @@ internal sealed partial class M68kPeepholeOptimizer
             src.Stride != dst.Stride || src.Cursor == dst.Cursor || at >= end) return null;
         int stride = src.Stride, size = StreamMove(stride);
         if (stride == 1 && (code[at].Opcode & 0xF1FF) == (0x1000 | src.LoadMode) &&
-            at + 1 < end && (code[at + 1].Opcode & 0xFFF8) != 0x4880)
+            at + 1 < end && (code[at + 1].Opcode & 0xFFF8) is not (0x4880 or 0x49C0))
             return PlanMidpoint(code, at, end, index, live, written, src, dst, flow, out bases);
         if (!ReadStreamSample(code, ref at, end, src, out var x) || at + 2 >= end) return null;
         int left = x.Value;
@@ -71,14 +71,38 @@ internal sealed partial class M68kPeepholeOptimizer
         }
         else if (x.Signed)
         {
-            int ext = stride == 1 ? 0x4880 : 0x48C0;
-            int wide = stride == 1 ? 0x40 : 0x80;
-            plan.Body.Add(size | left << 9 | load);
-            plan.Body.Add(ext | left);
-            plan.Body.Add(size | right << 9 | 0x18 | b);
-            plan.Body.Add(ext | right);
-            plan.Body.Add(0xD000 | wide | left << 9 | right);
-            plan.Body.Add(0xE200 | wide | left); // ASR #1 rounds toward minus infinity
+            int used = live >> 8 | (1 << a) | (1 << b) | (1 << write);
+            int acc = stride == 2 ? StreamWordAccumulator(written, bases, used) : -1;
+            if (acc >= 0)
+            {
+                // Both inputs sign-extend directly into the 32-bit sum.
+                plan.Body.Add(0x3040 | acc << 9 | load);
+                plan.Body.Add(0xD0D8 | acc << 9 | b);
+                plan.Body.Add(0x2008 | left << 9 | acc);
+                plan.Body.Add(0xE280 | left); // ASR.L #1
+            }
+            else if (_cpu == M68kCpuTarget.M68020 && stride == 1)
+            {
+                // Widening both bytes costs one fewer modeled cycle per
+                // sample than transferring the signed condition into X.
+                plan.Body.Add(0x1000 | left << 9 | load);
+                plan.Body.Add(0x4880 | left);
+                plan.Body.Add(0x1018 | right << 9 | b);
+                plan.Body.Add(0x4880 | right);
+                plan.Body.Add(0xD040 | left << 9 | right);
+                plan.Body.Add(0xE240 | left);
+            }
+            else
+            {
+                // N xor V is the true sign of the extra-bit sum. SLT
+                // materializes it. Doubling the byte into X lets ROXR
+                // round toward minus infinity even on signed overflow.
+                plan.Body.Add(size | left << 9 | load);
+                plan.Body.Add(0xD018 | width | left << 9 | b);
+                plan.Body.Add(0x5DC0 | right); // SLT Dr
+                plan.Body.Add(0xD000 | right << 9 | right); // ADD.B Dr,Dr
+                plan.Body.Add(0xE210 | width | left); // ROXR #1
+            }
             result = left;
         }
         else
@@ -109,7 +133,7 @@ internal sealed partial class M68kPeepholeOptimizer
 
     // x + ((y - x) >> 1) can read x twice. Preserve the two
     // observations and their order even if the buffer changes.
-    private static ArithmeticStream? PlanMidpoint(IReadOnlyList<M68kEmittedInstruction> code,
+    private ArithmeticStream? PlanMidpoint(IReadOnlyList<M68kEmittedInstruction> code,
         int at, int end, int index, int live, int written, StreamPointer src, StreamPointer dst,
         M68kInstructionDataflow flow, out int bases)
     {

@@ -39,11 +39,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 if (op.Kind != M68kInstructionKind.Normal &&
                     (op.Kind is not (M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch) ||
                      (word & 0xF000) != 0x6000 || !TryGetBranch(op.Offset, out _))) return false;
-                if (word == test.Opcode ||
-                    (DataMoveWidth(word) == (1 << size) && (word >> 9 & 7) == reg) ||
-                    (size == 2 && (word & 0xFF00) == (0x7000 | reg << 9)) ||
-                    ((word >> 6 & 3) == size && (word & 7) == reg &&
-                     (word & 0xFF38) is 0x0000 or 0x0200 or 0x0A00 or 0x4600)) continue;
+                if (word == test.Opcode || SuppliesTestFlags(word, reg, size)) continue;
                 if ((needed & (M68kConditionCodeSet.Carry | M68kConditionCodeSet.Overflow)) == 0 &&
                     ArithmeticSetsSign(word, reg, size)) continue;
                 if ((previous.Effects.DefinesData & (1 << reg)) != 0 ||
@@ -51,6 +47,67 @@ internal sealed partial class M68kPeepholeOptimizer
             }
             return true;
         }
+    }
+
+    private static bool SuppliesTestFlags(int op, int reg, int size)
+    {
+        int dest = op >> 9 & 7;
+        int move = size switch { 0 => 0x1000, 1 => 0x3000, _ => 0x2000 };
+        // A store sets NZVC from its source just like a register copy.
+        // MOVEA has no flag effects.
+        if ((op & 0xF000) == move)
+            return (op >> 6 & 7) == 0 && dest == reg ||
+                (op >> 6 & 7) != 1 && (op & 63) == reg;
+        if (size == 2 && dest == reg &&
+            ((op & 0xF100) == 0x7000 || (op & 0xF0C0) == 0xC0C0)) return true; // MOVEQ, MUL[SU].W
+        if ((op & 7) == reg)
+        {
+            // Sign extension preserves N and Z at the source width too.
+            if ((op & 0xFFF8) switch
+                {
+                    0x4840 => size == 2, // SWAP
+                    0x4880 => size <= 1, // EXT.W
+                    0x48C0 => size >= 1, // EXT.L
+                    0x49C0 => true,      // EXTB.L
+                    _ => false
+                }) return true;
+        }
+        if ((op >> 6 & 3) != size) return false;
+        if ((op & 7) == reg && ((op & 0xFF38) is 0x0000 or 0x0200 or 0x0A00 or 0x4200 or 0x4600 ||
+            (op & 0xF138) == 0xB100)) return true;
+        return dest == reg && (op & 0xF100) is 0x8000 or 0xC000;
+    }
+
+    // Comparisons just outside zero and at the unsigned high-bit boundary
+    // can use TST. Only the single predicate may observe the replaced flags.
+    private bool TryTestBoundary(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var cmp = code[i];
+        if ((cmp.Opcode & 0xFF38) != 0x0C00 || (cmp.Opcode & 0xC0) == 0xC0 ||
+            !PlainOperand(cmp)) return false;
+        int size = cmp.Opcode >> 6 & 3;
+        uint max = WidthMask(1 << size), sign = (max >> 1) + 1;
+        uint value = (size == 2 ? cmp.ExtensionLong : cmp.ExtensionWord) & max;
+        var use = code[i + 1];
+        int condition = use.Opcode >> 8 & 15;
+        int mapped = condition switch
+        {
+            4 or 5 when value == 1 => condition + 2,      // HS/LO 1 -> NE/EQ 0
+            12 or 13 when value == 1 => condition + 2,    // GE/LT 1 -> GT/LE 0
+            14 or 15 when value == max => condition - 4, // GT/LE -1 -> PL/MI
+            4 or 5 when value == sign => 15 - condition, // HS/LO sign -> MI/PL
+            2 or 3 when value == sign - 1 => 13 - condition,
+            _ => -1
+        };
+        if (mapped < 0 || RisksLoopPadding(use.Offset, cmp.Length - 2) ||
+            _assembler.HasRequestedAlignmentInRange(cmp.Offset + 1, use.Offset + use.Length) ||
+            !TryChangeCondition(cmp, use, flow, mapped, M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend,
+                out int replacement)) return false;
+        _buffer.WriteWord(use.Offset, replacement);
+        _buffer.WriteWord(cmp.Offset, 0x4A00 | (cmp.Opcode & 0xC7));
+        _buffer.RemoveBytes(cmp.Offset + 2, cmp.Length - 2);
+        return true;
     }
 
     private bool TryFoldSignBit(IReadOnlyList<M68kEmittedInstruction> code, int i,
@@ -61,9 +118,32 @@ internal sealed partial class M68kPeepholeOptimizer
         int size = test.ExtensionWord switch { 7 => 0, 15 => 1, 31 => 2, _ => -1 };
         var use = code[i + 1];
         int condition = use.Opcode >> 8 & 15;
-        if (size < 0 || condition is not (6 or 7)) return false;
-
+        if (condition is not (6 or 7)) return false;
         int reg = test.Opcode & 7;
+        // The modeled 68020 shift costs a cycle more than BTST.
+        if (test.ExtensionWord == 0 && _cpu != M68kCpuTarget.M68020)
+        {
+            // LSR.B #1 puts the low bit in C. The tested byte must be
+            // dead or overwritten by the same Scc. All other bits of
+            // the register survive, and no new scratch register is needed.
+            bool clobbered = reg < 2 || (use.Opcode & 0xF0FF) == (0x50C0 | reg);
+            for (int p = i - 1; !clobbered && p >= 0 && p >= i - 4; p--)
+            {
+                if (!CanFoldOperands(code[p], code[p + 1]) ||
+                    !flow.TryGetFacts(code[p].Offset, out var prior) || prior.Effects.IsBarrier) return false;
+                clobbered = (prior.Effects.DefinesData & (1 << reg)) != 0;
+            }
+            if (!clobbered || !flow.TryGetFacts(use.Offset, out var after) ||
+                (after.LiveDataAfter & (1 << reg)) != 0 && (use.Opcode & 0xF0FF) != (0x50C0 | reg) ||
+                RisksLoopPadding(use.Offset, 2) ||
+                !TryChangeCondition(test, use, flow, condition == 6 ? 5 : 4,
+                    M68kConditionCodeSet.All, out int carryTest)) return false;
+            _buffer.WriteWord(use.Offset, carryTest);
+            _buffer.WriteWord(test.Offset, 0xE208 | reg);
+            _buffer.RemoveBytes(test.Offset + 2, 2);
+            return true;
+        }
+        if (size < 0) return false;
         int move = size switch { 0 => 0x1000, 1 => 0x3000, _ => 0x2000 };
         bool supplied = i > 0 &&
             ((code[i - 1].Opcode & 0xFFC0) == (move | reg << 9) ||
@@ -96,7 +176,8 @@ internal sealed partial class M68kPeepholeOptimizer
     private static bool ArithmeticSetsSign(int op, int reg, int size)
     {
         if ((op >> 6 & 3) != size) return false;
-        if ((op & 0xF138) is 0xD000 or 0x9000) return (op >> 9 & 7) == reg;
+        if ((op & 0xF100) is 0xD000 or 0x9000) return (op >> 9 & 7) == reg;
+        if ((op & 0xF000) == 0xE000) return (op & 7) == reg;
         return (op & 7) == reg && ((op & 0xF038) == 0x5000 ||
             (op & 0xFF38) is 0x4400 or 0x0400 or 0x0600);
     }

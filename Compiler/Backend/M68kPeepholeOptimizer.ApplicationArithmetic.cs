@@ -80,7 +80,7 @@ internal sealed partial class M68kPeepholeOptimizer
 			if (changedBits == 0 || !ApplicationArithmeticCandidate(instruction) ||
 				!dataflow.TryGetFacts(instruction.Offset, out var facts) ||
 				(facts.Effects.WritesConditions & facts.LiveConditionsAfter) != 0 ||
-				!ApplicationBitsAreUnobserved(dataflow, index + 1, register, changedBits)) continue;
+				!BitsAreUnobserved(dataflow, instructions, index + 1, register, changedBits, generatedOnly: true)) continue;
 			_buffer.RemoveBytes(instruction.Offset, instruction.Length);
 			_assembler.RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.TrackApplicationNarrowValues), instruction.Length);
 			return true;
@@ -121,32 +121,42 @@ internal sealed partial class M68kPeepholeOptimizer
 		return false;
 	}
 
-	private bool ApplicationBitsAreUnobserved(M68kInstructionDataflow dataflow, int next, int register, uint changedBits)
+	private bool BitsAreUnobserved(M68kInstructionDataflow dataflow, IReadOnlyList<M68kEmittedInstruction> instructions,
+		int next, int register, uint changedBits, bool generatedOnly)
 	{
-		var instructions = dataflow.Instructions;
-		var byOffset = instructions.Select((instruction, index) => (instruction.Offset, index))
-			.ToDictionary(item => item.Offset, item => item.index);
 		var pending = new Stack<(int Index, uint Bits)>();
 		var visited = new HashSet<(int Index, uint Bits)>();
 		pending.Push((next, changedBits));
 		while (pending.TryPop(out var state))
 		{
 			if (!visited.Add(state)) continue;
-			if (visited.Count > 512 || state.Index >= instructions.Count) return false;
+			if (visited.Count > (generatedOnly ? 512 : 24) || state.Index >= instructions.Count) return false;
 			// A loop must not use the very definition being deleted to kill its
 			// dirty bits. Conservatively keep normalizations on such backedges.
 			if (state.Index == next - 1) return false;
 			var instruction = instructions[state.Index];
-			if (!instruction.IsDecoded || !GeneratedSizeEligible(instruction.Offset, instruction.Offset + instruction.Length) ||
-				!dataflow.TryGetFacts(instruction.Offset, out var facts)) return false;
+			int end = instruction.Offset + instruction.Length;
+			if (!instruction.IsDecoded || !dataflow.TryGetFacts(instruction.Offset, out var facts)) return false;
+			if (!generatedOnly && instruction.Kind == M68kInstructionKind.Return)
+			{
+				if ((facts.LiveDataBefore & (1 << register)) != 0) return false;
+				continue;
+			}
+			if (generatedOnly ? !GeneratedSizeEligible(instruction.Offset, end) :
+				HasInternalLabel(instruction) || HasAddressFixup(instruction) ||
+				_assembler.TryGetInstructionEffects(instruction.Offset, out _)) return false;
 			// Calls, including collector/native calls, are boundaries. Do not infer
 			// a callee's upper-bit behavior from its ABI or walk into another method.
 			if (instruction.Kind == M68kInstructionKind.Call || instruction.IsNonReturning) return false;
-			if (instruction.Kind is M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch or M68kInstructionKind.Dbcc &&
-				(instruction.ExternalTarget || instruction.TargetOffset is not { } branchTarget || !byOffset.ContainsKey(branchTarget))) return false;
+			bool branch = instruction.Kind is M68kInstructionKind.ConditionalBranch or
+				M68kInstructionKind.UnconditionalBranch or M68kInstructionKind.Dbcc;
+			int targetIndex = -1;
+			if (branch && (instruction.ExternalTarget || instruction.TargetOffset is not { } target ||
+				!TryGetInstructionIndex(instructions, target, out targetIndex) ||
+				!generatedOnly && (targetIndex < next || !TryGetBranch(instruction.Offset, out _)))) return false;
 			var reads = (facts.Effects.UsesData & (1 << register)) != 0 ? uint.MaxValue : 0;
 			uint writes = 0;
-			if (!_assembler.TryGetInstructionEffects(instruction.Offset, out _))
+			if (!_assembler.TryGetInstructionEffects(instruction.Offset, out _) && !HasAddressFixup(instruction))
 				ApplicationRegisterBitEffects(instruction, register, ref reads, ref writes);
 			var dirtyBits = state.Bits;
 			if ((reads & dirtyBits) != 0)
@@ -165,14 +175,14 @@ internal sealed partial class M68kPeepholeOptimizer
 			var remaining = dirtyBits & ~writes;
 			if (remaining == 0 || (facts.LiveDataAfter & (1 << register)) == 0) continue;
 			if (instruction.Kind == M68kInstructionKind.Return) return false;
-			if (instruction.Kind is M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch or M68kInstructionKind.Dbcc)
+			if (branch)
 			{
-				if (instruction.ExternalTarget || instruction.TargetOffset is not { } target ||
-					!byOffset.TryGetValue(target, out var targetIndex)) return false;
 				pending.Push((targetIndex, remaining));
 				if (instruction.Kind == M68kInstructionKind.UnconditionalBranch) continue;
 			}
 			else if (facts.Effects.IsBarrier) return false;
+			if (!generatedOnly && (state.Index + 1 >= instructions.Count || instructions[state.Index + 1].Offset != end))
+				return false;
 			pending.Push((state.Index + 1, remaining));
 		}
 		return true;
@@ -200,11 +210,16 @@ internal sealed partial class M68kPeepholeOptimizer
 		if (family is 0x1000 or 0x2000 or 0x3000)
 		{
 			var width = family == 0x1000 ? 0xFFu : family == 0x3000 ? 0xFFFFu : uint.MaxValue;
-			// Preserve the conservative address/index uses. For ordinary MOVE
-			// operands, only the source bits are observed, not preserved upper bits.
 			var destinationMode = opcode >> 6 & 7;
-			if (mode != 6 && (opcode & 0x3F) != 0x3B && destinationMode != 6)
+			bool indexed = mode == 6 || (opcode & 0x3F) == 0x3B || destinationMode == 6;
+			if (!indexed)
 				reads = mode == 0 && source == register ? width : 0;
+			else if (instruction.Length == 4 && (instruction.ExtensionWord & 0xF900) == register << 12)
+			{
+				// A single brief Dn.W index ignores the high word. Include
+				// the data source too if the store uses that same register.
+				reads = mode == 0 && source == register ? width | 0xFFFFu : 0xFFFFu;
+			}
 			if (destinationMode == 0 && destination == register) writes = width;
 			return;
 		}
@@ -212,25 +227,83 @@ internal sealed partial class M68kPeepholeOptimizer
 		{
 			reads = 0; writes = uint.MaxValue; return;
 		}
+		if (instruction.Kind == M68kInstructionKind.Dbcc && source == register)
+		{
+			reads = writes = 0xFFFF; return; // DBcc preserves the high word.
+		}
 		if ((opcode & 0xF0F8) == 0x50C0 && source == register)
 		{
 			reads = 0; writes = 0xFF; return; // Scc writes only the low byte.
 		}
-		if (instruction.Length == 2 && (opcode & 0xFFF8) is 0x4880 or 0x48C0 && source == register)
+		if ((opcode & 0xFFF8) is 0x4880 or 0x48C0 or 0x49C0 && source == register)
 		{
-			reads = (opcode & 0x40) == 0 ? 0xFFu : 0xFFFFu;
-			writes = (opcode & 0x40) == 0 ? 0xFFFFu : uint.MaxValue;
+			reads = (opcode & 0xFFF8) == 0x48C0 ? 0xFFFFu : 0xFFu;
+			writes = (opcode & 0xFFF8) == 0x4880 ? 0xFFFFu : uint.MaxValue;
+			return;
+		}
+		if ((opcode & 0xF1F8) is 0x90C0 or 0xB0C0 or 0xD0C0) // SUBA/CMPA/ADDA.W Dn,An
+		{
+			reads = source == register ? 0xFFFFu : 0;
+			return;
+		}
+		// Word multiply overwrites the full product. With a non-indexed
+		// memory source the low register field names an address, not Dn.
+		if ((opcode & 0xF0C0) == 0xC0C0 && (mode is 0 or >= 2 and <= 5 ||
+			(opcode & 63) is 56 or 57 or 58 or 60))
+		{
+			reads = mode == 0 && source == register || destination == register ? 0xFFFFu : 0;
+			if (destination == register) writes = uint.MaxValue;
 			return;
 		}
 		var size = opcode >> 6 & 3;
-		if (mode != 0 || size == 3) return;
+		if (size == 3) return;
 		var operandBits = size == 0 ? 0xFFu : size == 1 ? 0xFFFFu : uint.MaxValue;
+		// In ADDQ/SUBQ the top register field is an immediate. A
+		// single brief Dn.W index observes only the low word, even
+		// for a long memory update or a scaled index on the 020+.
+		if (family == 0x5000 && mode == 6 && instruction.Length == 4 &&
+			(instruction.ExtensionWord & 0xF900) == register << 12)
+		{
+			reads = 0xFFFF;
+			return;
+		}
+		if ((opcode & 0xFF38) is 0x0200 or 0x0000 && source == register &&
+			instruction.Length == (size == 2 ? 6 : 4))
+		{
+			// AND forces zeros and OR forces ones independently of the
+			// incoming bits. A narrow operation leaves higher bits alone.
+			uint literal = size == 2 ? instruction.ExtensionLong : instruction.ExtensionWord;
+			reads = ((opcode & 0x0200) != 0 ? literal : ~literal) & operandBits;
+			writes = operandBits;
+			return;
+		}
+		if (family == 0xE000)
+		{
+			// A register count consumes only bits 0..5, even for long shifts.
+			reads = (opcode & 32) != 0 && destination == register ? 63u : 0;
+			if (source == register) { reads |= operandBits; writes = operandBits; }
+			return;
+		}
+		if (mode is >= 2 and <= 5 && family is 0x8000 or 0x9000 or 0xB000 or 0xC000 or 0xD000)
+		{
+			// A non-indexed EA never reads Dn for its address. A byte
+			// or word ALU operation observes only that part of Dn.
+			reads = destination == register ? operandBits : 0;
+			if ((opcode & 0x0100) == 0 && family != 0xB000 && destination == register) writes = operandBits;
+			return;
+		}
+		if (mode != 0) return;
 		// Register-only arithmetic/logical operations observe their operand width.
 		// Exclude ADDX/SUBX, BCD, EXG, multiply/divide and all memory destinations.
 		if (family is 0x8000 or 0x9000 or 0xB000 or 0xC000 or 0xD000 && (opcode & 0x0100) == 0)
 		{
 			reads = source == register || destination == register ? operandBits : 0;
 			if (family != 0xB000 && destination == register) writes = operandBits;
+		}
+		else if (family == 0xB000 && (opcode & 0x0100) != 0) // EOR writes the low register field.
+		{
+			reads = source == register || destination == register ? operandBits : 0;
+			if (source == register) writes = operandBits;
 		}
 		else if (family == 0 && (opcode & 0xFF00) is 0x0000 or 0x0200 or 0x0400 or 0x0600 or 0x0A00 or 0x0C00 ||
 			(opcode & 0xFF00) is 0x4200 or 0x4400 or 0x4600 or 0x4A00 || family == 0x5000)
