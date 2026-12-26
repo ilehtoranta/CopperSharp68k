@@ -48,7 +48,7 @@ internal sealed partial class M68kAssembler
 		var entries = GetInstructionRewriteDestinations();
 		entries.UnionWith(_labels.Where(label => !IsIlLabel(label.Key)).Select(label => label.Value));
 		var removals = new List<(int Offset, int Count)>();
-		// Track register identity through ordinary moves only. A partial
+		// Track register identity along straight-line execution. A partial
 		// write invalidates the entire destination, as does auto-indexing.
 		var values = new int[16];
 		var next = 0;
@@ -62,13 +62,42 @@ internal sealed partial class M68kAssembler
 			var offset = instruction.Offset;
 			var op = instruction.Opcode;
 			if (!instruction.IsDecoded || offset <= packed.Slot || offset >= packed.Method ||
-				TryGetInstructionEffects(offset, out _) || (op >> 12) is not (1 or 2 or 3))
+				TryGetInstructionEffects(offset, out _))
 			{
 				end = -1;
 				continue;
 			}
 			if (offset != end || entries.Contains(offset)) Reset();
 			end = offset + instruction.Length;
+			// Follow only the fallthrough edge of Bcc. Branch targets and
+			// other entry points reset the proof above. BRA and BSR do not
+			// have a register-preserving fallthrough.
+			if (op is >= 0x6200 and <= 0x6FFF) continue;
+			if ((op & 0xF100) == 0x7000) // MOVEQ
+			{
+				values[(op >> 9) & 7] = next++;
+				continue;
+			}
+			if ((op >> 12) is not (1 or 2 or 3))
+			{
+				// Only accept non-updating operands. CMPM, EOR and TAS
+				// share opcode space with the comparisons and tests.
+				var ea = (op >> 3) & 7;
+				var size = (op >> 6) & 3;
+				if (ea is not (3 or 4) && size != 3)
+				{
+					if ((op & 0xFF00) is 0x0C00 or 0x4A00 || (op & 0xF100) == 0xB000)
+						continue;
+					// These forms write only Dn. Invalidate even partial writes.
+					if ((op & 0xF100) is 0x8000 or 0x9000 or 0xC000 or 0xD000)
+					{
+						values[(op >> 9) & 7] = next++;
+						continue;
+					}
+				}
+				end = -1;
+				continue;
+			}
 			var source = op & 15;
 			var mode = (op >> 6) & 7;
 			var register = (op >> 9) & 7;
