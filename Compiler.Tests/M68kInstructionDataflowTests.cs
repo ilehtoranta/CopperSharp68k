@@ -7159,23 +7159,57 @@ public sealed class M68kInstructionDataflowTests
 			StringComparison.Ordinal);
 	}
 
-	[Fact]
-	public void KeepsTestAfterUnrelatedConditionCodeWrite()
+	[Theory]
+	[CpuBudget(12, 52, 12, 12, 12, 6, 12, 6, false)]
+	[CpuBudget(16, 62, 16, 14, 16, 7, 16, 7, true)]
+	public void ReusesLoadFlagsOnlyWhenMoveqCanPrecedeTheLoad(
+		M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, bool indexed)
 	{
 		var assembler = new M68kAssembler();
-		assembler.EmitWord(0x2010); // MOVE.L (A0),D0
+		if (indexed)
+		{
+			assembler.EmitWord(0x2030); // MOVE.L (A0,D2.W),D0 needs the incoming D2
+			assembler.EmitWord(0x2000);
+		}
+		else assembler.EmitWord(0x2010); // MOVE.L (A0),D0
 		assembler.EmitWord(0x7401); // MOVEQ #1,D2
 		assembler.EmitWord(0x4A80); // TST.L D0
 		assembler.EmitBranch(M68kCondition.NotEqual, "nonzero");
-		assembler.EmitWord(0x4E75); // RTS
+		assembler.EmitWord(0x7402); // MOVEQ #2,D2
 		assembler.Mark("nonzero");
+		assembler.EmitWord(0xD082); // ADD.L D2,D0
 		assembler.EmitWord(0x4E75); // RTS
 
-		assembler.OptimizeForM68000();
+		assembler.OptimizeForCpu(target);
 
-		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
+		const uint start = 0x10000, stack = 0x20000, done = 0x1000;
+		var code = assembler.Link(start, new Dictionary<string, uint>()).Bytes;
+		Assert.InRange(code.Length, 1, bytes);
+		M68kBudgetChecks.AssertStackFree(assembler);
+		var assembly = assembler.RenderAssembly(target);
 		Assert.Contains("moveq\t#1,d2", assembly, StringComparison.Ordinal);
-		Assert.Contains("tst.l\td0", assembly, StringComparison.Ordinal);
+		Assert.Equal(indexed, assembly.Contains("tst.l\td0", StringComparison.Ordinal));
+		Assert.Equal(indexed ? 0x2030 : 0x7401, BinaryPrimitives.ReadUInt16BigEndian(code));
+
+		var bus = new TestBus(0x21000);
+		code.CopyTo(bus.Memory, (int)start);
+		using var cpu = M68kCoreFactory.Default.Create(model, bus);
+		foreach (uint input in new uint[] { 0, 4, 0x80000000, 0xFFFFFFFF, 0x7FFFFFFF })
+		{
+			bus.WriteLong(stack, done);
+			bus.WriteLong(0x2000, ~input);
+			bus.WriteLong(indexed ? 0x2004u : 0x2000u, input);
+			cpu.Reset(start, stack);
+			cpu.State.A[0] = 0x2000;
+			cpu.State.D[2] = 4;
+			for (int i = 0; i < 12 && cpu.State.ProgramCounter != done; i++) cpu.ExecuteInstruction();
+			uint delta = input == 0 ? 2u : 1u;
+			Assert.Equal(done, cpu.State.ProgramCounter);
+			Assert.Equal(unchecked(input + delta), cpu.State.D[0]);
+			Assert.Equal(delta, cpu.State.D[2]);
+			Assert.Equal(stack + 4, cpu.State.A[7]);
+			Assert.InRange((long)cpu.State.Cycles, 1, cycles);
+		}
 	}
 
 	[Fact]
