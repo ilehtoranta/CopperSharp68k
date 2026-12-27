@@ -380,6 +380,9 @@ internal sealed partial class M68kCodeGenerator
 		ReassignPrivateArguments(methods, rawFunctions, optimizerRoots);
 		AnalyzeApplicationLeafSites(rawFunctions);
 		methods = OrderMethodsForRomSize(methods, rawFunctions);
+		PlanStaticValues(methods, reachableMethods, optimizerRoots);
+		if (_initialStaticValues.Count != 0)
+			methods = methods.Where(method => !_initialStaticValues.ContainsKey(method.Identity)).ToArray();
 		PlanResidentInvocationContext();
 		if (UsesResidentInvocationContext)
 		{
@@ -11213,6 +11216,66 @@ internal sealed partial class M68kCodeGenerator
 		}
 	}
 
+	// A static constructor that only writes its own integer constant has
+	// no observable work before the field is read. Keep runtime checks for
+	// types with other reachable methods, where recursive access, dispatch
+	// or a call from native code could expose the uninitialized storage.
+	private readonly Dictionary<CilMethodIdentity, (CilField Field, uint Value)> _initialStaticValues = new();
+	private readonly Dictionary<CilFieldIdentity, int> _constantStatics = new();
+
+	private void PlanStaticValues(
+		IReadOnlyList<CilMethod> methods, IReadOnlyList<CilMethod> reachable,
+		IReadOnlySet<CilMethodIdentity> roots)
+	{
+		if (_request.RuntimeProfile != M68kRuntimeProfile.Application ||
+			_request.OutputFormat is not (M68kOutputFormat.Hunk or M68kOutputFormat.Assembly) ||
+			_memoryManagement != M68kMemoryManagement.None || _usesExceptionRuntime ||
+			!methods.Any(static method => method.IsTypeInitializer)) return;
+
+		var otherTypes = reachable.Where(static method => !method.IsTypeInitializer)
+			.Select(static method => (method.ModuleName, method.DeclaringType)).ToHashSet();
+		foreach (var method in methods)
+		{
+			if (!method.IsTypeInitializer || roots.Contains(method.Identity) ||
+				otherTypes.Contains((method.ModuleName, method.DeclaringType)) ||
+				method.ExceptionRegions.Count != 0 ||
+				method.Instructions is not [var load, var store, var ret] ||
+				!TryGetConstant(load, out int value) || store.OpCode != OpCodes.Stsfld ||
+				store.IsVolatile || ret.OpCode != OpCodes.Ret) continue;
+			var field = _module.ResolveFieldToken((int)store.Operand!, method, store.Offset);
+			if (!field.IsStatic || field.HasRvaInitializer || field.ExternalOffset != null ||
+				field.ModuleName != method.ModuleName || field.DeclaringType != method.DeclaringType ||
+				field.ConstructedDeclaringType?.DisplayName != method.ConstructedDeclaringType?.DisplayName ||
+				field.Type.Size != 4 || field.Type.Kind is not (CilTypeKind.SignedInteger or CilTypeKind.UnsignedInteger) ||
+				_escapedStaticFields.Contains(field.Identity)) continue;
+			_initialStaticValues.Add(method.Identity, (field, unchecked((uint)value)));
+			_constantStatics.Add(field.Identity, value);
+		}
+		if (_initialStaticValues.Count == 0) return;
+
+		// An explicit call or function pointer can reassign an already
+		// mutated field, unlike a once-only type initialization trigger.
+		foreach (var caller in reachable)
+		foreach (var op in caller.Instructions)
+		{
+			// Preinitialization still allows subsequent stores. Only substitute
+			// a constant when no reachable code can overwrite the value or
+			// observe an individual volatile load.
+			if (op.OpCode == OpCodes.Stsfld || op.OpCode == OpCodes.Ldsflda ||
+				op.OpCode == OpCodes.Ldsfld && op.IsVolatile)
+			{
+				if (!_initialStaticValues.ContainsKey(caller.Identity))
+					_constantStatics.Remove(_module.ResolveFieldToken((int)op.Operand!, caller, op.Offset).Identity);
+				continue;
+			}
+			if ((!IsCallInstruction(op) && op.OpCode != OpCodes.Ldftn && op.OpCode != OpCodes.Ldvirtftn) ||
+				op.Operand is not int token) continue;
+			if (_module.ResolveMethodToken(token, caller, op.Offset).Definition is { IsTypeInitializer: true } target &&
+				_initialStaticValues.Remove(target.Identity, out var initial))
+				_constantStatics.Remove(initial.Field.Identity);
+		}
+	}
+
 	private bool ShouldDeferZeroInitializedStorage()
 	{
 		var canEmitBss = _request.OutputFormat is
@@ -11222,7 +11285,8 @@ internal sealed partial class M68kCodeGenerator
 			return false;
 		}
 
-		var bssBytes = _staticFields.Values.Sum(field => SlotLongs(field.Type) * 4) +
+		var bssBytes = _staticFields.Values.Sum(field => SlotLongs(field.Type) * 4) -
+			_initialStaticValues.Values.Count(item => _staticFields.ContainsKey(item.Field.Identity)) * 4 +
 			_usedPlatformBases.Values.Count(item =>
 				IsMaterializedPlatformBase(item) &&
 				item.Binding.BaseSource == M68kExternalBaseSource.WritableSlot &&
@@ -11251,7 +11315,8 @@ internal sealed partial class M68kCodeGenerator
 		// With only BSS, align once at link time. A branch shortened by two
 		// bytes after data emission could otherwise require a second pad.
 		bool alignAtLink = _request.OutputFormat == M68kOutputFormat.Hunk &&
-			_typeInitializers.Count == 0 && _usedPlatformBases.Count == 0 &&
+			_typeInitializers.Count == 0 && _initialStaticValues.Count == 0 &&
+			_usedPlatformBases.Count == 0 &&
 			!_assembler.CompactApplicationStatics;
 		if (deferZeroInitializedStorage && !alignAtLink && (_assembler.Offset & 3) != 0)
 			_assembler.EmitWord(0);
@@ -11286,16 +11351,33 @@ internal sealed partial class M68kCodeGenerator
 				_assembler.TrackHunkPlatformBaseSlot(platformBase.Label!);
 		}
 
-		foreach (var initializer in _typeInitializers.Values
+		foreach (var (field, value) in _initialStaticValues.Values)
+		{
+			if (!_staticFields.ContainsKey(field.Identity)) continue;
+			nearStaticFields.Add(field.Identity);
+			var label = StaticFieldLabel(field);
+			if (_constantStatics.ContainsKey(field.Identity) && _assembler.TryInlineStaticLoad(label, value)) continue;
+			_assembler.Mark(label);
+			_assembler.EmitLong(value);
+		}
+
+		// All state accesses are byte operations. Pack their slots together
+		// and pad the group once to retain the alignment of the wrappers,
+		// static fields and any following BSS.
+		var initializers = _typeInitializers.Values
 			.OrderBy(item => item.ModuleName, StringComparer.Ordinal)
-			.ThenBy(item => System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken(item.DeclaringType)))
+			.ThenBy(item => System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken(item.DeclaringType))
+			.ToArray();
+		foreach (var initializer in initializers)
 		{
 			_assembler.Mark(TypeInitializationStateLabel(initializer));
-			_assembler.EmitLong(0);
+			_assembler.EmitByte(0);
+		}
+		for (int i = initializers.Length; (i & 3) != 0; i++) _assembler.EmitByte(0);
+		foreach (var initializer in initializers)
+		{
 			if (TypeInitializerCanFail(initializer))
 			{
-				_assembler.Mark(TypeInitializationExceptionLabel(initializer));
-				_assembler.EmitLong(0);
 				_assembler.Mark(TypeInitializationWrapperLabel(initializer));
 				_assembler.EmitAddress(RuntimeTypeDescriptorLabel("System.TypeInitializationException"));
 				_assembler.EmitLong(12);
@@ -11309,6 +11391,7 @@ internal sealed partial class M68kCodeGenerator
 			foreach (var field in _staticFields.Values.OrderBy(item =>
 				System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken(item.Handle)))
 			{
+				if (nearStaticFields.Contains(field.Identity)) continue;
 				// Charge the initialized payload plus worst-case word padding. Keep
 				// cold/large fields in BSS; neither accesses nor root identities move.
 				if (_assembler.EstimateStaticAddressSavings(StaticFieldLabel(field), _assembler.Offset) <=
@@ -12639,10 +12722,6 @@ internal sealed partial class M68kCodeGenerator
 	private string TypeInitializationStateLabel(CilMethod initializer) =>
 		$"type-init:{ModuleLabelPrefix(initializer.ModuleName)}{System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken(initializer.DeclaringType):X8}" +
 		$"{ConstructionLabelSuffix(initializer.Construction)}:state";
-
-	private string TypeInitializationExceptionLabel(CilMethod initializer) =>
-		$"type-init:{ModuleLabelPrefix(initializer.ModuleName)}{System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken(initializer.DeclaringType):X8}" +
-		$"{ConstructionLabelSuffix(initializer.Construction)}:exception";
 
 	private string TypeInitializationFailureThunkLabel(CilMethod initializer) =>
 		$"type-init:{ModuleLabelPrefix(initializer.ModuleName)}{System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken(initializer.DeclaringType):X8}" +

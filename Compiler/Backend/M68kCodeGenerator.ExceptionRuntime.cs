@@ -24,8 +24,9 @@ internal sealed partial class M68kCodeGenerator
 	private bool UsesExtendedUnwindSites =>
 		_unwindMethodLayouts.Values.Any(static layout => layout.HasDynamicStackAllocation);
 
-	private bool UsesExtendedUnwindMetadata =>
-		UsesExtendedUnwindSites ||
+	private bool UsesExtendedUnwindMetadata => UsesExtendedUnwindSites || HasUnwindCleanup;
+
+	private bool HasUnwindCleanup =>
 		_unwindSites.Any(static site => site.ExceptionCleanupLabel is not null);
 
 	private int UnwindSiteEntryBytes =>
@@ -939,10 +940,11 @@ internal sealed partial class M68kCodeGenerator
 		}
 
 		_assembler.Mark(RuntimeExceptionDispatchLabel);
-		// The row search consumes D0, D1 and A1. For a fixed frame the
-		// cursor can either advance with the PC read or survive in A0.
-		// A cleanup call still needs the cursor in the exception context.
-		bool popPc = !UsesExtendedUnwindMetadata && _unwindSites.Count != 0 &&
+		// The row search consumes D0, D1 and A1. Compute the frame base before
+		// any type-initializer cleanup so the cursor can stay in a register.
+		bool dynamicFrames = UsesExtendedUnwindSites;
+		bool cleanup = HasUnwindCleanup;
+		bool popPc = !dynamicFrames && _unwindSites.Count != 0 &&
 			_unwindSites.All(static site => site.StackAdjustment == 4);
 		if (popPc)
 		{
@@ -951,24 +953,25 @@ internal sealed partial class M68kCodeGenerator
 		}
 		else
 		{
-			if (UsesExtendedUnwindMetadata)
-				EmitStoreExceptionContextRegister(M68kRegister.A1, ExceptionContextCursorOffset);
-			else
-				_assembler.EmitWord(0x2049); // MOVEA.L A1,A0
+			_assembler.EmitWord(0x2049); // MOVEA.L A1,A0
 			_assembler.EmitWord(0x2211); // MOVE.L (A1),D1 resume PC
 		}
 		// In an absolute row the PC, descriptor and state are consecutive
 		// longwords. Keep A1 at the row base for relative links and callbacks.
-		bool sequential = fixedFrame is null && !_compactApplicationExceptionSites && !UsesExtendedUnwindMetadata;
+		bool sequential = fixedFrame is null && !_compactApplicationExceptionSites && !cleanup;
 		EmitFindUnwindSite(sequential);
-		if (!popPc && !UsesExtendedUnwindMetadata)
+		if (dynamicFrames)
+		{
+			_assembler.EmitWord(0x2008); // MOVE.L A0,D0 cursor, freeing A0 for the descriptor
+		}
+		else if (!popPc)
 		{
 			// ADDA.W sign extends a narrow stack adjustment.
 			_assembler.EmitWord(_narrowApplicationExceptionSites ? (ushort)0xD0E9 : (ushort)0xD1E9);
 			_assembler.EmitWord(checked((ushort)(UnwindStackAdjustmentOffset - (sequential ? 4 : 0))));
 			EmitStoreExceptionContextRegister(M68kRegister.A0, ExceptionContextFrameBaseOffset);
 		}
-		if (fixedFrame is null && !_compactApplicationExceptionSites)
+		if (fixedFrame is null && !_compactApplicationExceptionSites && !dynamicFrames)
 		{
 			// An absolute descriptor can go straight from the matching row to
 			// the exception context. Its consumers reload it after any callback.
@@ -979,71 +982,92 @@ internal sealed partial class M68kCodeGenerator
 		}
 		else if (fixedFrame is null)
 		{
-			_assembler.EmitWord(_narrowApplicationExceptionSites ? (ushort)0x3069 : (ushort)0x2069); // MOVEA.W/L descriptor,A0
-			_assembler.EmitWord(checked((ushort)UnwindSiteFieldBytes));
-			_assembler.EmitWord(0xD1C9); // ADDA.L A1,A0
+			if (sequential)
+			{
+				_assembler.EmitWord(0x2059); // MOVEA.L (A1)+,A0 descriptor
+			}
+			else
+			{
+				_assembler.EmitWord(_narrowApplicationExceptionSites ? (ushort)0x3069 : (ushort)0x2069); // MOVEA.W/L descriptor,A0
+				_assembler.EmitWord(checked((ushort)UnwindSiteFieldBytes));
+				if (_compactApplicationExceptionSites) _assembler.EmitWord(0xD1C9); // ADDA.L A1,A0
+			}
 			EmitStoreExceptionContextRegister(M68kRegister.A0, ExceptionContextDescriptorOffset);
 		}
-		if (UsesExtendedUnwindMetadata)
+		if (dynamicFrames)
 		{
-			var noCleanup = UniqueLabel("exception-no-cleanup");
-			_assembler.EmitWord(_narrowApplicationExceptionSites ? (ushort)0x3069 : (ushort)0x2069); // MOVEA.W/L cleanup,A0
-			_assembler.EmitWord(checked((ushort)UnwindCleanupOffset));
-			EmitMoveRegister(M68kRegister.A0, M68kRegister.D0);
-			_assembler.EmitBranch(M68kCondition.Equal, noCleanup);
-			if (_compactApplicationExceptionSites) _assembler.EmitWord(0xD1C9); // ADDA.L A1,A0
-			_assembler.EmitWord(0x4E90); // JSR (A0)
-			_assembler.Mark(noCleanup);
-
 			var staticFrameBase = UniqueLabel("exception-static-frame-base");
 			var haveFrameBase = UniqueLabel("exception-have-frame-base");
-			EmitLoadExceptionContextRegister(M68kRegister.A0, ExceptionContextDescriptorOffset);
-			_assembler.EmitWord(0x2028); // MOVE.L 12(A0),D0 descriptor flags
-			_assembler.EmitWord(0x000C);
-			_assembler.EmitWord(0x0800); // BTST #0,D0 dynamic-frame flag
-			_assembler.EmitWord(0x0000);
+			// Both descriptor writers emit exactly 0 or 1 at offset 12.
+			_assembler.EmitWord(0x4A68); // TST.W 14(A0) low word of dynamic-frame flag
+			_assembler.EmitWord(0x000E);
 			_assembler.EmitBranch(M68kCondition.Equal, staticFrameBase);
 			EmitLoadExceptionContextRegister(
 				M68kRegister.D0,
 				ExceptionContextBytes + 36); // preserved A5 frame anchor
 			_assembler.EmitBranch(M68kCondition.True, haveFrameBase);
 			_assembler.Mark(staticFrameBase);
-			EmitLoadExceptionContextRegister(M68kRegister.D0, ExceptionContextCursorOffset);
-			EmitAddUnwindStackAdjustment();
+			EmitAddUnwindStackAdjustment(UnwindStackAdjustmentOffset - (sequential ? 8 : 0));
 			_assembler.Mark(haveFrameBase);
 			EmitStoreExceptionContextRegister(M68kRegister.D0, ExceptionContextFrameBaseOffset);
 		}
-		// A single common action needs no pointer fetch or indirect jump.
-		if (_unwindSites.Count > 0 && _unwindSites[0].ExceptionStateLabel is { } commonState &&
-			_unwindSites.All(site => site.ExceptionStateLabel == commonState))
+		if (cleanup)
 		{
-			_assembler.EmitJmp(commonState, external: false);
+			// The failure thunk only replaces the active exception. A zero
+			// pointer needs neither sign extension nor an address register.
+			var noCleanup = UniqueLabel("exception-no-cleanup");
+			_assembler.EmitWord(_narrowApplicationExceptionSites ? (ushort)0x3029 : (ushort)0x2029); // MOVE.W/L cleanup,D0
+			_assembler.EmitWord(checked((ushort)UnwindCleanupOffset));
+			_assembler.EmitBranch(M68kCondition.Equal, noCleanup);
+			_assembler.EmitWord(_narrowApplicationExceptionSites ? (ushort)0x3040 : (ushort)0x2040); // MOVEA.W/L D0,A0
+			if (_compactApplicationExceptionSites) _assembler.EmitWord(0xD1C9); // ADDA.L A1,A0
+			_assembler.EmitWord(0x4E90); // JSR (A0)
+			_assembler.Mark(noCleanup);
 		}
-		else if (hasStateActions && !_omitApplicationUnwindState &&
-			_unwindSites.Any(static site => site.ExceptionStateLabel is not null))
+		// A single possible action needs no indirect jump. When some
+		// sites only unwind, test the stored pointer or displacement
+		// for zero without loading or extending it into a register.
+		bool indirect = false;
+		var action = _unwindSites.Select(static site => site.ExceptionStateLabel).FirstOrDefault(static state => state is not null);
+		if (action is not null && _unwindSites.All(site => site.ExceptionStateLabel == action))
 		{
-			// MOVEA preserves Z from the load or relative pointer addition.
-			if (_compactApplicationExceptionSites)
+			_assembler.EmitJmp(action, external: false);
+		}
+		else if (hasStateActions && !_omitApplicationUnwindState && action is not null &&
+			_unwindSites.All(site => site.ExceptionStateLabel is null || site.ExceptionStateLabel == action))
+		{
+			if (sequential)
 			{
-				var nullState = UniqueLabel("exception-null-relative-state");
-				_assembler.EmitWord(_narrowApplicationExceptionSites ? (ushort)0x3029 : (ushort)0x2029); // MOVE.W/L relative state,D0
-				_assembler.EmitWord(checked((ushort)(2 * UnwindSiteFieldBytes)));
-				if (_narrowApplicationExceptionSites) _assembler.EmitWord(0x48C0); // EXT.L D0
-				_assembler.EmitBranch(M68kCondition.Equal, nullState);
-				_assembler.EmitWord(0xD089); // ADD.L A1,D0
-				_assembler.Mark(nullState);
+				_assembler.EmitWord(0x4A91); // TST.L (A1)
 			}
-			else if (sequential)
+			else
+			{
+				_assembler.EmitWord(_narrowApplicationExceptionSites ? (ushort)0x4A69 : (ushort)0x4AA9);
+				_assembler.EmitWord(checked((ushort)(2 * UnwindSiteFieldBytes))); // TST.W/L state(A1)
+			}
+			_assembler.EmitBranch(M68kCondition.NotEqual, action);
+		}
+		else if (hasStateActions && !_omitApplicationUnwindState && action is not null)
+		{
+			indirect = true;
+			// Test the row before touching A1. ADDA.W sign-extends a
+			// relative word directly, and an empty row skips the transfer.
+			if (sequential)
 			{
 				_assembler.EmitWord(0x2011); // MOVE.L (A1),D0 state
 			}
 			else
 			{
-				_assembler.EmitWord(0x2029); // MOVE.L 8(A1),D0 state
-				_assembler.EmitWord(0x0008);
+				_assembler.EmitWord(_narrowApplicationExceptionSites ? (ushort)0x3029 : (ushort)0x2029);
+				_assembler.EmitWord(checked((ushort)(2 * UnwindSiteFieldBytes))); // MOVE.W/L state(A1),D0
 			}
-			_assembler.EmitWord(0x2240); // MOVEA.L D0,A1
-			_assembler.EmitBranch(M68kCondition.NotEqual, RuntimeExceptionJumpStateLabel);
+			_assembler.EmitBranch(M68kCondition.Equal, RuntimeExceptionUnwindFrameLabel);
+			if (_compactApplicationExceptionSites)
+				_assembler.EmitWord(_narrowApplicationExceptionSites ? (ushort)0xD2C0 : (ushort)0xD3C0); // ADDA.W/L D0,A1
+			else
+				_assembler.EmitWord(0x2240); // MOVEA.L D0,A1
+			_assembler.Mark(RuntimeExceptionJumpStateLabel);
+			_assembler.EmitWord(0x4ED1); // JMP (A1)
 		}
 
 		_assembler.Mark(RuntimeExceptionUnwindFrameLabel);
@@ -1097,10 +1121,10 @@ internal sealed partial class M68kCodeGenerator
 		}
 		_assembler.EmitBranch(M68kCondition.True, RuntimeExceptionDispatchLabel);
 
-		if (_assembler.ReferencesTarget(RuntimeExceptionJumpStateLabel))
+		if (!indirect && _assembler.ReferencesTarget(RuntimeExceptionJumpStateLabel))
 		{
 			_assembler.Mark(RuntimeExceptionJumpStateLabel);
-			_assembler.EmitWord(0x4ED1); // JMP (A1)
+			_assembler.EmitWord(0x4ED1); // JMP (A1) from a resumed finally
 		}
 
 		if (_useSharedApplicationUnwindHelper) EmitSharedApplicationUnwindHelper();
@@ -1287,7 +1311,7 @@ internal sealed partial class M68kCodeGenerator
 		assembler.Mark(found);
 	}
 
-	private void EmitAddUnwindStackAdjustment()
+	private void EmitAddUnwindStackAdjustment(int offset)
 	{
 		// A uniform return PC plus at most one stack argument fits ADDQ.
 		if (_unwindSites.Count > 0 && _unwindSites[0].StackAdjustment is >= 1 and <= 8 and var adjustment &&
@@ -1299,13 +1323,13 @@ internal sealed partial class M68kCodeGenerator
 		if (_narrowApplicationExceptionSites)
 		{
 			_assembler.EmitWord(0x3069); // MOVEA.W adjustment(A1),A0, sign extended
-			_assembler.EmitWord(checked((ushort)UnwindStackAdjustmentOffset));
+			_assembler.EmitWord(checked((ushort)offset));
 			_assembler.EmitWord(0xD088); // ADD.L A0,D0
 		}
 		else
 		{
 			_assembler.EmitWord(0xD0A9); // ADD.L adjustment(A1),D0
-			_assembler.EmitWord(checked((ushort)UnwindStackAdjustmentOffset));
+			_assembler.EmitWord(checked((ushort)offset));
 		}
 	}
 
@@ -2125,7 +2149,6 @@ internal sealed partial class M68kCodeGenerator
 	private const string RuntimeAmigaRequesterLabel = "__c68k_amiga_unhandled_requester";
 
 	private const short ExceptionContextExceptionOffset = 0;
-	private const short ExceptionContextCursorOffset = 4;
 	private const short ExceptionContextFrameBaseOffset = 12;
 	private const short ExceptionContextDescriptorOffset = 16;
 	private const int ExceptionContextBytes = 24;

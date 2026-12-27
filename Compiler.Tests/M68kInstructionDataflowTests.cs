@@ -7160,20 +7160,80 @@ public sealed class M68kInstructionDataflowTests
 	}
 
 	[Theory]
-	[CpuBudget(12, 52, 12, 12, 12, 6, 12, 6, false)]
-	[CpuBudget(16, 62, 16, 14, 16, 7, 16, 7, true)]
-	public void ReusesLoadFlagsOnlyWhenMoveqCanPrecedeTheLoad(
-		M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, bool indexed)
+	[CpuBudget(12, 54, 12, 14, 12, 6, 12, 6)]
+	public void PreservesIndirectJumpTargetOnTheTakenEdge(
+		M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles)
+	{
+		foreach (var mode in new[] { M68kPeepholeOptimizationMode.Bounded, M68kPeepholeOptimizationMode.FixedPoint })
+		{
+			var a = new M68kAssembler();
+			a.EmitWord(0x2011); // MOVE.L (A1),D0 reads a nullable handler
+			a.EmitWord(0x2240); // MOVEA.L D0,A1 leaves Z intact
+			a.EmitBranch(M68kCondition.NotEqual, "jump");
+			a.EmitWord(0x2241); // MOVEA.L D1,A1 overwrites A1 on fallthrough
+			a.EmitWord(0x4E75);
+			a.Mark("jump");
+			int jump = a.Offset;
+			a.EmitWord(0x4ED1); // JMP (A1)
+
+			var flow = M68kInstructionDataflow.Analyze(a);
+			Assert.True(flow.TryGetFacts(jump, out var transfer));
+			Assert.True(transfer.Effects.IsBarrier);
+			Assert.NotEqual(0, transfer.Effects.UsesAddress & 2);
+			Assert.True(flow.TryGetFacts(2, out var copy));
+			Assert.NotEqual(0, copy.LiveAddressAfter & 2);
+
+			const uint start = 0x10000, stack = 0x20000, done = 0x1000, handler = 0x2300;
+			a.OptimizeForCpu(target, peepholeOptimization: mode);
+			var code = a.Link(start, new Dictionary<string, uint>()).Bytes;
+			Assert.InRange(code.Length, 1, bytes);
+			M68kBudgetChecks.AssertStackFree(a);
+			var bus = new TestBus(0x21000);
+			code.CopyTo(bus.Memory, (int)start);
+			bus.WriteWord(handler, 0x702A); // MOVEQ #42,D0
+			bus.WriteWord(handler + 2, 0x4E75);
+			using var cpu = M68kCoreFactory.Default.Create(model, bus);
+			foreach (uint address in new uint[] { 0, handler })
+			{
+				bus.WriteLong(stack, done);
+				bus.WriteLong(0x2000, address);
+				cpu.Reset(start, stack);
+				cpu.State.A[1] = 0x2000;
+				cpu.State.D[1] = 0x2100;
+				for (int i = 0; i < 12 && cpu.State.ProgramCounter != done; i++) cpu.ExecuteInstruction();
+				Assert.Equal(done, cpu.State.ProgramCounter);
+				Assert.Equal(stack + 4, cpu.State.A[7]);
+				Assert.Equal(address == 0 ? 0u : 42u, cpu.State.D[0]);
+				Assert.InRange((long)cpu.State.Cycles, 1, cycles);
+			}
+		}
+	}
+
+	[Theory]
+	[CpuBudget(12, 52, 12, 12, 12, 6, 12, 6, 0x2010, -1, 0x7401, false)]
+	[CpuBudget(14, 56, 14, 12, 14, 6, 14, 6, 0x2028, 0x0004, 0x7401, false)]
+	[CpuBudget(16, 62, 16, 14, 16, 7, 16, 7, 0x2030, 0x2000, 0x7401, true)]
+	[CpuBudget(14, 58, 14, 13, 14, 6, 14, 6, 0x2030, 0x3000, 0x7401, false)]
+	[CpuBudget(14, 58, 14, 13, 14, 6, 14, 6, 0x2030, 0x3800, 0x7401, false)]
+	[CpuBudget(14, 58, 14, 13, 14, 6, 14, 6, 0x2030, 0xA000, 0x7401, false)]
+	[CpuBudget(12, 52, 12, 12, 12, 6, 12, 6, 0x2018, -1, 0x7401, false)]
+	[CpuBudget(12, 54, 12, 13, 12, 6, 12, 6, 0x2020, -1, 0x7401, false)]
+	[CpuBudget(14, 56, 14, 13, 14, 7, 14, 7, 0x2018, -1, 0x2408, true)]
+	[CpuBudget(14, 58, 14, 14, 14, 7, 14, 7, 0x2020, -1, 0x2408, true)]
+	[CpuBudget(14, 52, 14, 12, 14, 6, 14, 6, 0x1028, 0x0004, 0x7401, false)]
+	[CpuBudget(14, 52, 14, 12, 14, 6, 14, 6, 0x3028, 0x0004, 0x7401, false)]
+	[CpuBudget(16, 54, 16, 13, 16, 6, 16, 6, 0x3028, 0x0004, 0x7401, true)]
+	public void ReusesLoadFlagsOnlyWhenCopyCanPrecedeTheLoad(
+		M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+		int load, int extension, int copy, bool keepTest)
 	{
 		var assembler = new M68kAssembler();
-		if (indexed)
-		{
-			assembler.EmitWord(0x2030); // MOVE.L (A0,D2.W),D0 needs the incoming D2
-			assembler.EmitWord(0x2000);
-		}
-		else assembler.EmitWord(0x2010); // MOVE.L (A0),D0
-		assembler.EmitWord(0x7401); // MOVEQ #1,D2
-		assembler.EmitWord(0x4A80); // TST.L D0
+		assembler.EmitWord((ushort)load);
+		if (extension >= 0) assembler.EmitWord((ushort)extension);
+		assembler.EmitWord((ushort)copy); // MOVEQ #1,D2 or MOVE.L A0,D2
+		// Also try TST.L after a word load. It observes the upper half of D0.
+		int test = load switch { 0x1028 => 0x4A00, 0x3028 when !keepTest => 0x4A40, _ => 0x4A80 };
+		assembler.EmitWord((ushort)test);
 		assembler.EmitBranch(M68kCondition.NotEqual, "nonzero");
 		assembler.EmitWord(0x7402); // MOVEQ #2,D2
 		assembler.Mark("nonzero");
@@ -7186,10 +7246,8 @@ public sealed class M68kInstructionDataflowTests
 		var code = assembler.Link(start, new Dictionary<string, uint>()).Bytes;
 		Assert.InRange(code.Length, 1, bytes);
 		M68kBudgetChecks.AssertStackFree(assembler);
-		var assembly = assembler.RenderAssembly(target);
-		Assert.Contains("moveq\t#1,d2", assembly, StringComparison.Ordinal);
-		Assert.Equal(indexed, assembly.Contains("tst.l\td0", StringComparison.Ordinal));
-		Assert.Equal(indexed ? 0x2030 : 0x7401, BinaryPrimitives.ReadUInt16BigEndian(code));
+		Assert.Equal(keepTest ? load : copy, BinaryPrimitives.ReadUInt16BigEndian(code));
+		Assert.Equal(keepTest, assembler.GetInstructionStream().Any(i => i.Opcode == test));
 
 		var bus = new TestBus(0x21000);
 		code.CopyTo(bus.Memory, (int)start);
@@ -7198,15 +7256,26 @@ public sealed class M68kInstructionDataflowTests
 		{
 			bus.WriteLong(stack, done);
 			bus.WriteLong(0x2000, ~input);
-			bus.WriteLong(indexed ? 0x2004u : 0x2000u, input);
+			uint address = extension < 0 ? 0x2000u : 0x2004u;
+			uint mask = load switch { 0x1028 => 0xFFu, 0x3028 => 0xFFFFu, _ => uint.MaxValue };
+			if (load == 0x1028) bus.Memory[(int)address] = (byte)input;
+			else if (load == 0x3028) bus.WriteWord(address, (ushort)input);
+			else bus.WriteLong(address, input);
 			cpu.Reset(start, stack);
-			cpu.State.A[0] = 0x2000;
+			cpu.State.A[0] = load == 0x2020 ? 0x2004u : 0x2000u;
+			cpu.State.A[2] = 4;
+			cpu.State.D[0] = 0xABCD0000;
 			cpu.State.D[2] = 4;
+			cpu.State.D[3] = 4;
 			for (int i = 0; i < 12 && cpu.State.ProgramCounter != done; i++) cpu.ExecuteInstruction();
-			uint delta = input == 0 ? 2u : 1u;
+			uint end = load == 0x2018 ? 0x2004u : 0x2000u;
+			uint value = (input & mask) | (0xABCD0000 & ~mask);
+			bool zero = (test == 0x4A80 ? value : value & mask) == 0;
+			uint delta = zero ? 2u : copy == 0x2408 ? end : 1u;
 			Assert.Equal(done, cpu.State.ProgramCounter);
-			Assert.Equal(unchecked(input + delta), cpu.State.D[0]);
+			Assert.Equal(unchecked(value + delta), cpu.State.D[0]);
 			Assert.Equal(delta, cpu.State.D[2]);
+			Assert.Equal(end, cpu.State.A[0]);
 			Assert.Equal(stack + 4, cpu.State.A[7]);
 			Assert.InRange((long)cpu.State.Cycles, 1, cycles);
 		}

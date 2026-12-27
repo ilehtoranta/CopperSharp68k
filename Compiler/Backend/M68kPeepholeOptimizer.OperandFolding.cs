@@ -214,12 +214,14 @@ internal sealed partial class M68kPeepholeOptimizer
     private bool TryScheduleTestedLoad(IReadOnlyList<M68kEmittedInstruction> code, int i)
     {
         var load = code[i];
-        if (i + 2 >= code.Count || load.Length != 2 || (load.Opcode & 7) == 7) return false;
-        int testBase = (load.Opcode & 0xF1F8) switch
+        int mode = load.Opcode >> 3 & 7;
+        if (i + 2 >= code.Count || mode is < 2 or > 6 || (load.Opcode & 7) == 7 ||
+            load.Length != (mode < 5 ? 2 : 4)) return false;
+        int testBase = (load.Opcode & 0xF1C0) switch
         {
-            0x1010 => 0x4A00, // MOVE.B (An),Dn
-            0x3010 => 0x4A40,
-            0x2010 => 0x4A80,
+            0x1000 => 0x4A00, // MOVE.B <ea>,Dn
+            0x3000 => 0x4A40,
+            0x2000 => 0x4A80,
             _ => 0
         };
         if (testBase == 0) return false;
@@ -234,12 +236,20 @@ internal sealed partial class M68kPeepholeOptimizer
         if ((copy.Opcode & 0xF100) != 0x7000 &&
             (copy.Opcode & 0xF1F8) != 0x2008 &&
             ((copy.Opcode & 0xF1F8) != 0x2000 || (copy.Opcode & 7) == result)) return false;
+        // Only a brief index extension can move with the load. The
+        // four-bit index number includes the data/address register bit.
+        if (mode == 6 && ((load.ExtensionWord & 0x0100) != 0 ||
+            (load.ExtensionWord >> 12) == (copy.Opcode >> 9 & 7))) return false;
+        // A copy out of an updated base must see the new address.
+        if (mode is 3 or 4 && (copy.Opcode & 0xF1FF) == (0x2008 | (load.Opcode & 7))) return false;
         int end = test.Offset + 2;
         if (!CanFoldOperands(load, copy) || !CanFoldOperands(copy, test) ||
             _assembler.HasRequestedAlignmentInRange(load.Offset + 1, end) || RisksLoopPadding(end, 2)) return false;
 
+        MoveLabelsToOffset(copy.Offset, end, load.Offset);
         _buffer.WriteWord(load.Offset, copy.Opcode);
-        _buffer.WriteWord(copy.Offset, load.Opcode);
+        _buffer.WriteWord(load.Offset + 2, load.Opcode);
+        if (load.Length == 4) _buffer.WriteWord(load.Offset + 4, load.ExtensionWord);
         _buffer.RemoveBytes(test.Offset, 2);
         return true;
     }

@@ -18,16 +18,16 @@ public sealed class M68kExceptionCostTests(ITestOutputHelper output)
     [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, nameof(CompilerFixtures.FinallyEntry))]
     [CpuBudget(330, 774, 330, 182, 330, 62, 330, 62, nameof(CompilerFixtures.TryCatchEntry))]
     [CpuBudget(404, 1110, 404, 262, 404, 96, 404, 96, nameof(CompilerFixtures.TypedCatchEntry))]
-    [CpuBudget(2856, 2590, 2964, 584, 2824, 212, 2824, 212, nameof(CompilerFixtures.CustomExceptionCatchEntry))]
-    [CpuBudget(402, 944, 402, 219, 402, 71, 402, 71, nameof(CompilerFixtures.CrossMethodCatchEntry))]
+    [CpuBudget(2852, 2578, 2960, 581, 2820, 210, 2820, 210, nameof(CompilerFixtures.CustomExceptionCatchEntry))]
+    [CpuBudget(398, 928, 398, 215, 398, 68, 398, 68, nameof(CompilerFixtures.CrossMethodCatchEntry))]
     [CpuBudget(404, 1006, 404, 238, 404, 84, 404, 84, nameof(CompilerFixtures.NestedCatchEntry))]
-    [CpuBudget(416, 1496, 416, 356, 416, 116, 416, 116, nameof(CompilerFixtures.RethrowEntry))]
+    [CpuBudget(416, 1492, 416, 354, 416, 116, 416, 116, nameof(CompilerFixtures.RethrowEntry))]
     [CpuBudget(454, 1266, 452, 299, 452, 88, 452, 88, nameof(CompilerFixtures.ExceptionalFinallyEntry))]
-    [CpuBudget(602, 1720, 600, 392, 600, 123, 600, 123, nameof(CompilerFixtures.CrossMethodFinallyCatchEntry))]
+    [CpuBudget(602, 1716, 600, 390, 600, 123, 600, 123, nameof(CompilerFixtures.CrossMethodFinallyCatchEntry))]
     [CpuBudget(444, 692, 380, 161, 380, 50, 380, 50, nameof(CompilerFixtures.DivideByZeroCatchEntry))]
     [CpuBudget(422, 692, 380, 161, 380, 50, 380, 50, nameof(CompilerFixtures.UnsignedDivideByZeroCatchEntry))]
     [CpuBudget(362, 710, 360, 165, 360, 51, 360, 51, nameof(CompilerFixtures.NullDereferenceCatchEntry))]
-    [CpuBudget(622, 1538, 552, 314, 552, 91, 552, 91, nameof(CompilerFixtures.CalleeSaveExceptionUnwindEntry))]
+    [CpuBudget(618, 1522, 548, 310, 548, 88, 548, 88, nameof(CompilerFixtures.CalleeSaveExceptionUnwindEntry))]
     [CpuBudget(422, 856, 422, 196, 422, 61, 422, 61, nameof(CompilerFixtures.A5PromotionThroughFramelessEntry))]
     public void Dispatch(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name) =>
         Execute(target, model, bytes, cycles, typeof(CompilerFixtures), name);
@@ -36,12 +36,83 @@ public sealed class M68kExceptionCostTests(ITestOutputHelper output)
     [CpuBudget(12, 44, 12, 9, 12, 6, 12, 6, nameof(M68kFinallyFixtures.LocalValues), false)]
     [CpuBudget(286, 308, 286, 66, 286, 26, 286, 26, nameof(M68kFinallyFixtures.SeparateTargets), true)]
     [CpuBudget(286, 368, 286, 80, 286, 29, 286, 29, nameof(M68kFinallyFixtures.Fallthrough), true)]
-    [CpuBudget(550, 1512, 548, 352, 548, 109, 548, 109, nameof(M68kFinallyFixtures.CheckedLeave), true)]
+    [CpuBudget(550, 1508, 548, 350, 548, 109, 548, 109, nameof(M68kFinallyFixtures.CheckedLeave), true)]
     [CpuBudget(64, 214, 64, 46, 64, 17, 64, 17, nameof(M68kFinallyFixtures.Cleanup), false)]
-    [CpuBudget(442, 980, 442, 227, 442, 77, 442, 77, nameof(M68kFinallyFixtures.ThrowFromCleanup), false)]
+    [CpuBudget(438, 964, 438, 223, 438, 74, 438, 74, nameof(M68kFinallyFixtures.ThrowFromCleanup), false)]
     public void FinallyContinuation(
         M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name, bool needsHelper) =>
         Execute(target, model, bytes, cycles, typeof(M68kFinallyFixtures), name, needsHelper);
+
+    [Theory]
+    [CpuBudget(760, 1476, 784, 348, 776, 112, 776, 112, typeof(CompilerFixtures), nameof(CompilerFixtures.DynamicStackallocNegativeCountEntry))]
+    [CpuBudget(1266, 2654, 1284, 624, 1276, 211, 1276, 211, typeof(CompilerFixtures), nameof(CompilerFixtures.DynamicStackallocExceptionUnwindEntry))]
+    [CpuBudget(932, 2594, 864, 574, 860, 188, 860, 188, typeof(TypeInitializationRuntimeFixtures), nameof(TypeInitializationRuntimeFixtures.FailureEntry))]
+    [CpuBudget(64, 232, 64, 49, 64, 16, 64, 16, typeof(TypeInitializationRuntimeFixtures), nameof(TypeInitializationRuntimeFixtures.RecursiveEntry))]
+    [CpuBudget(62, 302, 62, 63, 62, 22, 62, 22, typeof(TypeInitializationRuntimeFixtures), nameof(TypeInitializationRuntimeFixtures.OnceOnlyEntry))]
+    [CpuBudget(1522, 3336, 1460, 752, 1460, 275, 1460, 275, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.MixedEntry))]
+    [CpuBudget(90, 522, 90, 114, 90, 42, 90, 42, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.RepeatedEntry))]
+    [CpuBudget(98, 462, 98, 104, 98, 39, 98, 39, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.JoinEntry))]
+    [CpuBudget(76, 538, 78, 118, 76, 52, 76, 52, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.LoopEntry))]
+    [CpuBudget(108, 474, 108, 104, 108, 39, 108, 39, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.SeparateEntry))]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, typeof(CompilerFixtures), nameof(CompilerFixtures.ConstructedGenericStaticInitializerTemplateEntry))]
+    [CpuBudget(20, 68, 20, 17, 20, 4, 20, 4, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.MutableEntry))]
+    [CpuBudget(52, 172, 52, 39, 52, 13, 52, 13, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.EscapedEntry))]
+    [CpuBudget(28, 312, 30, 70, 28, 42, 28, 42, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.BeforeLoopEntry))]
+    [CpuBudget(178, 722, 178, 157, 178, 51, 178, 51, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.AdjacentStatesEntry))]
+    [CpuBudget(88, 236, 88, 64, 88, 24, 88, 24, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.VolatileEntry))]
+    [CpuBudget(24, 84, 24, 17, 24, 6, 24, 6, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.DistinctValuesEntry))]
+    [CpuBudget(16, 48, 16, 11, 16, 4, 16, 4, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.WideConstantEntry))]
+    [CpuBudget(80, 252, 80, 58, 80, 18, 80, 18, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.InlinedAddressEntry))]
+    public void InitializationAndDynamicFrames(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, Type fixtures, string name) =>
+        Execute(target, model, bytes, cycles, fixtures, name);
+
+    [Fact]
+    public void AssemblyGivesEveryPackedStateByteItsOwnLabel()
+    {
+        var fixtures = typeof(M68kInitializationFixtures);
+        var image = M68kCompiler.Compile(new()
+        {
+            AssemblyPath = fixtures.Assembly.Location,
+            EntryPoint = fixtures.FullName + "::" + nameof(M68kInitializationFixtures.AdjacentStatesEntry),
+            IncludedExportNames = [], Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Assembly,
+            RuntimeProfile = M68kRuntimeProfile.Application, MemoryManagement = M68kMemoryManagement.None,
+            ExceptionMode = M68kExceptionMode.Full
+        });
+        var text = Assert.IsType<string>(image.Text).ReplaceLineEndings("\n");
+        var states = text.Split('\n').Where(line => line.EndsWith("_003Astate:", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(4, states.Distinct().Count());
+        foreach (var state in states)
+        {
+            Assert.Contains(state + "\n\tdc.b\t$00", text, StringComparison.Ordinal);
+            Assert.Contains("tst.b\t" + state[..^1], text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void AssemblyRetainsInitializerStateAndWrapperSymbols()
+    {
+        var fixtures = typeof(TypeInitializationRuntimeFixtures);
+        var image = M68kCompiler.Compile(new()
+        {
+            AssemblyPath = fixtures.Assembly.Location,
+            EntryPoint = fixtures.FullName + "::" + nameof(TypeInitializationRuntimeFixtures.FailureEntry),
+            IncludedExportNames = [], Cpu = M68kCpuTarget.M68000, OutputFormat = M68kOutputFormat.Assembly,
+            ManagedAssemblyPaths = [typeof(M68kRuntime).Assembly.Location, typeof(Integer32Arithmetic).Assembly.Location],
+            RuntimeProfile = M68kRuntimeProfile.Application, MemoryManagement = M68kMemoryManagement.None,
+            ExceptionMode = M68kExceptionMode.Full
+        });
+        var text = Assert.IsType<string>(image.Text);
+        string Symbol(string suffix) => Assert.Single(text.Split('\n', StringSplitOptions.TrimEntries),
+            line => line.EndsWith("_003A" + suffix + ":", StringComparison.Ordinal))[..^1];
+        string state = Symbol("state"), wrapper = Symbol("wrapper");
+        Assert.Contains("tst.b\t" + state, text, StringComparison.Ordinal);
+        Assert.Contains("st\t" + state, text, StringComparison.Ordinal);
+        Assert.Contains("move.b\t#$01," + state, text, StringComparison.Ordinal);
+        Assert.Contains("movea.l\t#" + wrapper + ",a0", text, StringComparison.Ordinal);
+        Assert.Contains("move.l\t(a6)," + Symbol("wrapper_003Ainner"), text, StringComparison.Ordinal);
+        Assert.Contains("move.l\t#" + wrapper + ",(a6)", text, StringComparison.Ordinal);
+    }
 
     private void Execute(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
         Type fixtures, string name, bool? needsHelper = null)
@@ -65,9 +136,19 @@ public sealed class M68kExceptionCostTests(ITestOutputHelper output)
         {
             nameof(CompilerFixtures.CalleeSaveExceptionUnwindEntry) => target == M68kCpuTarget.M68000 ? 20 : 4,
             nameof(CompilerFixtures.CustomExceptionCatchEntry) => target == M68kCpuTarget.M68000 ? 164 : 156,
+            nameof(M68kInitializationFixtures.JoinEntry) or
+            nameof(M68kInitializationFixtures.SeparateEntry) => 4,
+            nameof(M68kInitializationFixtures.RepeatedEntry) or
+            nameof(M68kInitializationFixtures.LoopEntry) or
+            nameof(M68kInitializationFixtures.BeforeLoopEntry) => 8,
+            nameof(CompilerFixtures.DynamicStackallocNegativeCountEntry) or
+            nameof(CompilerFixtures.DynamicStackallocExceptionUnwindEntry) => 12,
+            nameof(TypeInitializationRuntimeFixtures.FailureEntry) => target == M68kCpuTarget.M68000 ? 20 : 4,
+            nameof(M68kInitializationFixtures.MixedEntry) => target == M68kCpuTarget.M68000 ? 28 : 12,
             _ => 0
         };
         M68kBudgetChecks.AssertAllocation(image, savedBytes);
+        if (name == nameof(M68kInitializationFixtures.WideConstantEntry)) Assert.Empty(image.Relocations);
 
         const uint address = 0x10000, stack = 0x200000, done = 0x1000;
         var bus = new TestBus(0x210000);
@@ -87,8 +168,29 @@ public sealed class M68kExceptionCostTests(ITestOutputHelper output)
         output.WriteLine($"BENCH {target} {name} {image.Code.Length} {cpu.State.Cycles}");
         Assert.Equal(done, cpu.State.ProgramCounter);
         Assert.Equal(stack + 4, cpu.State.A[7]);
-        Assert.Equal(name == nameof(CompilerFixtures.FinallyEntry) ? 3u : 42u, cpu.State.D[0]);
-        for (int i = 2; i < 8; i++) Assert.Equal(0xD0000000u + (uint)i, cpu.State.D[i]);
+        uint expectedResult = name switch
+        {
+            nameof(CompilerFixtures.FinallyEntry) => 3u,
+            nameof(TypeInitializationRuntimeFixtures.OnceOnlyEntry) => 83u,
+            _ => 42u
+        };
+        Assert.Equal(expectedResult, cpu.State.D[0]);
+        // A terminating application root can use D2 as scratch. Check
+        // the specific live value or an untouched register in those cases.
+        const uint initial = 0xD0000002u;
+        uint scratch = name switch
+        {
+            nameof(TypeInitializationRuntimeFixtures.OnceOnlyEntry) => 41u,
+            nameof(M68kInitializationFixtures.RepeatedEntry) or
+            nameof(M68kInitializationFixtures.JoinEntry) or
+            nameof(M68kInitializationFixtures.DistinctValuesEntry) => 21u,
+            nameof(M68kInitializationFixtures.AdjacentStatesEntry) => 34u,
+            nameof(M68kInitializationFixtures.VolatileEntry) => 42u,
+            nameof(M68kInitializationFixtures.SeparateEntry) => 28u,
+            _ => initial
+        };
+        Assert.True(cpu.State.D[2] == initial || cpu.State.D[2] == scratch);
+        for (int i = 3; i < 8; i++) Assert.Equal(0xD0000000u + (uint)i, cpu.State.D[i]);
         for (int i = 2; i < 7; i++) Assert.Equal(0xA00000u + (uint)i, cpu.State.A[i]);
         Assert.InRange(image.Code.Length, 1, bytes);
         Assert.InRange((long)cpu.State.Cycles, 1, cycles);
@@ -346,4 +448,191 @@ public static class M68kFinallyFixtures
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Mark() => _marker = 21;
+}
+
+public static class M68kInitializationFixtures
+{
+    private static class Values
+    {
+        public static int Value;
+        static Values() { Value = Seed(); }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int Seed() => 7;
+    }
+
+    public static int RepeatedEntry() => Branch(1) + Branch(0) + 7;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Branch(int take)
+    {
+        int value = Values.Value;
+        if (take != 0) value += Values.Value;
+        return value + Values.Value;
+    }
+
+    public static int JoinEntry() => Join(0) + Join(1) + 21;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Join(int take)
+    {
+        int value = 0;
+        if (take != 0) value = Values.Value;
+        return value + Values.Value;
+    }
+
+    public static int LoopEntry() => Loop(5);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Loop(int count)
+    {
+        int value = Values.Value;
+        while (count-- > 0) value += Values.Value;
+        return value;
+    }
+
+    public static int SeparateEntry() => Separate(0) + Separate(1) + 14;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Separate(int take)
+    {
+        int value;
+        if (take != 0) value = Values.Value - 1;
+        else value = Values.Value + 1;
+        return value + Values.Value;
+    }
+
+    private static class Negative
+    {
+        public static int Value;
+        static Negative() { Value = -17; }
+    }
+
+    public static int MutableEntry()
+    {
+        Negative.Value += 59;
+        return Negative.Value;
+    }
+
+    private static class Escaped
+    {
+        public static int Value;
+        static Escaped() { Value = 41; }
+    }
+
+    public static int EscapedEntry() => Bump(ref Escaped.Value);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Bump(ref int value) => ++value;
+
+    public static int BeforeLoopEntry() => Sum(5);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Sum(int count)
+    {
+        int value = Literal.Value;
+        while (count-- > 0) value += Literal.Value;
+        return value;
+    }
+
+    private static class Literal
+    {
+        public static int Value;
+        static Literal() { Value = 7; }
+    }
+
+    private static int _attempts;
+    public static int MixedEntry() => Mixed(3);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Mixed(int count)
+    {
+        Span<int> scratch = stackalloc int[count];
+        scratch[0] = 41;
+        try { return Failing.Value; }
+        catch (TypeInitializationException) { return scratch[0] + _attempts; }
+    }
+
+    private static class Failing
+    {
+        public static int Value;
+        static Failing()
+        {
+            _attempts++;
+            Value = 1 / (_attempts - 1);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Seven() => 7;
+
+    private static class First
+    {
+        public static int Value;
+        static First() { Value = Seven(); }
+    }
+
+    private static class Second
+    {
+        public static int Value;
+        static Second() { Value = Seven() + 1; }
+    }
+
+    private static class Third
+    {
+        public static int Value;
+        static Third() { Value = Seven() + 2; }
+    }
+
+    private static class Fourth
+    {
+        public static int Value;
+        static Fourth() { Value = Seven() + 3; }
+    }
+
+    public static int AdjacentStatesEntry() =>
+        First.Value + Second.Value + Third.Value + Fourth.Value + Second.Value;
+
+    private static class Volatile
+    {
+        public static volatile int Value;
+        static Volatile() { Value = 21; }
+    }
+
+    public static int VolatileEntry() => Volatile.Value + Volatile.Value;
+
+    private static class Pair<T>
+    {
+        public static int Value;
+        static Pair() { Value = 21; }
+    }
+
+    public static int DistinctValuesEntry()
+    {
+        Pair<int>.Value += 3;
+        return Pair<uint>.Value + Pair<int>.Value - 3;
+    }
+
+    private static class WideConstant
+    {
+        public static uint Value;
+        static WideConstant() { Value = 0x8000002A; }
+    }
+
+    public static int WideConstantEntry() => unchecked((int)(WideConstant.Value & 0x7FFFFFFF));
+
+    private static class AddressTaken
+    {
+        public static int Value;
+        static AddressTaken() { Value = 41; }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddOne() { Bump(ref AddressTaken.Value); }
+
+    public static int InlinedAddressEntry()
+    {
+        AddOne();
+        return AddressTaken.Value;
+    }
 }

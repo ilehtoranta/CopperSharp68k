@@ -237,7 +237,11 @@ internal sealed partial class M68kCodeGenerator
 			.Select(blockId => blocksById[blockId])
 			.ToArray();
 		var constantSwitch = PlanConstantSwitch(method, allocated, blocksById);
-		if (constantSwitch == null) ReuseStoredFields(method, allocated, blocksById);
+		if (constantSwitch == null)
+		{
+			ReuseStoredFields(method, allocated, blocksById);
+			SuppressRepeatedTypeChecks(method, allocated.Function, blocksById);
+		}
 		var nonNullBlockEntries = CreateAllocatedNonNullBlockEntryFacts(
 			method,
 			allocated);
@@ -6151,6 +6155,12 @@ internal sealed partial class M68kCodeGenerator
 				"Allocated static load resolved an instance field.");
 		}
 		ValidateType(field.Type, method, "field", admitsSpanField: _module.IsNumericBufferSpanField(field));
+		if (destination <= M68kRegister.D7 && source.OpCode == OpCodes.Ldsfld && !source.IsVolatile &&
+			_constantStatics.TryGetValue(field.Identity, out int value) && value is >= -128 and <= 127)
+		{
+			EmitAllocatedImmediate(value, destination);
+			return;
+		}
 		_staticFields.TryAdd(field.Identity, field);
 		var label = StaticFieldLabel(field);
 		if (source.OpCode == OpCodes.Ldsflda)
@@ -6307,6 +6317,52 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.EmitLong(address);
 	}
 
+	// Keep every check reachable from the entry without a previous
+	// check of the same constructed type. Do this after allocation so
+	// suppressing a call cannot introduce new spills or saves.
+	private void SuppressRepeatedTypeChecks(
+		CilMethod method,
+		M68kMachineFunction function,
+		IReadOnlyDictionary<int, M68kMachineBlock> blocks)
+	{
+		// Exception transfers can bypass the normal successors. In particular
+		// a catch may retry a failed initializer and must rethrow its wrapper.
+		if (_emittingVolatileMethod || function.HasExceptionHandlers) return;
+		Dictionary<CilMethodIdentity, Dictionary<int, int>>? checks = null;
+		foreach (var block in function.Blocks)
+		{
+			foreach (var op in block.Instructions)
+			{
+				if (op.Operation != M68kMachineOperation.TypeInitialize ||
+					_allocatedSuppressedInstructions.Contains(op.Id) ||
+					op.SourceInstruction is not { } trigger ||
+					_module.GetTriggeredTypeInitializer(method, trigger) is not { } initializer) continue;
+				checks ??= new();
+				if (!checks.TryGetValue(initializer.Identity, out var first))
+					checks.Add(initializer.Identity, first = new());
+				if (!first.TryAdd(block.Id, op.Id)) _allocatedSuppressedInstructions.Add(op.Id);
+			}
+		}
+
+		if (checks == null) return;
+		// Stopping at the first check also handles loop bypass paths and
+		// joins where both arms have already checked the type.
+		foreach (var first in checks.Values)
+		{
+			if (first.Count < 2) continue;
+			var reached = new HashSet<int>();
+			var work = new Stack<int>();
+			work.Push(function.EntryBlockId);
+			while (work.TryPop(out int id))
+			{
+				if (!reached.Add(id) || first.ContainsKey(id)) continue;
+				foreach (int next in blocks[id].Successors) work.Push(next);
+			}
+			foreach (var (block, instruction) in first)
+				if (!reached.Contains(block)) _allocatedSuppressedInstructions.Add(instruction);
+		}
+	}
+
 	private void EmitAllocatedTypeInitialization(
 		CilMethod caller,
 		M68kMachineInstruction instruction)
@@ -6315,27 +6371,21 @@ internal sealed partial class M68kCodeGenerator
 			throw new InvalidOperationException("Type initialization has no source instruction.");
 		var initializer = _module.GetTriggeredTypeInitializer(caller, source) ??
 			throw new InvalidOperationException("Type initialization trigger has no initializer.");
+		if (_initialStaticValues.ContainsKey(initializer.Identity)) return;
 		_typeInitializers.TryAdd(initializer.Identity, initializer);
 
 		var stateLabel = TypeInitializationStateLabel(initializer);
 		var doneLabel = UniqueLabel("type-init-done");
 		var failedLabel = UniqueLabel("type-init-failed");
 		var canFail = TypeInitializerCanFail(initializer);
-		_assembler.EmitWord(0x2039); // MOVE.L state,D0
+		// The first byte is zero until entry. Recursive entry and completed
+		// initialization both skip the call, so they can share the negative
+		// marker. Only a failure thunk can replace it with a positive byte.
+		_assembler.EmitWord(0x4A39); // TST.B state
 		_assembler.EmitAddress(stateLabel);
-		_assembler.EmitWord(0x0C80); // CMPI.L #initialized,D0
-		_assembler.EmitLong(2);
-		_assembler.EmitBranch(M68kCondition.Equal, doneLabel);
-		if (canFail)
-		{
-			_assembler.EmitWord(0x0C80); // CMPI.L #failed,D0
-			_assembler.EmitLong(3);
-			_assembler.EmitBranch(M68kCondition.Equal, failedLabel);
-		}
-		_assembler.EmitWord(0x4A80); // TST.L D0
-		_assembler.EmitBranch(M68kCondition.NotEqual, doneLabel); // Recursive initialization.
-		_assembler.EmitWord(0x23FC); // MOVE.L #initializing,state
-		_assembler.EmitLong(1);
+		_assembler.EmitBranch(canFail ? M68kCondition.Minus : M68kCondition.NotEqual, doneLabel);
+		if (canFail) _assembler.EmitBranch(M68kCondition.NotEqual, failedLabel);
+		_assembler.EmitWord(0x50F9); // ST state
 		_assembler.EmitAddress(stateLabel);
 		_assembler.EmitCall(MethodLabel(initializer));
 		RegisterCurrentUnwindSite(
@@ -6344,15 +6394,12 @@ internal sealed partial class M68kCodeGenerator
 			exceptionCleanupLabel: canFail
 				? TypeInitializationFailureThunkLabel(initializer)
 				: null);
-		_assembler.EmitWord(0x23FC); // MOVE.L #initialized,state
-		_assembler.EmitLong(2);
-		_assembler.EmitAddress(stateLabel);
 		if (canFail)
 		{
 			_assembler.EmitBranch(M68kCondition.True, doneLabel);
 			_assembler.Mark(failedLabel);
-			_assembler.EmitWord(0x2079); // MOVEA.L cached-exception,A0
-			_assembler.EmitAddress(TypeInitializationExceptionLabel(initializer));
+			// One static wrapper per constructed type. Its address never changes.
+			EmitAddressImmediateToRegister(M68kRegister.A0, TypeInitializationWrapperLabel(initializer));
 			EmitExceptionRaise(reason: 0, hasException: true);
 		}
 		_assembler.Mark(doneLabel);
@@ -6462,17 +6509,14 @@ internal sealed partial class M68kCodeGenerator
 		{
 			_assembler.AlignWord();
 			_assembler.Mark(TypeInitializationFailureThunkLabel(initializer));
-			_assembler.EmitWord(0x23FC); // MOVE.L #failed,state
-			_assembler.EmitLong(3);
+			_assembler.EmitWord(0x13FC); // MOVE.B #1,state
+			_assembler.EmitWord(1);
 			_assembler.EmitAddress(TypeInitializationStateLabel(initializer));
 			RegisterRuntimeTypeDescriptor("System.TypeInitializationException");
 			_assembler.EmitWord(0x23D6); // MOVE.L original-exception,wrapper-inner
 			_assembler.EmitAddress(TypeInitializationWrapperInnerLabel(initializer));
 			_assembler.EmitWord(0x2CBC); // MOVE.L #wrapper,(A6) active exception
 			_assembler.EmitAddress(TypeInitializationWrapperLabel(initializer));
-			_assembler.EmitWord(0x23FC); // MOVE.L #wrapper,cached-exception
-			_assembler.EmitAddress(TypeInitializationWrapperLabel(initializer));
-			_assembler.EmitAddress(TypeInitializationExceptionLabel(initializer));
 			_assembler.EmitWord(0x4E75); // RTS
 		}
 	}

@@ -403,6 +403,30 @@ internal sealed partial class M68kAssembler
 			// Count actual longword reads, not LEA or immediate address materialization.
 			(_buffer.ReadWord(address.Offset - 2) & 0xF1BF) == 0x2039);
 
+	// After operand folding, a single absolute longword load has space
+	// for the entire constant. Keep the existing instruction width and
+	// eliminate one relocation and the four-byte initialized slot.
+	internal bool TryInlineStaticLoad(string target, uint value)
+	{
+		int index = _addresses.FindIndex(a => a.Target == target);
+		if (index < 0 || _addresses.FindIndex(index + 1, a => a.Target == target) >= 0 ||
+			_pcRelative.Any(a => a.Target == target) ||
+			_relativeDataLongs.Any(a => a.Target == target || a.Base == target)) return false;
+
+		var address = _addresses[index];
+		int offset = address.Offset - 2;
+		if (address.External || address.Addend != 0 || offset < 0 ||
+			(_buffer.ReadWord(offset) & 0xF1FF) != 0x2039 ||
+			!GetExecutableInstructionStream().Any(i => i.Offset == offset && i.IsDecoded && i.Length == 6))
+			return false;
+
+		_buffer.WriteWord(offset, (_buffer.ReadWord(offset) & 0x0E00) | 0x203C); // MOVE.L #value,Dn
+		_buffer.WriteWord(offset + 2, (ushort)(value >> 16));
+		_buffer.WriteWord(offset + 4, (ushort)value);
+		_addresses.RemoveAt(index);
+		return true;
+	}
+
 	internal int EstimateStaticAddressSavings(string target, int targetOffset)
 	{
 		var saved = 0;
@@ -2590,7 +2614,8 @@ internal sealed partial class M68kAssembler
 				output.AppendLine($"\tdc.l\t{expression}");
 				offset += 4;
 			}
-			else if (offset + 1 < _bytes.Count && GetAssemblySection(offset + 1).Name == currentSection)
+			else if ((offset & 1) == 0 && offset + 1 < _bytes.Count &&
+				!labelsByOffset.ContainsKey(offset + 1) && GetAssemblySection(offset + 1).Name == currentSection)
 			{
 				var word = (ushort)((_bytes[offset] << 8) | _bytes[offset + 1]);
 				output.AppendLine($"\tdc.w\t${word:X4}");
@@ -2971,6 +2996,12 @@ internal sealed partial class M68kAssembler
 			instruction = new((context.RenderText ? $"move.l\t${absoluteLongSource:X8},{Symbol(longMemoryToAddress)}" : string.Empty), 10);
 			return true;
 		}
+		if (opcode == 0x13FC && TryReadWord(offset + 2, out var byteImmediate) &&
+			context.Addresses.TryGetValue(offset + 4, out var immediateToByteMemory))
+		{
+			instruction = new(context.RenderText ? $"move.b\t#${(byte)byteImmediate:X2},{Symbol(immediateToByteMemory)}" : string.Empty, 8);
+			return true;
+		}
 		if (opcode == 0x23FC && TryReadLong(offset + 2, out var absoluteLongImmediate) &&
 			context.Addresses.TryGetValue(offset + 6, out var immediateToLongMemory))
 		{
@@ -3016,6 +3047,9 @@ internal sealed partial class M68kAssembler
 				0x2F3C => (context.RenderText ? $"move.l\t#{target},-(a7)" : string.Empty),
 				0x2F39 => (context.RenderText ? $"move.l\t{target},-(a7)" : string.Empty),
 				0x23DF => (context.RenderText ? $"move.l\t(a7)+,{target}" : string.Empty),
+				_ when (opcode & 0xFFF8) == 0x23D0 => (context.RenderText ? $"move.l\t(a{opcode & 7}),{target}" : string.Empty),
+				0x4A39 => (context.RenderText ? $"tst.b\t{target}" : string.Empty),
+				0x50F9 => (context.RenderText ? $"st\t{target}" : string.Empty),
 				0x42B9 => (context.RenderText ? $"clr.l\t{target}" : string.Empty),
 				0x4879 => (context.RenderText ? $"pea\t{target}" : string.Empty),
 				0x2C79 => (context.RenderText ? $"movea.l\t{target},a6" : string.Empty),

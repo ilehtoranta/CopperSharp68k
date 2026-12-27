@@ -31,6 +31,33 @@ public sealed partial class CompilerExecutionTests
 		}
 	}
 
+	[Theory]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060)]
+	public void ApplicationMetadataRelocatesDynamicFramesWithInitializerCleanup(
+		M68kCpuTarget target, M68kCpuModel model)
+	{
+		foreach (bool narrow in new[] { false, true })
+		foreach (var mode in new[] { M68kPeepholeOptimizationMode.Bounded, M68kPeepholeOptimizationMode.FixedPoint })
+		{
+			var result = M68kCompiler.Compile(new M68kCompilationRequest
+			{
+				AssemblyPath = FixtureAssembly,
+				EntryPoint = typeof(M68kInitializationFixtures).FullName + "::" + nameof(M68kInitializationFixtures.MixedEntry),
+				Cpu = target, OutputFormat = M68kOutputFormat.Hunk, RuntimeProfile = M68kRuntimeProfile.Application,
+				ExceptionMode = M68kExceptionMode.Full, IncludedExportNames = [], Hunk = new() { IncludeSymbols = false },
+				PeepholeOptimization = mode,
+				CodeSizeOptimizations = new() { NarrowApplicationExceptionSites = narrow }
+			});
+			foreach (uint load in new uint[] { 0x10000, 0x20000 })
+				Assert.Equal(42u, Execute(LoadApplicationSizeHunk(result.Image, load, 0x40000),
+					model, load + result.EntryPoint, maxInstructions: 10000,
+					afterReturn: state => Assert.Equal(StackPointer + 4, state.A[7])));
+		}
+	}
+
 	[Fact]
 	public void ApplicationMetadataPassesReduceSizeIndependently()
 	{

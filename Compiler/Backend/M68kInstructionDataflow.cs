@@ -531,12 +531,12 @@ internal sealed class M68kInstructionDataflow
 
 		if (instruction.Kind == M68kInstructionKind.UnconditionalBranch)
 		{
-			if ((instruction.Opcode & 0xFFF8) == 0x4EE8)
+			if ((instruction.Opcode & 0xFFF8) is 0x4ED0 or 0x4EE8 or 0x4EF0 || instruction.Opcode == 0x4EFB)
 			{
-				// A base-relative JMP emitted by the tail-call fold transfers to an
-				// external Amiga vector.  It does not return locally, but it still
-				// consumes the complete call ABI; model that use so preceding argument
-				// and library-base setup remains live.
+				// Indirect JMPs have no local successor to propagate liveness,
+				// including the use of An by JMP (An). Preserve the target and
+				// the state consumed by the handler or callee. Switch tables
+				// supply their own effects. Direct fixups resolve during layout.
 				return new M68kInstructionEffects(
 					AllRegisters,
 					0,

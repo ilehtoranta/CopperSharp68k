@@ -52,7 +52,7 @@ An admitted array of aggregates containing references uses a zero descriptor siz
 
 ## Static initialization
 
-Each type with runtime initialization has a compact state cell representing uninitialized, initializing, initialized, or failed. Initialization is once-only and supports recursive entry according to .NET type-initialization rules. A failed initializer caches the failure and subsequent access throws `TypeInitializationException` rather than rerunning the initializer.
+Each type with runtime initialization has one state byte. Zero means initialization has yet to start. A negative value marks an initializer that is running or has completed. Recursive entry and later access both skip the call. A positive value marks failure. The runtime keeps a separate cached wrapper for each constructed type that can fail. Every subsequent access throws that same `TypeInitializationException`.
 
 Checks are inserted only at reachable operations that require the type to be initialized. Types and state cells that are never reached are omitted.
 
