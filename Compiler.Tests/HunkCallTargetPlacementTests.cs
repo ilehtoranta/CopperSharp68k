@@ -159,6 +159,24 @@ public sealed class HunkCallTargetPlacementTests
 			: new ushort[] { 0x0283, 0, (ushort)mask }, words[2..]);
 	}
 
+	[Theory]
+	[InlineData(0x4A80, 0x7208, false, true)] // MOVEQ
+	[InlineData(0x4A40, 0x220B, false, true)] // MOVE.L A3,D1
+	[InlineData(0x4A00, 0xC280, false, true)] // AND.L D0,D1
+	[InlineData(0x4A80, 0x48C0, false, true)] // EXT.L
+	[InlineData(0x4A80, 0x4A00, false, true)] // TST.B
+	[InlineData(0x4A80, 0x7208, true, false)] // alternate entry
+	[InlineData(0x4A90, 0x7208, false, false)] // memory read
+	[InlineData(0x4AC0, 0x7208, false, false)] // TAS
+	[InlineData(0x4A80, 0x57C0, false, false)] // SEQ consumes Z
+	[InlineData(0x4A80, 0xD380, false, false)] // ADDX consumes Z
+	[InlineData(0x4A80, 0xD3C0, false, false)] // ADDA preserves flags
+	public void DropsRegisterTestsOnlyBeforeFullFlagReplacement(int test, int op, bool entry, bool removed)
+	{
+		var words = LinkWords([0x4E71, 0x4E71], [(ushort)test, 0x204A, (ushort)op], entry);
+		Assert.Equal(removed ? 0x204A : test, words[0]);
+	}
+
 	private static int LinkSequence(int first, int middle, int last, bool entry) =>
 		LinkSequence([(ushort)first, (ushort)middle], [(ushort)last], entry);
 
