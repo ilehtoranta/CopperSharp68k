@@ -108,6 +108,20 @@ public sealed class HunkCallTargetPlacementTests
 			[unchecked((ushort)value)], entry));
 	}
 
+	[Theory]
+	[InlineData(255, 0x1081, 0x7200, true)]  // MOVE.B D1,(A0) then MOVEQ
+	[InlineData(65535, 0x3081, 0x220A, true)] // MOVE.W D1,(A0) then MOVE.L A2,D1
+	[InlineData(255, 0x3081, 0x7200, false)] // wider store
+	[InlineData(255, 0x1080, 0x7200, false)] // different store source
+	[InlineData(255, 0x1081, 0x2201, false)] // reads masked value
+	[InlineData(255, 0x1081, 0x3200, false)] // partial overwrite
+	[InlineData(255, 0x1081, 0x7000, false)] // D1 remains live
+	public void DropsOnlyDeadStoreMasks(int mask, int store, int write, bool removed)
+	{
+		Assert.Equal(removed ? store : 0x0281, LinkSequence([0x4E71, 0x4E71, 0x0281, 0, (ushort)mask],
+			[(ushort)store, 0x204B, (ushort)write], false));
+	}
+
 	private static int LinkSequence(int first, int middle, int last, bool entry) =>
 		LinkSequence([(ushort)first, (ushort)middle], [(ushort)last], entry);
 

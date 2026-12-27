@@ -211,6 +211,12 @@ internal sealed partial class M68kAssembler
 			while (TryCompactPackedUnconditionalBranches(rewritten ?? packed) is { } compactLeaf)
 				rewritten = compactLeaf;
 		}
+		if (FoldPackedStoreMasks(rewritten ?? packed) is { } stores)
+		{
+			rewritten = stores;
+			while (TryCompactPackedUnconditionalBranches(rewritten) is { } compactStore)
+				rewritten = compactStore;
+		}
 		return rewritten;
 
 		void ExchangeTransfers(bool includeShortRelocations, int? limit = null, int span = 1)
