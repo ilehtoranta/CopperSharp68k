@@ -98,18 +98,19 @@ internal sealed partial class M68kPeepholeOptimizer
         if (a is 0 or -1 && b is 0 or -1)
         {
             if (a == -1) set ^= 0x100;
-            words = [set | reg, 0x4880 | reg, 0x48C0 | reg];
-            // CMP sets C but not X. A destructive SUB can supply the
-            // same unsigned comparison directly to SUBX when its left
-            // operand is dead or is itself the result register.
-            if (set == 0x55C0 && CanRewriteCompare(out var cmp, out int lhs) &&
-                (lhs == reg || (live & (1 << lhs)) == 0))
-            {
-                begin = cmp.Offset;
-                words = [cmp.Opcode ^ 0x2000];
-                if (cmp.Length == 4) words.Add(cmp.ExtensionWord);
+            if (TryUnsignedBorrow(set, out words))
                 words.Add(0x9180 | reg << 9 | reg);
-            }
+            else words = [set | reg, 0x4880 | reg, 0x48C0 | reg];
+        }
+        else if (a is >= -256 and <= 255 && b is >= -256 and <= 255 &&
+            (Math.Min(a, b) & 1) == 0 && Math.Abs(a - b) == 1 &&
+            TryUnsignedBorrow(b > a ? set : set ^ 0x100, out words))
+        {
+            // MOVEQ leaves X intact. 2*k + X selects the even value
+            // or its successor. Both results keep the sign of k above
+            // the low word, even at the endpoints -256 and 255.
+            words.Add(0x7000 | reg << 9 | (Math.Min(a, b) >> 1 & 255));
+            words.Add(0xD140 | reg << 9 | reg);
         }
         else
         {
@@ -158,6 +159,28 @@ internal sealed partial class M68kPeepholeOptimizer
         }
         _buffer.InstructionEffectOverrides.Remove(first.Offset);
         return ReplaceRegisterSequence(begin, last.Offset, words, branch);
+
+        // CMP sets C but not X. SUB exposes the same unsigned borrow
+        // to ADDX/SUBX if the changed operand is dead. For HI, swap
+        // two register operands so the equal case still clears X.
+        bool TryUnsignedBorrow(int condition, out List<int> subtraction)
+        {
+            subtraction = [];
+            if (condition is not (0x55C0 or 0x52C0) || !CanRewriteCompare(out var cmp, out int lhs))
+                return false;
+            int word = cmp.Opcode ^ 0x2000;
+            if (condition == 0x52C0)
+            {
+                if (cmp.Length != 2) return false;
+                word = 0x9080 | (cmp.Opcode & 7) << 9 | lhs;
+            }
+            int changed = word >> 9 & 7;
+            if (changed != reg && (live & (1 << changed)) != 0) return false;
+            begin = cmp.Offset;
+            subtraction.Add(word);
+            if (cmp.Length == 4) subtraction.Add(cmp.ExtensionWord);
+            return true;
+        }
 
         bool CanRewriteCompare(out M68kEmittedInstruction cmp, out int lhs)
         {

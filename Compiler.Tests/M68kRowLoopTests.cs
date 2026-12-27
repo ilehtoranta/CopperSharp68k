@@ -14,13 +14,13 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kRowLoopTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(28, 1736, 32, 678, 28, 164, 28, 164, nameof(RowLoopFixture.Rows), 1)]
-    [CpuBudget(30, 1736, 34, 686, 30, 164, 30, 164, nameof(RowLoopFixture.Words), 2)]
+    [CpuBudget(28, 1736, 32, 622, 28, 164, 28, 164, nameof(RowLoopFixture.Rows), 1)]
+    [CpuBudget(30, 1736, 34, 630, 30, 164, 30, 164, nameof(RowLoopFixture.Words), 2)]
     [CpuBudget(26, 1788, 28, 610, 26, 156, 26, 156, nameof(RowLoopFixture.RowSum), 4)]
-    [CpuBudget(26, 1660, 28, 546, 26, 156, 26, 156, nameof(RowLoopFixture.Fill), 4)]
-    [CpuBudget(28, 1736, 32, 678, 28, 164, 28, 164, nameof(RowLoopFixture.Scan), 1)]
-    [CpuBudget(18, 1976, 20, 590, 18, 132, 18, 132, nameof(RowLoopFixture.Packed), 4)]
-    [CpuBudget(30, 1736, 34, 686, 30, 164, 30, 164, nameof(RowLoopFixture.Pitched), 2)]
+    [CpuBudget(26, 1660, 28, 490, 26, 156, 26, 156, nameof(RowLoopFixture.Fill), 4)]
+    [CpuBudget(28, 1736, 32, 622, 28, 164, 28, 164, nameof(RowLoopFixture.Scan), 1)]
+    [CpuBudget(18, 1976, 20, 583, 18, 132, 18, 132, nameof(RowLoopFixture.Packed), 4)]
+    [CpuBudget(30, 1736, 34, 630, 30, 164, 30, 164, nameof(RowLoopFixture.Pitched), 2)]
     public void CompiledRows(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry, int width)
     {
@@ -215,8 +215,8 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(16, 134, 16, 37, 16, 6, 16, 6, nameof(RowLoopFixture.Q15Full))]
-    [CpuBudget(18, 108, 18, 38, 18, 7, 18, 7, nameof(RowLoopFixture.Q15Narrow))]
+    [CpuBudget(16, 134, 16, 35, 16, 6, 16, 6, nameof(RowLoopFixture.Q15Full))]
+    [CpuBudget(18, 108, 16, 35, 18, 7, 18, 7, nameof(RowLoopFixture.Q15Narrow))]
     public void Q15ResultWidth(M68kCpuTarget cpuTarget, M68kCpuModel model, int byteBudget, int cycleBudget,
         string entry)
     {

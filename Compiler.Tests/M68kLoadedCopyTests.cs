@@ -2389,8 +2389,8 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
             for (int i = 0; i < original.Registers.Length; i++)
                 if ((i >= 8 || (deadData & (1 << i)) == 0) && (!deadBase || i != 9)) Assert.Equal(original.Registers[i], result.Registers[i]);
             Assert.Equal(original.Flags & mask, result.Flags & mask);
-            Assert.Equal(original.Accesses, result.Accesses);
-            Assert.Equal(original.Memory, result.Memory);
+            if (!original.Accesses.AsSpan().SequenceEqual(result.Accesses)) Assert.Equal(original.Accesses, result.Accesses);
+            if (!original.Memory.AsSpan().SequenceEqual(result.Memory)) Assert.Equal(original.Memory, result.Memory);
             Assert.True(result.Cycles <= original.Cycles);
             prior = Math.Max(prior, original.Cycles);
             peak = Math.Max(peak, result.Cycles);
@@ -2779,17 +2779,8 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
     private static Result Execute(byte[] code, M68kCpuModel model, int distance, ushort flags,
         uint? input = null, TraceBus? bus = null)
     {
-        // Reuse the large backing array for each row, with the same
-        // initial memory and an independent trace on every execution.
-        if (bus is null) bus = new TraceBus();
-        else
-        {
-            Array.Clear(bus.Inner.Memory);
-            bus.Accesses.Clear();
-        }
-        code.CopyTo(bus.Inner.Memory, 0x10000);
-        for (var n = 0; n < 512; n++) bus.Inner.Memory[0x3000 + n] = (byte)(n * 31 + 7);
-        bus.Inner.WriteLong(0x80000, 0x1000);
+        bus ??= new TraceBus();
+        bus.Prepare(code);
         using var cpu = M68kCoreFactory.Default.Create(model, bus);
         cpu.Reset(0x10000, 0x80000); cpu.State.StatusRegister = (ushort)(0x2700 | flags);
         for (var n = 0; n < 8; n++) cpu.State.D[n] = 0xA5550000u + (uint)n;
@@ -2813,7 +2804,28 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
     {
         public TestBus Inner { get; } = new(0x81000);
         public List<(uint, int, bool)> Accesses { get; } = [];
-        private void Record(uint a, int width, bool write) { if (a is >= 0x3000 and < 0x3200 or >= 0x33000 and < 0x33004) Accesses.Add((a, width, write)); }
+        private readonly List<(int Address, int Width)> _otherWrites = [];
+        private int _codeLength;
+
+        // A row executes both programs on every input. Restore all changed
+        // bytes, including stack writes and the tail of a longer program.
+        public void Prepare(byte[] code)
+        {
+            foreach (var (address, width) in _otherWrites) Array.Clear(Inner.Memory, address, width);
+            _otherWrites.Clear();
+            Accesses.Clear();
+            if (_codeLength > code.Length) Array.Clear(Inner.Memory, 0x10000 + code.Length, _codeLength - code.Length);
+            _codeLength = code.Length;
+            code.CopyTo(Inner.Memory, 0x10000);
+            for (var n = 0; n < 512; n++) Inner.Memory[0x3000 + n] = (byte)(n * 31 + 7);
+            Inner.WriteLong(0x80000, 0x1000);
+        }
+
+        private void Record(uint a, int width, bool write)
+        {
+            if (write && (a < 0x3000 || (ulong)a + (uint)width > 0x3200)) _otherWrites.Add(((int)a, width));
+            if (a is >= 0x3000 and < 0x3200 or >= 0x33000 and < 0x33004) Accesses.Add((a, width, write));
+        }
         public byte ReadByte(uint a, ref long c, M68kBusAccessKind k) { Record(a, 1, false); return Inner.ReadByte(a, ref c, k); }
         public ushort ReadWord(uint a, ref long c, M68kBusAccessKind k) { Record(a, 2, false); return Inner.ReadWord(a, ref c, k); }
         public bool AdvanceSample { get; init; }

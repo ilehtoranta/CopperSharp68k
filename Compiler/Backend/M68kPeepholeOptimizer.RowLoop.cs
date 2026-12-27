@@ -567,7 +567,7 @@ internal sealed partial class M68kPeepholeOptimizer
         int inner = TakeRegister();
         if (outer < 0 || inner < 0) return null;
         int protectedData = (live & 255) | counts.Mask | (1 << inner);
-        int usedPitches = 0;
+        int usedPitches = 0, constantGap = -1, constantPitch = 0;
         foreach (var (an, bytes, factor) in gaps)
         {
             // Form (pitch - columns) * width once. Long arithmetic keeps
@@ -585,6 +585,31 @@ internal sealed partial class M68kPeepholeOptimizer
             {
                 advances.Add(0xD1C0 | an << 9 | gap);
                 continue;
+            }
+            // The column term is identical for both cursors. Reuse an
+            // equal constant gap, or add the pitch difference in bytes
+            // to the already scaled gap. Keep both inputs in full width.
+            if (factor < 0 && constantGap >= 0)
+            {
+                int difference = bytes - constantPitch;
+                if (difference == 0)
+                {
+                    advances.Add(0xD1C0 | an << 9 | constantGap);
+                    continue;
+                }
+                if (width > 1 && difference is >= -128 and <= 127 && _cpu != M68kCpuTarget.M68020)
+                {
+                    protectedData |= 1 << gap;
+                    setup.Add(0x7000 | gap << 9 | (difference & 255));
+                    setup.Add(0xD080 | gap << 9 | constantGap);
+                    advances.Add(0xD1C0 | an << 9 | gap);
+                    continue;
+                }
+            }
+            if (factor < 0)
+            {
+                constantGap = gap;
+                constantPitch = bytes;
             }
             protectedData |= 1 << gap;
             if (reuse) usedPitches |= 1 << gap;

@@ -120,8 +120,15 @@ internal sealed partial class M68kPeepholeOptimizer
         if (code[at].Opcode != (0x1080 | p.Cursor << 9 | result)) return null;
         if (!mask) plan.Body.Add(0x7000 | result << 9);
         plan.Body.Add(shift);
-        plan.Body.Add((mask ? 0x9100 : 0xD100) | result << 9 | result);
-        plan.Body.Add(0x10C0 | cursor << 9 | result);
+        // LSR #1 puts the outgoing bit in both C and X. Store the
+        // all-bits mask directly on cores with write-only memory Scc.
+        if (mask && CanStoreCondition)
+            plan.Body.Add(0x55D8 | cursor); // SCS (An)+
+        else
+        {
+            plan.Body.Add((mask ? 0x9100 : 0xD100) | result << 9 | result);
+            plan.Body.Add(0x10C0 | cursor << 9 | result);
+        }
         return plan;
     }
 

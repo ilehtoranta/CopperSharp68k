@@ -131,13 +131,25 @@ public sealed partial class CopperBarsAssemblyTests
 		var waits = MethodBody(result, "CopperBarsExample.Program::UpdateBarWaits");
 
 		Assert.Matches(@"\tmoveq\t#8,d[0-7]", bars);
-		Assert.Matches(@"\tcmpi\.l\t#\$00000004,d[0-7]", bars);
+		AssertWaitLoop(bars, 4, "blt");
 		Assert.Matches(@"\tmoveq\t#72,d[0-7]", bars);
 		Assert.Matches(@"\tmoveq\t#24,d[0-7]", bars);
-		Assert.Matches(@"\tcmpi\.l\t#\$00000008,d[0-7]", waits);
+		AssertWaitLoop(waits, 8, "ble");
 		Assert.Matches(@"\tlsl\.l\t#3,d[0-7]", waits);
-		Assert.Single(CallInstruction().Matches(bars).Cast<Match>());
-		Assert.Single(CallInstruction().Matches(waits).Cast<Match>());
+	}
+
+	private static void AssertWaitLoop(string body, int limit, string branch)
+	{
+		var call = Assert.Single(CallInstruction().Matches(body).Cast<Match>());
+		var latch = Regex.Match(body,
+			$@"\taddq\.l\t#1,(?<index>d[0-7])\r?\n\tmoveq\t#{limit},(?<bound>d[0-7])\r?\n" +
+			$@"\tcmp\.l\t\k<bound>,\k<index>\r?\n\t{branch}\.s\t(?<header>\w+)");
+		Assert.True(latch.Success, body);
+		string index = latch.Groups["index"].Value;
+		int start = body.IndexOf($"\tmoveq\t#0,{index}", StringComparison.Ordinal);
+		int header = body.IndexOf(latch.Groups["header"].Value + ":", StringComparison.Ordinal);
+		Assert.True(start >= 0 && start < header && header < call.Index && call.Index < latch.Index, body);
+		Assert.DoesNotContain("\tbra.", body, StringComparison.Ordinal);
 	}
 
 	private static M68kCompilationResult Compile(M68kOutputFormat outputFormat) =>

@@ -122,7 +122,7 @@ internal sealed partial class M68kPeepholeOptimizer
 	}
 
 	private bool BitsAreUnobserved(M68kInstructionDataflow dataflow, IReadOnlyList<M68kEmittedInstruction> instructions,
-		int next, int register, uint changedBits, bool generatedOnly)
+		int next, int register, uint changedBits, bool generatedOnly, bool loopWordRead = false)
 	{
 		var pending = new Stack<(int Index, uint Bits)>();
 		var visited = new HashSet<(int Index, uint Bits)>();
@@ -133,7 +133,10 @@ internal sealed partial class M68kPeepholeOptimizer
 			if (visited.Count > (generatedOnly ? 512 : 24) || state.Index >= instructions.Count) return false;
 			// A loop must not use the very definition being deleted to kill its
 			// dirty bits. Conservatively keep normalizations on such backedges.
-			if (state.Index == next - 1) return false;
+			// A retained ADDA.W/SUBA.W source is a read of the low word,
+			// so a second visit cannot kill any of the changed bits.
+			if (state.Index == next - 1 && (!loopWordRead ||
+				(instructions[state.Index].Opcode & 0xB1FF) != (0x90C0 | register))) return false;
 			var instruction = instructions[state.Index];
 			int end = instruction.Offset + instruction.Length;
 			if (!instruction.IsDecoded || !dataflow.TryGetFacts(instruction.Offset, out var facts)) return false;
@@ -153,7 +156,7 @@ internal sealed partial class M68kPeepholeOptimizer
 			int targetIndex = -1;
 			if (branch && (instruction.ExternalTarget || instruction.TargetOffset is not { } target ||
 				!TryGetInstructionIndex(instructions, target, out targetIndex) ||
-				!generatedOnly && (targetIndex < next || !TryGetBranch(instruction.Offset, out _)))) return false;
+				!generatedOnly && (!loopWordRead && targetIndex < next || !TryGetBranch(instruction.Offset, out _)))) return false;
 			var reads = (facts.Effects.UsesData & (1 << register)) != 0 ? uint.MaxValue : 0;
 			uint writes = 0;
 			if (!_assembler.TryGetInstructionEffects(instruction.Offset, out _) && !HasAddressFixup(instruction))
@@ -293,6 +296,15 @@ internal sealed partial class M68kPeepholeOptimizer
 			return;
 		}
 		if (mode != 0) return;
+		// SUB, SUBX, CMP and EOR with equal register operands cannot
+		// observe the operand value. SUBX still depends on X and Z.
+		// Byte and word results leave all higher bits untouched.
+		if (source == register && destination == register && family is 0x9000 or 0xB000)
+		{
+			reads = 0;
+			if (family != 0xB000 || (opcode & 0x0100) != 0) writes = operandBits;
+			return;
+		}
 		// Register-only arithmetic/logical operations observe their operand width.
 		// Exclude ADDX/SUBX, BCD, EXG, multiply/divide and all memory destinations.
 		if (family is 0x8000 or 0x9000 or 0xB000 or 0xC000 or 0xD000 && (opcode & 0x0100) == 0)

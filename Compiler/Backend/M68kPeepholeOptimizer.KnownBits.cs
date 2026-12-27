@@ -9,6 +9,29 @@ internal sealed partial class M68kPeepholeOptimizer
 {
     private static uint WidthMask(int width) => width switch { 1 => 255, 2 => 65535, _ => uint.MaxValue };
 
+    // The sample's first byte or word read can kill the entire
+    // observable value of an earlier clear across a DBRA seed.
+    private bool TryRemoveUnusedLoopClear(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var clear = code[i];
+        var seed = code[i + 1];
+        if ((clear.Opcode & 0xF1FF) != 0x7000 || (seed.Opcode & 0xF180) != 0x7000 ||
+            i + 2 >= code.Count || _assembler.GeneratedTransportRegistersOnly) return false;
+        int data = clear.Opcode >> 9 & 7, counter = seed.Opcode >> 9 & 7;
+        var sample = code[i + 2];
+        if (data == counter || DataMoveWidth(sample.Opcode) is not (1 or 2) ||
+            (sample.Opcode >> 9 & 7) != data || !CanFoldOperands(clear, seed) ||
+            seed.Offset + 2 != sample.Offset || !PlainOperand(sample) ||
+            flow.PredecessorsOf(i + 2) is not { Count: 2 } incoming || !incoming.Contains(i + 1) ||
+            !HasOnlyLocalEntries(sample, code, incoming) || RisksLoopPadding(clear.Offset + 2, 2)) return false;
+        int back = incoming[0] == i + 1 ? incoming[1] : incoming[0];
+        if (back <= i + 2 || code[back].Opcode != (0x51C8 | counter) ||
+            !BitsAreUnobserved(flow, code, i + 1, data, uint.MaxValue, generatedOnly: false)) return false;
+        _buffer.RemoveBytes(clear.Offset, 2);
+        return true;
+    }
+
     // A byte or word MOVE supplies the low part and replaces NZVC. Even a
     // full-width reader between loads leaves the destination's high bits intact.
     private bool TryRemoveUpperInitialization(IReadOnlyList<M68kEmittedInstruction> code, int i,

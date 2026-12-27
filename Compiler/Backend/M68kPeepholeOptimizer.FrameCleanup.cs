@@ -14,6 +14,7 @@ internal sealed partial class M68kPeepholeOptimizer
 		{
 			var load = code[i];
 			if (TryForwardFrameAddressStore(code, i, dataflow) ||
+				TryFoldFrameStoreAddress(code, i, dataflow) ||
 				TryReuseGuardedFrameLoad(code, i, dataflow)) return true;
 			if (!IsFrameLoad(load) || _assembler.TryGetInstructionEffects(load.Offset, out _)) continue;
 			int source = load.Opcode >> 9 & 7;
@@ -61,6 +62,70 @@ internal sealed partial class M68kPeepholeOptimizer
 		static bool IsFrameLoad(M68kEmittedInstruction op) =>
 			op.IsDecoded && op.Length == 4 && (op.Opcode & 0xF1BF) == 0x202F &&
 			op.Opcode != 0x2E6F && (op.ExtensionWord & 0x8001) == 0;
+	}
+
+	// Postincrement consumes a stack slot without changing any of
+	// the load or arithmetic flags. A byte on A7 occupies two bytes.
+	private bool TryConsumeStackSlot(M68kEmittedInstruction read, M68kEmittedInstruction release)
+	{
+		if (release.Opcode is not (0x548F or 0x588F) || release.Length != 2 ||
+			(read.Opcode & 63) != 0x17 || read.Length != 2) return false;
+		int form = (read.Opcode & 0xFF00) == 0x4A00 ? read.Opcode : read.Opcode & 0xF1FF;
+		int step = form switch
+		{
+			0x1017 or 0x3017 or 0x3057 or 0x4A17 or 0x4A57 or
+				0x8017 or 0x8057 or 0x9017 or 0x9057 or 0x90D7 or 0xB017 or 0xB057 or 0xB0D7 or
+				0xC017 or 0xC057 or 0xD017 or 0xD057 or 0xD0D7 => 2,
+			0x2017 or 0x2057 or 0x4A97 or 0x8097 or 0x9097 or 0x91D7 or 0xB097 or 0xB1D7 or
+				0xC097 or 0xD097 or 0xD1D7 => 4,
+			_ => 0
+		};
+		// MOVEA, ADDA, SUBA and CMPA must not use A7 as the second operand.
+		bool address = form is 0x2057 or 0x3057 || (form & 0xC0) == 0xC0;
+		int end = release.Offset + 2;
+		if (step != (release.Opcode >> 9 & 7) || address && (read.Opcode & 0x0E00) == 0x0E00 ||
+			!CanFoldOperands(read, release) || RisksLoopPadding(end, 2) ||
+			_assembler.HasRequestedAlignmentInRange(read.Offset + 1, end)) return false;
+		_buffer.WriteWord(read.Offset, read.Opcode | 8);
+		MoveLabelsToOffset(release.Offset, end, end);
+		_buffer.RemoveBytes(release.Offset, 2);
+		return true;
+	}
+
+	// Use a direct frame store when a private field address dies at
+	// the write. Keep intervening register operations in program order.
+	private bool TryFoldFrameStoreAddress(IReadOnlyList<M68kEmittedInstruction> code, int i,
+		M68kInstructionDataflow flow)
+	{
+		var store = code[i];
+		int address = store.Opcode >> 9 & 7, end = store.Offset + 2;
+		if ((store.Opcode & 0xF1F8) != 0x2080 || address == 7 || store.Length != 2 ||
+			!PlainOperand(store) || !flow.TryGetFacts(store.Offset, out var output) ||
+			(output.LiveAddressAfter & (1 << address)) != 0) return false;
+
+		for (int j = i - 1; j >= 0 && j >= i - 4; j--)
+		{
+			var op = code[j];
+			if (!CanFoldOperands(op, code[j + 1])) break;
+			if (op.Opcode == (0x41EF | address << 9) && op.Length == 4)
+			{
+				if ((op.ExtensionWord & 0x8001) != 0 || RisksLoopPadding(end, 2) ||
+					_assembler.HasRequestedAlignmentInRange(op.Offset + 1, end) ||
+					flow.GetAddressAliasBefore(op.Offset, 7).Kind != M68kAddressAliasKind.Stack) break;
+				int start = op.Offset;
+				for (int k = j + 1; k < i; k++)
+					_buffer.WriteWord(code[k].Offset - 4, code[k].Opcode);
+				_buffer.WriteWord(end - 6, 0x2F40 | (store.Opcode & 7));
+				_buffer.WriteWord(end - 4, op.ExtensionWord);
+				MoveLabelsToOffset(start + 1, end, start);
+				_buffer.RemoveBytes(end - 2, 2);
+				return true;
+			}
+			if (op.Length != 2 || !flow.TryGetFacts(op.Offset, out var mid) ||
+				mid.Effects is not { IsBarrier: false, StackDelta: 0, UsesAddress: 0, DefinesAddress: 0,
+					ReadsMemory: M68kMemorySet.None, WritesMemory: M68kMemorySet.None }) break;
+		}
+		return false;
 	}
 
 	// Field lowering can leave an IL position on the displacement
@@ -132,12 +197,29 @@ internal sealed partial class M68kPeepholeOptimizer
 		bool Reuse(int index)
 		{
 			var next = code[index];
-			int end = next.Offset + next.Length;
 			var incoming = flow.PredecessorsOf(index);
-			if (next.Opcode != load.Opcode || next.Length != load.Length ||
-				next.Length == 4 && next.ExtensionWord != load.ExtensionWord || !PlainFrameAccess(next) ||
-				incoming is not [var from] || from != i + 1 || !HasOnlyLocalEntries(next, code, incoming) ||
-				index == i + 2 && end == target && branch.Length == 2 ||
+			if (incoming is not [var from] || from != i + 1 || !HasOnlyLocalEntries(next, code, incoming) ||
+				!PlainFrameAccess(next)) return false;
+
+			// A field address may be needed for a later store. LEA
+			// changes neither the value nor its flags. Keep the address
+			// available while removing just the indirect reload.
+			if ((next.Opcode & 0xF1FF) is 0x41EF or 0x41D7)
+			{
+				int address = next.Opcode >> 9 & 7;
+				if (address == 7 || index + 1 >= code.Count || next.Length != load.Length ||
+					next.Length == 4 && next.ExtensionWord != load.ExtensionWord) return false;
+				var read = code[index + 1];
+				if (read.Opcode != ((load.Opcode & 0xFE00) | 0x10 | address) || read.Length != 2 ||
+					!CanFoldOperands(next, read) || flow.PredecessorsOf(index + 1) is not [var setup] ||
+					setup != index) return false;
+				next = read;
+			}
+			else if (next.Opcode != load.Opcode || next.Length != load.Length ||
+				next.Length == 4 && next.ExtensionWord != load.ExtensionWord) return false;
+
+			int end = next.Offset + next.Length;
+			if (next.Offset == branch.Offset + branch.Length && end == target && branch.Length == 2 ||
 				_assembler.HasRequestedAlignmentInRange(next.Offset, end) || RisksLoopPadding(end, next.Length))
 				return false;
 			MoveLabelsToOffset(next.Offset, end, end);
@@ -152,8 +234,11 @@ internal sealed partial class M68kPeepholeOptimizer
 
 	// An address copy and a constant adjustment can be one LEA.
 	// ADDQ/SUBQ on An update the full address without changing CCR.
-	private bool TryFoldAddressStep(M68kEmittedInstruction address, M68kEmittedInstruction step)
+	private bool TryFoldAddressStep(IReadOnlyList<M68kEmittedInstruction> code, int i,
+		M68kInstructionDataflow flow)
 	{
+		var address = code[i];
+		var step = code[i + 1];
 		int kind = address.Opcode & 0xF1F8;
 		if (kind is not (0x41D0 or 0x41E8 or 0x2048)) return false;
 		int dest = address.Opcode >> 9 & 7, source = address.Opcode & 7;
@@ -173,6 +258,7 @@ internal sealed partial class M68kPeepholeOptimizer
 		int cut = end - address.Offset - size;
 		// A two-word pair ties LEA d16 on the 68020. When both
 		// registers coincide, the leading copy can disappear instead.
+		// Canonical frame operands also expose matching field accesses.
 		if (source == dest && address.Length == 2 && step.Length == 2 &&
 			CanFoldOperands(address, step) && !_assembler.HasRequestedAlignmentInRange(address.Offset + 1, end) &&
 			!RisksLoopPadding(end, 2))
@@ -180,7 +266,7 @@ internal sealed partial class M68kPeepholeOptimizer
 			_buffer.RemoveBytes(address.Offset, 2);
 			return true;
 		}
-		if (cut == 0 && _cpu == M68kCpuTarget.M68020 ||
+		if (cut == 0 && _cpu == M68kCpuTarget.M68020 && (source != 7 || !FeedsFrameAccess()) ||
 			displacement is < short.MinValue or > short.MaxValue ||
 			!CanFoldOperands(address, step) || _assembler.HasRequestedAlignmentInRange(address.Offset + 1, end) ||
 			cut > 0 && RisksLoopPadding(end, cut)) return false;
@@ -189,6 +275,21 @@ internal sealed partial class M68kPeepholeOptimizer
 		if (size == 4) _buffer.WriteWord(address.Offset + 2, unchecked((ushort)displacement));
 		if (cut > 0) _buffer.RemoveBytes(address.Offset + size, cut);
 		return true;
+
+		bool FeedsFrameAccess()
+		{
+			for (int n = i + 2; n <= i + 5 && n < code.Count; n++)
+			{
+				var op = code[n];
+				if (!CanFoldOperands(code[n - 1], op)) return false;
+				if ((op.Opcode & 0xF1FF) == (0x2010 | dest) ||
+					(op.Opcode & 0xFFF8) == (0x2080 | dest << 9)) return true;
+				if (op.Length != 2 || !flow.TryGetFacts(op.Offset, out var f) ||
+					f.Effects is not { IsBarrier: false, StackDelta: 0, UsesAddress: 0, DefinesAddress: 0,
+						ReadsMemory: M68kMemorySet.None, WritesMemory: M68kMemorySet.None }) return false;
+			}
+			return false;
+		}
 	}
 
 	private bool TryCleanupFrameMemoryTransfers(M68kInstructionDataflow dataflow)

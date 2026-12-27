@@ -237,6 +237,7 @@ internal sealed partial class M68kCodeGenerator
 			.Select(blockId => blocksById[blockId])
 			.ToArray();
 		var constantSwitch = PlanConstantSwitch(method, allocated, blocksById);
+		if (constantSwitch == null) ReuseStoredFields(method, allocated, blocksById);
 		var nonNullBlockEntries = CreateAllocatedNonNullBlockEntryFacts(
 			method,
 			allocated);
@@ -2953,6 +2954,135 @@ internal sealed partial class M68kCodeGenerator
 			default:
 				throw new InvalidOperationException(
 					$"Allocated emitter accepted unsupported operation {instruction.Operation}.");
+		}
+	}
+
+	// A store and a later reload of a static struct field may already
+	// use the same physical Dn. Forward only through a short sequence of
+	// typed field accesses, plain copies and a single private edge. No
+	// virtual live range is extended before register allocation.
+	private void ReuseStoredFields(CilMethod method, M68kAllocatedFunction allocated,
+		IReadOnlyDictionary<int, M68kMachineBlock> blocks)
+	{
+		var f = allocated.Function;
+		if (_emittingVolatileMethod || f.HasExceptionHandlers || _conditionalSave != null ||
+			allocated.Allocation.SpilledValues.Count != 0) return;
+		var registers = allocated.Allocation.Registers;
+		HashSet<int>? omit = null;
+		foreach (var block in f.Blocks)
+		{
+			if (block.LoopDepth != 0) continue;
+			var code = block.Instructions;
+			for (int i = 0; i < code.Count; i++)
+			{
+				var store = code[i];
+				if (store.Operation != M68kMachineOperation.Store || store.Uses is not [_, var value] ||
+					!Field(code, i, out var home, out var member, out int offset) ||
+					!Data(value, out var data) || TryGetAllocatedConstant(f, value, out _)) continue;
+				Scan(block, i + 1, 16);
+
+				void Scan(M68kMachineBlock current, int first, int remaining)
+				{
+					var ops = current.Instructions;
+					for (int n = first; n < ops.Count && remaining-- > 0; n++)
+					{
+						var op = ops[n];
+						if (!Safe(op)) return;
+						if (op.Operation == M68kMachineOperation.ConditionalBranch &&
+							current == block && n + 1 == ops.Count && op.Uses is [var test] &&
+							op.SourceInstruction?.OpCode is { } cc && (cc == OpCodes.Brtrue || cc == OpCodes.Brtrue_S ||
+								cc == OpCodes.Brfalse || cc == OpCodes.Brfalse_S) && Data(test, out _) &&
+							op.MemoryEffect == M68kMachineMemoryEffect.None && !_allocatedCounterBranches.ContainsKey(op.Id))
+						{
+							foreach (int id in current.Successors)
+							{
+								var child = blocks[id];
+								if (id != f.EntryBlockId && child.LoopDepth == 0 &&
+									child.Predecessors is [var parent] && parent == current.Id &&
+									allocated.FinalDestinations.Resolve(id) == id &&
+									!allocated.FinalDestinations.AliasesByDestination.ContainsKey(id) &&
+									!allocated.ParallelCopies.EdgeCopies.ContainsKey((current.Id, id)))
+									Scan(child, 0, remaining);
+							}
+							return;
+						}
+						if (op.Operation == M68kMachineOperation.Copy && !op.MayThrow &&
+							op.MemoryEffect == M68kMachineMemoryEffect.None && op.Definitions is [var copy] &&
+							registers.TryGetValue(copy, out var where) && !where.IsPair && where.Register != data &&
+							f.Values[copy].Kind is CilStackValueKind.Int32 or CilStackValueKind.ManagedPointer or
+								CilStackValueKind.AggregateAddress) continue;
+						if (op.Operation == M68kMachineOperation.Load && op.SourceInstruction?.OpCode == OpCodes.Ldsflda &&
+							op.Definitions is [var pointer] && registers.TryGetValue(pointer, out var ptr) &&
+							ptr.Register >= M68kRegister.A0) continue;
+						if (!Field(ops, n, out var otherHome, out var otherMember, out int otherOffset) ||
+							home != otherHome) return;
+						if (op.Operation == M68kMachineOperation.Store)
+						{
+							if (Math.Abs(offset - otherOffset) < 4) return;
+							continue;
+						}
+						if (op.Definitions is not [var load] || !Data(load, out var result)) return;
+						if (result != data) continue;
+						if (offset == otherOffset && member.Identity.Equals(otherMember.Identity))
+							(omit ??= new()).Add(op.Id);
+						return;
+					}
+				}
+			}
+		}
+		if (omit != null) _allocatedSuppressedInstructions.UnionWith(omit);
+
+		bool Safe(M68kMachineInstruction op) => op.Clobbers.IsEmpty && !op.IsSafepoint &&
+			op.SpillSlotIndex == null && op.LogicalCall == null && op.SourceInstruction?.IsVolatile != true &&
+			!_allocatedSuppressedInstructions.Contains(op.Id);
+
+		bool Data(int value, out M68kRegister register)
+		{
+			register = default;
+			if (!registers.TryGetValue(value, out var location)) return false;
+			register = location.Register;
+			return !location.IsPair && register <= M68kRegister.D7 && f.Values[value].Kind == CilStackValueKind.Int32;
+		}
+
+		bool Field(IReadOnlyList<M68kMachineInstruction> ops, int n, out string home,
+			out CilField member, out int offset)
+		{
+			home = string.Empty;
+			member = default!;
+			offset = 0;
+			var op = ops[n];
+			if (!Safe(op) || op.SourceInstruction is not { } source ||
+				!(op.Operation == M68kMachineOperation.Store && op.Uses is [_, var input] && Data(input, out _) &&
+					source.OpCode == OpCodes.Stfld &&
+					op.MemoryEffect == M68kMachineMemoryEffect.Write ||
+				  op.Operation == M68kMachineOperation.Load && op.Uses.Length == 1 && source.OpCode == OpCodes.Ldfld &&
+					!op.ProducesConditionCodes && !op.ConsumesConditionCodes &&
+					op.MemoryEffect == M68kMachineMemoryEffect.Read)) return false;
+			int address = op.Uses[0];
+			for (int j = n - 1; j >= 0 && j >= n - 6; j--)
+			{
+				var def = ops[j];
+				if (def.Definitions is not [var value] || value != address) continue;
+				if (!Safe(def) || !registers.TryGetValue(address, out var place) ||
+					place.Register < M68kRegister.A0) return false;
+				if (def.Operation == M68kMachineOperation.Copy && def.Uses is [var copy] && !def.MayThrow)
+				{
+					address = copy;
+					continue;
+				}
+				if (def.Operation != M68kMachineOperation.Load || def.SourceInstruction?.OpCode != OpCodes.Ldsflda)
+					return false;
+				var field = ResolveAllocatedField(method, def);
+				if (!field.IsStatic || !_module.TryGetReferenceFreeStructLayout(field.Type, field.ModuleName,
+					out var layout) || !layout.UsesAggregateTransport) return false;
+				home = StaticFieldLabel(field);
+				member = ResolveAllocatedField(method, op);
+				if (member.IsStatic || _module.IsTransparentScalarField(member) ||
+					InstanceFieldAccessWidth(member, op.MemorySize) != M68kMachineValueWidth.Long) return false;
+				offset = FieldDisplacement(member) + op.MemoryOffset;
+				return offset >= 0 && offset <= layout.Size - 4;
+			}
+			return false;
 		}
 	}
 

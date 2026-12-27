@@ -7,6 +7,68 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // The loop body must have only the seed and latch as entries,
+    // a single fallthrough exit and no uses of any reassigned register.
+    private bool PrivateCountdownBody(IReadOnlyList<M68kEmittedInstruction> code, int head, int latch,
+        M68kInstructionDataflow flow, int unavailable)
+    {
+        for (int n = head; n <= latch + 1; n++)
+        {
+            var op = code[n];
+            if (op.Offset != code[n - 1].Offset + code[n - 1].Length || !op.IsDecoded ||
+                HasInternalLabel(op) || HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _))
+                return false;
+            var incoming = flow.PredecessorsOf(n);
+            if (n == head ? incoming.Count != 2 || !incoming.Contains(n - 1) || !incoming.Contains(latch) :
+                incoming is not [var prior] || prior != n - 1) return false;
+            if (!HasOnlyLocalEntries(op, code, incoming)) return false;
+            if (n < latch && (op.Kind != M68kInstructionKind.Normal ||
+                !flow.TryGetFacts(op.Offset, out var f) || f.Effects.IsBarrier ||
+                ((f.Effects.UsesData | f.Effects.DefinesData) & unavailable) != 0)) return false;
+        }
+        return true;
+    }
+
+    // DBcc leaves the counter at $0000FFFF on exhaustion. With a
+    // nonnegative MOVEQ seed, an early match leaves bits 8..31 clear.
+    // S!cc therefore produces a whole-word mask in the counter itself.
+    private bool TryUseCountdownResult(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var latch = code[i];
+        if (latch.Kind != M68kInstructionKind.Dbcc || i + 3 >= code.Count ||
+            latch.TargetOffset is not int target || !TryGetBranch(latch.Offset, out _) ||
+            !TryGetInstructionIndex(code, target, out int head) || head < 1 || head >= i || i - head > 6)
+            return false;
+        int cc = latch.Opcode >> 8 & 15, counter = latch.Opcode & 7;
+        var seed = code[head - 1];
+        var set = code[i + 1];
+        var one = code[i + 2];
+        var combine = code[i + 3];
+        int flag = set.Opcode & 7, result = one.Opcode >> 9 & 7;
+        if (cc < 2 || (seed.Opcode & 0xFF80) != (0x7000 | counter << 9) ||
+            !PlainOperand(seed) || (set.Opcode & 0xF0F8) != 0x50C0 ||
+            (set.Opcode >> 8 & 14) != (cc & 14) || flag == result ||
+            (one.Opcode & 0xF1FF) != 0x7001 || combine.Opcode != (0xC000 | result << 9 | flag) ||
+            !CanFoldOperands(set, one) || !CanFoldOperands(one, combine) ||
+            !flow.TryGetFacts(combine.Offset, out var output) || output.LiveConditionsAfter != M68kConditionCodeSet.None ||
+            (output.LiveDataAfter & (1 << flag | 1 << counter) & ~(1 << result)) != 0 ||
+            _assembler.HasRequestedAlignmentInRange(set.Offset + 1, combine.Offset + 2) ||
+            RisksLoopPadding(combine.Offset + 2, 2)) return false;
+
+        int pair = 1 << counter | 1 << result;
+        if (!PrivateCountdownBody(code, head, i, flow, pair)) return false;
+        // NEG.W converts $FFFF to one. ADDQ.W #1 inverts the result.
+        bool exhausted = (set.Opcode & 0x0100) != (latch.Opcode & 0x0100);
+        _buffer.WriteWord(seed.Offset, (seed.Opcode & ~0x0E00) | result << 9);
+        _buffer.WriteWord(latch.Offset, (latch.Opcode & ~7) | result);
+        _buffer.WriteWord(set.Offset, 0x50C0 | (cc ^ 1) << 8 | result);
+        _buffer.WriteWord(one.Offset, (exhausted ? 0x4440 : 0x5240) | result);
+        MoveLabelsToOffset(set.Offset + 1, combine.Offset + 2, set.Offset);
+        _buffer.RemoveBytes(combine.Offset, 2);
+        return true;
+    }
+
     private bool TryFoldConditionalCountdown(M68kInstructionDataflow dataflow)
     {
         var code = ExecutableCandidates(dataflow);

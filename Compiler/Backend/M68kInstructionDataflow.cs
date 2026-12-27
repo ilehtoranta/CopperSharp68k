@@ -998,6 +998,14 @@ internal sealed class M68kInstructionDataflow
 				return;
 			}
 
+			if ((opcode & 0xFDF8) == 0xE9C0 && (extensionWord & 0x8820) == 0)
+			{
+				UseData(opcode & 7);
+				DefineData(extensionWord >> 12);
+				WriteMoveConditions();
+				_canRemoveWhenOutputsDead = true;
+				return;
+			}
 			if ((opcode & 0xF000) == 0xE000)
 			{
 				ClassifyShift(opcode);
@@ -1055,7 +1063,7 @@ internal sealed class M68kInstructionDataflow
 			}
 			else
 			{
-				AddEffectiveAddress((ushort)(destination | (destinationMode << 3)), EffectiveAddressAccess.Write);
+				AddEffectiveAddress((ushort)((opcode & 0xF000) | destination | (destinationMode << 3)), EffectiveAddressAccess.Write);
 			}
 			WriteMoveConditions();
 		}
@@ -1445,11 +1453,11 @@ internal sealed class M68kInstructionDataflow
 			// accesses advance the stack by two bytes on every supported CPU.
 			0x0000 when (opcode & 0xF100) == 0x0100 || (opcode & 0xFF00) == 0x0800 => 2,
 			0x5000 when (opcode & 0xC0) != 0xC0 => (opcode & 0xC0) == 0x80 ? 4 : 2,
-			0x9000 or 0xB000 or 0xD000 when (opcode & 0xC0) != 0xC0 => (opcode & 0xC0) == 0x80 ? 4 : 2,
+			0x9000 or 0xB000 or 0xD000 when (opcode & 0xC0) == 0xC0 => (opcode & 0x100) == 0 ? 2 : 4,
+			0x8000 or 0x9000 or 0xB000 or 0xC000 or 0xD000 => (opcode & 0xC0) == 0x80 ? 4 : 2,
 			0x2000 => 4,
-			0x3000 => 2,
+			0x1000 or 0x3000 => 2,
 			0x4000 => ((opcode >> 6) & 3) == 2 ? 4 : 2,
-			0x8000 or 0xC000 when (opcode & 0xC0) == 0xC0 => 2,
 			_ => 4
 		};
 	}

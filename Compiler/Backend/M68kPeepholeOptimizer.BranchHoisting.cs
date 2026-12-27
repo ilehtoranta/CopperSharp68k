@@ -7,6 +7,91 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // A branch around a register operation is unnecessary when the
+    // tested source would be zero on the skipped path. Check the flags
+    // at the join, since the instruction now executes on both paths.
+    private bool TryRemoveZeroSkip(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var guard = code[i];
+        var op = code[i + 1];
+        if ((guard.Opcode & 0xFF00) != 0x6700 || guard.TargetOffset != op.Offset + 2 ||
+            guard.Offset + guard.Length != op.Offset || op.Length != 2 || !PlainOperand(op) ||
+            !TryTestedRegister(code, i, flow, out int tested) || !TryGetBranch(guard.Offset, out var jump))
+            return false;
+        int source = (op.Opcode & 0xF1F8) switch
+        {
+            0x8080 or 0x9080 or 0xD080 => op.Opcode & 7,
+            0xB180 => op.Opcode >> 9 & 7,
+            _ => -1
+        };
+        if (source != tested || !flow.TryGetFacts(op.Offset, out var output) ||
+            (output.LiveConditionsAfter & output.Effects.WritesConditions) != 0 ||
+            flow.PredecessorsOf(i + 1) is not [var pred] || pred != i ||
+            !HasOnlyLocalEntries(op, code, [i]) || _assembler.HasReturnAddressInRange(guard.Offset, op.Offset + 2) ||
+            _assembler.HasRequestedAlignmentInRange(guard.Offset, op.Offset + 2) ||
+            RisksLoopPadding(op.Offset, guard.Length)) return false;
+        _buffer.Branches.Remove(jump);
+        MoveLabelsToOffset(guard.Offset, op.Offset, op.Offset);
+        _buffer.RemoveBytes(guard.Offset, guard.Length);
+        return true;
+    }
+
+    // One arm copies the other operand when the result register is
+    // zero. ADD, OR and EOR give that same value for both exits.
+    private bool TryMergeZeroReturns(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var guard = code[i];
+        int cc = guard.Opcode & 0xFF00;
+        if (cc is not (0x6600 or 0x6700) || i + 4 >= code.Count ||
+            guard.TargetOffset is not int target || !TryGetInstructionIndex(code, target, out int alt) ||
+            alt != i + 3 && alt != i + 4 || !TryTestedRegister(code, i, flow, out int result) ||
+            !TryGetBranch(guard.Offset, out var jump)) return false;
+        var first = code[i + 1];
+        var second = code[alt];
+        var copy = cc == 0x6700 ? second : first;
+        var use = cc == 0x6700 ? first : second;
+        int source = copy.Opcode & 7;
+        if (!PlainOperand(copy) || !PlainOperand(use) || source == result ||
+            copy.Opcode != (0x2000 | result << 9 | source) ||
+            use.Opcode != (0x8080 | result << 9 | source) && use.Opcode != (0xB180 | source << 9 | result) &&
+            (use.Opcode != (0xD080 | result << 9 | source) || !flow.TryGetFacts(copy.Offset, out var output) ||
+                (output.LiveConditionsAfter & M68kConditionCodeSet.Extend) != 0)) return false;
+
+        int last = alt + (alt - i - 2);
+        if (last >= code.Count) return false;
+        var left = code[alt - 1];
+        var right = code[last];
+        if (left.Opcode != 0x4E75 || right.Opcode != 0x4E75 ||
+            left.Kind != M68kInstructionKind.Return || right.Kind != M68kInstructionKind.Return ||
+            _assembler.TryGetInstructionEffects(left.Offset, out var leftExit) !=
+                _assembler.TryGetInstructionEffects(right.Offset, out var rightExit) || leftExit != rightExit ||
+            _assembler.HasRequestedAlignmentInRange(guard.Offset, right.Offset + 2) ||
+            _assembler.HasReturnAddressInRange(guard.Offset, right.Offset + 2) ||
+            RisksLoopPadding(second.Offset, second.Offset - guard.Offset)) return false;
+        if (alt == i + 4)
+        {
+            // The common suffix can release a small local frame.
+            var release = code[i + 2];
+            if ((release.Opcode & 0xF1FF) != 0x508F || release.Opcode != code[alt + 1].Opcode ||
+                !PlainOperand(release) || !PlainOperand(code[alt + 1])) return false;
+        }
+        for (int n = i + 1; n <= last; n++)
+        {
+            var op = code[n];
+            if (op.Offset != code[n - 1].Offset + code[n - 1].Length || !op.IsDecoded ||
+                op.Length != 2 || HasInternalLabel(op) || HasAddressFixup(op) ||
+                flow.PredecessorsOf(n) is not [var from] || from != (n == alt ? i : n - 1) ||
+                !HasOnlyLocalEntries(op, code, [from])) return false;
+        }
+        _buffer.Branches.Remove(jump);
+        _buffer.WriteWord(second.Offset, use.Opcode);
+        MoveLabelsToOffset(guard.Offset, second.Offset, second.Offset);
+        _buffer.RemoveBytes(guard.Offset, second.Offset - guard.Offset);
+        return true;
+    }
+
     // When the taken arm follows RTS, invert the guard and share
     // the final RTS. Restrict this to cores where both branch paths
     // have the same modeled cost and to short, single-entry arms.
@@ -59,19 +144,21 @@ internal sealed partial class M68kPeepholeOptimizer
     private bool TryFoldLoadedChoice(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow)
     {
-        if (i + 6 >= code.Count || (code[i].Opcode & 0xF1C0) != 0x2000 ||
-            (code[i + 1].Opcode & 0xF1C0) != 0x2000) return false;
+        if (i + 6 >= code.Count || (code[i].Opcode & 0xF1C0) != 0x2000) return false;
         var load = code[i];
-        var test = code[i + 1];
-        var guard = code[i + 2];
-        var left = code[i + 3];
-        int value = load.Opcode >> 9 & 7, result = test.Opcode >> 9 & 7;
-        bool masked = left.Opcode == (0x0280 | value);
-        bool optional = (left.Opcode & 0xF0FF) == (0x5080 | value);
-        int j = i + (masked ? 5 : 4);
-        bool narrow = left.Opcode == (0x7000 | result << 9) &&
+        bool reads = code[i + 1].Kind == M68kInstructionKind.ConditionalBranch;
+        int decision = i + (reads ? 1 : 2);
+        var test = code[decision - 1];
+        if ((test.Opcode & 0xF1C0) != 0x2000) return false;
+        var guard = code[decision];
+        var left = code[decision + 1];
+        int value = load.Opcode >> 9 & 7, result = (reads ? left : test).Opcode >> 9 & 7;
+        bool masked = !reads && left.Opcode == (0x0280 | value);
+        bool optional = !reads && (left.Opcode & 0xF0FF) == (0x5080 | value);
+        int j = decision + (masked ? 3 : 2);
+        bool narrow = !reads && left.Opcode == (0x7000 | result << 9) &&
             code[i + 4].Opcode == (0x3000 | result << 9 | value);
-        int common = narrow ? i + 3 : j;
+        int common = narrow ? decision + 1 : j;
         int tail = j + (optional ? 2 : 3);
         if (value == result || tail >= code.Count ||
             (load.Opcode & 63) is < 16 or > 57 || (test.Opcode & 63) is < 16 or > 57 ||
@@ -99,7 +186,7 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             var op = code[n];
             var incoming = flow.PredecessorsOf(n);
-            int prior = n == j + 2 ? i + 2 : n - 1;
+            int prior = n == j + 2 ? decision : n - 1;
             if (!op.IsDecoded || code[n - 1].Offset + code[n - 1].Length != op.Offset ||
                 HasInternalLabel(op) || HasAddressFixup(op) ||
                 n != j + 1 && _assembler.TryGetInstructionEffects(op.Offset, out _) ||
@@ -125,7 +212,17 @@ internal sealed partial class M68kPeepholeOptimizer
             _buffer.RemoveBytes(back.Offset, back.Length);
             return true;
         }
-        if (optional)
+        int operation = join.Opcode & 0xF000;
+        if (reads)
+        {
+            // MOVE.L sample,Dv / Bcc / MOVE.L operand,Dr / op.L Dv,Dr.
+            // Read the sample into Dr. Both successors can combine their
+            // own memory operand directly, including on the taken path.
+            if (operation is not (0x8000 or 0xC000 or 0xD000) ||
+                join.Opcode != (operation | 0x80 | result << 9 | value) ||
+                !CanRead(left) || !CanRead(right)) return false;
+        }
+        else if (optional)
         {
             if (join.Opcode != (0x2000 | result << 9 | value) ||
                 output.LiveConditionsBefore != M68kConditionCodeSet.None) return false;
@@ -141,7 +238,7 @@ internal sealed partial class M68kPeepholeOptimizer
             !SmallAdd(left) || !SmallAdd(right)) return false;
 
         _buffer.WriteWord(load.Offset, (load.Opcode & 0xF1FF) | result << 9);
-        _buffer.WriteWord(test.Offset, (test.Opcode & 0xF1FF) | value << 9);
+        if (!reads) _buffer.WriteWord(test.Offset, (test.Opcode & 0xF1FF) | value << 9);
         _buffer.Branches.Remove(repeat);
         if (optional)
         {
@@ -165,8 +262,17 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             // Replace the backwards BRA with an identical return so
             // neither arm has to jump over the other.
-            _buffer.WriteWord(left.Offset, 0x5080 | (left.Opcode & 7) << 9 | result);
-            _buffer.WriteWord(right.Offset, 0x5080 | (right.Opcode & 7) << 9 | result);
+            if (reads)
+            {
+                int condition = guard.Opcode >> 8 & 15;
+                Combine(left, condition == 6);
+                Combine(right, condition == 7);
+            }
+            else
+            {
+                _buffer.WriteWord(left.Offset, 0x5080 | (left.Opcode & 7) << 9 | result);
+                _buffer.WriteWord(right.Offset, 0x5080 | (right.Opcode & 7) << 9 | result);
+            }
             _buffer.WriteWord(back.Offset, 0x4E75);
             if (_assembler.TryGetInstructionEffects(ret.Offset, out var effects))
                 _assembler.SetInstructionEffects(back.Offset, effects);
@@ -175,6 +281,20 @@ internal sealed partial class M68kPeepholeOptimizer
         MoveLabelsToOffset(join.Offset, ret.Offset, ret.Offset);
         _buffer.RemoveBytes(join.Offset, 2);
         return true;
+
+        bool CanRead(M68kEmittedInstruction op) =>
+            (op.Opcode & 0xFFC0) == (0x2000 | result << 9) && (op.Opcode & 63) is >= 16 and <= 57 &&
+            PlainOperand(op) && flow.TryGetFacts(op.Offset, out var facts) && !facts.Effects.IsBarrier &&
+            (facts.Effects.UsesData & (1 << value | 1 << result)) == 0;
+
+        void Combine(M68kEmittedInstruction op, bool zero)
+        {
+            // MOVE.L already has the right result and NZVC on the
+            // zero edge of OR or ADD. ADD can still be needed for X.
+            if (zero && (operation == 0x8000 || operation == 0xD000 &&
+                (output.LiveConditionsBefore & M68kConditionCodeSet.Extend) == 0)) return;
+            _buffer.WriteWord(op.Offset, operation | 0x80 | result << 9 | (op.Opcode & 63));
+        }
 
         bool SmallAdd(M68kEmittedInstruction op) =>
             (op.Opcode & 0xFF00) == (0x7000 | result << 9) && (op.Opcode & 255) is >= 1 and <= 8;

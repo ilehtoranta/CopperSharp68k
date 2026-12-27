@@ -24,7 +24,7 @@ public sealed class M68kUnswitchTests(ITestOutputHelper output)
     [CpuBudget(22, 86, 22, 17, 22, 8, 22, 8, nameof(UnswitchFixture.Mix))]
     [CpuBudget(30, 1376, 34, 246, 30, 170, 30, 170, nameof(UnswitchFixture.Twin))]
     [CpuBudget(16, 98, 16, 23, 16, 7, 16, 7, nameof(UnswitchFixture.ReadPair))]
-    [CpuBudget(26, 122, 26, 27, 26, 11, 26, 11, nameof(UnswitchFixture.WritePair))]
+    [CpuBudget(18, 94, 18, 21, 18, 7, 18, 7, nameof(UnswitchFixture.WritePair))]
     [CpuBudget(42, 234, 42, 62, 42, 26, 42, 26, nameof(UnswitchFixture.MixedOrigins))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {

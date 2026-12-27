@@ -1288,7 +1288,10 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				return true;
 			}
 
-			if (HasLabelAt(use.Offset)) continue;
+			if (HasLabelAt(use.Offset) || _assembler.TryGetInstructionEffects(use.Offset, out _) ||
+				_assembler.TryGetInstructionEffects(immediate.Offset, out _) ||
+				_assembler.HasRequestedAlignmentInRange(immediate.Offset + 1, use.Offset + use.Length) ||
+				HasInternalLabel(use) || HasInternalLabel(immediate)) continue;
 			var sizeCode = (use.Opcode >> 12) & 0x0F;
 			var destinationMode = (use.Opcode >> 6) & 7;
 			var destinationRegister = (use.Opcode >> 9) & 7;
@@ -1306,40 +1309,10 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				continue;
 			}
 
-			var directMove = (ushort)((use.Opcode & 0xFFC0) | 0x003C);
-			if (sizeCode == 2)
-			{
-				// MOVE.L #imm,<ea> keeps the immediate and destination extensions at
-				// their existing offsets after the now-redundant store opcode is removed.
-				_buffer.WriteWord(immediate.Offset, directMove);
-				_buffer.RemoveBytes(use.Offset, 2);
-				return true;
-			}
-
-			if (destinationMode == 7 ||
+			if (sizeCode != 2 && (destinationMode == 7 ||
 				HasAddressFixup(immediate) ||
-				HasRelocationInRange(use.Offset + 2, use.Offset + use.Length))
-			{
-				continue;
-			}
-
-			var extensionWords = new ushort[(use.Length - 2) / 2];
-			for (var extension = 0; extension < extensionWords.Length; extension++)
-			{
-				extensionWords[extension] =
-					_buffer.ReadWord(use.Offset + 2 + extension * 2);
-			}
-			_buffer.WriteWord(immediate.Offset, directMove);
-			_buffer.WriteWord(
-				immediate.Offset + 2,
-				unchecked((ushort)value));
-			var replacementLength = 4;
-			foreach (var extensionWord in extensionWords)
-			{
-				_buffer.WriteWord(immediate.Offset + replacementLength, extensionWord);
-				replacementLength += 2;
-			}
-			_buffer.RemoveBytes(immediate.Offset + replacementLength, 4);
+				HasRelocationInRange(use.Offset + 2, use.Offset + use.Length))) continue;
+			ApplyLiteralStore(immediate, use, sizeCode == 1 ? 1 : sizeCode == 3 ? 2 : 4);
 			return true;
 		}
 

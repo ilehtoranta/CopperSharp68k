@@ -362,7 +362,7 @@ internal sealed partial class M68kPeepholeOptimizer
 				// Let the first block fall through to the second return.
 				// Its end anchor then stays at the shared block boundary.
 				// Never move an entry, call site or return address this way.
-				if (_buffer.HasLabelAt(end - 2) ||
+				if (_buffer.HasLabelAt(end - 2) && !CanFoldAcrossUnreferencedIlLabels(end - 3, end) ||
 					_assembler.HasReturnAddressInRange(end - 2, end) ||
 					_assembler.HasRequestedAlignmentInRange(end - 2, end) ||
 					_buffer.AnalysisAnchors.Any(pair => pair.Value >= end - 2 && pair.Value <= end &&

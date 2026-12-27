@@ -776,31 +776,47 @@ internal sealed partial class M68kPeepholeOptimizer
             if (hoisted) init--;
             if (init < 0 || code[init].Opcode != (0x7000 | counter << 9)) continue;
             int test = first, scratch = -1;
+            // Keep a comparison copy at body entry when it also supplies
+            // an argument. Compare the index itself at the latch.
+            int operand = counter;
+            if ((code[test].Opcode & 0xF1FF) == (0x2000 | counter))
+            {
+                operand = code[test++].Opcode >> 9 & 7;
+                if (operand == counter || test + 3 >= i) continue;
+            }
+            bool copy = operand != counter;
             if ((code[test].Opcode & 0xF180) == 0x7000)
             {
                 scratch = code[test].Opcode >> 9 & 7;
-                if (scratch == counter || (code[test].Opcode & 127) == 0) continue;
+                if (scratch == counter || scratch == operand || (code[test].Opcode & 127) == 0) continue;
                 test++;
             }
             var compare = code[test];
-            bool immediate = compare.Opcode == (0x0C80 | counter) && compare.Length == 6;
+            bool immediate = compare.Opcode == (0x0C80 | operand) && compare.Length == 6;
             if (immediate ? scratch >= 0 :
-                (compare.Opcode & 0xFFF8) != (0xB080 | counter << 9) ||
+                (compare.Opcode & 0xFFF8) != (0xB080 | operand << 9) ||
                 scratch >= 0 && (compare.Opcode & 7) != scratch) continue;
             var branch = code[test + 1];
             int body = code[test + 2].Offset, exit = code[i + 1].Offset;
             if (branch.Kind != M68kInstructionKind.ConditionalBranch || branch.TargetOffset != exit ||
-                (branch.Opcode & 0xFF00) is not (0x6400 or 0x6C00) ||
+                (branch.Opcode & 0xFF00) is not (0x6400 or 0x6C00 or 0x6200 or 0x6E00) ||
                 !TryGetBranch(branch.Offset, out var leave) ||
                 !dataflow.TryGetFacts(body, out var entry) ||
                 !HasSingleLoopEntry(code[init].Offset, exit, repeat, body, back.Offset)) continue;
             bool knownTrip = (hoisted || scratch >= 0 || immediate && compare.ExtensionLong is > 0 and <= int.MaxValue) &&
                 entry.LiveConditionsBefore == M68kConditionCodeSet.None &&
                 (scratch < 0 || (entry.LiveDataBefore & (1 << scratch)) == 0);
-            bool safe = true, needsCountdown = false;
+            if (!knownTrip && (copy || (branch.Opcode & 0xFF00) is 0x6200 or 0x6E00) ||
+                copy && (!dataflow.TryGetFacts(exit, out var output) ||
+                    (output.LiveDataBefore & (1 << operand)) != 0)) continue;
+            bool safe = true, needsCountdown = false, fixedCall = false;
             int bound = compare.Opcode & 7;
             bool variable = !knownTrip && !immediate && first == test && bound != counter;
-            bool wordTest = knownTrip && immediate && compare.ExtensionLong <= short.MaxValue;
+            // An inclusive comparison reaches limit + 1 at exit. Keep
+            // that value representable even when the limit is 32767.
+            bool inclusive = (branch.Opcode & 0xFF00) is 0x6200 or 0x6E00;
+            bool wordTest = knownTrip && immediate &&
+                compare.ExtensionLong <= (inclusive ? short.MaxValue - 1 : short.MaxValue);
             for (int n = init; n <= i; n++)
             {
                 var op = code[n];
@@ -809,6 +825,18 @@ internal sealed partial class M68kPeepholeOptimizer
                         (facts.Effects.DefinesData & (1 << counter)) != 0)) wordTest = false;
                 if (!op.IsDecoded || op.Offset + op.Length != code[n + 1].Offset || HasInternalLabel(op))
                 { safe = false; break; }
+                // On a guaranteed first trip the body stays intact. The call
+                // can read or change the full index. Keep the long compare.
+                if (knownTrip && n >= test + 2 && n < i - 1 && op.Kind == M68kInstructionKind.Call &&
+                    !op.IsNonReturning && IsInternalLoopCall(op) &&
+                    (op.TargetOffset is not { } target || target < head || target >= exit) &&
+                    (!_assembler.TryGetInstructionEffects(op.Offset, out var effects) ||
+                        effects.IndirectBranchTargets is null))
+                {
+                    fixedCall = true;
+                    wordTest = false;
+                    continue;
+                }
                 // Rotate the call with its fixup and ABI annotation. The
                 // callee must leave both the index and the bound untouched.
                 if (variable && n >= test + 2 && n < i - 1 && op.Kind == M68kInstructionKind.Call &&
@@ -892,6 +920,23 @@ internal sealed partial class M68kPeepholeOptimizer
             }
             if (variable && !countdown && _cpu is M68kCpuTarget.M68000 or M68kCpuTarget.M68020 &&
                 TryReverseIndexReduction(code, init, dataflow, guardEntry: true)) return true;
+            if (copy || fixedCall)
+            {
+                // A sole back edge still targets the old header. Keep the
+                // optional MOVE there and drop the first (untaken) branch.
+                int start = copy ? head + 2 : head;
+                int shift = branch.Offset - start;
+                int Map(int offset) => offset < start || offset >= back.Offset ? offset :
+                    offset < branch.Offset ? offset + back.Offset - branch.Offset : offset - shift;
+                _buffer.RotateCodeRanges(start, branch.Offset, back.Offset, Map,
+                    (name, at) => name == repeat.Target ? head : Map(at));
+                if (copy)
+                    _buffer.WriteWord(back.Offset - compare.Length, immediate ? 0x0C80 | counter :
+                        0xB080 | counter << 9 | scratch);
+                _buffer.WriteWord(back.Offset, ((branch.Opcode & 0xFF00) ^ 0x100) | (back.Opcode & 255));
+                _buffer.RemoveBytes(start, branch.Length);
+                return true;
+            }
             string? label = RotatedBodyLabel(body);
             if (label == null) continue;
             int move = branch.Offset - head;

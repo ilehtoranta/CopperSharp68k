@@ -159,11 +159,11 @@ public sealed class M68kThroughputTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(24, 1478, 24, 656, 24, 135, 24, 135, nameof(ThroughputFixture.Bytes), 1)]
-    [CpuBudget(24, 1478, 24, 656, 24, 135, 24, 135, nameof(ThroughputFixture.Words), 2)]
-    [CpuBudget(24, 1990, 24, 656, 24, 135, 24, 135, nameof(ThroughputFixture.Longs), 4)]
+    [CpuBudget(22, 1474, 22, 655, 22, 134, 22, 134, nameof(ThroughputFixture.Bytes), 1)]
+    [CpuBudget(22, 1474, 22, 655, 22, 134, 22, 134, nameof(ThroughputFixture.Words), 2)]
+    [CpuBudget(22, 1986, 22, 655, 22, 134, 22, 134, nameof(ThroughputFixture.Longs), 4)]
     [CpuBudget(8, 40, 8, 8, 8, 3, 8, 3, nameof(ThroughputFixture.Offsets), 0)]
-    [CpuBudget(14, 52, 14, 11, 14, 4, 14, 4, nameof(ThroughputFixture.Masks), 0)]
+    [CpuBudget(12, 46, 12, 11, 12, 3, 12, 3, nameof(ThroughputFixture.Masks), 0)]
     [CpuBudget(10, 48, 10, 10, 10, 3, 10, 3, nameof(ThroughputFixture.Cancel), 0)]
     [CpuBudget(56, 200, 56, 33, 56, 26, 56, 26, nameof(ThroughputFixture.Pressure), 0)]
     public void CompiledCodeMatchesReference(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,

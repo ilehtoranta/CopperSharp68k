@@ -131,6 +131,11 @@ internal sealed partial class M68kPeepholeOptimizer
             if (pair is not (0 or 65535) && setup.Count == 2 && count < 8)
                 return count;
             setup.RemoveRange(1, setup.Count - 1);
+            if (pair == 0 && _cpu is M68kCpuTarget.M68040 or M68kCpuTarget.M68060)
+            {
+                plan.Body[0] = 0x4298 | (move >> 9 & 7);
+                return count / group;
+            }
             EmitFillLiteral(setup, move, pair);
         }
         plan.Body[0] = 0x2000 | (move & 0xFFF);
@@ -148,25 +153,38 @@ internal sealed partial class M68kPeepholeOptimizer
 
     // Build the pattern without assuming anything about the high bits
     // of the input. A second dead register saves one byte-copy sequence.
-    private static bool ReplicateFillRegister(List<int> setup, ref int move, int counter, int live)
+    private bool ReplicateFillRegister(List<int> setup, ref int move, int counter, int live)
     {
         int src = move & 7;
         int free = 255 & ~(live | (1 << counter) | (1 << src));
         if (free == 0) return false;
         int pattern = System.Numerics.BitOperations.TrailingZeroCount((uint)free);
-        int low = src;
-        setup.Add(0x2000 | pattern << 9 | src);
-        if ((move >> 12) == 1)
+        bool bytes = (move >> 12) == 1;
+        int spare = 255 & ~(live | (1 << counter) | (1 << pattern));
+        if (bytes && spare == 0) return false;
+        // The 060 can broadcast a zero-extended byte with one long
+        // multiply. The low 32 bits are exact even for a byte above 127.
+        // Retain the same eligibility checks and six-word setup budget.
+        if (bytes && _cpu == M68kCpuTarget.M68060)
         {
-            setup.Add(0xE148 | pattern); // LSL.W #8
+            setup.Add(0x7000 | pattern << 9);
             setup.Add(0x1000 | pattern << 9 | src);
-            int spare = 255 & ~(live | (1 << counter) | (1 << pattern));
-            if (spare == 0) return false;
-            low = System.Numerics.BitOperations.TrailingZeroCount((uint)spare);
-            setup.Add(0x2000 | low << 9 | pattern);
+            setup.AddRange([0x4C3C, 0x0800 | pattern << 12, 0x0101, 0x0101]);
         }
-        setup.Add(0x4840 | pattern); // SWAP
-        setup.Add(0x3000 | pattern << 9 | low);
+        else
+        {
+            int low = src;
+            setup.Add(0x2000 | pattern << 9 | src);
+            if (bytes)
+            {
+                setup.Add(0xE148 | pattern); // LSL.W #8
+                setup.Add(0x1000 | pattern << 9 | src);
+                low = System.Numerics.BitOperations.TrailingZeroCount((uint)spare);
+                setup.Add(0x2000 | low << 9 | pattern);
+            }
+            setup.Add(0x4840 | pattern); // SWAP
+            setup.Add(0x3000 | pattern << 9 | low);
+        }
         move = (move & ~7) | pattern;
         return true;
     }
@@ -229,8 +247,14 @@ internal sealed partial class M68kPeepholeOptimizer
                 if (!fixedFill) words.Add(op.Opcode);
             }
         }
-        if (pair >= 0) EmitFillLiteral(words, move, pair);
-        else if (!copy && !ReplicateFillRegister(words, ref move, counter, after.LiveDataBefore)) return false;
+        // The 68000 would read the destination first, and the
+        // 020 costs an extra cycle per clear in the target model.
+        bool clear = pair == 0 && _cpu is M68kCpuTarget.M68040 or M68kCpuTarget.M68060;
+        if (!clear)
+        {
+            if (pair >= 0) EmitFillLiteral(words, move, pair);
+            else if (!copy && !ReplicateFillRegister(words, ref move, counter, after.LiveDataBefore)) return false;
+        }
 
         if (fixedFill)
         {
@@ -257,13 +281,13 @@ internal sealed partial class M68kPeepholeOptimizer
         bool word = (mask & (bytes ? 2 : 1)) != 0, tail = bytes && (mask & 1) != 0;
         words.Add((tail ? 0xE498 : bytes ? 0xE448 : 0xE248) | counter);
         int skip = words.Count;
-        if (word) words.AddRange([0x6400, 0, 0x3000 | (move & 0xFFF)]);
+        if (word) words.AddRange([0x6400, 0, clear ? 0x4258 | dst : 0x3000 | (move & 0xFFF)]);
         // Enter at DBRA with the group count. Zero skips the MOVE.L.
         int enter = words.Count;
-        words.AddRange([0x6000, 0, 0x2000 | (move & 0xFFF)]);
+        words.AddRange([0x6000, 0, clear ? 0x4298 | dst : 0x2000 | (move & 0xFFF)]);
         int check = words.Count;
         words.AddRange([0x51C8 | counter, 0]);
-        if (tail) words.AddRange([0xD080 | counter << 9 | counter, 0x6A00, 0, move]);
+        if (tail) words.AddRange([0xD080 | counter << 9 | counter, 0x6A00, 0, clear ? 0x4218 | dst : move]);
 
         string label = $"generated:transfer-check:{start:X}";
         if (_buffer.Labels.ContainsKey(label)) return false;

@@ -97,6 +97,7 @@ internal sealed partial class M68kPeepholeOptimizer
         // On 040/060 rotating the byte registers for a simple sum costs
         // more than reloading. Weighted filters still benefit from reuse.
         bool reuse = (width != 1 || doubleMiddle || _cpu is M68kCpuTarget.M68000 or M68kCpuTarget.M68020) &&
+            !(taps == 4 && signed && _cpu is M68kCpuTarget.M68040 or M68kCpuTarget.M68060) &&
             available >= taps && src.Base != dst.Base &&
             _assembler.GeneratedCodeSizeOptions?.ReuseSlidingWindowLoads == true &&
             LoopRangeEligible(code[first].Offset, code[end].Offset);
@@ -117,14 +118,94 @@ internal sealed partial class M68kPeepholeOptimizer
         // The extra SUBQ costs a cycle per iteration on the 68020
         // and newer cores, so use displacements there.
         bool advance = !reuse && taps == 4 && _cpu == M68kCpuTarget.M68000;
-        if (signed && width == 2 && acc >= 0)
+        // Two carry rotations lose to wide arithmetic on the 68020.
+        // For a reused window, prefer keeping an adjacent pair sum
+        // except on the 68000 where long additions are more expensive.
+        if (doubleMiddle && !signed && _cpu != M68kCpuTarget.M68020 &&
+            (!reuse || _cpu == M68kCpuTarget.M68000 && width == 2))
+            EmitUnsignedSmooth(plan, read, write, values[..regs], width, reuse);
+        else if (signed && width == 2 && acc >= 0 && reuse &&
+            (taps == 3 || bound >= 0 && origin == 0 && _cpu == M68kCpuTarget.M68020))
+            EmitSignedPairs(plan, read, write, values, acc, taps == 4);
+        else if (signed && width == 2 && acc >= 0)
             EmitSignedWordFilter(plan, read, write, values[..regs], taps, acc, reuse, advance);
         else
-            EmitMultiTap(plan, read, write, values[..regs], taps, width, signed, narrow, reuse, advance);
+        {
+            // Moving one add to setup shifts the 020 loop header. A
+            // short entry branch absorbs the word. With no entry branch
+            // keep the fixed-count loop at its original alignment.
+            bool pairs = reuse && (doubleMiddle && (bound >= 0 || _cpu != M68kCpuTarget.M68020) ||
+                taps == 4 && !signed && (_cpu != M68kCpuTarget.M68020 || bound >= 0 && origin == 0));
+            plan.CompactWordEntry = pairs && origin == 0 && _cpu == M68kCpuTarget.M68020;
+            EmitMultiTap(plan, read, write, values[..regs], taps, width, signed, narrow, reuse, advance, pairs);
+        }
         return plan;
 
         bool IsAdd(int op, int dest, int source) => op == (0xD080 | dest << 9 | source) ||
             width == 1 && !signed && op == (0xD040 | dest << 9 | source);
+    }
+
+    // The pair b+c survives in An, and c in the low word of Dn.
+    // The weighted three-tap filter uses a+b and b+c. The four-tap
+    // filter needs one extra pair, retained in a data register.
+    private static void EmitSignedPairs(ArithmeticStream plan, int read, int write,
+        ReadOnlySpan<int> values, int pair, bool four)
+    {
+        int sum = values[0], first = values[1], last = values[four ? 2 : 1];
+        int load = 0x3018 | last << 9 | read;
+        int add = 0xD0C0 | pair << 9 | last;
+        if (four)
+        {
+            plan.CompactWordEntry = true;
+            plan.Setup.Add(0x3018 | first << 9 | read);
+            plan.Setup.Add(0x48C0 | first);
+            plan.Body.Add(0x2000 | sum << 9 | first);
+        }
+        plan.Setup.Add(0x3058 | pair << 9 | read);
+        if (four) plan.Setup.Add(0xD088 | first << 9 | pair);
+        plan.Setup.Add(load);
+        plan.Setup.Add(add);
+        plan.Body.Add(0x2008 | (four ? first : sum) << 9 | pair);
+        plan.Body.Add(0x3040 | pair << 9 | last);
+        plan.Body.Add(load);
+        plan.Body.Add(add);
+        plan.Body.Add(0xD088 | sum << 9 | pair);
+        plan.Body.Add(0xE480 | sum);
+        plan.Body.Add(0x30C0 | write << 9 | sum);
+    }
+
+    // For unsigned samples the 1:2:1 filter equals
+    // floor((floor((a + c) / 2) + b) / 2). Each ADD puts its extra
+    // sum bit in X, so neither the samples nor the sum need widening.
+    private static void EmitUnsignedSmooth(ArithmeticStream plan, int read, int write,
+        ReadOnlySpan<int> values, int width, bool reuse)
+    {
+        int sum = values[0], middle = values[1], move = StreamMove(width);
+        int size = width == 1 ? 0 : 0x40;
+        int add = 0xD000 | size | sum << 9;
+        int halve = 0xE210 | size | sum; // ROXR #1
+        var body = plan.Body;
+        var seed = reuse ? plan.Setup : body;
+        seed.Add(move | sum << 9 | 0x18 | read);
+        seed.Add(move | middle << 9 | (reuse ? 0x18 : 0x10) | read);
+        if (reuse)
+        {
+            body.Add(move | values[2] << 9 | 0x18 | read);
+            body.Add(add | values[2]);
+        }
+        else
+        {
+            // Read the right sample only after the middle sample.
+            body.Add(add | 0x28 | read);
+            body.Add(width);
+        }
+        body.Add(halve);
+        body.Add(add | middle);
+        body.Add(halve);
+        body.Add(move | write << 9 | 0xC0 | sum);
+        if (!reuse) return;
+        body.Add(move | sum << 9 | middle);
+        body.Add(move | middle << 9 | values[2]);
     }
 
     private static int TapReadMode(int i, bool reuse, bool advance)
@@ -172,18 +253,23 @@ internal sealed partial class M68kPeepholeOptimizer
     }
 
     private static void EmitMultiTap(ArithmeticStream plan, int read, int write, ReadOnlySpan<int> values,
-        int taps, int width, bool signed, bool narrow, bool reuse, bool advance)
+        int taps, int width, bool signed, bool narrow, bool reuse, bool advance, bool pairs)
     {
         int size = StreamMove(width), sum = values[0];
         int work = narrow ? width : width * 2;
         int add = (work == 1 ? 0xD000 : work == 2 ? 0xD040 : 0xD080) | sum << 9;
         var body = plan.Body;
-        // The shifted unsigned result fits the sample width again.
+        // In the four-tap mean the last sample c starts in the same
+        // register that will load d. Copy it at the top of each trip,
+        // so only three registers need initial zero extension.
+        bool fourPairs = pairs && taps == 4;
         if (!signed && !narrow)
-            foreach (int reg in values) plan.Setup.Add(0x7000 | reg << 9);
+            for (int i = 0; i < values.Length; i++)
+                if (!fourPairs || i != 2) plan.Setup.Add(0x7000 | values[i] << 9);
         for (int i = 0; i < taps; i++)
         {
-            int value = values[reuse ? i : Math.Min(i, values.Length - 1)];
+            int value = values[fourPairs && i == 2 ? 3 : reuse ? i : Math.Min(i, values.Length - 1)];
+            if (fourPairs && i == 3) body.Add(StreamMove(work) | values[2] << 9 | value);
             bool seed = reuse && i < taps - 1;
             var words = seed ? plan.Setup : body;
             int mode = TapReadMode(i, reuse, advance);
@@ -197,6 +283,15 @@ internal sealed partial class M68kPeepholeOptimizer
                 else words.Add(0x48C0 | value);
             }
             if (i == 0) continue;
+            if (pairs)
+            {
+                // The three-tap filter adds a+b and b+c. The four-tap
+                // filter adds a+b and c+d and carries b+c to the next trip.
+                int pair = values[i - 1];
+                words.Add((add & ~0x0E00) | pair << 9 | value);
+                if (!seed) body.Add(add | pair);
+                continue;
+            }
             body.Add(add | value);
             if (!narrow && taps == 3 && i == 1) body.Add(add | value);
         }
@@ -205,7 +300,7 @@ internal sealed partial class M68kPeepholeOptimizer
             body.Add((signed ? 0xE400 : 0xE408) | (work == 2 ? 0x40 : 0x80) | sum);
         body.Add(size | write << 9 | 0xC0 | sum);
         if (reuse)
-            for (int i = 1; i < taps; i++)
+            for (int i = 1; i < (fourPairs ? 3 : taps); i++)
                 body.Add(StreamMove(work) | values[i - 1] << 9 | values[i]);
     }
 }

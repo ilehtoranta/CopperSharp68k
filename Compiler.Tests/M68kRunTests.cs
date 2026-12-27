@@ -167,13 +167,13 @@ public sealed class M68kRunTests(ITestOutputHelper output)
     [CpuBudget(12, 58, 12, 12, 12, 4, 12, 4, nameof(RunFixture.SelectMask))]
     [CpuBudget(14, 60, 14, 13, 14, 5, 14, 5, nameof(RunFixture.SelectByte))]
     [CpuBudget(16, 64, 16, 14, 16, 6, 16, 6, nameof(RunFixture.SelectFlag))]
-    [CpuBudget(16, 64, 16, 14, 16, 6, 16, 6, nameof(RunFixture.SelectPair))]
+    [CpuBudget(14, 58, 14, 13, 14, 5, 14, 5, nameof(RunFixture.SelectPair))]
     [CpuBudget(16, 64, 14, 14, 14, 5, 14, 5, nameof(RunFixture.SelectSignedMask))]
     [CpuBudget(14, 60, 14, 13, 14, 5, 14, 5, nameof(RunFixture.SelectInvertedByte))]
     [CpuBudget(16, 64, 16, 14, 16, 6, 16, 6, nameof(RunFixture.SelectSmall))]
     [CpuBudget(16, 64, 16, 14, 16, 6, 16, 6, nameof(RunFixture.SelectNegative))]
     [CpuBudget(18, 64, 18, 14, 18, 5, 18, 5, nameof(RunFixture.SelectSigned))]
-    [CpuBudget(22, 82, 22, 17, 22, 7, 22, 7, nameof(RunFixture.SelectValue))]
+    [CpuBudget(20, 82, 20, 17, 20, 7, 20, 7, nameof(RunFixture.SelectValue))]
     [CpuBudget(26, 100, 26, 21, 24, 8, 24, 8, nameof(RunFixture.SelectTwo))]
     public void Compiled(M68kCpuTarget cpuTarget, M68kCpuModel model, int bytes, int cycles,
         string name)

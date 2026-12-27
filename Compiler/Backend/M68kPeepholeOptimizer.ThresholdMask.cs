@@ -7,8 +7,11 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
-    // Both arms of a mask expression write one byte. Keep Scc in a
-    // register so that the store never reads the destination on a 68000.
+    // Both arms of a mask expression write one byte. Only use a memory
+    // Scc when the target can store without first reading the destination.
+    private bool CanStoreCondition =>
+        _cpu is M68kCpuTarget.M68020 or M68kCpuTarget.M68040 or M68kCpuTarget.M68060;
+
     private bool TryFoldThresholdMask(IReadOnlyList<M68kEmittedInstruction> code, int start,
         int end, int at, int step, int index, int bound, int count, BranchFixup stop,
         BranchFixup repeat, M68kInstructionDataflow flow)
@@ -105,9 +108,14 @@ internal sealed partial class M68kPeepholeOptimizer
             plan.Body[0] &= ~8;
         }
         int condition = predicate.Condition ^ (invert ? 1 : 0);
-        plan.Body.Add(0x50C0 | condition << 8 | value);
-        if (boolean) plan.Body.Add(0x4400 | value);
-        plan.Body.Add(0x10C0 | write << 9 | value);
+        if (!boolean && CanStoreCondition)
+            plan.Body.Add(0x50D8 | condition << 8 | write);
+        else
+        {
+            plan.Body.Add(0x50C0 | condition << 8 | value);
+            if (boolean) plan.Body.Add(0x4400 | value);
+            plan.Body.Add(0x10C0 | write << 9 | value);
+        }
         return EmitArithmeticStream(begin, exit, counter, bound, count, plan, repeat.Target,
             stop.Target, branches, cold, coldEnd);
     }

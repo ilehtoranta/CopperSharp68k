@@ -261,6 +261,8 @@ internal sealed partial class M68kAssembler
 			"exg\td" + ((opcode >> 9) & 7) + ",a" + (opcode & 7)),
 		new(0xF0F8, 0x50C0, static opcode =>
 			SetConditionMnemonic((M68kCondition)((opcode >> 8) & 0x0F)) + "\td" + (opcode & 7)),
+		new(0xF0F8, 0x50D8, static opcode =>
+			SetConditionMnemonic((M68kCondition)((opcode >> 8) & 0x0F)) + "\t(a" + (opcode & 7) + ")+"),
 		new(0xFFF8, 0x4298, static opcode => "clr.l\t(a" + (opcode & 7) + ")+"),
 		new(0xFFF8, 0x4400, static opcode => "neg.b\td" + (opcode & 7)),
 		new(0xFFF8, 0x4440, static opcode => "neg.w\td" + (opcode & 7)),
@@ -717,11 +719,14 @@ internal sealed partial class M68kAssembler
 		_branches.Add(new BranchFixup(opcodeOffset, target, PreferFastFallthrough: preferFastFallthrough));
 	}
 
-	public void EmitDbra(int dataRegister, string target)
+	public void EmitDbra(int dataRegister, string target) =>
+		EmitDbcc(M68kCondition.False, dataRegister, target);
+
+	internal void EmitDbcc(M68kCondition condition, int dataRegister, string target)
 	{
 		ValidateDataRegister(dataRegister);
 		var opcodeOffset = Offset;
-		EmitWord((ushort)(0x51C8 | dataRegister));
+		EmitWord((ushort)(0x50C8 | ((int)condition << 8) | dataRegister));
 		EmitWord(0);
 		_branches.Add(new BranchFixup(opcodeOffset, target));
 	}
@@ -987,12 +992,17 @@ internal sealed partial class M68kAssembler
 
 	public void OptimizeForM68000() => OptimizeForCpu(M68kCpuTarget.M68000);
 
+	private bool _optimizeAlignedLoops;
+
 	public void OptimizeForCpu(
 		M68kCpuTarget cpu,
 		M68kClrPolicy clrPolicy = M68kClrPolicy.Auto,
 		IReadOnlyList<M68kLoopLayout>? sizeFirstLoops = null,
 		M68kPeepholeOptimizationMode peepholeOptimization =
-			M68kPeepholeOptimizationMode.FixedPoint) =>
+			M68kPeepholeOptimizationMode.FixedPoint)
+	{
+		_optimizeAlignedLoops = cpu == M68kCpuTarget.M68020 && VolatileMethodLabels.Count == 0 &&
+			peepholeOptimization != M68kPeepholeOptimizationMode.Disabled;
 		new M68kOptimizerPipeline(
 			this,
 			_buffer,
@@ -1000,6 +1010,7 @@ internal sealed partial class M68kAssembler
 			clrPolicy,
 			sizeFirstLoops,
 			peepholeOptimization).Run();
+	}
 
 	internal void RelaxBranches()
 	{
@@ -1958,6 +1969,7 @@ internal sealed partial class M68kAssembler
 		if (layout is null)
 		{
 			CompactPaddedGuards();
+			CompactGuardPairs();
 			CompactIndexedSwitchReads();
 		}
 		int Place(int offset) => layout?.Place(offset) ?? offset;
@@ -2100,6 +2112,50 @@ internal sealed partial class M68kAssembler
 		EmitWord(index);
 	}
 
+	// Two forward guards in one alignment region can both use short
+	// displacements even when their shared exit is in another region.
+	// Together they remove a longword and leave every header aligned.
+	private void CompactGuardPairs()
+	{
+		if (!_optimizeAlignedLoops || _longAlignmentLabels.Count == 0 ||
+			_relativeDataLongs.Any(data => data.Narrow && data.Addend != 0)) return;
+		var alignments = GetSortedAlignmentOffsets();
+		var pending = new Dictionary<(int Region, int Exit), int>();
+		var removals = new List<(int Offset, int Count)>();
+		M68kPeepholeOptimizer.AddressEntryBoundaryIndex? entries = null;
+		foreach (var branch in _branches)
+		{
+			int at = branch.OpcodeOffset;
+			if (!branch.CanRelaxToShort || !_labels.TryGetValue(branch.Target, out int end) ||
+				end - at is < 6 or > 128 || end > (_buffer.DataStartOffset ?? Offset)) continue;
+			var op = _buffer.ReadWord(at);
+			if (!IsWordBranchOpcode(op) || op == 0x6100) continue;
+			int region = GetAlignmentRegion(at, alignments);
+			if (region == GetAlignmentRegion(end, alignments) || HasReturnAddressInRange(at + 1, at + 4) ||
+				Enumerable.Range(at + 1, 3).Any(_buffer.HasLabelAt) ||
+				_buffer.InstructionEffectOverrides.ContainsKey(at) ||
+				// A block end on the old displacement is exactly the
+				// boundary following the new two-byte instruction.
+				_buffer.AnalysisAnchors.Any(entry => entry.Value > at && entry.Value < at + 4 &&
+					!(entry.Value == at + 2 && entry.Key.StartsWith("method:", StringComparison.Ordinal) &&
+					  entry.Key.Contains(":BB", StringComparison.Ordinal) &&
+					  entry.Key.EndsWith(":end", StringComparison.Ordinal))) ||
+				_addresses.Count != 0 && (entries ??= new(_buffer)).BlocksReplacement(at, at + 4))
+				continue;
+			if (!pending.Remove((region, end), out int other))
+			{
+				pending.Add((region, end), at);
+				continue;
+			}
+			// The branch fixups supply the displacements after all removals.
+			_buffer.WriteWord(other, _buffer.ReadWord(other) | 2);
+			_buffer.WriteWord(at, op | 2);
+			removals.Add((other + 2, 2));
+			removals.Add((at + 2, 2));
+		}
+		if (removals.Count != 0) _buffer.RemoveByteRanges(removals);
+	}
+
 	// A word guard normally cannot shrink across an alignment boundary.
 	// When its fallthrough is the alignment NOP, the two words can be
 	// removed together. Every later header keeps its original alignment.
@@ -2159,9 +2215,19 @@ internal sealed partial class M68kAssembler
 			removals.Add((at + 2, 4));
 			padded.Remove(body);
 		}
-		if (removals.Count == 0) return;
-		_longAlignmentPaddingLabels.RemoveWhere(label => !padded.Contains(_labels[label]));
-		_buffer.RemoveByteRanges(removals);
+		if (removals.Count != 0)
+		{
+			_longAlignmentPaddingLabels.RemoveWhere(label => !padded.Contains(_labels[label]));
+			_buffer.RemoveByteRanges(removals);
+		}
+
+		// Use only padding which survived every layout change. Doing
+		// this before relaxation might require a second alignment word.
+		if (_optimizeAlignedLoops && _longAlignmentPaddingLabels.Any(label =>
+			_labels[label] + 6 <= (_buffer.DataStartOffset ?? Offset) &&
+			(_buffer.ReadWord(_labels[label] + 2) & 0xFFF8) == 0x51C8))
+			new M68kPeepholeOptimizer(this, _buffer, M68kCpuTarget.M68020, M68kClrPolicy.Auto, [])
+				.PeelPaddedTransfers();
 	}
 
 	// Run after final placement, with no further reordering. The PC
@@ -2431,6 +2497,7 @@ internal sealed partial class M68kAssembler
 	{
 		RelaxFinalLayout();
 		CompactPaddedGuards();
+		CompactGuardPairs();
 		var output = new StringBuilder();
 		output.AppendLine(cpu switch
 		{
@@ -3327,6 +3394,7 @@ internal sealed partial class M68kAssembler
 
 		if (TryRenderBitOperation(context, out instruction) ||
 			TryRenderShift(context, out instruction) ||
+			TryRenderFieldExtract(context, out instruction) ||
 			TryRenderLongMultiplyOrDivide(context, out instruction))
 		{
 			return true;
@@ -3364,6 +3432,24 @@ internal sealed partial class M68kAssembler
 			text = $"{mnemonic}\t{source},{operand.Text}";
 		}
 		instruction = new(text, header + operand.ExtensionBytes);
+		return true;
+	}
+
+	private bool TryRenderFieldExtract(in InstructionRenderContext context, out RenderedInstruction instruction)
+	{
+		instruction = default;
+		// Dn source and static offset and width only. Dynamic operands
+		// would introduce additional input registers into the dataflow.
+		if ((context.Opcode & 0xFDF8) != 0xE9C0 || !TryReadWord(context.Offset + 2, out var field) ||
+			(field & 0x8820) != 0) return false;
+		string text = string.Empty;
+		if (context.RenderText)
+		{
+			string mnemonic = (context.Opcode & 0x0200) != 0 ? "bfexts" : "bfextu";
+			int width = field & 31;
+			text = $"{mnemonic}\td{context.Opcode & 7}{{{field >> 6 & 31}:{(width == 0 ? 32 : width)}}},d{field >> 12}";
+		}
+		instruction = new(text, 4);
 		return true;
 	}
 

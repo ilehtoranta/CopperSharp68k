@@ -7,6 +7,96 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // TST (An)+ leaves the cursor one element past the terminator.
+    // For byte lengths and signed pointer differences, ~base + cursor
+    // removes the extra element. With larger strides the low bits are
+    // discarded by ASR and the subtraction is still exact modulo 2^32.
+    private bool TryUseScanBase(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i == 0 || i + 6 >= code.Count || (code[i].Opcode & 0xF1F8) != 0x2040) return false;
+        var seed = code[i - 1];
+        var copy = code[i];
+        int basis = copy.Opcode & 7, cursor = copy.Opcode >> 9 & 7;
+        if (cursor == 7 || (seed.Opcode & 0xFFC0) != (0x2000 | basis << 9)) return false;
+        int head = i + 1;
+        bool padded = code[head].Opcode == 0x4E71;
+        if (padded) head++;
+        if (head + 5 >= code.Count) return false;
+        var test = code[head];
+        int width = test.Opcode == (0x4A18 | cursor) ? 1 :
+            test.Opcode == (0x4A58 | cursor) ? 2 : test.Opcode == (0x4A98 | cursor) ? 4 : 0;
+        var back = code[head + 1];
+        if (width == 0 || (back.Opcode & 0xFF00) != 0x6600 || back.TargetOffset != test.Offset ||
+            !TryGetBranch(back.Offset, out var repeat)) return false;
+
+        int tail = head + 2;
+        bool pointer = code[tail].Opcode == (0x5188 | width << 9 | cursor);
+        int dst = code[tail + (pointer ? 2 : 0)].Opcode >> 9 & 7;
+        int move = 0x2008 | dst << 9 | cursor;
+        int shift = (width == 2 ? 0xE280 : 0xE480) | dst;
+        int finish = tail + (width == 1 ? 3 : 4);
+        if (finish >= code.Count) return false;
+        if (pointer)
+        {
+            if (code[tail + 1].Opcode != (0x91C0 | cursor << 9 | basis) ||
+                code[tail + 2].Opcode != move || width != 1 && code[tail + 3].Opcode != shift)
+                return false;
+        }
+        // MOVE.L An,Dn would overwrite an aliased base before SUB.L.
+        else if (dst == basis || code[tail].Opcode != move || code[tail + 1].Opcode != (0x9080 | dst << 9 | basis) ||
+            width != 1 && code[tail + 2].Opcode != (shift | 8) ||
+            code[finish - 1].Opcode != (0x5380 | dst)) return false;
+
+        // A logical shift followed by SUBQ must retain its correction
+        // when the distance wraps to zero. Negate before the scan only
+        // when that instruction can occupy a 68020 alignment slot.
+        // A shared arithmetic shift is left intact. A branch to that
+        // instruction still arrives with its own dividend and flags.
+        int at = test.Offset, end = code[pointer ? tail + 3 : finish].Offset;
+        bool negate = !pointer && width != 1;
+        bool fill = _cpu == M68kCpuTarget.M68020 && _assembler.HasRequestedAlignmentInRange(at, at + 1) &&
+            (padded ? _assembler.HasAlignmentPaddingAt(at) : (at & 2) != 0);
+        if ((negate || padded) && !fill || !negate && RisksLoopPadding(end, 2) ||
+            !flow.TryGetFacts(end, out var after) || after.LiveConditionsBefore != M68kConditionCodeSet.None ||
+            pointer && (after.LiveAddressBefore & (1 << cursor)) != 0 ||
+            dst != basis && (after.LiveDataBefore & (1 << basis)) != 0 ||
+            !HasSingleLoopEntry(seed.Offset, end, repeat, back.Offset, back.Offset) ||
+            HasNamedEntry(seed.Offset, end) || _assembler.HasRequestedAlignmentInRange(seed.Offset + 1, at) ||
+            _assembler.HasRequestedAlignmentInRange(at + 1, end)) return false;
+        for (int j = i - 1; j < finish; j++)
+        {
+            var op = code[j];
+            if (!op.IsDecoded || op.Offset + op.Length != code[j + 1].Offset || HasInternalLabel(op) ||
+                HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                j != head + 1 && op.Kind != M68kInstructionKind.Normal) return false;
+        }
+
+        int start = code[tail].Offset, unary = (negate ? 0x4480 : 0x4680) | dst;
+        _buffer.WriteWord(seed.Offset, (seed.Opcode & ~0x0E00) | dst << 9);
+        _buffer.WriteWord(copy.Offset, (copy.Opcode & ~7) | dst);
+        _buffer.WriteWord(start, unary);
+        _buffer.WriteWord(start + 2, 0xD088 | dst << 9 | cursor);
+        if (!negate)
+        {
+            MoveLabelsToOffset(start + 4, start + 6, start + 6);
+            _buffer.RemoveBytes(start + 4, 2);
+        }
+        if (padded)
+        {
+            _assembler.ForgetMovedPadding(at, at + 1);
+            _buffer.WriteWord(at - 2, unary);
+            MoveLabelsToOffset(start, start + 2, start + 2);
+            _buffer.RemoveBytes(start, 2);
+        }
+        else if (fill)
+        {
+            int Place(int offset) => offset >= at && offset < start + 2 ? offset + 2 : offset;
+            _buffer.RotateCodeRanges(at, start, start + 2, Place, (_, offset) => Place(offset));
+        }
+        return true;
+    }
+
     // A word or long cursor advanced from its own base differs from
     // that base by an exact multiple of the stride, even after address
     // wraparound. Signed division needs no rounding correction here.

@@ -249,6 +249,22 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // A removed guard can leave the comparison on an unreferenced
+    // block boundary. Only cross it when the load is now the sole
+    // predecessor and the comparison has no other entry.
+    private bool CanFoldReadComparison(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow, int start, int end)
+    {
+        var load = code[i];
+        var test = code[i + 1];
+        return load.Offset + load.Length == test.Offset && PlainOperand(load) && PlainOperand(test) &&
+            flow.PredecessorsOf(i + 1) is [var prior] && prior == i &&
+            HasOnlyLocalEntries(test, code, [i]) &&
+            !_assembler.HasReturnAddressInRange(start + 1, end) &&
+            !_assembler.HasRequestedAlignmentInRange(start + 1, end) &&
+            CanFoldAcrossUnreferencedIlLabels(start, end, allowUnreferencedMarkers: true);
+    }
+
     // A compact literal may already have its own register. Moving
     // it ahead of an independent read leaves the same constant live.
     // Keep the memory operand in the comparison and reverse its test.
@@ -365,10 +381,10 @@ internal sealed partial class M68kPeepholeOptimizer
         int other = compare.Opcode & 7;
         if (i + 2 >= code.Count || other == temp ||
             compare.Opcode != (0xB000 | temp << 9 | size << 6 | other) ||
-            !CanFoldOperands(load, compare) || !flow.TryGetFacts(compare.Offset, out var facts) ||
+            !flow.TryGetFacts(compare.Offset, out var facts) ||
             (facts.LiveDataAfter & (1 << temp)) != 0 ||
             !TryReverseConsumer(compare, code[i + 2], flow, out int replacement) ||
-            !CanFoldAcrossUnreferencedIlLabels(load.Offset, code[i + 2].Offset + code[i + 2].Length)) return false;
+            !CanFoldReadComparison(code, i, flow, load.Offset, code[i + 2].Offset + code[i + 2].Length)) return false;
 
         // Only the opcode changes at the read. Keep its displacement and
         // predecrement/postincrement, and the original branch fixup.
@@ -540,7 +556,7 @@ internal sealed partial class M68kPeepholeOptimizer
 
     private bool HasOnlyLocalEntries(M68kEmittedInstruction op,
         IReadOnlyList<M68kEmittedInstruction> code, IReadOnlyList<int> incoming,
-        bool allowConversionMarker = false)
+        string? generatedMarker = null)
     {
         int at = op.Offset, end = at + op.Length;
         var entries = _addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer);
@@ -550,8 +566,8 @@ internal sealed partial class M68kPeepholeOptimizer
         // analysis range can arrive with independent register and flag values.
         bool Here(string name) => _buffer.Labels.TryGetValue(name, out int offset) && offset == at;
         foreach (var (name, offset) in _buffer.Labels)
-            if (offset == at && !(allowConversionMarker &&
-                name.StartsWith("generated:conv-i8-nonnegative:", StringComparison.Ordinal)) &&
+            if (offset == at && !(generatedMarker != null &&
+                name.StartsWith(generatedMarker, StringComparison.Ordinal)) &&
                 (!name.StartsWith("method:", StringComparison.Ordinal) ||
                 !(name.Contains(":IL_", StringComparison.Ordinal) || name.Contains(":BB", StringComparison.Ordinal))))
                 return false;

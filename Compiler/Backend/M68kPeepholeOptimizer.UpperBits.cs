@@ -57,6 +57,140 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // After DIVU.W the quotient occupies the low word. When its
+    // entire range fits a signed word and the requested mask cannot
+    // discard a bit, MOVEA.W performs the required extension directly.
+    private bool TryUseWordQuotient(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i == 0 || (code[i].Opcode & 0xFFF8) != 0x0280 ||
+            code[i].ExtensionLong is not (255 or 65535)) return false;
+        var mask = code[i];
+        var divide = code[i - 1];
+        var copy = code[i + 1];
+        int data = mask.Opcode & 7, target = copy.Opcode >> 9 & 7, end = copy.Offset + 2;
+        if (divide.Opcode != (0x80FC | data << 9) || divide.Length != 4 || divide.ExtensionWord == 0 ||
+            target == 7 || copy.Opcode != (0x2040 | target << 9 | data) ||
+            !CanFoldOperands(divide, mask) || !CanFoldOperands(mask, copy) ||
+            !flow.TryGetFacts(copy.Offset, out var output) || (output.LiveDataAfter & (1 << data)) != 0 ||
+            (output.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
+            _assembler.HasRequestedAlignmentInRange(mask.Offset, end) || RisksLoopPadding(end, 6)) return false;
+
+        int start = i - 1, source = data;
+        if (start > 0 && (code[start - 1].Opcode & 0xFFF8) == (0x2000 | data << 9))
+        {
+            if (!CanFoldOperands(code[start - 1], divide)) return false;
+            source = code[--start].Opcode & 7;
+        }
+        if (!HasUnsignedWordBound(code, start, source, flow, out int limit, acceptQuickMask: true) ||
+            limit / divide.ExtensionWord > Math.Min(mask.ExtensionLong, (uint)short.MaxValue)) return false;
+        MoveLabelsToOffset(mask.Offset + 1, end, mask.Offset);
+        _buffer.WriteWord(mask.Offset, 0x3040 | target << 9 | data);
+        _buffer.RemoveBytes(mask.Offset + 2, 6);
+        return true;
+    }
+
+    // The 020 can extract a shifted word or byte, or perform a wide
+    // constant right shift without a separate count register. Short
+    // register sequences are preferable to bit fields on the 040/060.
+    private bool TryExtractRegisterField(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (_cpu != M68kCpuTarget.M68020 || i + 1 >= code.Count) return false;
+        var first = code[i];
+        var next = code[i + 1];
+        int reg = first.Opcode & 7, count = -1, last = i + 1;
+        int offset, width;
+        bool signed;
+        var dirty = M68kConditionCodeSet.Extend;
+        if ((first.Opcode & 0xF100) == 0x7000)
+        {
+            count = first.Opcode >> 9 & 7;
+            reg = next.Opcode & 7;
+            int bits = first.Opcode & 255;
+            if (bits is < 9 or > 31 || reg == count ||
+                (next.Opcode & 0xFFF0) != (0xE0A0 | count << 9)) return false;
+            signed = (next.Opcode & 8) == 0; // ASR.L / LSR.L
+            offset = 0;
+            width = 32 - bits;
+            dirty |= M68kConditionCodeSet.Carry;
+        }
+        else
+        {
+            int op = first.Opcode & 0xF1F8;
+            int shift = first.Opcode >> 9 & 7;
+            if (shift == 0) shift = 8;
+            if (next.Opcode == (0x4840 | reg))
+            {
+                if (i + 2 >= code.Count) return false;
+                if (first.Opcode == (0xD080 | reg << 9 | reg)) shift = 1;
+                else if (op is not (0xE180 or 0xE188)) return false;
+                var extend = code[++last];
+                if (extend.Opcode == (0x48C0 | reg)) width = 16;
+                else if (extend.Opcode == (0x49C0 | reg)) width = 8;
+                else return false;
+                offset = 16 - width + shift;
+                signed = true;
+            }
+            else
+            {
+                if (op is not (0xE080 or 0xE088) || next.Opcode != (0x0280 | reg) ||
+                    next.Length != 6 || next.ExtensionLong is 0 or uint.MaxValue ||
+                    (next.ExtensionLong & (next.ExtensionLong + 1)) != 0) return false;
+                width = System.Numerics.BitOperations.PopCount(next.ExtensionLong);
+                offset = 32 - shift - width;
+                if (offset < 0) return false;
+                signed = false;
+            }
+        }
+        // BFEXTU sets N from the extracted field's top bit. Logical
+        // right shift and a long positive mask both leave N clear.
+        if (!signed) dirty |= M68kConditionCodeSet.Negative;
+        int end = code[last].Offset + code[last].Length;
+        if (!flow.TryGetFacts(code[last].Offset, out var output) ||
+            count >= 0 && (output.LiveDataAfter & (1 << count)) != 0 ||
+            (output.LiveConditionsAfter & dirty) != 0 ||
+            _assembler.HasRequestedAlignmentInRange(first.Offset + 1, end) ||
+            RisksLoopPadding(end, end - first.Offset - 4)) return false;
+        for (int j = i; j < last; j++)
+            if (!CanFoldOperands(code[j], code[j + 1])) return false;
+        return ReplaceRegisterSequence(first.Offset, end,
+            [(signed ? 0xEBC0 : 0xE9C0) | reg, reg << 12 | offset << 6 | width], null, allowEqualSize: true);
+    }
+
+    // A quotient and remainder (or a split longword) can be combined
+    // in either order. The first SWAP only exchanges the two inputs
+    // of the final commutative instruction. The unused half must die.
+    private bool TryDropSplitSwap(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if ((code[i].Opcode & 0xFFF8) != 0x4840 || i + 4 >= code.Count) return false;
+        int data = code[i].Opcode & 7, n = i + 1;
+        bool clear = (code[n].Opcode & 0xF1FF) == 0x7000;
+        if (clear) n++;
+        if (n + 3 >= code.Count) return false;
+        int other = code[n].Opcode >> 9 & 7;
+        if (data == other || (clear && (code[i + 1].Opcode >> 9 & 7) != other) ||
+            code[n].Opcode != (0x3000 | other << 9 | data) ||
+            code[n + 1].Opcode != (0x4240 | data) || code[n + 2].Opcode != code[i].Opcode) return false;
+        var use = code[n + 3];
+        int source = use.Opcode & 7, dest = use.Opcode >> 9 & 7;
+        // A word combine is also commutative. The high words of
+        // both destinations are identical before and after the fold.
+        if ((use.Opcode & 0xF1F8) is not (0x8080 or 0xB180 or 0xC080 or 0xD080 or
+            0x8040 or 0xB140 or 0xC040 or 0xD040) ||
+            (1 << source | 1 << dest) != (1 << data | 1 << other)) return false;
+        // EOR names its destination in the low register field.
+        int dead = (use.Opcode >> 12) == 11 ? dest : source;
+        if (!flow.TryGetFacts(use.Offset, out var output) || (output.LiveDataAfter & (1 << dead)) != 0 ||
+            _assembler.HasRequestedAlignmentInRange(code[i].Offset, use.Offset + 2) ||
+            RisksLoopPadding(code[i].Offset + 2, 2)) return false;
+        for (int j = i; j < n + 3; j++)
+            if (!CanFoldOperands(code[j], code[j + 1])) return false;
+        _buffer.RemoveBytes(code[i].Offset, 2);
+        return true;
+    }
+
     // MOVE.L and TST.L set Z from the whole register and clear VC.
     // On the zero edge a repeated MOVEQ #0 would also leave X intact.
     private bool TryDropProvenClear(IReadOnlyList<M68kEmittedInstruction> code, int i,
@@ -78,20 +212,36 @@ internal sealed partial class M68kPeepholeOptimizer
         reg = -1;
         if (flow.PredecessorsOf(i) is not [var prior] || prior <= 0) return false;
         var jump = code[prior];
-        var test = code[prior - 1];
         var arm = code[i];
+        return jump.TargetOffset is int target &&
+            (jump.Opcode & 0xFF00) == (target == arm.Offset ? 0x6700 : 0x6600) &&
+            jump.Offset + jump.Length != target &&
+            (target == arm.Offset || jump.Offset + jump.Length == arm.Offset &&
+                (jump.Length != 2 || target != arm.Offset + arm.Length)) &&
+            HasOnlyLocalEntries(arm, code, [prior]) &&
+            TryTestedRegister(code, prior, flow, out reg);
+    }
+
+    private bool TryTestedRegister(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow, out int reg)
+    {
+        reg = -1;
+        if (i == 0) return false;
+        var test = code[i - 1];
+        var jump = code[i];
         if (jump.Kind != M68kInstructionKind.ConditionalBranch || !jump.IsDecoded ||
-            jump.TargetOffset is not int target || (jump.Opcode & 0xFF00) != (target == arm.Offset ? 0x6700 : 0x6600) ||
-            jump.Offset + jump.Length == target ||
-            target != arm.Offset && (jump.Offset + jump.Length != arm.Offset ||
-                jump.Length == 2 && target == arm.Offset + arm.Length) ||
-            test.Offset + test.Length != jump.Offset || !PlainOperand(test) ||
+            test.Offset + test.Length != jump.Offset ||
+            !PlainOperand(test) && ((test.Opcode & 0xF1FF) != 0x202F || !PlainFrameAccess(test)) ||
             !TryGetBranch(jump.Offset, out _) || HasInternalLabel(jump) ||
             _assembler.TryGetInstructionEffects(jump.Offset, out _) ||
-            flow.PredecessorsOf(prior) is not [var prev] || prev != prior - 1 ||
-            !HasOnlyLocalEntries(jump, code, [prev]) || !HasOnlyLocalEntries(arm, code, [prior])) return false;
+            flow.PredecessorsOf(i) is not [var prev] || prev != i - 1 ||
+            !HasOnlyLocalEntries(jump, code, [prev])) return false;
         if ((test.Opcode & 0xFFF8) == 0x4A80) reg = test.Opcode & 7;
         else if ((test.Opcode & 0xF1C0) == 0x2000) reg = test.Opcode >> 9 & 7;
+        // A long store sets the same flags as testing the source Dn.
+        // MOVEA (destination mode 1) does not set condition codes.
+        else if ((test.Opcode & 0xF038) == 0x2000 && (test.Opcode >> 6 & 7) >= 2)
+            reg = test.Opcode & 7;
         return reg >= 0;
     }
 

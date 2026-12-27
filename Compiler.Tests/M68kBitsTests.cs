@@ -18,7 +18,7 @@ public sealed class M68kBitsTests(ITestOutputHelper output)
     [CpuBudget(16, 60, 16, 13, 16, 6, 16, 6, nameof(BitsFixture.Narrow))]
     [CpuBudget(22, 82, 22, 17, 22, 7, 22, 7, nameof(BitsFixture.Shared))]
     [CpuBudget(20, 102, 20, 22, 20, 8, 20, 8, nameof(BitsFixture.Pack))]
-    [CpuBudget(34, 146, 34, 34, 34, 15, 34, 15, nameof(BitsFixture.Unpack))]
+    [CpuBudget(32, 138, 32, 33, 32, 14, 32, 14, nameof(BitsFixture.Unpack))]
     [CpuBudget(18, 98, 18, 21, 18, 6, 18, 6, nameof(BitsFixture.Discard))]
     [CpuBudget(44, 196, 36, 50, 36, 13, 36, 13, nameof(BitsFixture.Consume))]
     [CpuBudget(50, 182, 48, 45, 48, 2000, 48, 2000, nameof(BitsFixture.Padded))]

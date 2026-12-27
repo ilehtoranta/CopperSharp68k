@@ -15,19 +15,27 @@ public sealed class M68kRuntimeRowTests(ITestOutputHelper output)
 {
     [Theory]
     // The three-column case deliberately overlaps the two rectangles.
-    [CpuBudget(54, 1820, 60, 695, 54, 175, 54, 175, nameof(RuntimeRowFixture.Rows), 1, false)]
-    [CpuBudget(58, 1836, 64, 697, 58, 177, 58, 177, nameof(RuntimeRowFixture.Words), 2, false)]
+    [CpuBudget(54, 1820, 56, 693, 54, 175, 54, 175, nameof(RuntimeRowFixture.Rows), 1, false)]
+    [CpuBudget(56, 1828, 60, 695, 56, 176, 56, 176, nameof(RuntimeRowFixture.Words), 2, false)]
+    [CpuBudget(52, 1816, 56, 693, 52, 174, 52, 174, nameof(RuntimeRowFixture.EqualWords), 2, false)]
+    [CpuBudget(50, 1808, 56, 693, 50, 173, 50, 173, nameof(RuntimeRowFixture.EqualBytes), 1, false)]
+    [CpuBudget(56, 1828, 64, 697, 56, 176, 56, 176, nameof(RuntimeRowFixture.ReversePitch), 2, false)]
+    [CpuBudget(56, 2344, 64, 703, 56, 176, 56, 176, nameof(RuntimeRowFixture.LongRows), 4, false)]
+    [CpuBudget(56, 2344, 64, 703, 56, 176, 56, 176, nameof(RuntimeRowFixture.LongStride), 4, false)]
+    [CpuBudget(58, 2356, 64, 703, 58, 177, 58, 177, nameof(RuntimeRowFixture.WideStride), 4, false)]
+    [CpuBudget(58, 1836, 64, 697, 58, 177, 58, 177, nameof(RuntimeRowFixture.WordStride), 2, false)]
+    [CpuBudget(52, 2332, 56, 696, 52, 174, 52, 174, nameof(RuntimeRowFixture.EqualLongs), 4, false)]
     [CpuBudget(38, 1660, 28, 552, 36, 139, 36, 139, nameof(RuntimeRowFixture.Packed), 1)]
     [CpuBudget(70, 1876, 74, 689, 72, 180, 72, 180, nameof(RuntimeRowFixture.Pitched), 2, false)]
-    [CpuBudget(66, 1860, 70, 687, 66, 179, 66, 179, nameof(RuntimeRowFixture.Advance), 1)]
-    [CpuBudget(48, 1744, 54, 559, 48, 166, 48, 166, nameof(RuntimeRowFixture.RowFill), 4)]
-    [CpuBudget(50, 1880, 60, 627, 50, 167, 50, 167, nameof(RuntimeRowFixture.RowSum), 4)]
+    [CpuBudget(66, 1860, 66, 685, 66, 179, 66, 179, nameof(RuntimeRowFixture.Advance), 1)]
+    [CpuBudget(48, 1744, 50, 557, 48, 166, 48, 166, nameof(RuntimeRowFixture.RowFill), 4)]
+    [CpuBudget(48, 1872, 54, 624, 48, 166, 48, 166, nameof(RuntimeRowFixture.RowSum), 4)]
     [CpuBudget(26, 1484, 30, 532, 26, 136, 26, 136, nameof(RuntimeRowFixture.Sum), 2)]
     [CpuBudget(30, 1492, 34, 534, 30, 136, 30, 136, nameof(RuntimeRowFixture.Subtract), 2)]
-    [CpuBudget(18, 1460, 22, 526, 18, 133, 18, 133, nameof(RuntimeRowFixture.FixedSum), 2)]
-    [CpuBudget(50, 520, 54, 154, 50, 49, 50, 49, nameof(RuntimeRowFixture.FillByte), 1)]
-    [CpuBudget(34, 812, 40, 252, 34, 74, 34, 74, nameof(RuntimeRowFixture.FillWord), 2)]
-    [CpuBudget(30, 450, 32, 136, 30, 42, 30, 42, nameof(RuntimeRowFixture.FixedFillByte), 1)]
+    [CpuBudget(18, 1460, 18, 523, 18, 133, 18, 133, nameof(RuntimeRowFixture.FixedSum), 2)]
+    [CpuBudget(50, 520, 50, 154, 50, 49, 50, 46, nameof(RuntimeRowFixture.FillByte), 1)]
+    [CpuBudget(34, 812, 36, 252, 34, 74, 34, 74, nameof(RuntimeRowFixture.FillWord), 2)]
+    [CpuBudget(30, 450, 32, 136, 30, 42, 30, 39, nameof(RuntimeRowFixture.FixedFillByte), 1)]
     [CpuBudget(24, 772, 24, 240, 24, 71, 24, 71, nameof(RuntimeRowFixture.FixedFillWord), 2)]
     [CpuBudget(24, 1232, 24, 465, 24, 134, 24, 134, nameof(RuntimeRowFixture.FillByte), 1, false)]
     [CpuBudget(24, 1232, 24, 465, 24, 134, 24, 134, nameof(RuntimeRowFixture.FillWord), 2, false)]
@@ -51,7 +59,20 @@ public sealed class M68kRuntimeRowTests(ITestOutputHelper output)
         if (entry == nameof(RuntimeRowFixture.Pitched)) M68kBudgetChecks.AssertStackFree(asm);
         output.WriteLine(asm.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
-        bool rectangle = entry is "Rows" or "Words" or "Advance" or "Pitched" or "Packed" or "RowSum" or "RowFill";
+        (int, int)? pitches = entry switch
+        {
+            "EqualWords" or "EqualBytes" => (16, 16),
+            "ReversePitch" => (12, 16),
+            "LongRows" => (16, 12),
+            "LongStride" => (8, 40),
+            "WideStride" => (64, 16),
+            "WordStride" => (96, 32),
+            "EqualLongs" => (12, 12),
+            _ => null
+        };
+        if (pitches.HasValue) M68kBudgetChecks.AssertStackFree(asm);
+        bool rectangle = pitches.HasValue ||
+            entry is "Rows" or "Words" or "Advance" or "Pitched" or "Packed" or "RowSum" or "RowFill";
         var bus = new TestBus(0x160000);
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Memory, 0x10000);
         const int a = 0x20000;
@@ -64,7 +85,7 @@ public sealed class M68kRuntimeRowTests(ITestOutputHelper output)
         foreach (var (columns, rows) in sizes)
         {
             int b = columns == 3 ? a + width : 0xb0000;
-            int pitch = entry == "Packed" ? columns : 16, destPitch = entry == "Packed" ? columns : 12;
+            var (pitch, destPitch) = entry == "Packed" ? (columns, columns) : pitches ?? (16, 12);
             if (entry is "Advance" or "Pitched")
             {
                 if (rows == 65535) pitch = destPitch = 1;
@@ -272,6 +293,102 @@ public static unsafe class RuntimeRowFixture
         for (int y = 0; y < rows; y++)
         {
             for (int x = 0; x < columns; x++) b[y * 12 + x] = a[y * 16 + x];
+        }
+    }
+
+    public static void EqualWords()
+    {
+        var a = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (ushort*)APTR.ReadUInt32((APTR)0x2004, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int rows = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < columns; x++) b[y * 16 + x] = a[y * 16 + x];
+        }
+    }
+
+    public static void EqualBytes()
+    {
+        var a = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (byte*)APTR.ReadUInt32((APTR)0x2004, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int rows = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < columns; x++) b[y * 16 + x] = a[y * 16 + x];
+        }
+    }
+
+    public static void ReversePitch()
+    {
+        var a = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (ushort*)APTR.ReadUInt32((APTR)0x2004, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int rows = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < columns; x++) b[y * 16 + x] = a[y * 12 + x];
+        }
+    }
+
+    public static void LongRows()
+    {
+        var a = (uint*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (uint*)APTR.ReadUInt32((APTR)0x2004, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int rows = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < columns; x++) b[y * 12 + x] = a[y * 16 + x];
+        }
+    }
+
+    public static void LongStride()
+    {
+        var a = (uint*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (uint*)APTR.ReadUInt32((APTR)0x2004, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int rows = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < columns; x++) b[y * 40 + x] = a[y * 8 + x];
+        }
+    }
+
+    public static void WideStride()
+    {
+        var a = (uint*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (uint*)APTR.ReadUInt32((APTR)0x2004, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int rows = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < columns; x++) b[y * 16 + x] = a[y * 64 + x];
+        }
+    }
+
+    public static void WordStride()
+    {
+        var a = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (ushort*)APTR.ReadUInt32((APTR)0x2004, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int rows = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < columns; x++) b[y * 32 + x] = a[y * 96 + x];
+        }
+    }
+
+    public static void EqualLongs()
+    {
+        var a = (uint*)APTR.ReadUInt32((APTR)0x2000, 0);
+        var b = (uint*)APTR.ReadUInt32((APTR)0x2004, 0);
+        int columns = (ushort)APTR.ReadUInt32((APTR)0x2008, 0);
+        int rows = (ushort)APTR.ReadUInt32((APTR)0x200c, 0);
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < columns; x++) b[y * 12 + x] = a[y * 12 + x];
         }
     }
 

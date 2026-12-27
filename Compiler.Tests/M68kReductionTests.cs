@@ -16,7 +16,7 @@ public sealed class M68kReductionTests(ITestOutputHelper output)
     [Theory]
     [CpuBudget(32, 2336, 34, 734, 32, 204, 32, 204, nameof(ReductionFixture.ReloadLong), 4, "max", -2147483648L)]
     [CpuBudget(36, 2158, 38, 794, 36, 266, 36, 266, nameof(ReductionFixture.ReloadSigned), -2, "min", 32767L)]
-    [CpuBudget(32, 2136, 36, 789, 30, 269, 30, 269, nameof(ReductionFixture.MaxSByte), -1, "max", -128L)]
+    [CpuBudget(32, 2136, 32, 786, 30, 269, 30, 269, nameof(ReductionFixture.MaxSByte), -1, "max", -128L)]
     [CpuBudget(28, 1970, 32, 723, 28, 252, 28, 252, nameof(ReductionFixture.CountLiteral), 1, "literal", 0L)]
     [CpuBudget(30, 2080, 32, 723, 30, 233, 30, 233, nameof(ReductionFixture.CountAtMost), 2, "le", 0L)]
     [CpuBudget(30, 2002, 32, 723, 30, 262, 30, 262, nameof(ReductionFixture.CountDifferent), 1, "ne", 0L)]

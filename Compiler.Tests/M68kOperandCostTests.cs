@@ -239,25 +239,25 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(22, 74, 22, 17, 22, 8, 22, 8, nameof(OperandFixture.AddFromPointer))]
-    [CpuBudget(22, 82, 22, 17, 22, 9, 22, 9, nameof(OperandFixture.FieldOffset))]
+    [CpuBudget(16, 64, 16, 15, 16, 6, 16, 6, nameof(OperandFixture.AddFromPointer))]
+    [CpuBudget(16, 64, 16, 15, 16, 6, 16, 6, nameof(OperandFixture.FieldOffset))]
     [CpuBudget(22, 80, 22, 17, 22, 9, 22, 9, nameof(OperandFixture.JoinByteSum))]
     [CpuBudget(20, 68, 20, 15, 20, 7, 20, 7, nameof(OperandFixture.Window))]
-    [CpuBudget(24, 82, 24, 17, 26, 8, 26, 8, nameof(OperandFixture.SignedWindow))]
+    [CpuBudget(22, 82, 22, 17, 24, 8, 24, 8, nameof(OperandFixture.SignedWindow))]
     [CpuBudget(14, 58, 14, 12, 14, 5, 14, 5, nameof(OperandFixture.SetOld))]
     [CpuBudget(14, 60, 14, 12, 14, 5, 14, 5, nameof(OperandFixture.ClearOld))]
     [CpuBudget(16, 60, 16, 13, 14, 5, 14, 5, nameof(OperandFixture.FlipOld))]
-    [CpuBudget(28, 102, 28, 23, 28, 11, 28, 11, nameof(OperandFixture.NextPtr))]
+    [CpuBudget(14, 70, 14, 16, 14, 6, 14, 6, nameof(OperandFixture.NextPtr))]
     [CpuBudget(14, 74, 14, 18, 14, 6, 14, 6, nameof(OperandFixture.PrevPtr))]
     [CpuBudget(20, 68, 20, 15, 20, 7, 20, 7, nameof(OperandFixture.WideWindow))]
-    [CpuBudget(24, 76, 24, 17, 24, 9, 24, 9, nameof(OperandFixture.LiveWindow))]
+    [CpuBudget(22, 76, 22, 17, 22, 9, 22, 9, nameof(OperandFixture.LiveWindow))]
     [CpuBudget(20, 64, 20, 14, 20, 6, 20, 6, nameof(OperandFixture.OtherBit))]
     [CpuBudget(38, 134, 38, 29, 38, 15, 38, 15, nameof(OperandFixture.AddressClobber))]
     [CpuBudget(40, 1758, 42, 361, 40, 227, 40, 227, nameof(OperandFixture.AffineMismatch))]
     [CpuBudget(20, 76, 20, 16, 20, 8, 20, 8, nameof(OperandFixture.CarryEqual))]
     [CpuBudget(22, 80, 22, 17, 22, 9, 22, 9, nameof(OperandFixture.BorrowEqual))]
-    [CpuBudget(32, 116, 32, 24, 32, 13, 32, 13, nameof(OperandFixture.AddressJoin))]
-    [CpuBudget(22, 80, 22, 19, 22, 7, 22, 7, nameof(OperandFixture.AddressSplit))]
+    [CpuBudget(24, 96, 24, 20, 24, 10, 24, 10, nameof(OperandFixture.AddressJoin))]
+    [CpuBudget(20, 62, 20, 15, 20, 5, 20, 5, nameof(OperandFixture.AddressSplit))]
     [CpuBudget(36, 1506, 40, 331, 36, 195, 36, 195, nameof(OperandFixture.AffineStride))]
     [CpuBudget(36, 1506, 40, 331, 36, 195, 36, 195, nameof(OperandFixture.AffineOffset))]
     [CpuBudget(16, 68, 16, 15, 14, 5, 14, 5, nameof(OperandFixture.CarryStep))]
@@ -309,8 +309,8 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
     [CpuBudget(40, 1278, 42, 301, 40, 167, 40, 167, nameof(OperandFixture.OddStride))]
     [CpuBudget(22, 92, 22, 19, 22, 9, 22, 9, nameof(OperandFixture.StrideTest))]
     [CpuBudget(40, 1402, 42, 301, 40, 167, 40, 167, nameof(OperandFixture.Shared))]
-    [CpuBudget(46, 1662, 50, 336, 46, 200, 46, 200, nameof(OperandFixture.Distinct))]
-    [CpuBudget(46, 1662, 50, 336, 46, 200, 46, 200, nameof(OperandFixture.Separated))]
+    [CpuBudget(44, 1654, 48, 335, 44, 199, 44, 199, nameof(OperandFixture.Distinct))]
+    [CpuBudget(44, 1654, 48, 335, 44, 199, 44, 199, nameof(OperandFixture.Separated))]
     [CpuBudget(34, 1142, 38, 269, 34, 134, 34, 134, nameof(OperandFixture.Dual))]
     [CpuBudget(40, 1402, 42, 301, 40, 167, 40, 167, nameof(OperandFixture.Triple))]
     [CpuBudget(36, 1882, 38, 422, 36, 196, 36, 196, nameof(OperandFixture.Fold))]
@@ -322,10 +322,10 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
     [CpuBudget(18, 86, 18, 20, 20, 7, 20, 7, nameof(OperandFixture.WordSignCall))]
     [CpuBudget(22, 94, 22, 21, 24, 7, 24, 7, nameof(OperandFixture.WordByteCall))]
     [CpuBudget(24, 102, 24, 22, 24, 7, 24, 7, nameof(OperandFixture.WideMaskCall))]
-    [CpuBudget(18, 104, 16, 20, 16, 7, 16, 7, nameof(OperandFixture.HighByteCall))]
+    [CpuBudget(18, 104, 16, 18, 16, 7, 16, 7, nameof(OperandFixture.HighByteCall))]
     [CpuBudget(16, 82, 16, 19, 16, 7, 16, 7, nameof(OperandFixture.HighWordCall))]
     [CpuBudget(18, 86, 18, 21, 18, 8, 18, 8, nameof(OperandFixture.HighSignCall))]
-    [CpuBudget(22, 128, 22, 23, 22, 8, 22, 8, nameof(OperandFixture.HighWideCall))]
+    [CpuBudget(22, 128, 22, 21, 22, 8, 22, 8, nameof(OperandFixture.HighWideCall))]
     [CpuBudget(32, 118, 32, 25, 34, 9, 34, 9, nameof(OperandFixture.ShortArms))]
     [CpuBudget(38, 130, 38, 28, 40, 10, 40, 10, nameof(OperandFixture.ByteArms))]
     [CpuBudget(16, 82, 16, 18, 18, 6, 18, 6, nameof(OperandFixture.WordCall))]
@@ -343,9 +343,26 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
     [CpuBudget(18, 76, 18, 14, 18, 7, 18, 7, nameof(OperandFixture.Combine))]
     [CpuBudget(16, 72, 16, 13, 16, 6, 16, 6, nameof(OperandFixture.KeepLeft))]
     [CpuBudget(20, 84, 20, 15, 20, 8, 20, 8, nameof(OperandFixture.Chain))]
-    [CpuBudget(46, 138, 46, 29, 46, 11, 46, 11, nameof(OperandFixture.Base))]
-    [CpuBudget(42, 176, 42, 36, 42, 14, 42, 14, nameof(OperandFixture.Local))]
-    [CpuBudget(52, 216, 56, 47, 52, 18, 52, 18, nameof(OperandFixture.Replace))]
+    [CpuBudget(32, 96, 32, 19, 32, 7, 32, 7, nameof(OperandFixture.Base))]
+    [CpuBudget(22, 56, 22, 12, 22, 4, 22, 4, nameof(OperandFixture.StaticFirst))]
+    [CpuBudget(24, 60, 24, 13, 24, 4, 24, 4, nameof(OperandFixture.StaticSecond))]
+    [CpuBudget(32, 96, 32, 19, 32, 7, 32, 7, nameof(OperandFixture.StaticReverse))]
+    [CpuBudget(34, 100, 34, 20, 34, 8, 34, 8, nameof(OperandFixture.StaticSwap))]
+    [CpuBudget(28, 84, 28, 17, 28, 6, 28, 6, nameof(OperandFixture.StaticOverwrite))]
+    [CpuBudget(30, 96, 30, 20, 30, 7, 30, 7, nameof(OperandFixture.StaticAlias))]
+    [CpuBudget(50, 166, 50, 36, 50, 13, 50, 13, nameof(OperandFixture.StaticInterrupt))]
+    [CpuBudget(42, 146, 42, 32, 42, 11, 42, 11, nameof(OperandFixture.StaticExternal))]
+    [CpuBudget(40, 120, 40, 26, 40, 10, 40, 10, nameof(OperandFixture.StaticMerged))]
+    [CpuBudget(50, 120, 50, 26, 50, 9, 50, 9, nameof(OperandFixture.StaticOther))]
+    [CpuBudget(64, 176, 64, 41, 64, 16, 64, 16, nameof(OperandFixture.StaticVolatile))]
+    [CpuBudget(50, 132, 50, 31, 50, 15, 50, 15, nameof(OperandFixture.StaticSmall))]
+    [CpuBudget(36, 112, 36, 22, 36, 10, 36, 10, nameof(OperandFixture.StaticClobber))]
+    [CpuBudget(32, 86, 32, 19, 32, 7, 32, 7, nameof(OperandFixture.StaticBranch))]
+    [CpuBudget(40, 110, 40, 23, 40, 9, 40, 9, nameof(OperandFixture.StaticConditional))]
+    [CpuBudget(56, 174, 56, 35, 56, 14, 56, 14, nameof(OperandFixture.StaticDown))]
+    [CpuBudget(32, 100, 32, 21, 32, 7, 32, 7, nameof(OperandFixture.StaticPartial))]
+    [CpuBudget(34, 166, 34, 33, 34, 13, 34, 13, nameof(OperandFixture.Local))]
+    [CpuBudget(48, 200, 48, 40, 48, 16, 48, 16, nameof(OperandFixture.Replace))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         bool checks = name is nameof(OperandFixture.SafeAdd) or nameof(OperandFixture.Scale) or
@@ -399,6 +416,23 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
                 nameof(OperandFixture.KeepLeft) => (x ^ (y + 3)) + x,
                 nameof(OperandFixture.Chain) => (x | y) + ((y - x) ^ x),
                 nameof(OperandFixture.Base) => y == 0 ? x : x + y,
+                nameof(OperandFixture.StaticFirst) => x,
+                nameof(OperandFixture.StaticSecond) => x,
+                nameof(OperandFixture.StaticReverse) => y == 0 ? x : x ^ y,
+                nameof(OperandFixture.StaticSwap) => x - y,
+                nameof(OperandFixture.StaticOverwrite) => y,
+                nameof(OperandFixture.StaticAlias) => y,
+                nameof(OperandFixture.StaticInterrupt) => y + 1,
+                nameof(OperandFixture.StaticExternal) => y,
+                nameof(OperandFixture.StaticMerged) => y == 0 ? x : y,
+                nameof(OperandFixture.StaticOther) => x,
+                nameof(OperandFixture.StaticVolatile) => x + y,
+                nameof(OperandFixture.StaticSmall) => (ushort)x + (uint)(ushort)y,
+                nameof(OperandFixture.StaticClobber) => (x ^ 77u) + y + x,
+                nameof(OperandFixture.StaticBranch) => y == 0 ? 1u : y + 7,
+                nameof(OperandFixture.StaticConditional) => y == 0 ? x : x - y,
+                nameof(OperandFixture.StaticDown) => y == 0 ? x : x + (x ^ y),
+                nameof(OperandFixture.StaticPartial) => (x & 0xffff0000u) | (y >> 16),
                 nameof(OperandFixture.Local) => y == 0 ? x : x + y,
                 nameof(OperandFixture.Replace) => y == 0 ? x : x + (x ^ y),
                 nameof(OperandFixture.SetFlag) => x + 1,
@@ -1149,6 +1183,172 @@ public static unsafe class OperandFixture
 
     private struct Pair { public uint First, Second; }
     private static Pair data;
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit, Pack = 2, Size = 8)]
+    private struct AliasedPair
+    {
+        [System.Runtime.InteropServices.FieldOffset(0)] public uint First;
+        [System.Runtime.InteropServices.FieldOffset(0)] public uint Second;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit, Pack = 2, Size = 8)]
+    private struct OverlappingPair
+    {
+        [System.Runtime.InteropServices.FieldOffset(0)] public uint First;
+        [System.Runtime.InteropServices.FieldOffset(2)] public uint Second;
+    }
+
+    private struct ObservedPair { public volatile uint First; public uint Second; }
+    private struct SmallPair { public ushort First, Second; }
+    private static Pair other;
+    private static AliasedPair alias;
+    private static OverlappingPair overlap;
+    private static ObservedPair observed;
+    private static SmallPair small;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Set(uint y) => data.First = y + 1;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void SetAt(ref uint field, uint y) => field = y;
+
+    public static uint StaticFirst()
+    {
+        data.First = X();
+        return data.First;
+    }
+
+    public static uint StaticSecond()
+    {
+        data.Second = X();
+        return data.Second;
+    }
+
+    public static uint StaticReverse()
+    {
+        uint x = X(), y = Y();
+        data.Second = x;
+        data.First = y;
+        uint a = data.Second;
+        if (y == 0) return a;
+        return a ^ data.First;
+    }
+
+    public static uint StaticSwap()
+    {
+        uint x = X(), y = Y();
+        data.First = x;
+        data.Second = y;
+        return data.First - data.Second;
+    }
+
+    public static uint StaticOverwrite()
+    {
+        uint x = X(), y = Y();
+        data.First = x;
+        data.First = y;
+        return data.First;
+    }
+
+    public static uint StaticAlias()
+    {
+        uint x = X(), y = Y();
+        alias.First = x;
+        alias.Second = y;
+        return alias.First;
+    }
+
+    public static uint StaticInterrupt()
+    {
+        uint x = X(), y = Y();
+        data.First = x;
+        Set(y);
+        return data.First;
+    }
+
+    public static uint StaticExternal()
+    {
+        uint x = X(), y = Y();
+        data.First = x;
+        SetAt(ref data.First, y);
+        return data.First;
+    }
+
+    public static uint StaticMerged()
+    {
+        uint x = X(), y = Y();
+        data.First = x;
+        if (y != 0) data.First = y;
+        return data.First;
+    }
+
+    public static uint StaticOther()
+    {
+        uint x = X(), y = Y();
+        data.First = x;
+        other.First = y;
+        return data.First;
+    }
+
+    public static uint StaticVolatile()
+    {
+        uint x = X(), y = Y();
+        observed.First = x;
+        observed.Second = y;
+        return observed.First + observed.Second;
+    }
+
+    public static uint StaticSmall()
+    {
+        uint x = X(), y = Y();
+        small.First = (ushort)x;
+        small.Second = (ushort)y;
+        return (uint)small.First + small.Second;
+    }
+
+    public static uint StaticClobber()
+    {
+        uint x = X(), y = Y();
+        data.First = x;
+        uint sum = (x ^ 77u) + y;
+        return sum + data.First;
+    }
+
+    public static uint StaticBranch()
+    {
+        uint y = Y();
+        data.First = y;
+        if (y == 0) return 1;
+        return data.First + 7;
+    }
+
+    public static uint StaticConditional()
+    {
+        uint x = X(), y = Y();
+        data.First = x;
+        data.Second = y;
+        uint a = data.First;
+        if (y == 0) return a;
+        return a - data.Second;
+    }
+
+    public static uint StaticDown()
+    {
+        uint x = X(), y = Y();
+        data.First = x;
+        data.Second = y;
+        uint a = data.First;
+        if (y == 0) return a;
+        data.Second ^= a;
+        return a + data.Second;
+    }
+
+    public static uint StaticPartial()
+    {
+        uint x = X(), y = Y();
+        overlap.First = x;
+        overlap.Second = y;
+        return overlap.First;
+    }
 
     public static uint Base()
     {

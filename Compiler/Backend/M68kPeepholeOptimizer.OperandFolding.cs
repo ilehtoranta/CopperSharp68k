@@ -7,6 +7,90 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // Keep a single observable store of the original width. A literal
+    // can replace the temporary if it is dead and is not the EA index.
+    private bool TryFoldLiteralStore(M68kEmittedInstruction load, M68kEmittedInstruction store,
+        M68kInstructionDataflow flow)
+    {
+        int kind = load.Opcode & 0xF1FF;
+        bool quick = (kind & 0xF100) == 0x7000;
+        if (!quick && kind is not (0x103C or 0x203C or 0x303C)) return false;
+        int temp = load.Opcode >> 9 & 7;
+        int mode = store.Opcode >> 6 & 7, ea = store.Opcode >> 9 & 7;
+        if ((store.Opcode & 63) != temp || mode < 2 || (mode == 7 ? ea > 1 : ea == 7)) return false;
+        int width = (store.Opcode >> 12) switch { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
+        int end = store.Offset + store.Length;
+        int saved = load.Length - (width == 4 ? 4 : 2);
+        if (width == 0 || kind == 0x103C && width != 1 || kind == 0x303C && width == 4 ||
+            saved < 0 || saved == 0 && _cpu is not (M68kCpuTarget.M68040 or M68kCpuTarget.M68060) ||
+            mode == 6 && ((store.ExtensionWord & 0x0100) != 0 || (store.ExtensionWord >> 12) == temp) ||
+            store.Length != (mode < 5 ? 2 : mode == 7 && ea == 1 ? 6 : 4) ||
+            !CanFoldOperands(load, store) || !flow.TryGetFacts(store.Offset, out var output) ||
+            output.Effects.IsBarrier || (output.LiveDataAfter & (1 << temp)) != 0 ||
+            _assembler.HasRequestedAlignmentInRange(load.Offset + 1, end) ||
+            saved > 0 && RisksLoopPadding(end, saved)) return false;
+
+        MoveLabelsToOffset(load.Offset + 1, end, load.Offset);
+        ApplyLiteralStore(load, store, width);
+        return true;
+    }
+
+    private void ApplyLiteralStore(M68kEmittedInstruction load, M68kEmittedInstruction store, int width)
+    {
+        uint literal = load.Length == 2 ? unchecked((uint)(sbyte)load.Opcode) :
+            load.Length == 6 ? load.ExtensionLong : load.ExtensionWord;
+        int saved = load.Length - (width == 4 ? 4 : 2);
+        _buffer.WriteWord(load.Offset, (store.Opcode & 0xFFC0) | 0x3C);
+        // Long literals already occupy the correct two extension words.
+        if (width < 4) _buffer.WriteWord(load.Offset + 2, width == 1 ? (byte)literal : (ushort)literal);
+        // Slide the original EA extensions into place without copying.
+        if (saved > 0) _buffer.RemoveBytes(store.Offset + 2 - saved, saved);
+    }
+
+    // The literal is the left operand, so the load can become the
+    // right operand of SUB and CMP as well as a commutative operation.
+    // Materializing the literal first must not change an index register.
+    private bool TryFoldReadWithLiteral(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 2 >= code.Count) return false;
+        var read = code[i];
+        var literal = code[i + 1];
+        var use = code[i + 2];
+        int width = DataMoveWidth(read.Opcode);
+        int mode = read.Opcode >> 3 & 7;
+        if (width == 0 || (read.Opcode & 63) is < 16 or > 57 ||
+            mode == 6 && (read.ExtensionWord & 0x0100) != 0 ||
+            read.Length != (mode < 5 ? 2 : (read.Opcode & 63) == 57 ? 6 : 4) ||
+            (literal.Opcode & 0xF100) != 0x7000 &&
+            (literal.Opcode & 0xF1FF) is not (0x103C or 0x303C or 0x203C)) return false;
+        int data = read.Opcode >> 9 & 7, dest = literal.Opcode >> 9 & 7, end = use.Offset + 2;
+        int size = width == 1 ? 0 : width == 2 ? 0x40 : 0x80;
+        if (data == dest || use.Length != 2 || (use.Opcode >> 12) is not (8 or 9 or 11 or 12 or 13) ||
+            (use.Opcode & 0xFFF) != (dest << 9 | size | data) ||
+            !CanFoldOperands(read, literal) || !CanFoldOperands(literal, use) ||
+            !flow.TryGetFacts(read.Offset, out var input) || input.Effects.IsBarrier ||
+            (input.Effects.UsesData & (1 << dest)) != 0 || (input.Effects.UsesAddress & 128) != 0 ||
+            !flow.TryGetFacts(use.Offset, out var output) || (output.LiveDataAfter & (1 << data)) != 0 ||
+            _assembler.HasRequestedAlignmentInRange(read.Offset + 1, end) || RisksLoopPadding(end, 2)) return false;
+
+        // Copy extension words backwards before overwriting the old load.
+        int offset = read.Offset + literal.Length;
+        for (int j = read.Length - 2; j > 0; j -= 2)
+            _buffer.WriteWord(offset + j, _buffer.ReadWord(read.Offset + j));
+        _buffer.WriteWord(offset, (use.Opcode & 0xFFC0) | (read.Opcode & 63));
+        _buffer.WriteWord(read.Offset, literal.Opcode);
+        if (literal.Length == 6)
+        {
+            _buffer.WriteWord(read.Offset + 2, (int)(literal.ExtensionLong >> 16));
+            _buffer.WriteWord(read.Offset + 4, (ushort)literal.ExtensionLong);
+        }
+        else if (literal.Length == 4) _buffer.WriteWord(read.Offset + 2, literal.ExtensionWord);
+        MoveLabelsToOffset(read.Offset + 1, end, read.Offset);
+        _buffer.RemoveBytes(use.Offset, 2);
+        return true;
+    }
+
     // In a left-associated chain the allocator may put just the last
     // load in the result register. Exchange the private prefix's two
     // registers and read that operand directly. Keep each memory access
@@ -142,6 +226,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryFoldRotatedReduction(code, i, flow) ||
                 TryFoldRotatedIndexTerm(code, i, flow) ||
                 TryFoldLimitedCount(code, i, flow) ||
+                TryUseCountdownResult(code, i, flow) ||
                 TryFoldTailCountdown(code, i, flow) ||
                 TrySinkCountdownLiteral(code, i) ||
                 TryRotateCountdown(code, i, flow) ||
@@ -199,8 +284,13 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryRetargetNarrowRead(code, i, flow) ||
                 TryShortenAbsoluteOperand(first) ||
                 TryCombineAddressAdjustment(code, i, flow) ||
+                TryExtractRegisterField(code, i, flow) ||
                 // The run-length recognizer needs separate cursor steps.
-                TryFoldAddressStep(first, use) ||
+                TryUseScanBase(code, i, flow) ||
+                TryFoldPointerPair(code, i, flow) ||
+                TryFoldMaskedAddress(code, i, flow) ||
+                TryStepBetweenReads(code, i, flow) ||
+                TryFoldAddressStep(code, i, flow) ||
                 TryFoldFixedAccess(code, i, flow) ||
                 TryAdjustLiveAddress(code, i, flow) ||
                 TryReuseGuardLoad(code, i, flow) ||
@@ -216,7 +306,11 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryExtractMaskedRead(code, i, flow) ||
                 TryCopyMaskedValue(code, i, flow) ||
                 TryMaskInPlace(code, i, flow) ||
+                TryUseWordQuotient(code, i, flow) ||
+                TryDropSplitSwap(code, i, flow) ||
                 TryNarrowMaskResult(code, i, flow) ||
+                TryRemoveZeroSkip(code, i, flow) ||
+                TryMergeZeroReturns(code, i, flow) ||
                 TryShareGuardedReturn(code, i, flow) ||
                 TryDropProvenClear(code, i, flow) ||
                 TryRetargetNarrowCopy(code, i, flow) ||
@@ -226,6 +320,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryDropCarriedIdentity(code, i, flow) ||
                 TryDiscardRegisterSeed(code, i, flow) ||
                 TryFoldLongOperand(code, i, flow) ||
+                TryFoldLiteralStore(first, use, flow) ||
                 TryFoldLiteralOperand(first, use, flow) ||
                 TryQuickPartialLiteral(code, i, flow) ||
                 TryNarrowDeadImmediate(code, i, flow) ||
@@ -239,6 +334,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryAssignSquareAccumulator(code, i, flow) ||
                 TryAssignPrefixResult(code, i, flow) ||
                 TryAssignAddressAccumulator(code, i, flow) ||
+                TryAssignAddressAccumulator(code, i, flow, moveTemporary: true) ||
                 TryAssignSeedRegisters(code, i, flow) ||
                 TryRetargetCalculation(code, i, flow) ||
                 TryCoalesceLastUse(code, i, flow) ||
@@ -277,8 +373,8 @@ internal sealed partial class M68kPeepholeOptimizer
                 if (first.Length != (mode == 5 ? 4 : 2)) continue;
             }
             if (TryCompareLoadedConstant(code, i, flow, temp, size) ||
-                mode != 6 && (TryReverseMemoryComparison(code, i, flow, temp, size) ||
-                TryFoldMemoryPredicate(code, i, flow, temp, size))) return true;
+                TryReverseMemoryComparison(code, i, flow, temp, size) ||
+                mode != 6 && TryFoldMemoryPredicate(code, i, flow, temp, size)) return true;
 
             // Keep the memory read and its address update at the load.
             // Move only the register operation, across a short unique path.
@@ -338,13 +434,20 @@ internal sealed partial class M68kPeepholeOptimizer
         // a test (or nothing). Dropping the initial MOVEQ too early can
         // leave a six-byte ANDI.L to re-establish the upper bits and NZ.
         for (int i = 0; i + 1 < code.Count; i++)
-            if (TryRemoveUpperInitialization(code, i, flow)) return true;
+            if (TryRemoveUpperInitialization(code, i, flow) || TryRemoveUnusedLoopClear(code, i, flow) ||
+                TryConsumeStackSlot(code[i], code[i + 1])) return true;
         if (_cpu == M68kCpuTarget.M68000)
             for (int i = 0; i + 1 < code.Count; i++)
                 if (TryNarrowDeadCalculation(code, i, flow)) return true;
         if (_cpu == M68kCpuTarget.M68020)
             for (int i = 0; i + 2 < code.Count; i++)
-                if (TryFoldAlignedLoopRead(code, i, flow)) return true;
+                if (TryFoldAlignedLoopRead(code, i, flow) || TryFillLoopPadding(code, i, flow) ||
+                    // Let the index reduction choose its result register
+                    // before spending the spare word on a cursor copy.
+                    TryFoldSeparatedAddressCopy(code, i, flow, allowPadding: true)) return true;
+        // First let literal masks become bit operations and narrow copies.
+        for (int i = 0; i + 2 < code.Count; i++)
+            if (TryFoldReadWithLiteral(code, i, flow)) return true;
         return false;
     }
 
@@ -358,6 +461,81 @@ internal sealed partial class M68kPeepholeOptimizer
         if (code[i].Length != 4 || !CanFoldShortAddressLoad(code, i, flow)) return false;
         if (!ConsumesLoopPadding(code, i + 2, code[i + 1].Offset + 2, flow)) return false;
         ApplyShortAddressLoad(code[i], code[i + 1]);
+        return true;
+    }
+
+    // With a positive MOVEQ seed, the loop makes at least two
+    // transfers. Execute the first in the padding NOP. The remaining
+    // DBRA finishes at the same $FFFF and the last MOVE sets NZVC.
+    internal void PeelPaddedTransfers()
+    {
+        var code = _assembler.GetExecutableInstructionStream();
+        for (int i = 2; i + 1 < code.Count; i++)
+        {
+            var latch = code[i + 1];
+            if (latch.Kind != M68kInstructionKind.Dbcc || (latch.Opcode & 0xFFF8) != 0x51C8) continue;
+            var move = code[i];
+            var pad = code[i - 1];
+            var seed = code[i - 2];
+            int counter = latch.Opcode & 7, src = move.Opcode & 7, mode = move.Opcode >> 3 & 7;
+            if (latch.TargetOffset != move.Offset || move.Offset + 2 != latch.Offset ||
+                !_assembler.HasAlignmentPaddingAt(move.Offset) || !TryGetBranch(latch.Offset, out _) ||
+                move.Length != 2 || (move.Opcode >> 12) is not (1 or 2 or 3) ||
+                (move.Opcode >> 6 & 7) is not (3 or 4) || (move.Opcode >> 9 & 7) == 7 ||
+                (mode == 0 ? src == counter : mode is not (3 or 4) || src == 7) ||
+                pad.Opcode != 0x4E71 || pad.Offset + 2 != move.Offset ||
+                (seed.Opcode & 0xFF80) != (0x7000 | counter << 9) || (seed.Opcode & 127) == 0 ||
+                !CanFoldOperands(seed, pad) || !PlainOperand(move) ||
+                !latch.IsDecoded || HasInternalLabel(latch) || HasAddressFixup(latch) ||
+                _assembler.TryGetInstructionEffects(latch.Offset, out _) ||
+                !HasOnlyLocalEntries(pad, code, [i - 2]) || !HasOnlyLocalEntries(move, code, [i - 1, i + 1]) ||
+                !HasOnlyLocalEntries(latch, code, [i])) continue;
+
+            _buffer.WriteWord(seed.Offset, seed.Opcode - 1);
+            _buffer.WriteWord(pad.Offset, move.Opcode);
+            _assembler.ForgetMovedPadding(move.Offset, move.Offset + 1);
+        }
+    }
+
+    // In a fixed DBcc loop, use a one-word return constant to fill a
+    // requested longword boundary. The back edge still skips the seed.
+    private bool TryFillLoopPadding(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var latch = code[i];
+        if (latch.Kind != M68kInstructionKind.Dbcc || i + 2 >= code.Count ||
+            (code[i + 1].Opcode & 0xF100) != 0x7000 || code[i + 2].Kind != M68kInstructionKind.Return ||
+            latch.TargetOffset is not int at || !TryGetBranch(latch.Offset, out _) ||
+            !TryGetInstructionIndex(code, at, out int head) || head < 1 || head >= i ||
+            !_assembler.HasRequestedAlignmentInRange(at, at + 1)) return false;
+        bool padded = _assembler.HasAlignmentPaddingAt(at);
+        var padding = code[head - 1];
+        var result = code[i + 1];
+        int end = result.Offset + 2, data = 1 << (result.Opcode >> 9 & 7);
+        if (padded != ((at & 2) == 0) || _assembler.HasRequestedAlignmentInRange(at + 1, end) ||
+            !PlainOperand(result) || !flow.TryGetFacts(at, out var input) ||
+            (input.LiveConditionsBefore & ~M68kConditionCodeSet.Extend) != 0 ||
+            !flow.TryGetFacts(result.Offset, out var output) ||
+            (output.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
+            padded && (padding.Opcode != 0x4E71 || !PlainOperand(padding) || RisksLoopPadding(end, 2) ||
+                _assembler.HasReturnAddressInRange(padding.Offset, at))) return false;
+
+        if ((data & (1 << (latch.Opcode & 7))) != 0 || !PrivateCountdownBody(code, head, i, flow, data))
+            return false;
+        if (padded)
+        {
+            _assembler.ForgetMovedPadding(at, at + 1);
+            _buffer.WriteWord(padding.Offset, result.Opcode);
+            MoveLabelsToOffset(result.Offset, end, end);
+            _buffer.RemoveBytes(result.Offset, 2);
+        }
+        else
+        {
+            // Before final alignment the NOP may not yet exist. Rotate
+            // the seed before the header and keep the exit at RTS.
+            int Place(int offset) => offset >= at && offset < end ? offset + 2 : offset;
+            _buffer.RotateCodeRanges(at, result.Offset, end, Place, (_, offset) => Place(offset));
+        }
         return true;
     }
 

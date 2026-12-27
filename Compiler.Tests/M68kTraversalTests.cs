@@ -152,21 +152,21 @@ public sealed class M68kTraversalTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(26, 2496, 28, 655, 26, 263, 26, 263, nameof(TraversalFixture.SumOr))]
-    [CpuBudget(32, 2520, 40, 597, 32, 265, 32, 265, nameof(TraversalFixture.SumXor))]
+    [CpuBudget(24, 2488, 26, 654, 24, 262, 24, 262, nameof(TraversalFixture.SumOr))]
+    [CpuBudget(30, 2512, 38, 596, 30, 264, 30, 264, nameof(TraversalFixture.SumXor))]
     [CpuBudget(30, 2512, 38, 596, 30, 264, 30, 264, nameof(TraversalFixture.OrXor))]
-    [CpuBudget(26, 2236, 30, 656, 26, 263, 26, 263, nameof(TraversalFixture.SumByte))]
-    [CpuBudget(34, 2268, 44, 600, 34, 266, 34, 266, nameof(TraversalFixture.SumWord))]
+    [CpuBudget(26, 2236, 26, 653, 26, 263, 26, 263, nameof(TraversalFixture.SumByte))]
+    [CpuBudget(32, 2260, 42, 599, 32, 265, 32, 265, nameof(TraversalFixture.SumWord))]
     [CpuBudget(16, 80, 14, 14, 14, 4, 14, 4, nameof(TraversalFixture.LongField))]
     [CpuBudget(18, 80, 16, 15, 16, 5, 16, 5, nameof(TraversalFixture.WordField))]
     [CpuBudget(18, 80, 16, 15, 16, 5, 16, 5, nameof(TraversalFixture.ByteField))]
     [CpuBudget(16, 78, 14, 14, 14, 4, 14, 4, nameof(TraversalFixture.Offset))]
     [CpuBudget(22, 98, 20, 17, 20, 7, 20, 7, nameof(TraversalFixture.Record))]
-    [CpuBudget(20, 60, 20, 14, 20, 5, 20, 5, nameof(TraversalFixture.Range))]
-    [CpuBudget(24, 76, 24, 17, 24, 8, 24, 8, nameof(TraversalFixture.Bounded))]
-    [CpuBudget(20, 60, 20, 14, 20, 5, 20, 5, nameof(TraversalFixture.Outside))]
+    [CpuBudget(18, 54, 18, 12, 18, 4, 18, 4, nameof(TraversalFixture.Range))]
+    [CpuBudget(22, 72, 22, 16, 22, 7, 22, 7, nameof(TraversalFixture.Bounded))]
+    [CpuBudget(18, 54, 18, 12, 18, 4, 18, 4, nameof(TraversalFixture.Outside))]
     [CpuBudget(22, 68, 22, 15, 24, 7, 24, 7, nameof(TraversalFixture.Interval))]
-    [CpuBudget(18, 56, 18, 13, 20, 5, 20, 5, nameof(TraversalFixture.Inclusive))]
+    [CpuBudget(18, 56, 18, 13, 16, 5, 16, 5, nameof(TraversalFixture.Inclusive))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()

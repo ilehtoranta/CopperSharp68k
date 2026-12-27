@@ -28,12 +28,12 @@ public sealed class M68kCompactLoopTests(ITestOutputHelper output)
     [CpuBudget(26, 2000, 26, 657, 26, 198, 26, 198, nameof(CompactLoopFixture.LongToWord), 4, 2, 0)]
     [CpuBudget(22, 1980, 22, 653, 22, 197, 22, 197, nameof(CompactLoopFixture.FixedExpand), 1, 4, 64)]
     [CpuBudget(20, 1976, 22, 654, 20, 196, 20, 196, nameof(CompactLoopFixture.FixedTruncate), 4, 2, 64)]
-    [CpuBudget(72, 1042, 80, 314, 72, 107, 72, 107, nameof(CompactLoopFixture.ByteRows), 0, 1, 0)]
-    [CpuBudget(62, 1226, 70, 389, 62, 121, 62, 121, nameof(CompactLoopFixture.WordRows), 0, 2, 0)]
-    [CpuBudget(34, 434, 36, 104, 34, 42, 34, 42, nameof(CompactLoopFixture.FixedByteRows), 0, 1, 8)]
+    [CpuBudget(72, 1042, 72, 312, 72, 107, 72, 104, nameof(CompactLoopFixture.ByteRows), 0, 1, 0)]
+    [CpuBudget(62, 1226, 62, 387, 62, 121, 62, 121, nameof(CompactLoopFixture.WordRows), 0, 2, 0)]
+    [CpuBudget(34, 434, 36, 104, 34, 42, 34, 39, nameof(CompactLoopFixture.FixedByteRows), 0, 1, 8)]
     [CpuBudget(34, 596, 34, 136, 34, 55, 34, 55, nameof(CompactLoopFixture.FixedWordRows), 0, 2, 8)]
-    [CpuBudget(48, 1488, 54, 557, 48, 165, 48, 165, nameof(CompactLoopFixture.ByteRows), 0, 1, 0, false)]
-    [CpuBudget(50, 1496, 58, 559, 50, 166, 50, 166, nameof(CompactLoopFixture.WordRows), 0, 2, 0, false)]
+    [CpuBudget(48, 1488, 50, 555, 48, 165, 48, 165, nameof(CompactLoopFixture.ByteRows), 0, 1, 0, false)]
+    [CpuBudget(50, 1496, 54, 557, 50, 166, 50, 166, nameof(CompactLoopFixture.WordRows), 0, 2, 0, false)]
     public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry, int source, int dest, int fixedCount,
         bool widen = true)

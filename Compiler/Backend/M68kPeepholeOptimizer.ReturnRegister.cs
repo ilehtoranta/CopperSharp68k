@@ -438,7 +438,7 @@ internal sealed partial class M68kPeepholeOptimizer
     // because ADDA preserves flags. When the following data destination
     // is free throughout a closed region, accumulate there directly.
     private bool TryAssignAddressAccumulator(IReadOnlyList<M68kEmittedInstruction> code, int i,
-        M68kInstructionDataflow flow)
+        M68kInstructionDataflow flow, bool moveTemporary = false)
     {
         var copy = code[i];
         int dst = copy.Opcode >> 9 & 7, data = 1 << dst;
@@ -450,9 +450,17 @@ internal sealed partial class M68kPeepholeOptimizer
             _assembler.HasReturnAddressInRange(copy.Offset, end) ||
             !CanFoldAcrossUnreferencedIlLabels(copy.Offset, end) || RisksLoopPadding(end, 2)) return false;
 
+        // A multiply, sample or index may occupy the return register
+        // inside the loop. A second attempt can use the other volatile
+        // data register for that temporary. Its old contents must be
+        // dead and no path may bypass the final copy.
+        int peer = dst ^ 1, spare = 1 << peer;
+        if (moveTemporary && (dst > 1 || (output.LiveDataAfter & spare) != 0)) return false;
         const int limit = 24;
+        Span<int> extensions = stackalloc int[limit];
+        extensions.Fill(-1);
         Span<int> words = stackalloc int[limit];
-        int earliest = i, shiftedStore = -1;
+        int earliest = i, shiftedStore = -1, extendByte = -1;
         for (int n = i - 1; n >= 0 && i - n <= limit; n--)
         {
             var op = code[n];
@@ -476,7 +484,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 {
                     // A zero-trip guard can skip the copy. Neither the old
                     // address nor the new destination may escape that way.
-                    if (op.Kind != M68kInstructionKind.ConditionalBranch ||
+                    if (moveTemporary || op.Kind != M68kInstructionKind.ConditionalBranch ||
                         !flow.TryGetFacts(target, out var bypass) ||
                         (bypass.LiveAddressBefore & address) != 0 || (bypass.LiveDataBefore & data) != 0)
                         return false;
@@ -486,15 +494,20 @@ internal sealed partial class M68kPeepholeOptimizer
 
             int word = op.Opcode;
             if (n >= shiftedStore - 2 && n < shiftedStore) continue;
-            if (((f.Effects.UsesData | f.Effects.DefinesData) & data) != 0 &&
-                word != (0x2040 | reg << 9 | dst))
+            int touched = f.Effects.UsesData | f.Effects.DefinesData;
+            if (moveTemporary)
+            {
+                if ((touched & spare) != 0 || (touched & data) != 0 &&
+                    !TryExchangeDataFields(op, peer, out word, out extensions[i - n - 1], dst)) return false;
+            }
+            else if ((touched & data) != 0 && word != (0x2040 | reg << 9 | dst))
             {
                 if (!TryRetargetShiftedStore(code, n, reg, dst, f.LiveDataAfter, flow, words[(i - n - 1)..]))
                     return false;
                 shiftedStore = n;
                 continue;
             }
-            words[i - n - 1] = word;
+            words[i - n - 1] = n == extendByte ? 0x49C0 | peer : word;
             if (((f.Effects.UsesAddress | f.Effects.DefinesAddress) & address) == 0) continue;
             bool clear = word == (0x91C8 | reg << 9 | reg);
             if (clear || (word & 0xFFC0) == (0x2040 | reg << 9) &&
@@ -502,15 +515,20 @@ internal sealed partial class M68kPeepholeOptimizer
             {
                 // Initializing Dn changes NZVC. The old value of An cannot
                 // enter the region on an edge that skips this definition.
-                if (n > earliest || (f.LiveDataAfter & data) != 0 ||
+                if (n > earliest || moveTemporary && !clear && (f.Effects.UsesData & data) != 0 ||
                     (f.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
                     !CanFoldAcrossUnreferencedIlLabels(op.Offset, op.Offset + op.Length)) return false;
+                int seed = -1;
+                if ((f.LiveDataAfter & data) != 0 && (!moveTemporary ||
+                    !BitsAreUnobserved(flow, code, n + 1, dst, uint.MaxValue, generatedOnly: false) &&
+                    !FindAccumulatorSeed(code, n, dst, peer, flow, out seed))) return false;
                 bool inPlace = word == (0x2040 | reg << 9 | dst);
                 if (inPlace && _assembler.HasReturnAddressInRange(op.Offset, op.Offset + 2)) return false;
+                if (seed >= 0)
+                    _buffer.WriteWord(code[seed].Offset, code[seed].Opcode ^ ((dst ^ peer) << 9));
                 words[i - n - 1] = (clear ? 0x7000 : 0x2000 | (word & 63)) | dst << 9;
                 for (int p = inPlace ? n + 1 : n; p < i; p++)
-                    if (words[i - p - 1] != code[p].Opcode)
-                        _buffer.WriteWord(code[p].Offset, words[i - p - 1]);
+                    ApplyDataExchange(code[p], (words[i - p - 1], extensions[i - p - 1]));
                 MoveLabelsToOffset(copy.Offset, end, end);
                 _buffer.RemoveBytes(copy.Offset, 2);
                 if (inPlace)
@@ -542,12 +560,53 @@ internal sealed partial class M68kPeepholeOptimizer
             // Unlike address arithmetic, the data form writes all five flags.
             // A word ADDA sign-extends its operand and has no direct substitute.
             if (f.LiveConditionsAfter != M68kConditionCodeSet.None) return false;
-            if ((word & 0xF0FF) == (0x5088 | reg))
+            // EXTB.L in the hot path costs more than EXT.W on the 020.
+            if (moveTemporary && _cpu is M68kCpuTarget.M68040 or M68kCpuTarget.M68060 && n > 0 &&
+                (word & 0xBFFF) == (0x90C0 | reg << 9 | peer) &&
+                code[n - 1].Opcode == (0x4880 | dst) && CanFoldOperands(code[n - 1], op) &&
+                flow.PredecessorsOf(n) is { Count: 1 } prior && prior[0] == n - 1 &&
+                HasOnlyLocalEntries(op, code, prior) &&
+                BitsAreUnobserved(flow, code, n + 1, dst, 0xFFFF0000u, generatedOnly: false, loopWordRead: true))
+            {
+                // EXTB.L supplies the same signed operand as EXT.W and
+                // ADDA.W/SUBA.W, leaving the sum in the return register.
+                extendByte = n - 1;
+                words[i - n - 1] = (word & 0xF000) | 0x80 | dst << 9 | peer;
+            }
+            else if ((word & 0xF0FF) == (0x5088 | reg))
                 words[i - n - 1] = (word & ~15) | dst;
             else if ((word & 0xBFC0) == (0x91C0 | reg << 9) &&
-                     ((word >> 3 & 7) == 0 || (word >> 3 & 7) is 1 or 2 or 3 && (word & 7) != reg))
+                     ((word >> 3 & 7) == 0 || (word & 7) != reg &&
+                         ((word >> 3 & 7) is 1 or 2 or 3 ||
+                          (word >> 3 & 7) == 6 && op.Length == 4 && (op.ExtensionWord & 0x8100) == 0)))
                 words[i - n - 1] = (word & 0xF03F) | dst << 9 | 0x80;
             else return false;
+        }
+        return false;
+    }
+
+    // A runtime DBRA count can arrive in the return register just
+    // before SUBA An,An. Redirect the full definition to the unused
+    // volatile peer only along a straight path into that clear.
+    private bool FindAccumulatorSeed(IReadOnlyList<M68kEmittedInstruction> code, int clear,
+        int dst, int peer, M68kInstructionDataflow flow, out int seed)
+    {
+        seed = -1;
+        int both = (1 << dst) | (1 << peer);
+        for (int n = clear - 1; n >= 0 && n >= clear - 4; n--)
+        {
+            var op = code[n];
+            if (!CanFoldOperands(op, code[n + 1]) ||
+                flow.PredecessorsOf(n + 1) is not { Count: 1 } edge || edge[0] != n ||
+                !HasOnlyLocalEntries(code[n + 1], code, edge) ||
+                !flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier) return false;
+            if ((op.Opcode & 0xFFC0) == (0x2000 | dst << 9) ||
+                (op.Opcode & 0xFF00) == (0x7000 | dst << 9))
+            {
+                seed = n;
+                return true;
+            }
+            if (((facts.Effects.UsesData | facts.Effects.DefinesData) & both) != 0) return false;
         }
         return false;
     }
@@ -582,7 +641,11 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             var op = code[n];
             var incoming = flow.PredecessorsOf(n + 1);
-            if (incoming.Count == 0 || !HasOnlyLocalEntries(code[n + 1], code, incoming) ||
+            // The high-word shortcut and the full division meet at
+            // a private label. Check both predecessors before exchanging
+            // the dividend and quotient through the common low word.
+            if (incoming.Count == 0 || !HasOnlyLocalEntries(code[n + 1], code, incoming,
+                    generatedMarker: "generated:div_ready:") ||
                 !op.IsDecoded || op.Offset + op.Length != code[n + 1].Offset ||
                 HasInternalLabel(op) ||
                 // A direct absolute load or store changes only its data

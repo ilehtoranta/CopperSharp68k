@@ -54,7 +54,7 @@ jobs:
           dotnet test CopperSharp68k.slnx
           --configuration Release
           --no-build
-          --filter "Category!=Emulator&FullyQualifiedName!~CompilerExecutionTests"
+          --filter "Category!=Emulator&FullyQualifiedName!~CompilerExecutionTests&FullyQualifiedName!~CopperSharp.Compiler.Tests.M68k"
           --logger "trx;LogFileName=tests.trx"
           --results-directory TestResults
 
@@ -107,6 +107,45 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  m68k-tests:
+    name: 68k code generation and performance
+    needs: execution-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.100
+
+      - name: Download the execution-test build
+        uses: actions/download-artifact@v4
+        with:
+          name: compiler-execution-build
+          path: Compiler.Tests/bin/Release/net10.0/
+
+      - name: Test 68k targets
+        run: >-
+          dotnet test Compiler.Tests/bin/Release/net10.0/CopperSharp.Compiler.Tests.dll
+          --filter "Category!=Emulator&FullyQualifiedName!~CompilerExecutionTests&FullyQualifiedName~CopperSharp.Compiler.Tests.M68k"
+          --logger "trx;LogFileName=m68k-tests.trx"
+          --results-directory TestResults
+
+      - name: Upload test results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: m68k-test-results
+          path: TestResults/**/*.trx
+          if-no-files-found: error
+          retention-days: 14
+
   execution-tests:
     name: Compiler execution tests (${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.fullExecution)) && 'full' || 'smoke' }}, ${{ matrix.shard }}/17)
     needs: execution-build
@@ -115,7 +154,7 @@ jobs:
 
     strategy:
       fail-fast: false
-      # Leave room for fast tests and two other jobs within the shared 20-job limit.
+      # Leave room for fast tests, the 68k suite and one other job within the shared 20-job limit.
       # Filling every slot left execution shards waiting until the first wave ended.
       max-parallel: 17
       matrix:

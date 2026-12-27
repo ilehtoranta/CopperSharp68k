@@ -16,7 +16,7 @@ internal sealed partial class M68kPeepholeOptimizer
         var test = code[i + 1];
         int op = test.Opcode & 0xFF38;
         if (op is not (0x4A00 or 0x0C00) || (test.Opcode & 7) != temp ||
-            !CanFoldOperands(load, test) || !flow.TryGetFacts(test.Offset, out var facts) ||
+            !flow.TryGetFacts(test.Offset, out var facts) ||
             (facts.LiveDataAfter & (1 << temp)) != 0 &&
             !BitsAreUnobserved(flow, code, i + 2, temp, uint.MaxValue, generatedOnly: false)) return false;
 
@@ -36,7 +36,7 @@ internal sealed partial class M68kPeepholeOptimizer
             start = code[i - 1].Offset;
         }
         int end = test.Offset + test.Length;
-        if (!CanFoldAcrossUnreferencedIlLabels(start, end)) return false;
+        if (!CanFoldReadComparison(code, i, flow, start, end)) return false;
         int next = start + 2;
         // A dead sample register can hold a signed byte constant.
         // Compare in reverse, keeping the read width and the address

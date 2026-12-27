@@ -20,7 +20,7 @@ public sealed class M68kPrefixTests(ITestOutputHelper output)
     [CpuBudget(30, 2400, 30, 660, 30, 199, 30, 199, nameof(PrefixFixture.SeedLong), 4, 4, "seed")]
     [CpuBudget(32, 2520, 36, 726, 32, 264, 32, 264, nameof(PrefixFixture.PrefixByte), 1, 4, "sum")]
     [CpuBudget(32, 2520, 36, 726, 32, 264, 32, 264, nameof(PrefixFixture.PrefixWord), 2, 4, "sum")]
-    [CpuBudget(36, 2788, 40, 791, 36, 328, 36, 328, nameof(PrefixFixture.DeltaByte), -1, 4, "seed")]
+    [CpuBudget(36, 2788, 40, 791, 34, 327, 34, 327, nameof(PrefixFixture.DeltaByte), -1, 4, "seed")]
     [CpuBudget(32, 2276, 32, 661, 32, 200, 32, 200, nameof(PrefixFixture.DeltaWord), -2, 4, "seed")]
     [CpuBudget(26, 2252, 28, 658, 26, 198, 26, 198, nameof(PrefixFixture.FixedDelta), -2, 4, "seed")]
     [CpuBudget(34, 2276, 36, 726, 34, 264, 34, 264, nameof(PrefixFixture.DecodeByte), 1, 1, "seed")]
@@ -31,7 +31,7 @@ public sealed class M68kPrefixTests(ITestOutputHelper output)
     [CpuBudget(32, 2276, 32, 661, 32, 200, 32, 200, nameof(PrefixFixture.RunningSub), -2, 4, "sub")]
     [CpuBudget(38, 2792, 42, 1112, 38, 329, 38, 329, nameof(PrefixFixture.AvgByte), 1, 1, "avg")]
     [CpuBudget(38, 2792, 38, 1110, 38, 329, 38, 329, nameof(PrefixFixture.AvgWord), 2, 2, "avg")]
-    [CpuBudget(30, 2764, 32, 1106, 30, 326, 30, 326, nameof(PrefixFixture.FixedAvg), 1, 1, "avg")]
+    [CpuBudget(30, 2764, 30, 1104, 30, 326, 30, 326, nameof(PrefixFixture.FixedAvg), 1, 1, "avg")]
     [CpuBudget(40, 3432, 40, 1110, 40, 393, 40, 393, nameof(PrefixFixture.AvgSigned), -2, 2, "avg")]
     [CpuBudget(42, 3374, 44, 1238, 42, 457, 42, 457, nameof(PrefixFixture.AvgSByte), -1, 1, "avg")]
     [CpuBudget(42, 3052, 44, 1176, 42, 394, 42, 394, nameof(PrefixFixture.RoundByte), 1, 1, "round")]
@@ -40,20 +40,20 @@ public sealed class M68kPrefixTests(ITestOutputHelper output)
     [CpuBudget(48, 4592, 52, 1243, 48, 523, 48, 523, nameof(PrefixFixture.MixWord), 2, 2, "mix")]
     [CpuBudget(34, 2776, 38, 1109, 34, 328, 34, 328, nameof(PrefixFixture.BlendInPlace), 1, 1, "blend")]
     [CpuBudget(48, 4076, 50, 1432, 48, 586, 48, 586, nameof(PrefixFixture.Midpoint), 1, 1, "mid")]
-    [CpuBudget(36, 2086, 36, 790, 36, 265, 36, 265, nameof(PrefixFixture.MaskByte), 1, 1, "gt")]
-    [CpuBudget(36, 2134, 36, 790, 36, 265, 36, 265, nameof(PrefixFixture.MaskWord), 2, 1, "gt")]
-    [CpuBudget(36, 2468, 36, 790, 36, 265, 36, 265, nameof(PrefixFixture.MaskLong), 4, 1, "gt")]
-    [CpuBudget(36, 2092, 36, 790, 36, 265, 36, 265, nameof(PrefixFixture.MaskSigned), -2, 1, "lt")]
-    [CpuBudget(28, 2058, 28, 784, 28, 262, 28, 262, nameof(PrefixFixture.FixedMask), 1, 1, "gt")]
-    [CpuBudget(36, 2032, 36, 790, 36, 265, 36, 265, nameof(PrefixFixture.MaskEqual), 1, 1, "eq")]
-    [CpuBudget(32, 2020, 32, 787, 32, 264, 32, 264, nameof(PrefixFixture.MaskZero), 1, 1, "zero")]
-    [CpuBudget(32, 2124, 32, 787, 32, 264, 32, 264, nameof(PrefixFixture.MaskNotZero), 1, 1, "nz")]
-    [CpuBudget(34, 2336, 34, 787, 34, 264, 34, 264, nameof(PrefixFixture.BitMask), 1, 1, "bit")]
+    [CpuBudget(36, 2086, 34, 726, 34, 201, 34, 201, nameof(PrefixFixture.MaskByte), 1, 1, "gt")]
+    [CpuBudget(36, 2134, 34, 726, 34, 201, 34, 201, nameof(PrefixFixture.MaskWord), 2, 1, "gt")]
+    [CpuBudget(36, 2468, 34, 726, 34, 201, 34, 201, nameof(PrefixFixture.MaskLong), 4, 1, "gt")]
+    [CpuBudget(36, 2092, 34, 726, 34, 201, 34, 201, nameof(PrefixFixture.MaskSigned), -2, 1, "lt")]
+    [CpuBudget(28, 2058, 26, 720, 26, 198, 26, 198, nameof(PrefixFixture.FixedMask), 1, 1, "gt")]
+    [CpuBudget(36, 2032, 34, 726, 34, 201, 34, 201, nameof(PrefixFixture.MaskEqual), 1, 1, "eq")]
+    [CpuBudget(32, 2020, 30, 723, 30, 200, 30, 200, nameof(PrefixFixture.MaskZero), 1, 1, "zero")]
+    [CpuBudget(32, 2124, 30, 723, 30, 200, 30, 200, nameof(PrefixFixture.MaskNotZero), 1, 1, "nz")]
+    [CpuBudget(34, 2336, 32, 723, 32, 200, 32, 200, nameof(PrefixFixture.BitMask), 1, 1, "bit")]
     [CpuBudget(38, 2342, 38, 854, 38, 329, 38, 329, nameof(PrefixFixture.BoolByte), 1, 1, "bool")]
     [CpuBudget(38, 2390, 38, 854, 38, 329, 38, 329, nameof(PrefixFixture.BoolWord), 2, 1, "bool")]
     [CpuBudget(34, 2380, 34, 851, 34, 328, 34, 328, nameof(PrefixFixture.BoolZero), 1, 1, "boolnz")]
-    [CpuBudget(36, 2090, 36, 790, 36, 265, 36, 265, nameof(PrefixFixture.InvertMask), 1, 1, "inverse")]
-    [CpuBudget(32, 2070, 32, 787, 32, 264, 32, 264, nameof(PrefixFixture.MaskInPlace), 1, 1, "maskin")]
+    [CpuBudget(36, 2090, 34, 726, 34, 201, 34, 201, nameof(PrefixFixture.InvertMask), 1, 1, "inverse")]
+    [CpuBudget(32, 2070, 30, 723, 30, 200, 30, 200, nameof(PrefixFixture.MaskInPlace), 1, 1, "maskin")]
     public void CompiledLoop(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string name, int width, int size, string operation)
     {
@@ -70,6 +70,9 @@ public sealed class M68kPrefixTests(ITestOutputHelper output)
             asm.EmitWord((ushort)(image.Code[n] << 8 | image.Code[n + 1]));
         M68kBudgetChecks.AssertAllocation(image);
         M68kBudgetChecks.AssertStackFree(asm);
+        if (name.Contains("Mask", StringComparison.Ordinal))
+            Assert.Equal(cpuTarget != M68kCpuTarget.M68000,
+                asm.GetExecutableInstructionStream().Any(i => (i.Opcode & 0xF0F8) == 0x50D8));
         output.WriteLine(asm.RenderAssembly(cpuTarget));
         Assert.InRange(image.Code.Length, 1, maxBytes);
         var bus = new TestBus(0x100000);
@@ -233,7 +236,7 @@ public sealed class M68kPrefixTests(ITestOutputHelper output)
         Assert.Equal(fold, code.Any(i => kind switch
         {
             "average" => (i.Opcode & 0xFFF8) == 0xE210,
-            "mask" => (i.Opcode & 0xF0F8) == 0x50C0,
+            "mask" => (i.Opcode & 0xF0F8) == (variant == "other-cpu" ? 0x50D8 : 0x50C0),
             _ => i.Kind == M68kInstructionKind.Dbcc
         }));
 

@@ -26,7 +26,7 @@ public sealed class M68kStreamFusionTests(ITestOutputHelper output)
     [CpuBudget(42, 2932, 44, 985, 42, 329, 42, 329, nameof(StreamFusionFixture.Tint), 1)]
     [CpuBudget(44, 3440, 46, 1050, 42, 392, 42, 392, nameof(StreamFusionFixture.TintWord), 2)]
     [CpuBudget(36, 2908, 38, 791, 34, 201, 34, 201, nameof(StreamFusionFixture.Total), 2)]
-    [CpuBudget(36, 3420, 38, 791, 34, 201, 34, 201, nameof(StreamFusionFixture.TotalLong), 4)]
+    [CpuBudget(34, 3412, 36, 790, 32, 200, 32, 200, nameof(StreamFusionFixture.TotalLong), 4)]
     [CpuBudget(30, 2884, 30, 784, 28, 199, 28, 199, nameof(StreamFusionFixture.FixedTotal), 2)]
     [CpuBudget(28, 3152, 32, 916, 28, 262, 28, 262, nameof(StreamFusionFixture.SwapWords), 2)]
     [CpuBudget(32, 5328, 32, 1297, 32, 390, 32, 390, nameof(StreamFusionFixture.SwapLongs), 4)]

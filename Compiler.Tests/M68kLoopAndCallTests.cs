@@ -21,7 +21,7 @@ public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
     [CpuBudget(30, 4412, 30, 1101, 30, 389, 30, 389, nameof(LoopAndCallFixture.CallLoop))]
     [CpuBudget(20, 62, 20, 15, 20, 7, 20, 7, nameof(LoopAndCallFixture.Compare))]
     [CpuBudget(28, 3158, 32, 851, 28, 262, 28, 262, nameof(LoopAndCallFixture.Combine))]
-    [CpuBudget(28, 3268, 32, 850, 28, 326, 28, 326, nameof(LoopAndCallFixture.DotSum))]
+    [CpuBudget(26, 3260, 26, 845, 26, 325, 26, 325, nameof(LoopAndCallFixture.DotSum))]
     [CpuBudget(20, 998, 20, 354, 20, 92, 20, 92, nameof(LoopAndCallFixture.FindZero))]
     public void CompiledCodeMatchesReference(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry)

@@ -6,6 +6,225 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // A masked offset from a literal base fits a brief word index.
+    // ADD.W is interchangeable with address addition only when there
+    // is no carry through bit 16 and the untouched high half is known.
+    private bool TryFoldMaskedAddress(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var literal = code[i];
+        if ((literal.Opcode & 0xF1FF) is not (0x303C or 0x203C) || i + 5 >= code.Count) return false;
+        int basis = literal.Opcode >> 9 & 7, index = code[i + 1].Opcode >> 9 & 7;
+        int mask = code[i + 1].Opcode & 255, pair = 1 << basis | 1 << index;
+        int combine = code[i + 2].Opcode, add = code[i + 3].Opcode;
+        int sum = add >> 9 & 7, address = code[i + 4].Opcode >> 9 & 7;
+        if ((code[i + 1].Opcode & 0xF100) != 0x7000 || mask is 0 or > 127 ||
+            index == basis || (combine & 0xF1F8) is not (0xC040 or 0xC080) ||
+            (combine >> 9 & 7) != index || (pair & (1 << (combine & 7))) != 0 ||
+            (add & 0xF1F8) is not (0xD040 or 0xD080) || (1 << sum | 1 << (add & 7)) != pair ||
+            address == 7 || code[i + 4].Opcode != (0x2040 | address << 9 | sum)) return false;
+
+        bool word = (add & 0x40) != 0;
+        if (literal.Length == 4 && (!word || sum == basis)) return false;
+        uint value = literal.Length == 4 ? literal.ExtensionWord : literal.ExtensionLong;
+        if (word && (ushort)value + mask > ushort.MaxValue) return false;
+        if (word && sum == index) value = (ushort)value;
+
+        int next = i + 5, adjust = code[next].Opcode, displacement = 0;
+        if ((adjust & 0xF0FF) == (0x5088 | address) || (adjust & 0xF0FF) == (0x5048 | address))
+        {
+            if (++next >= code.Count) return false;
+            displacement = adjust >> 9 & 7;
+            if (displacement == 0) displacement = 8;
+            if ((adjust & 0x100) != 0) displacement = -displacement;
+        }
+        var use = code[next];
+        if (IndirectReadWidth(use, address) == 0 || !flow.TryGetFacts(use.Offset, out var output) ||
+            output.Effects.IsBarrier || (output.LiveDataBefore & pair) != 0 ||
+            (output.LiveConditionsAfter & ~output.Effects.WritesConditions & M68kConditionCodeSet.Extend) != 0)
+            return false;
+        for (int n = i; n < next; n++)
+            if (!CanFoldOperands(code[n], code[n + 1])) return false;
+
+        // A preceding read of the same absolute address can also use
+        // this base. Preserve its width and the order of the two reads.
+        var prior = i == 0 ? default : code[i - 1];
+        bool shared = i > 0 && DataMoveWidth(prior.Opcode) != 0 &&
+            ((prior.Opcode & 63) == 56 && unchecked((uint)(short)prior.ExtensionWord) == value ||
+                (prior.Opcode & 63) == 57 && prior.ExtensionLong == value) &&
+            CanFoldOperands(prior, literal);
+        int start = shared ? prior.Offset : literal.Offset, end = use.Offset + 2;
+        bool keepAddress = (output.LiveAddressAfter & (1 << address)) != 0;
+        if (!shared && keepAddress && displacement != 0)
+        {
+            value = unchecked(value + (uint)displacement);
+            displacement = 0;
+        }
+        bool small = IsSignedWord(value);
+        int size = (small ? 4 : 6) + (shared ? 2 : 0) + 8 + (keepAddress && displacement != 0 ? 2 : 0);
+        int saved = end - start - size;
+        if (saved <= 0 || RisksLoopPadding(end, saved) ||
+            _assembler.HasRequestedAlignmentInRange(start + 1, end)) return false;
+
+        MoveLabelsToOffset(start + 1, end, start);
+        int pos = start;
+        _buffer.WriteWord(pos, (small ? 0x307C : 0x207C) | address << 9);
+        if (!small) _buffer.WriteWord(pos + 2, (int)(value >> 16));
+        pos += small ? 4 : 6;
+        _buffer.WriteWord(pos - 2, (ushort)value);
+        if (shared)
+        {
+            _buffer.WriteWord(pos, (prior.Opcode & 0xFFC0) | 0x10 | address);
+            pos += 2;
+        }
+        _buffer.WriteWord(pos, code[i + 1].Opcode);
+        _buffer.WriteWord(pos + 2, 0xC040 | index << 9 | (combine & 7));
+        int extension = index << 12 | (displacement & 255);
+        if (!keepAddress)
+        {
+            _buffer.WriteWord(pos + 4, (use.Opcode & 0xFFC0) | 0x30 | address);
+            _buffer.WriteWord(pos + 6, extension);
+        }
+        else
+        {
+            // Later operands can reuse the complete address.
+            // On the 68020 two register adds cost less than indexed LEA.
+            if (displacement == 0 || _cpu == M68kCpuTarget.M68020)
+            {
+                _buffer.WriteWord(pos + 4, 0xD0C0 | address << 9 | index);
+                if (displacement != 0) _buffer.WriteWord(pos + 6, adjust);
+            }
+            else
+            {
+                _buffer.WriteWord(pos + 4, 0x41F0 | address << 9 | address);
+                _buffer.WriteWord(pos + 6, extension);
+            }
+            _buffer.WriteWord(end - saved - 2, use.Opcode);
+        }
+        _buffer.RemoveBytes(end - saved, saved);
+        return true;
+    }
+
+    // A duplicated constant pointer can leave two immediate values in
+    // data registers just to produce an address and its successor. Form
+    // the addresses directly, retaining both when the old pointer is read.
+    private bool TryFoldPointerPair(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 3 >= code.Count || !Literal(code[i], out uint start) ||
+            !Literal(code[i + 1], out uint amount)) return false;
+        int data = code[i].Opcode >> 9 & 7, step = code[i + 1].Opcode >> 9 & 7;
+        int dest = code[i + 2].Opcode >> 9 & 7, add = code[i + 3].Opcode;
+        if (dest == 7 || data == step || code[i + 2].Opcode != (0x2040 | dest << 9 | data) ||
+            (add & 0xF0F8) is not (0xD0C0 or 0x90C0))
+            return false;
+        if ((add >> 9 & 7) != dest || (add & 7) != step) return false;
+        if ((add & 0x100) == 0) amount = unchecked((uint)(short)amount);
+        if ((add >> 12) == 9) amount = unchecked(0u - amount);
+        uint advanced = unchecked(start + amount);
+        int last = i + 3, other = -1;
+        if (last + 1 < code.Count && (code[last + 1].Opcode & 0xF1FF) == (0x2040 | data))
+        {
+            other = code[++last].Opcode >> 9 & 7;
+            if (other == 7 || other == dest) return false;
+        }
+
+        // Reading the old address with postincrement can produce the
+        // new address as part of the same access.
+        bool advance = other >= 0 && last + 1 < code.Count && amount is 1 or 2 or 4 &&
+            IndirectReadWidth(code[last + 1], other) == (int)amount &&
+            flow.TryGetFacts(code[last + 1].Offset, out var read) &&
+            (read.LiveAddressAfter & (1 << other)) == 0;
+        if (!flow.TryGetFacts(code[last].Offset, out var after) ||
+            (after.LiveDataAfter & (1 << data | 1 << step)) != 0 ||
+            (after.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0) return false;
+        if (advance) last++;
+        for (int j = i; j < last; j++)
+            if (!CanFoldOperands(code[j], code[j + 1])) return false;
+        int pos = code[i].Offset, end = code[last].Offset + code[last].Length;
+        int size = advance ? AddressSize(start) + 2 : AddressSize(advanced) + (other < 0 ? 0 : AddressSize(start));
+        int saved = end - pos - size;
+        if (saved <= 0 || RisksLoopPadding(end, saved) ||
+            _assembler.HasRequestedAlignmentInRange(pos + 1, end)) return false;
+        MoveLabelsToOffset(pos + 1, end, pos);
+        WriteAddress(advance ? start : advanced, dest);
+        if (advance)
+            _buffer.WriteWord(pos, (code[last].Opcode & 0xFFC0) | 0x18 | dest);
+        else if (other >= 0)
+            WriteAddress(start, other);
+        _buffer.RemoveBytes(end - saved, saved);
+        return true;
+
+        static bool Literal(M68kEmittedInstruction op, out uint value)
+        {
+            if ((op.Opcode & 0xF100) == 0x7000 && op.Length == 2)
+            {
+                value = unchecked((uint)(sbyte)op.Opcode);
+                return true;
+            }
+            value = op.ExtensionLong;
+            return (op.Opcode & 0xF1FF) == 0x203C && op.Length == 6;
+        }
+
+        static int AddressSize(uint value) => IsSignedWord(value) ? 4 : 6;
+
+        void WriteAddress(uint value, int reg)
+        {
+            bool small = IsSignedWord(value);
+            _buffer.WriteWord(pos, (small ? 0x307C : 0x207C) | reg << 9);
+            if (!small) _buffer.WriteWord(pos + 2, (int)(value >> 16));
+            _buffer.WriteWord(pos + AddressSize(value) - 2, (ushort)value);
+            pos += AddressSize(value);
+        }
+    }
+
+    // One access can step the pointer to the next one. Positive
+    // displacements depend on the first width, negative on the second.
+    private bool TryStepBetweenReads(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var address = code[i];
+        int kind = address.Opcode & 0xF1F8;
+        if (kind is not (0x41E8 or 0x2048 or 0x41D0) || i + 2 >= code.Count) return false;
+        int source = address.Opcode & 7, copy = address.Opcode >> 9 & 7;
+        if (source == 7 || copy == 7 || source == copy) return false;
+        int delta = (short)address.ExtensionWord, n = i + 1;
+        if (kind != 0x41E8)
+        {
+            if (n + 2 >= code.Count) return false;
+            int quick = code[n++].Opcode;
+            if ((quick & 0xF0F8) is not (0x5088 or 0x5048) || (quick & 7) != copy) return false;
+            delta = (quick >> 9 & 7) * ((quick & 256) == 0 ? 1 : -1);
+        }
+
+        var first = code[n];
+        var second = code[n + 1];
+        int step = IndirectReadWidth(first, source), back = IndirectReadWidth(second, copy);
+        int end = second.Offset + 2;
+        if (step == 0 || back == 0 || delta != step && delta != -back ||
+            !flow.TryGetFacts(second.Offset, out var exit) ||
+            (exit.LiveAddressAfter & (1 << source | 1 << copy)) != 0 ||
+            _assembler.HasRequestedAlignmentInRange(address.Offset + 1, end) || RisksLoopPadding(end, 4))
+            return false;
+        for (int j = i; j <= n; j++)
+            if (!CanFoldOperands(code[j], code[j + 1])) return false;
+
+        MoveLabelsToOffset(address.Offset + 1, first.Offset + 1, address.Offset);
+        _buffer.WriteWord(first.Offset, first.Opcode | (delta > 0 ? 8 : 0));
+        _buffer.WriteWord(second.Offset, (second.Opcode & 0xFFC0) | (delta > 0 ? 0x10 : 0x20) | source);
+        _buffer.RemoveBytes(address.Offset, 4);
+        return true;
+    }
+
+    private static int IndirectReadWidth(M68kEmittedInstruction op, int address)
+    {
+        int word = op.Opcode;
+        if ((word & 63) != (0x10 | address) || op.Length != 2) return 0;
+        if ((word >> 12) is 8 or 9 or 11 or 12 or 13 && (word >> 6 & 7) <= 2)
+            return 1 << (word >> 6 & 3);
+        return DataMoveWidth(word);
+    }
+
     private bool TryFoldRegisterTransfers(M68kInstructionDataflow dataflow)
     {
         var code = ExecutableCandidates(dataflow);
@@ -410,7 +629,7 @@ internal sealed partial class M68kPeepholeOptimizer
         // sign-extension label between the two transfers.
         if (!CanFoldOperands(copy, op) && (kind != 0x2000 || copy.Offset + 2 != op.Offset ||
             !PlainOperand(copy) || !PlainOperand(op) || _assembler.HasReturnAddressInRange(copy.Offset + 1, end) ||
-            !HasOnlyLocalEntries(op, code, [], allowConversionMarker: true) ||
+            !HasOnlyLocalEntries(op, code, [], generatedMarker: "generated:conv-i8-nonnegative:") ||
             (_addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer)).BlocksReplacement(copy.Offset, end))) return false;
         return ReplaceRegisterSequence(copy.Offset, end, [(op.Opcode & ~7) | (copy.Opcode & 15)], null);
     }
@@ -559,7 +778,7 @@ internal sealed partial class M68kPeepholeOptimizer
     // from its MOVEA by several instructions. Wait until after loop selection
     // to handle these cases so the original register pattern stays visible.
     private bool TryFoldSeparatedAddressCopy(IReadOnlyList<M68kEmittedInstruction> code, int i,
-        M68kInstructionDataflow flow)
+        M68kInstructionDataflow flow, bool allowPadding = false)
     {
         var copy = code[i];
         if ((copy.Opcode & 0xF1F8) != 0x2040 || (copy.Opcode >> 9 & 7) == 7 ||
@@ -571,11 +790,11 @@ internal sealed partial class M68kPeepholeOptimizer
         if ((facts.LiveDataAfter & (1 << temp)) != 0 &&
             (code[i + 1].Offset != copy.Offset + 2 ||
              !BitsAreUnobserved(flow, code, i + 1, temp, uint.MaxValue, generatedOnly: false))) return false;
-        return TryLoadAddressDirectly(code, i, flow, latch: -1);
+        return TryLoadAddressDirectly(code, i, flow, latch: -1, allowPadding: allowPadding);
     }
 
     private bool TryLoadAddressDirectly(IReadOnlyList<M68kEmittedInstruction> code, int i,
-        M68kInstructionDataflow flow, int latch)
+        M68kInstructionDataflow flow, int latch, bool allowPadding = false)
     {
         var copy = code[i];
         int j = DirectAddressSource(code, i, flow, latch, out int load);
@@ -624,7 +843,9 @@ internal sealed partial class M68kPeepholeOptimizer
                     ApplyDirectAddressLoad(code[source], second, otherLoad);
                     return true;
                 }
-                return false;
+                // A lone copy can consume a word of padding already
+                // required by the next aligned loop.
+                if (!allowPadding || !ConsumesLoopPadding(code, i + 1, copy.Offset + 2, flow)) return false;
             }
         }
         ApplyDirectAddressLoad(code[j], copy, load);

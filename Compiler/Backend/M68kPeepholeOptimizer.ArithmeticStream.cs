@@ -20,6 +20,7 @@ internal sealed partial class M68kPeepholeOptimizer
         public readonly List<int> Body = [];
         public readonly List<(int Site, int Target, string Label)> Branches = [];
         public int SpareData;
+        public bool CompactWordEntry;
         public int Finish;
         public int? FinishExtension;
         public int? LatchCompare;
@@ -212,11 +213,12 @@ internal sealed partial class M68kPeepholeOptimizer
         // A small word-counted loop may have been linked with both
         // branches already short. Keep the replacement BCS in range
         // even after one word of alignment and the DBRA extension.
-        bool shortWord = compactEntry && !longCountdown && bound >= 0 && counter == bound &&
+        bool shortWord = (compactEntry && counter == bound || plan.CompactWordEntry) &&
+            !longCountdown && bound >= 0 &&
             origin == 0 && plan.Setup.Count + plan.Body.Count <= 58 &&
             plan.Finish == 0 && !plan.FinishExtension.HasValue;
         if (longCountdown || testLongLength) seed = shortEntry ? 4 : 6;
-        else if (shortWord) seed = 4;
+        else if (shortWord) seed -= 2;
         seed += 2 * (plan.Prefix?.Count ?? 0);
         if (plan.LengthLoad is { } move) seed += move.Length - 2;
         if (bound >= 0 && origin >= 8) seed += 2;
