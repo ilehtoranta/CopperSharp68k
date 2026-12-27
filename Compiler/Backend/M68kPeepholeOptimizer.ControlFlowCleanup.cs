@@ -325,6 +325,7 @@ internal sealed partial class M68kPeepholeOptimizer
 		}
 		if (candidates.Count == 0) return false;
 
+		var fallthrough = new HashSet<int>();
 		// Inlining removed edges after the original label set was
 		// captured. Check the surviving fixups, including aliases.
 		var referenced = _buffer.PcRelative.Select(reference => reference.Target)
@@ -341,9 +342,10 @@ internal sealed partial class M68kPeepholeOptimizer
 				jump.Kind != M68kInstructionKind.ConditionalBranch ||
 				at + jump.Length >= end - 2 || HasInternalLabel(jump) ||
 				_buffer.InstructionEffectOverrides.TryGetValue(end, out var effects) !=
-					_buffer.InstructionEffectOverrides.TryGetValue(end - 2, out var previous) || effects != previous ||
-				_buffer.AnalysisAnchors.Any(pair => pair.Value == end))
+					_buffer.InstructionEffectOverrides.TryGetValue(end - 2, out var previous) || effects != previous)
 				referenced.Add(fixup.Target);
+			else if (_buffer.AnalysisAnchors.Any(pair => pair.Value == end))
+				fallthrough.Add(end);
 		}
 		var removals = new List<(int Offset, int Count)>();
 		var groups = _buffer.Labels.Where(pair => candidates.Contains(pair.Value))
@@ -354,8 +356,24 @@ internal sealed partial class M68kPeepholeOptimizer
 				group.Any(name => referenced.Contains(name) || !name.StartsWith("method:", StringComparison.Ordinal) ||
 					!IsPrivateControlFlowLabel(name) && !name.Contains(":IL_", StringComparison.Ordinal)))
 				continue;
-			foreach (string name in group) _buffer.Labels[name] = group.Key - 2;
-			removals.Add((group.Key, 2));
+			int end = group.Key;
+			if (fallthrough.Contains(end))
+			{
+				// Let the first block fall through to the second return.
+				// Its end anchor then stays at the shared block boundary.
+				// Never move an entry, call site or return address this way.
+				if (_buffer.HasLabelAt(end - 2) ||
+					_assembler.HasReturnAddressInRange(end - 2, end) ||
+					_assembler.HasRequestedAlignmentInRange(end - 2, end) ||
+					_buffer.AnalysisAnchors.Any(pair => pair.Value >= end - 2 && pair.Value <= end &&
+						(pair.Value != end || !pair.Key.StartsWith("method:", StringComparison.Ordinal) ||
+						 !pair.Key.EndsWith(":end", StringComparison.Ordinal) || !IsPrivateControlFlowLabel(pair.Key[..^4]))))
+					continue;
+				removals.Add((end - 2, 2));
+				continue;
+			}
+			foreach (string name in group) _buffer.Labels[name] = end - 2;
+			removals.Add((end, 2));
 		}
 		if (removals.Count == 0) return false;
 		_buffer.RemoveByteRanges(removals);

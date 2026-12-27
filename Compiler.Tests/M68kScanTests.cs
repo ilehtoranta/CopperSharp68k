@@ -26,8 +26,8 @@ public sealed class M68kScanTests(ITestOutputHelper output)
     [CpuBudget(28, 2184, 30, 720, 28, 232, 28, 232, nameof(ScanFixture.CountClear), 1, "count")]
     [CpuBudget(26, 1924, 28, 720, 26, 230, 26, 230, nameof(ScanFixture.CountTop), 1, "count")]
     [CpuBudget(30, 2560, 32, 848, 30, 292, 30, 292, nameof(ScanFixture.CountWordBit), 2, "count")]
-    [CpuBudget(30, 2404, 32, 848, 30, 278, 30, 278, nameof(ScanFixture.CountMask), 1, "count")]
-    [CpuBudget(32, 2636, 34, 912, 32, 330, 32, 330, nameof(ScanFixture.CountPattern), 1, "count")]
+    [CpuBudget(30, 2152, 32, 848, 30, 278, 30, 278, nameof(ScanFixture.CountMask), 1, "count")]
+    [CpuBudget(32, 2384, 34, 912, 32, 330, 32, 330, nameof(ScanFixture.CountPattern), 1, "count")]
     [CpuBudget(34, 2886, 36, 976, 34, 327, 34, 327, nameof(ScanFixture.CountField), 1, "count")]
     [CpuBudget(42, 2264, 42, 786, 42, 266, 42, 266, nameof(ScanFixture.FindWordPattern), 2, "find")]
     [CpuBudget(36, 1496, 36, 530, 36, 138, 36, 138, nameof(ScanFixture.FindEqualMask), 1, "find")]
@@ -37,7 +37,7 @@ public sealed class M68kScanTests(ITestOutputHelper output)
     [CpuBudget(36, 1496, 36, 530, 36, 138, 36, 138, nameof(ScanFixture.FindClear), 1, "find")]
     [CpuBudget(26, 1464, 26, 523, 26, 133, 26, 133, nameof(ScanFixture.FixedBit), 1, "find")]
     [CpuBudget(38, 1880, 38, 658, 38, 202, 38, 202, nameof(ScanFixture.FindWordBit), 2, "find")]
-    [CpuBudget(40, 2008, 40, 722, 40, 266, 40, 266, nameof(ScanFixture.FindPattern), 1, "find")]
+    [CpuBudget(40, 1756, 40, 659, 40, 266, 40, 266, nameof(ScanFixture.FindPattern), 1, "find")]
     [CpuBudget(30, 1484, 30, 527, 30, 135, 30, 135, nameof(ScanFixture.AnySet), 1, "any")]
     [CpuBudget(34, 1240, 34, 530, 34, 138, 34, 138, nameof(ScanFixture.FindZero), 1, "find")]
     [CpuBudget(34, 1240, 34, 530, 34, 138, 34, 138, nameof(ScanFixture.FindNonzero), 2, "find")]
@@ -368,7 +368,11 @@ public sealed class M68kScanTests(ITestOutputHelper output)
             if (guard == "compare-mask")
             {
                 Assert.Contains(code, i => i.Opcode == 0x4601);
-                Assert.Contains(code, i => i.Opcode == 0x0201 && i.ExtensionWord == 37);
+                var mask = Assert.Single(code, i => i.Opcode == 0x7A25);
+                var read = Assert.Single(code, i => (i.Opcode & 0xFFF8) == 0x1218);
+                Assert.True(mask.Offset < read.Offset);
+                Assert.Contains(code, i => i.Opcode == 0xC205); // AND.B D5,D1
+                Assert.DoesNotContain(code, i => i.Opcode == 0x0201);
                 Assert.DoesNotContain(code, i => i.Opcode == 0x0C01);
             }
             else if (compare && guard != "masked-bit")

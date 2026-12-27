@@ -7,6 +7,46 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // In a left-associated chain the allocator may put just the last
+    // load in the result register. Exchange the private prefix's two
+    // registers and read that operand directly. Keep each memory access
+    // in the original order, including repeated reads of one location.
+    private bool TryFoldLastRead(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i == 0 || (code[i].Opcode & 0xF1C0) != 0x2000) return false;
+        var read = code[i];
+        var combine = code[i + 1];
+        int op = combine.Opcode, mode = read.Opcode >> 3 & 7;
+        int result = read.Opcode >> 9 & 7, temp = op & 7;
+        int pair = (1 << result) | (1 << temp), end = combine.Offset + 2;
+        if (mode < 2 || mode == 7 && (read.Opcode & 7) > 1 || result == temp ||
+            (op >> 12) is not (8 or 12 or 13) || (op & 0x0FF8) != (result << 9 | 0x80) ||
+            !CanFoldOperands(read, combine) || RisksLoopPadding(end, 2) ||
+            !flow.TryGetFacts(read.Offset, out var input) || input.Effects.IsBarrier ||
+            (input.Effects.UsesData & pair) != 0 || (input.Effects.UsesAddress & 128) != 0 ||
+            !flow.TryGetFacts(combine.Offset, out var output) ||
+            (output.LiveDataAfter & (1 << temp)) != 0) return false;
+
+        const int limit = 12;
+        Span<(int Opcode, int Index)> words = stackalloc (int, int)[limit];
+        for (int n = i - 1; n >= 0 && i - n <= limit; n--)
+        {
+            var opBefore = code[n];
+            if (!CanFoldOperands(opBefore, code[n + 1]) ||
+                !flow.TryGetFacts(opBefore.Offset, out var facts) || facts.Effects.IsBarrier ||
+                !TryExchangeDataFields(opBefore, temp, out int word, out int ext, result)) return false;
+            words[i - n - 1] = (word, ext);
+            if ((facts.LiveDataBefore & pair) != 0) continue;
+            for (int p = n; p < i; p++) ApplyDataExchange(code[p], words[i - p - 1]);
+            _buffer.WriteWord(read.Offset, (op & 0xFFC0) | (read.Opcode & 63));
+            MoveLabelsToOffset(combine.Offset, end, end);
+            _buffer.RemoveBytes(combine.Offset, 2);
+            return true;
+        }
+        return false;
+    }
+
     // Copying the old accumulator aside, loading into it and
     // combining the copy can be a single memory-source operation.
     // ADD sets the same carry and overflow in either operand order.
@@ -93,7 +133,8 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             var first = code[i];
             var use = code[i + 1];
-            if (TryFoldShiftedBitChoice(code, i, flow) ||
+            if (TryFoldLoadedChoice(code, i, flow) ||
+                TryFoldShiftedBitChoice(code, i, flow) ||
                 TryReverseIndexReduction(code, i, flow) ||
                 TryFoldRepeatedUpdate(code, i, flow) ||
                 TryRemoveIdentityOperand(code, i, flow) ||
@@ -108,9 +149,11 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryAdvanceAddressTerm(code, i, flow) ||
                 TryFoldGuardedArgument(code, i, flow) ||
                 TryPruneGuardedSave(code, i, flow) ||
+                TryPruneMaskedReturn(code, i, flow) ||
                 TryPruneLeafSaves(code, i, flow) ||
                 TryFoldCappedReduction(code, i, flow) ||
                 TryFoldFinalStride(code, i, flow) ||
+                TryDropUnusedIndex(code, i, flow) ||
                 TryFoldIndexTerms(code, i, flow) ||
                 TryFoldScaledBound(code, i, flow) ||
                 TryFoldSavedBound(code, i, flow) ||
@@ -156,16 +199,26 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryRetargetNarrowRead(code, i, flow) ||
                 TryShortenAbsoluteOperand(first) ||
                 TryCombineAddressAdjustment(code, i, flow) ||
+                // The run-length recognizer needs separate cursor steps.
+                TryFoldAddressStep(first, use) ||
                 TryFoldFixedAccess(code, i, flow) ||
                 TryAdjustLiveAddress(code, i, flow) ||
                 TryReuseGuardLoad(code, i, flow) ||
                 TryAssignGuardedLoad(code, i, flow) ||
                 TryKeepGuardResult(code, i, flow) ||
+                TryFoldBooleanStep(code, i, flow) ||
                 TryFoldSavedOperand(code, i, flow) ||
+                TryFoldLastRead(code, i, flow) ||
                 TryFoldFixedPair(code, i, flow) ||
                 TryFoldScannedDistance(code, i, flow) ||
                 TrySkipLoopSeed(code, i, flow) ||
                 TryShareWordCounterLoad(code, i, flow) ||
+                TryExtractMaskedRead(code, i, flow) ||
+                TryCopyMaskedValue(code, i, flow) ||
+                TryMaskInPlace(code, i, flow) ||
+                TryNarrowMaskResult(code, i, flow) ||
+                TryShareGuardedReturn(code, i, flow) ||
+                TryDropProvenClear(code, i, flow) ||
                 TryRetargetNarrowCopy(code, i, flow) ||
                 TryFoldMaskedArithmetic(code, i, flow) ||
                 TryStartNarrowArithmetic(code, i, flow) ||
@@ -222,9 +275,10 @@ internal sealed partial class M68kPeepholeOptimizer
             else
             {
                 if (first.Length != (mode == 5 ? 4 : 2)) continue;
-                if (TryReverseMemoryComparison(code, i, flow, temp, size) ||
-                    TryFoldMemoryPredicate(code, i, flow, temp, size)) return true;
             }
+            if (TryCompareLoadedConstant(code, i, flow, temp, size) ||
+                mode != 6 && (TryReverseMemoryComparison(code, i, flow, temp, size) ||
+                TryFoldMemoryPredicate(code, i, flow, temp, size))) return true;
 
             // Keep the memory read and its address update at the load.
             // Move only the register operation, across a short unique path.

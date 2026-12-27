@@ -1438,7 +1438,7 @@ internal static partial class M68kGraphColoringAllocator
 		if (spilledGroups.Count == 0)
 			ImproveFlexibleLoadLocations(function, groups, groupForValue, groupNeighbors, graph, allocatedGroups);
 		if (spilledGroups.Count == 0 && function.Blocks.Count > 1)
-			CoalescePhiReturn(function, groups, groupForValue, groupNeighbors, graph, allocatedGroups);
+			CoalesceArgumentReturns(function, groups, groupForValue, groupNeighbors, graph, allocatedGroups);
 		if (spilledGroups.Count == 0 && function.Blocks.Any(b => b.LoopDepth > 0 && b.Phis.Count >= 2))
 			PlaceAccumulatorResult(function, groups, groupForValue, groupNeighbors, graph, allocatedGroups);
 		var allocated = new Dictionary<int, M68kAllocatedLocation>();
@@ -1527,10 +1527,10 @@ internal static partial class M68kGraphColoringAllocator
 		static bool IsAddress(M68kRegister r) => r is M68kRegister.A0 or M68kRegister.A1;
 	}
 
-	// An incoming D0 argument and a return can share a phi web even when
-	// a short-lived literal was colored first. Recolor only after spill-free
-	// allocation, without introducing a new callee-save register.
-	private static void CoalescePhiReturn(M68kMachineFunction function,
+	// Keep an incoming D0 argument in its return register across a phi
+	// or both exits of a short conditional. Short-lived constants on
+	// different paths can share D1 once the condition is dead.
+	private static void CoalesceArgumentReturns(M68kMachineFunction function,
 		IReadOnlyDictionary<int, AllocationGroup> groups, IReadOnlyDictionary<int, int> groupForValue,
 		IReadOnlyDictionary<int, HashSet<int>> neighbors, M68kInterferenceGraph graph,
 		Dictionary<int, M68kAllocatedLocation> allocated)
@@ -1544,15 +1544,23 @@ internal static partial class M68kGraphColoringAllocator
 		if (target.PrecoloredRegister != null || target.IsSpillTemporary ||
 			current.Register is < M68kRegister.D2 or > M68kRegister.D7 ||
 			!CandidateIsAvailable(target, M68kRegister.D0, target.ForbiddenRegisters) ||
-			!function.Blocks.Any(b => b.Phis.Any(p => target.Members.Contains(p.Definition))) ||
 			!function.Blocks[0].Instructions.Any(i => i is
 				{ Operation: M68kMachineOperation.Copy, Uses: [var arg], Definitions: [var copy] } &&
 				function.Values[arg].PrecoloredRegister == M68kRegister.D0 && target.Members.Contains(copy))) return;
 
+		bool phi = function.Blocks.Any(b => b.Phis.Any(p => target.Members.Contains(p.Definition)));
+		if (!phi && (function.Blocks is not [var entry, var leftArm, var rightArm] ||
+			entry.Instructions.LastOrDefault()?.Operation != M68kMachineOperation.ConditionalBranch ||
+			!ReturnsTarget(leftArm) || !ReturnsTarget(rightArm))) return;
+
+		bool ReturnsTarget(M68kMachineBlock b) => b.Phis.Count == 0 && b.LoopDepth == 0 &&
+			b.Instructions.LastOrDefault() is { Operation: M68kMachineOperation.Return, Uses: [var value] } &&
+			target.Members.Contains(value);
+
 		var blockers = neighbors[target.Id].Where(id => allocated[id].Register == M68kRegister.D0).ToArray();
-		if (blockers.Length > 1) return;
+		if (blockers.Length > (phi ? 1 : 2)) return;
 		var replacement = current.Register;
-		if (blockers is [var blocker])
+		foreach (var blocker in blockers)
 		{
 			var literal = groups[blocker];
 			if (literal.PrecoloredRegister != null || literal.IsSpillTemporary || literal.Members.Count != 1 ||
@@ -1561,7 +1569,7 @@ internal static partial class M68kGraphColoringAllocator
 			bool Free(M68kRegister reg) => CandidateIsAvailable(literal, reg, literal.ForbiddenRegisters) &&
 				neighbors[blocker].All(n => n == target.Id || allocated[n].Register != reg);
 			if (Free(M68kRegister.D1)) replacement = M68kRegister.D1;
-			else if (!Free(replacement)) return;
+			else if (!phi || !Free(replacement)) return;
 		}
 
 		// Preserve every already coalesced edge, including backedge copies.
@@ -1571,7 +1579,7 @@ internal static partial class M68kGraphColoringAllocator
 			if (x != y && allocated[x].Register == allocated[y].Register &&
 				(x == target.Id || y == target.Id || blockers.Contains(x) || blockers.Contains(y))) return;
 		}
-		if (blockers is [var move]) allocated[move] = new M68kAllocatedLocation(replacement, false);
+		foreach (var move in blockers) allocated[move] = new M68kAllocatedLocation(replacement, false);
 		allocated[target.Id] = new M68kAllocatedLocation(M68kRegister.D0, false);
 	}
 

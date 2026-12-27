@@ -1510,6 +1510,12 @@ Result assignment can exchange D0 with the original result register inside a clo
 
 A canonical boolean followed by SEQ or SNE can collapse to one comparison result. A low-bit test can use the carry from a byte shift when the shifted byte is dead and the new flags have no other observers. On the 68020 the immediate bit test costs less. A shared commutative operation may precede the predicate when the other input can hold the result and all reads on both paths can be renamed safely. A register copy and a branch to a single operation followed by RTS may instead use the original operand and return directly in the same space.
 
+A private helper that reads a longword at a fixed address can expose that read directly to its caller. This includes ordinary nonvolatile pointer reads. The optimizer keeps each access at its original call site, even when a value is discarded or the same helper is called twice. It respects explicit inlining exclusions. A final read can become the source of a commutative operation if the result register can hold the earlier partial result without crossing an entry or changing access order.
+
+A comparison can use the original memory operand directly. Exchanging operands requires reversing the consumer and checking every other live flag. A register comparison must have register-direct addressing before a preceding constant can replace its operand. For a test and update of the same bit, BSET, BCLR or BCHG can report the old bit in Z. When a full-width addition or subtraction leaves C equal to X, a cleared result register and ADDX.B can capture the carry or borrow.
+
+On a private zero edge of a long test or load, the tested data register is already clear. A partial write can reuse it without a second MOVEQ. A byte or word copy into a cleared register can replace a mask when the sign of the narrow result is unobserved. The 68040 and 68060 can use an in-place ANDI.L for a copy that would otherwise return to the original register. Neither change narrows the original memory read.
+
 ### Loops and addressing modes
 
 A loop ending in a quick increment or decrement can use that operation’s zero flag for the next iteration. Only the original entry needs the zero-trip test. The step and test must use the same register and width, and the changed carry and overflow flags must be dead on both successors.
@@ -1576,6 +1582,8 @@ For a private scalar function counting down to zero, constant adjustments to bot
 
 A reduction over a scaled induction variable can advance the sample by the scale with ADDQ. It keeps the original index or bound when the latch or exit still needs it. A load that already establishes the empty-loop flags can replace a separate test. The 68000 can keep CMP.L for the latch when it costs less than a separate countdown.
 
+A running term can start in an address register and advance in a data register. This lets several reductions share an increasing or decreasing term, even when the 68000 would have needed a software product in each iteration. A separate index update can disappear if the counter alone controls the loop and the index and its flags are dead. The entry guard still handles a zero count. For selected scans on the 68000 and 68020 a mask can use an existing temporary and a register AND inside the loop for the same total byte count as an immediate AND.
+
 ### Arrays and scaled offsets
 
 A known nonnegative array length can provide a constant allocation size if the full size including the runtime header fits an unsigned longword. Both the allocator request and the header use the checked size, even if the call clobbers the scratch register. Dynamic lengths retain the overflow checks. A displacement divisible by a power-of-two scale can use a quick increment or decrement before scaling when carry, overflow and extend are dead.
@@ -1604,6 +1612,10 @@ A literal address that is still in a register after an intervening use can suppl
 
 After tail-call conversion the private argument assignment can put a returned accumulator directly in D0. A shared return value can use D0 across a second branch arm when neither arm needs the old D0 and both reach the same return. The compiler keeps a call's word displacement if removing the following jump would otherwise leave a short displacement of zero.
 
+A frame load that supplies a branch can also supply the value and flags in a private successor. The optimizer checks the stack base, displacement, access width, instruction effects and every incoming edge. A store through a locally computed field address can supply an immediate reload of that slot when neither address register changed.
+
+An incoming D0 argument can stay in the return register through two exits if their short-lived constants can share D1. The allocator checks interference and all previously coalesced copies first. For a private integer helper that returns a masked or logically shifted value, every return must write the full register and prove the requested range before the caller can omit a narrowing conversion.
+
 ### Arithmetic and constant evaluation
 
 For long shifts the compiler compares word-sized operations, exchanges, rotations and register counts. A known count can replace multiple immediate shifts. When a volatile register is dead, a `MOVEQ` count can pay for itself on the 68000 and 68020 for shifts beyond eight bits, and on later targets for shifts beyond sixteen. The 68000 can shift the remaining word after an exchange. Signed results on the 68020 and later can use `ROL.L` and `EXTB.L` to extract the high byte.
@@ -1618,16 +1630,18 @@ For nonzero divisors that fit a word, the 68000 can divide the high half first w
 
 On the 68020 and later, long multiply and divide instructions can use immediates directly. The 68020 can use shifts and additions for selected coefficients and a signed rounding correction for small power-of-two divisors. These choices account for the original register assignment and emitted length.
 
+For a paired quotient and remainder the 68000 can split the two words of a DIVU.W result directly into the assigned output registers. Division by 65536 uses the same split. For signed division by 65536 or −65536 the high word is sign extended and only a negative dividend with a nonzero low word needs the correction toward zero. In that case subtracting 65536 from the unsigned low word gives the signed remainder.
+
 ### Regression coverage
 
 The table compares the same 744 benchmark cases per CPU against the compiler at `fe5cad484`. Each case has a separate byte limit and modeled-cycle limit for each CPU. A case counts as improved if one or both measurements fell and neither increased. The totals sum the linked code sizes and the per-case cycle measurements for the fixed test inputs. They do not predict the size or execution time of a single application. Cycles come from Copper68k.
 
 | CPU | Cases improved | Total bytes | Total modeled cycles |
 | --- | ---: | ---: | ---: |
-| 68000 | 559 of 744 | 29,458 → 25,374 | 5,773,692 → 5,674,944 |
-| 68020 | 579 of 744 | 32,338 → 26,542 | 2,004,177 → 1,935,360 |
-| 68040 | 596 of 744 | 30,602 → 25,204 | 706,196 → 665,523 |
-| 68060 | 596 of 744 | 30,626 → 25,204 | 707,099 → 665,523 |
+| 68000 | 597 of 744 | 29,458 → 24,368 | 5,773,692 → 5,666,976 |
+| 68020 | 622 of 744 | 32,338 → 25,408 | 2,004,177 → 1,933,809 |
+| 68040 | 640 of 744 | 30,602 → 24,214 | 706,196 → 664,970 |
+| 68060 | 640 of 744 | 30,626 → 24,214 | 707,099 → 664,970 |
 
 Selected cases show bytes/cycles. Each row names the test suite and the fixture method.
 
@@ -1638,8 +1652,8 @@ Selected cases show bytes/cycles. Each row names the test suite and the fixture 
 | LoopKernel.Escaped | 74/1596 → 50/1144 | 70/333 → 52/268 | 72/157 → 50/105 | 72/157 → 50/105 |
 | LoopKernel.Compound | 54/5880 → 36/2152 | 56/1307 → 40/599 | 54/784 → 36/204 | 54/784 → 36/204 |
 | RuntimeRow.Pitched | 82/1908 → 70/1876 | 128/5089 → 74/689 | 118/1811 → 72/180 | 118/1811 → 72/180 |
-| OperandCost.Products | 98/7908 → 58/1494 | 82/1135 → 70/325 | 76/365 → 56/174 | 76/365 → 56/174 |
-| OperandCost.Paired | 50/3696 → 42/1206 | 56/1149 → 50/285 | 50/329 → 42/138 | 50/329 → 42/138 |
+| OperandCost.Products | 98/7908 → 48/1418 | 82/1135 → 50/305 | 76/365 → 50/169 | 76/365 → 50/169 |
+| OperandCost.Paired | 50/3696 → 30/1130 | 56/1149 → 32/266 | 50/329 → 30/132 | 50/329 → 30/132 |
 | Filter.SignedSumXor | 40/2536 → 36/2020 | 42/793 → 40/666 | 40/332 → 36/267 | 40/332 → 36/267 |
 | Clamp.AbsSByte | 50/3754 → 36/2970 | 72/1822 → 36/979 | 64/1103 → 36/361 | 64/1103 → 36/361 |
 | Window.FourSigned | 62/7140 → 42/5592 | 66/2137 → 44/1491 | 64/908 → 44/520 | 64/908 → 44/520 |
@@ -1656,10 +1670,10 @@ Selected cases show bytes/cycles. Each row names the test suite and the fixture 
 | ArithmeticLoop.HighBits | 32/3892 → 28/3248 | 28/974 → 26/845 | 26/325 → 24/324 | 26/325 → 24/324 |
 | Clamp.DistanceWord | 46/7198 → 36/6094 | 74/3355 → 38/2259 | 72/1421 → 36/391 | 72/1421 → 36/391 |
 | EffectFlow.Observed | 112/5796 → 72/5008 | 114/1230 → 78/1167 | 108/574 → 72/466 | 108/574 → 72/466 |
-| Selection.WordTable | 46/84 → 40/72 | 128/30 → 36/15 | 128/13 → 38/5 | 128/13 → 38/5 |
+| Selection.WordTable | 46/84 → 38/68 | 128/30 → 36/15 | 128/13 → 38/5 | 128/13 → 38/5 |
 | RangeSelection.ArrayLoop | 840/7300 → 696/1838 | 838/1084 → 700/552 | 832/408 → 696/207 | 832/408 → 696/207 |
-| Unswitch.Changing | 62/2168 → 18/66 | 70/544 → 18/14 | 62/276 → 18/6 | 62/276 → 18/6 |
-| Sentinel.MaskedBins | 44/4068 → 38/4056 | 48/1241 → 36/979 | 44/331 → 36/264 | 44/331 → 36/264 |
+| Unswitch.Changing | 62/2168 → 16/66 | 70/544 → 16/14 | 62/276 → 16/6 | 62/276 → 16/6 |
+| Sentinel.MaskedBins | 44/4068 → 38/3804 | 48/1241 → 36/979 | 44/331 → 36/264 | 44/331 → 36/264 |
 | CallFlow.Sum | 50/1656 → 20/890 | 50/363 → 20/172 | 50/241 → 20/101 | 50/241 → 20/101 |
 | CallFlow.Swap | 56/1404 → 26/100 | 56/346 → 28/22 | 56/184 → 26/10 | 56/184 → 26/10 |
 | Unswitch.Rotate | 60/1902 → 26/1090 | 60/413 → 26/238 | 60/275 → 26/134 | 60/275 → 26/134 |
@@ -1670,7 +1684,7 @@ Selected cases show bytes/cycles. Each row names the test suite and the fixture 
 | Unswitch.Twin | 54/1506 → 30/1376 | 58/276 → 34/246 | 54/181 → 30/170 | 54/181 → 30/170 |
 | EffectFlow.Pressure | 90/4718 → 66/3942 | 94/904 → 66/692 | 90/631 → 66/461 | 90/631 → 66/461 |
 | Factor.Guard | 50/1586 → 32/928 | 62/363 → 34/183 | 50/209 → 32/106 | 50/209 → 32/106 |
-| Factor.Changing | 74/2702 → 28/94 | 86/623 → 28/20 | 74/404 → 28/9 | 74/406 → 28/9 |
+| Factor.Changing | 74/2702 → 28/94 | 86/623 → 28/20 | 74/404 → 26/9 | 74/406 → 26/9 |
 | Flow.Loop | 36/1172 → 28/656 | 42/209 → 28/117 | 38/163 → 28/76 | 38/163 → 28/76 |
 | CallFlow.Sink | 38/174 → 24/94 | 38/39 → 24/20 | 38/15 → 24/8 | 38/15 → 24/8 |
 | Unswitch.Mix | 48/212 → 22/86 | 48/48 → 22/17 | 48/19 → 22/8 | 48/19 → 22/8 |

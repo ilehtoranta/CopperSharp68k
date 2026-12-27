@@ -152,9 +152,9 @@ public sealed class M68kRangeSelectionTests(ITestOutputHelper output)
     [CpuBudget(672, 138, 672, 29, 672, 13, 672, 13, nameof(RangeFixture.ZeroArraySize))]
     [CpuBudget(806, 240, 806, 54, 806, 21, 806, 21, nameof(RangeFixture.RuntimeArraySize))]
     [CpuBudget(10, 86, 10, 30, 10, 3, 10, 3, nameof(RangeFixture.Product))]
-    [CpuBudget(32, 250, 36, 65, 36, 12, 36, 12, nameof(RangeFixture.Signed))]
-    [CpuBudget(32, 240, 32, 43, 32, 8, 32, 8, nameof(RangeFixture.Unsigned))]
-    [CpuBudget(34, 258, 40, 68, 40, 14, 40, 14, nameof(RangeFixture.Negative))]
+    [CpuBudget(30, 242, 34, 64, 36, 12, 36, 12, nameof(RangeFixture.Signed))]
+    [CpuBudget(30, 232, 30, 42, 32, 8, 32, 8, nameof(RangeFixture.Unsigned))]
+    [CpuBudget(32, 250, 38, 67, 40, 14, 40, 14, nameof(RangeFixture.Negative))]
     public void ExecuteRangeFixture(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry)
     {

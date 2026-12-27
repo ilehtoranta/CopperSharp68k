@@ -833,11 +833,11 @@ internal sealed class M68kInstructionDataflow
 			}
 
 			if ((opcode & 0xFFC0) is 0x4A80 or 0x4A40 or 0x4A00 &&
-				((opcode >> 3) & 7) is 0 or 2 or 3 or 4 or 5)
+				((opcode & 63) < 8 || (opcode & 63) is >= 16 and <= 57))
 			{
 				AddEffectiveAddress(opcode, EffectiveAddressAccess.Read);
 				WriteMoveConditions();
-				_canRemoveWhenOutputsDead = ((opcode >> 3) & 7) is not (3 or 4);
+				_canRemoveWhenOutputsDead = ((opcode >> 3) & 7) is 0 or 2 or 5;
 				return;
 			}
 

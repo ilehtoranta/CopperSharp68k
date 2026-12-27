@@ -576,6 +576,7 @@ internal sealed partial class M68kPeepholeOptimizer
         const int limit = 32;
         Span<(int Opcode, int Index)> words = stackalloc (int, int)[limit];
         int pair = 1 | (1 << src), earliest = i, detached = -1;
+        bool pairedReturns = false;
         (int Opcode, int Index) side = default;
         for (int n = i - 1; n >= 0 && i - n <= limit; n--)
         {
@@ -615,7 +616,7 @@ internal sealed partial class M68kPeepholeOptimizer
                         M68kInstructionKind.Dbcc) ||
                     !TryGetBranch(op.Offset, out _) || op.TargetOffset is not int target ||
                     !TryGetInstructionIndex(code, target, out int to) ||
-                    to > i && to != detached && !ConstantExit(to)) return false;
+                    to > i && to != detached && !ConstantExit(to) && !TryPairReturns(n, to)) return false;
                 earliest = Math.Min(earliest, to);
             }
             int word = op.Opcode, extension = -1;
@@ -630,7 +631,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 !flow.PredecessorsOf(n).Any(p => p >= n && p < i) &&
                 CanFoldAcrossUnreferencedIlLabels(op.Offset, op.Offset + 2))
             {
-                if (detached >= 0) ApplyDataExchange(code[detached], side);
+                ApplyAlternative();
                 for (int p = n + 1; p < i; p++)
                     ApplyDataExchange(code[p], words[i - p - 1]);
                 MoveLabelsToOffset(copy.Offset, end, end);
@@ -649,7 +650,7 @@ internal sealed partial class M68kPeepholeOptimizer
                  (f.LiveDataBefore & 1) != 0 &&
                     !BitsAreUnobserved(flow, code, n, 0, uint.MaxValue, generatedOnly: false))) continue;
 
-            if (detached >= 0) ApplyDataExchange(code[detached], side);
+            ApplyAlternative();
             for (int p = n; p < i; p++)
                 ApplyDataExchange(code[p], words[i - p - 1]);
             MoveLabelsToOffset(copy.Offset, end, end);
@@ -657,6 +658,43 @@ internal sealed partial class M68kPeepholeOptimizer
             return true;
         }
         return false;
+
+        // A conditional step can have a separate MOVE and RTS for
+        // each outcome. Exchange both arms together only if the step
+        // is private and the second MOVE's flags are dead as well.
+        bool TryPairReturns(int guard, int arm)
+        {
+            if (detached >= 0 || last != i + 1 || arm != i + 2 || arm + 2 >= code.Count ||
+                code[guard].Kind != M68kInstructionKind.ConditionalBranch ||
+                flow.PredecessorsOf(arm) is not [var pred] || pred != guard ||
+                !HasOnlyLocalEntries(code[arm], code, [guard])) return false;
+            var step = code[arm];
+            var move = code[arm + 1];
+            var ret = code[arm + 2];
+            if (step.Offset != end + 2 || (step.Opcode & 0xF0FF) != (0x5080 | src) ||
+                !PlainOperand(step) || move.Offset != step.Offset + 2 ||
+                move.Opcode != copy.Opcode || !PlainOperand(move) ||
+                flow.PredecessorsOf(arm + 1) is not [var p] || p != arm ||
+                !HasOnlyLocalEntries(move, code, [arm]) || ret.Opcode != 0x4E75 ||
+                ret.Offset != move.Offset + 2 || !CanFoldAcrossUnreferencedIlLabels(move.Offset, ret.Offset) ||
+                _assembler.HasRequestedAlignmentInRange(end, ret.Offset + 2) ||
+                !flow.TryGetFacts(move.Offset, out var f) || (f.LiveDataAfter & (1 << src)) != 0 ||
+                (f.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
+                !TryExchangeDataFields(step, src, out side.Opcode, out side.Index)) return false;
+            detached = arm;
+            pairedReturns = true;
+            return true;
+        }
+
+        void ApplyAlternative()
+        {
+            if (detached < 0) return;
+            ApplyDataExchange(code[detached], side);
+            if (!pairedReturns) return;
+            int at = code[detached + 1].Offset;
+            MoveLabelsToOffset(at, at + 2, at + 2);
+            _buffer.RemoveBytes(at, 2);
+        }
 
         // A short alternative may follow RTS and branch back to a
         // common result. Include the operation only when this one

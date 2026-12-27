@@ -255,10 +255,12 @@ internal static partial class M68kMachineOptimizer
 				if (covered == (1 << home.Size) - 1) return Discard();
 				continue;
 			}
+			// A fixed guest or native read has no pointer to this
+			// unexposed home. Keep the read and its original ordering.
+			if (op.Uses is [var addr] && constants.Contains(addr) &&
+				(M68kMachineModuleOptimizer.IsNativeLongRead(op) ||
+				 op.Operation == Op.Call && M68kMachineModuleOptimizer.IsFixedAddressRead(op, module))) continue;
 			if (op.Operation != Op.Call) return false;
-			// A guest read has no pointer to an unexposed local.
-			if (M68kMachineModuleOptimizer.IsFixedAddressRead(op, module) &&
-				op.Uses is [var addr] && constants.Contains(addr)) continue;
 			if (DirectTarget(op) is not { } target ||
 				!writers.TryGetValue(target, out var writes) || !functions.TryGetValue(target, out var callee) ||
 				callee.Blocks is not [var body] || body.Instructions.Any(i => i.Operation == Op.Load ||

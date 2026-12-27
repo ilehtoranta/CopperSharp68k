@@ -119,22 +119,22 @@ public sealed class M68kArithmeticLoopTests(ITestOutputHelper output)
     [CpuBudget(30, 232, 14, 29, 14, 3, 14, 3, nameof(ArithmeticLoopFixture.TimesLeftSparse), true)]
     [CpuBudget(24, 150, 14, 29, 14, 3, 14, 3, nameof(ArithmeticLoopFixture.TimesLeftDense), true)]
     [CpuBudget(46, 606, 14, 48, 14, 3, 14, 3, nameof(ArithmeticLoopFixture.LargeDivisor), true)]
-    [CpuBudget(22, 70, 14, 45, 14, 3, 14, 3, nameof(ArithmeticLoopFixture.UnsignedLargeDivisor), true)]
+    [CpuBudget(20, 66, 14, 45, 14, 3, 14, 3, nameof(ArithmeticLoopFixture.UnsignedLargeDivisor), true)]
     [CpuBudget(38, 526, 16, 49, 16, 4, 16, 4, nameof(ArithmeticLoopFixture.LargeResidue), true)]
     [CpuBudget(6, 32, 6, 7, 6, 2, 6, 2, nameof(ArithmeticLoopFixture.UnitQuotient), true)]
     [CpuBudget(8, 38, 8, 8, 8, 3, 8, 3, nameof(ArithmeticLoopFixture.UnitResidue), true)]
     [CpuBudget(34, 356, 16, 46, 16, 4, 16, 4, nameof(ArithmeticLoopFixture.RemainderWord), true)]
     [CpuBudget(54, 418, 14, 50, 14, 5, 14, 5, nameof(ArithmeticLoopFixture.SignedWordPair), true)]
     [CpuBudget(40, 374, 16, 46, 16, 4, 16, 4, nameof(ArithmeticLoopFixture.UnsignedWordPair), true)]
-    [CpuBudget(28, 90, 18, 48, 18, 5, 18, 5, nameof(ArithmeticLoopFixture.HighPair), true)]
+    [CpuBudget(26, 86, 18, 48, 18, 5, 18, 5, nameof(ArithmeticLoopFixture.HighPair), true)]
     [CpuBudget(54, 870, 18, 51, 18, 5, 18, 5, nameof(ArithmeticLoopFixture.WideRemainderFirst), true)]
-    [CpuBudget(36, 868, 16, 46, 16, 4, 16, 4, nameof(ArithmeticLoopFixture.UnsignedWidePair), true)]
+    [CpuBudget(34, 864, 16, 46, 16, 4, 16, 4, nameof(ArithmeticLoopFixture.UnsignedWidePair), true)]
     [CpuBudget(32, 352, 12, 46, 12, 4, 12, 4, nameof(ArithmeticLoopFixture.DivideByThree), true)]
-    [CpuBudget(22, 154, 14, 45, 14, 3, 14, 3, nameof(ArithmeticLoopFixture.DivideHigh), true)]
+    [CpuBudget(20, 150, 14, 45, 14, 3, 14, 3, nameof(ArithmeticLoopFixture.DivideHigh), true)]
     [CpuBudget(44, 364, 14, 50, 14, 5, 14, 5, nameof(ArithmeticLoopFixture.SignedRemainder), true)]
     [CpuBudget(46, 842, 14, 48, 14, 3, 14, 3, nameof(ArithmeticLoopFixture.NegativeWideQuotient), true)]
     [CpuBudget(44, 222, 18, 51, 18, 5, 18, 5, nameof(ArithmeticLoopFixture.NegativeLargePair), true)]
-    [CpuBudget(22, 346, 16, 46, 16, 4, 16, 4, nameof(ArithmeticLoopFixture.NarrowQuotientRemainder), true)]
+    [CpuBudget(20, 342, 16, 46, 16, 4, 16, 4, nameof(ArithmeticLoopFixture.NarrowQuotientRemainder), true)]
     [CpuBudget(34, 102, 14, 48, 14, 3, 14, 3, nameof(ArithmeticLoopFixture.OnlyHighBit), true)]
     [CpuBudget(66, 1618, 24, 55, 24, 8, 24, 8, nameof(ArithmeticLoopFixture.VariableUnsignedQuotient), true)]
     [CpuBudget(64, 1562, 26, 56, 26, 9, 26, 9, nameof(ArithmeticLoopFixture.VariableUnsignedRemainder), true)]
@@ -143,7 +143,7 @@ public sealed class M68kArithmeticLoopTests(ITestOutputHelper output)
     [CpuBudget(82, 1528, 26, 59, 26, 9, 26, 9, nameof(ArithmeticLoopFixture.VariableSignedRemainder), true)]
     [CpuBudget(104, 1574, 28, 61, 28, 10, 28, 10, nameof(ArithmeticLoopFixture.VariableSignedPair), true)]
     [CpuBudget(8, 56, 8, 11, 8, 3, 8, 3, nameof(ArithmeticLoopFixture.AdjustedFactor), true)]
-    [CpuBudget(16, 66, 16, 14, 18, 5, 18, 5, nameof(ArithmeticLoopFixture.ByteWrapped), true)]
+    [CpuBudget(14, 58, 14, 13, 14, 5, 14, 5, nameof(ArithmeticLoopFixture.ByteWrapped), true)]
     [CpuBudget(14, 58, 14, 13, 14, 5, 14, 5, nameof(ArithmeticLoopFixture.WordWrapped), true)]
     [CpuBudget(16, 60, 16, 13, 16, 6, 16, 6, nameof(ArithmeticLoopFixture.DynamicByteSum), true)]
     [CpuBudget(14, 56, 14, 13, 14, 5, 14, 5, nameof(ArithmeticLoopFixture.DynamicShortSum), true)]
@@ -153,7 +153,14 @@ public sealed class M68kArithmeticLoopTests(ITestOutputHelper output)
     [CpuBudget(18, 78, 18, 17, 18, 5, 18, 5, nameof(ArithmeticLoopFixture.MinRemainderPair), true)]
     [CpuBudget(10, 40, 10, 11, 10, 4, 10, 4, nameof(ArithmeticLoopFixture.HighSigned), true)]
     [CpuBudget(18, 64, 14, 48, 14, 3, 14, 3, nameof(ArithmeticLoopFixture.DivideSignedWordBase), true)]
-    [CpuBudget(34, 112, 16, 49, 16, 4, 16, 4, nameof(ArithmeticLoopFixture.SignedWordBasePair), true)]
+    [CpuBudget(32, 100, 18, 51, 18, 5, 18, 5, nameof(ArithmeticLoopFixture.SignedWordRemainderFirst), true)]
+    [CpuBudget(32, 102, 16, 49, 16, 4, 16, 4, nameof(ArithmeticLoopFixture.NegativeWordBasePair), true)]
+    [CpuBudget(32, 100, 18, 51, 18, 5, 18, 5, nameof(ArithmeticLoopFixture.NegativeWordRemainderFirst), true)]
+    [CpuBudget(16, 56, 16, 46, 16, 4, 16, 4, nameof(ArithmeticLoopFixture.UnsignedWordBasePair), true)]
+    [CpuBudget(18, 60, 18, 48, 18, 5, 18, 5, nameof(ArithmeticLoopFixture.UnsignedWordRemainderFirst), true)]
+    [CpuBudget(26, 208, 18, 49, 20, 6, 20, 6, nameof(ArithmeticLoopFixture.BoundedUnsignedPair), true)]
+    [CpuBudget(24, 204, 20, 51, 22, 7, 22, 7, nameof(ArithmeticLoopFixture.BoundedUnsignedRemainderFirst), true)]
+    [CpuBudget(30, 96, 16, 49, 16, 4, 16, 4, nameof(ArithmeticLoopFixture.SignedWordBasePair), true)]
     [CpuBudget(12, 62, 10, 11, 10, 4, 10, 4, nameof(ArithmeticLoopFixture.HighSignedByte), true)]
     [CpuBudget(12, 58, 10, 11, 10, 4, 10, 4, nameof(ArithmeticLoopFixture.TopThree), true)]
     [CpuBudget(14, 62, 10, 12, 10, 4, 10, 4, nameof(ArithmeticLoopFixture.BottomThree), true)]
@@ -242,6 +249,13 @@ public sealed class M68kArithmeticLoopTests(ITestOutputHelper output)
                 nameof(ArithmeticLoopFixture.MinRemainderPair) => (uint)(signed % int.MinValue - signed / int.MinValue),
                 nameof(ArithmeticLoopFixture.HighSigned) => (uint)(signed >> 16),
                 nameof(ArithmeticLoopFixture.DivideSignedWordBase) => (uint)(signed / 65536),
+                nameof(ArithmeticLoopFixture.SignedWordRemainderFirst) => (uint)(signed % 65536 - signed / 65536),
+                nameof(ArithmeticLoopFixture.NegativeWordBasePair) => (uint)(signed / -65536 - signed % -65536),
+                nameof(ArithmeticLoopFixture.NegativeWordRemainderFirst) => (uint)(signed % -65536 - signed / -65536),
+                nameof(ArithmeticLoopFixture.UnsignedWordBasePair) => seed / 65536 - seed % 65536,
+                nameof(ArithmeticLoopFixture.UnsignedWordRemainderFirst) => seed % 65536 - seed / 65536,
+                nameof(ArithmeticLoopFixture.BoundedUnsignedPair) => (uint)(ushort)seed / 13 - (uint)(ushort)seed % 13,
+                nameof(ArithmeticLoopFixture.BoundedUnsignedRemainderFirst) => (uint)(ushort)seed % 13 - (uint)(ushort)seed / 13,
                 nameof(ArithmeticLoopFixture.SignedWordBasePair) => (uint)(signed / 65536 - signed % 65536),
                 nameof(ArithmeticLoopFixture.HighSignedByte) => (uint)(signed >> 24),
                 nameof(ArithmeticLoopFixture.TopThree) => seed >> 29,
@@ -782,6 +796,48 @@ public static class ArithmeticLoopFixture
     {
         int x = (int)APTR.ReadUInt32((APTR)0x2004, 0);
         return x / 65536 - x % 65536;
+    }
+
+    public static int SignedWordRemainderFirst()
+    {
+        int x = (int)APTR.ReadUInt32((APTR)0x2004, 0);
+        return x % 65536 - x / 65536;
+    }
+
+    public static int NegativeWordBasePair()
+    {
+        int x = (int)APTR.ReadUInt32((APTR)0x2004, 0);
+        return x / -65536 - x % -65536;
+    }
+
+    public static int NegativeWordRemainderFirst()
+    {
+        int x = (int)APTR.ReadUInt32((APTR)0x2004, 0);
+        return x % -65536 - x / -65536;
+    }
+
+    public static uint UnsignedWordBasePair()
+    {
+        uint x = APTR.ReadUInt32((APTR)0x2004, 0);
+        return x / 65536 - x % 65536;
+    }
+
+    public static uint UnsignedWordRemainderFirst()
+    {
+        uint x = APTR.ReadUInt32((APTR)0x2004, 0);
+        return x % 65536 - x / 65536;
+    }
+
+    public static uint BoundedUnsignedPair()
+    {
+        uint x = (ushort)APTR.ReadUInt32((APTR)0x2004, 0);
+        return x / 13 - x % 13;
+    }
+
+    public static uint BoundedUnsignedRemainderFirst()
+    {
+        uint x = (ushort)APTR.ReadUInt32((APTR)0x2004, 0);
+        return x % 13 - x / 13;
     }
 
     public static int HighSignedByte()

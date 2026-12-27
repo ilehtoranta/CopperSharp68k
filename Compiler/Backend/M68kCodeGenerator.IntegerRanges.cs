@@ -14,9 +14,9 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kCodeGenerator
 {
-	// Only narrow return kinds are explicitly normalized by the return emitter.
-	// A range inferred for a long expression alone does not establish that ABI fact.
-	private readonly Dictionary<CilMethodIdentity, CilStackValueKind> _normalizedReturns = new();
+	// Track the range actually established in D0 by the return emitter.
+	// An inferred range for an arbitrary narrow intermediate is insufficient.
+	private readonly Dictionary<CilMethodIdentity, (CilStackValueKind Kind, Bounds Range)> _normalizedReturns = new();
 
 	private void ReuseNormalizedReturns(M68kAllocatedFunction allocated)
 	{
@@ -38,14 +38,21 @@ internal sealed partial class M68kCodeGenerator
 						Origin: { SourceInstruction.Operand: int token } origin } ||
 					value != raw || origin.SourceInstruction.OpCode != OpCodes.Call ||
 					_module.ResolveMethodToken(token, origin.SourceMethod, origin.SourceInstruction.Offset)
-						.Definition is not { } target || !_normalizedReturns.TryGetValue(target.Identity, out var kind) ||
-					(allocated.Function.Values[input].Kind != allocated.Function.Values[output].Kind &&
-					 !(kind == CilStackValueKind.UnsignedByte && allocated.Function.Values[input].Kind == CilStackValueKind.UnsignedWord)))
+						.Definition is not { } target || !_normalizedReturns.TryGetValue(target.Identity, out var result))
 					continue;
-				if (conversion == OpCodes.Conv_U1 && kind == CilStackValueKind.UnsignedByte ||
-					conversion == OpCodes.Conv_I1 && kind == CilStackValueKind.SignedByte ||
-					conversion == OpCodes.Conv_U2 && kind is CilStackValueKind.UnsignedWord or CilStackValueKind.UnsignedByte ||
-					conversion == OpCodes.Conv_I2 && kind is CilStackValueKind.SignedWord or CilStackValueKind.SignedByte or CilStackValueKind.UnsignedByte)
+				var source = allocated.Function.Values[input].Kind;
+				// A copy of D0 can already have the width of its consumer.
+				// For a long return inspect the ABI value before that copy.
+				if (result.Kind == CilStackValueKind.Int32
+					? allocated.Function.Values[raw] is not { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long }
+					: source != allocated.Function.Values[output].Kind &&
+					!(result.Kind == CilStackValueKind.UnsignedByte && source == CilStackValueKind.UnsignedWord))
+					continue;
+				var range = result.Range;
+				if (conversion == OpCodes.Conv_U1 && range is { Minimum: >= 0, Maximum: <= byte.MaxValue } ||
+					conversion == OpCodes.Conv_I1 && range is { Minimum: >= sbyte.MinValue, Maximum: <= sbyte.MaxValue } ||
+					conversion == OpCodes.Conv_U2 && range.IsUnsignedWord ||
+					conversion == OpCodes.Conv_I2 && range.IsSignedWord)
 					_allocatedDeferredNormalizations.Add(convert.Id);
 			}
 		}
@@ -123,9 +130,9 @@ internal sealed partial class M68kCodeGenerator
 			var body = functions[id];
 			var kinds = body.Blocks.SelectMany(b => b.Instructions).Where(i => i.Operation == Op.Return)
 				.Select(i => i.Uses is [var v] ? body.Values[v].Kind : CilStackValueKind.Int32).Distinct().ToArray();
-			if (kinds is [var kind] && kind is CilStackValueKind.SignedByte or CilStackValueKind.UnsignedByte
-				or CilStackValueKind.SignedWord or CilStackValueKind.UnsignedWord)
-				_normalizedReturns[id] = kind;
+			if (kinds is [var kind] && kind != CilStackValueKind.BooleanByte &&
+				M68kIntegerRangeAnalysis.NarrowBounds(kind) is { } narrow)
+				_normalizedReturns[id] = (kind, narrow);
 			if (method.Signature.ReturnType.Size != 4) continue;
 			var ranges = new M68kIntegerRangeAnalysis(body, seeds.GetValueOrDefault(body));
 			var returns = body.Blocks.SelectMany(b => b.Instructions).Where(i => i.Operation == Op.Return);
@@ -134,8 +141,30 @@ internal sealed partial class M68kCodeGenerator
 			foreach (var (caller, op) in calls)
 				if (op.Definitions is [var resultId]) SeedBits(caller, resultId, shared);
 			if (Union(returns.Select(i => i.Uses is [var value] ? ranges.Get(value) : null)) is not { } result) continue;
+			// A full-width mask or logical right shift writes all of D0.
+			// Require such a definition on every return path. Defer the
+			// caller's matching conversion only after register allocation.
+			if (kinds is [CilStackValueKind.Int32] && result.IsUnsignedWord &&
+				returns.All(ret => ret.Uses is [var v] && WritesMaskedLong(v)))
+				_normalizedReturns[id] = (CilStackValueKind.Int32, result);
 			foreach (var (caller, op) in calls)
 				if (op.Definitions is [var output]) Seed(caller, output, result);
+
+			bool WritesMaskedLong(int v)
+			{
+				for (int step = 0; step < 8; step++)
+				{
+					if (body.Values[v] is not { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long } ||
+						!known.Definitions.TryGetValue(v, out var def)) return false;
+					if (def.Operation == Op.And ||
+						def.Operation == Op.Shift && def.SourceInstruction?.OpCode == OpCodes.Shr_Un) return true;
+					if (def is not { Operation: Op.Copy, Uses: [var source], MayThrow: false,
+							IsSafepoint: false, MemoryEffect: M68kMachineMemoryEffect.None } ||
+						def.TransportsManagedByrefOwner) return false;
+					v = source;
+				}
+				return false;
+			}
 		}
 		foreach (var body in seeds.Keys.Union(bitSeeds.Keys))
 			if (!body.HasExceptionHandlers && (body.Blocks.Count > 1 || bitSeeds.ContainsKey(body)))

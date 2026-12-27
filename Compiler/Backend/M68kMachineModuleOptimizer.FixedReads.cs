@@ -62,7 +62,8 @@ internal static partial class M68kMachineModuleOptimizer
 		var read = code[^2];
 		if (code[^1].Operation != M68kMachineOperation.Return || read.Definitions is not [var result] ||
 			code[^1].Uses is not [var output] || output != result ||
-			read.Uses is not [var address] || !IsFixedAddressRead(read, module)) return false;
+			read.Uses is not [var address] ||
+			!IsFixedAddressRead(read, module) && !IsNativeLongRead(read)) return false;
 		for (int n = code.Count - 3; n >= 0; n--)
 		{
 			var value = code[n];
@@ -80,6 +81,16 @@ internal static partial class M68kMachineModuleOptimizer
 		}
 		return false;
 	}
+
+	// The CIL builder may leave the width implicit on LDIND. Keep
+	// the original read, including its exception behavior. A volatile
+	// access or any nonzero offset needs a separate proof.
+	internal static bool IsNativeLongRead(M68kMachineInstruction op) =>
+		op.Operation == M68kMachineOperation.Load && op.LogicalCall is null &&
+		op.MemoryEffect == M68kMachineMemoryEffect.Read && !op.IsSafepoint && !op.RequiresLiveCallerFrame &&
+		op.MemorySize is 0 or 4 && op.MemoryOffset == 0 && op.Immediate == null &&
+		op.SourceInstruction is { IsVolatile: false, OpCode: var code } &&
+		(code == OpCodes.Ldind_U4 || code == OpCodes.Ldind_I4);
 
 	internal static bool IsFixedAddressRead(M68kMachineInstruction read, CompilationModule module) =>
 		read.Immediate != null &&

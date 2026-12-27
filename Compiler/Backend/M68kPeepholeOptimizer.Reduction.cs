@@ -504,8 +504,14 @@ internal sealed partial class M68kPeepholeOptimizer
     private sealed record ScanPredicate(int Inputs, List<int> Setup, List<int> Test, int Condition,
         int Scratch = 0);
 
-    private static ScanPredicate? PlanMaskTest(IReadOnlyList<M68kEmittedInstruction> code,
-        int at, int skip, StreamPointer input, int cursor)
+    // MOVEQ outside the loop and a register AND occupy the same
+    // two words as ANDI. Reuse an existing dead mask or sample
+    // register, never a new callee save. On the 040 and 060 ANDI
+    // is already one modeled cycle.
+    private bool UseRegisterMask => _cpu is M68kCpuTarget.M68000 or M68kCpuTarget.M68020;
+
+    private ScanPredicate? PlanMaskTest(IReadOnlyList<M68kEmittedInstruction> code,
+        int at, int skip, StreamPointer input, int cursor, bool shortEntry = false)
     {
         int condition = code[skip].Opcode >> 8 & 15;
         if (condition is not (6 or 7) || at + 3 > skip || input.Stride is not (1 or 2)) return null;
@@ -515,7 +521,7 @@ internal sealed partial class M68kPeepholeOptimizer
             code[at++].Opcode != (move | sample << 9 | input.LoadMode)) return null;
         int read = move | sample << 9 | 0x18 | cursor;
         int bits = 8 * input.Stride;
-        int mask, match = 0;
+        int mask, match = 0, scratch = -1;
         var literal = code[at++];
         if (literal.Opcode == (0x0800 | sample))
         {
@@ -530,6 +536,7 @@ internal sealed partial class M68kPeepholeOptimizer
             {
                 if (!TryReadLoopLimit(literal, out int temp, out mask) || temp == sample || at >= skip)
                     return null;
+                scratch = temp;
                 if (mask == 127 && code[at].Opcode == (0x5240 | temp)) { mask++; at++; }
                 if (at >= skip) return null;
                 var and = code[at++];
@@ -565,17 +572,29 @@ internal sealed partial class M68kPeepholeOptimizer
         int size = bits == 8 ? 0 : 0x40;
         // All selected bits are present exactly when the complemented
         // sample has none of them. Avoid a second immediate comparison.
+        var body = new List<int> { read };
         if (match == mask && match > 8)
-            return new(0, [], [read, 0x4600 | size | sample, 0x0200 | size | sample, mask],
-                condition, 1 << sample);
-        var body = new List<int> { read, 0x0200 | size | sample, mask };
+        {
+            body.Add(0x4600 | size | sample);
+            match = 0;
+        }
+        var setup = new List<int>();
+        int used = 1 << sample;
+        if (UseRegisterMask && (_cpu != M68kCpuTarget.M68020 || shortEntry) &&
+            scratch >= 0 && (bits == 8 || mask <= 127))
+        {
+            setup.Add(0x7000 | scratch << 9 | (mask & 255));
+            body.Add(0xC000 | sample << 9 | size | scratch);
+            used |= 1 << scratch;
+        }
+        else body.AddRange([0x0200 | size | sample, mask]);
         if (match is > 0 and <= 8) body.Add(0x5100 | (match & 7) << 9 | size | sample);
         else if (match != 0)
         {
             body.Add(0x0C00 | size | sample);
             body.Add(match);
         }
-        return new(0, [], body, condition, 1 << sample);
+        return new(0, setup, body, condition, used);
     }
 
     private static bool ReadMaskComparison(IReadOnlyList<M68kEmittedInstruction> code,

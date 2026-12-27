@@ -25,15 +25,28 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(64, 312, 62, 64, 62, 26, 62, 26, nameof(LocalClearFixture.Maybe))]
     [CpuBudget(58, 370, 58, 76, 58, 29, 58, 29, nameof(LocalClearFixture.Escape))]
     [CpuBudget(76, 414, 80, 91, 80, 34, 80, 34, nameof(LocalClearFixture.TwoHomes))]
-    [CpuBudget(54, 246, 54, 52, 54, 19, 54, 19, nameof(LocalClearFixture.Third))]
-    [CpuBudget(50, 224, 50, 48, 50, 16, 50, 16, nameof(LocalClearFixture.LastGap))]
-    [CpuBudget(46, 200, 46, 44, 46, 15, 46, 15, nameof(LocalClearFixture.MiddleField))]
+    [CpuBudget(52, 240, 52, 52, 52, 18, 52, 18, nameof(LocalClearFixture.Third))]
+    [CpuBudget(48, 218, 48, 48, 48, 15, 48, 15, nameof(LocalClearFixture.LastGap))]
+    [CpuBudget(44, 194, 44, 44, 44, 14, 44, 14, nameof(LocalClearFixture.MiddleField))]
     [CpuBudget(42, 170, 42, 42, 42, 18, 42, 18, nameof(LocalClearFixture.HighHalf))]
     [CpuBudget(52, 216, 50, 52, 50, 21, 50, 21, nameof(LocalClearFixture.LowHalf))]
     [CpuBudget(54, 198, 52, 49, 52, 22, 52, 22, nameof(LocalClearFixture.Joined))]
     [CpuBudget(50, 198, 50, 48, 50, 20, 50, 20, nameof(LocalClearFixture.DifferentWords))]
     [CpuBudget(42, 228, 42, 46, 42, 17, 42, 17, nameof(LocalClearFixture.AlwaysRead))]
     [CpuBudget(76, 430, 76, 88, 76, 32, 76, 32, nameof(LocalClearFixture.CopyBefore))]
+    [CpuBudget(42, 228, 42, 46, 42, 17, 42, 17, nameof(LocalClearFixture.NativeWhole))]
+    [CpuBudget(42, 228, 42, 46, 42, 17, 42, 17, nameof(LocalClearFixture.NativeReversed))]
+    [CpuBudget(32, 182, 32, 34, 32, 12, 32, 12, nameof(LocalClearFixture.NativeDirect))]
+    [CpuBudget(32, 182, 32, 34, 32, 12, 32, 12, nameof(LocalClearFixture.NativeTwoStores))]
+    [CpuBudget(36, 190, 36, 38, 36, 14, 36, 14, nameof(LocalClearFixture.NativeSecondOnly))]
+    [CpuBudget(44, 232, 42, 48, 42, 18, 42, 18, nameof(LocalClearFixture.NativeFirstOnly))]
+    [CpuBudget(60, 308, 58, 63, 58, 24, 58, 24, nameof(LocalClearFixture.NativeReadThen))]
+    [CpuBudget(56, 284, 54, 58, 54, 23, 54, 23, nameof(LocalClearFixture.NativeRepeatWrite))]
+    [CpuBudget(64, 312, 62, 64, 62, 26, 62, 26, nameof(LocalClearFixture.NativeMaybe))]
+    [CpuBudget(52, 240, 52, 52, 52, 18, 52, 18, nameof(LocalClearFixture.NativeThird))]
+    [CpuBudget(48, 218, 48, 48, 48, 15, 48, 15, nameof(LocalClearFixture.NativeLastGap))]
+    [CpuBudget(54, 198, 52, 49, 52, 22, 52, 22, nameof(LocalClearFixture.NativeJoined))]
+    [CpuBudget(76, 430, 76, 88, 76, 32, 76, 32, nameof(LocalClearFixture.NativeCopyBefore))]
     public void CompiledLocalClears(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()
@@ -45,7 +58,10 @@ public sealed partial class M68kLoadedCopyTests
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         output.WriteLine($"ASM {target} {name} {Convert.ToHexString(image.Code)}");
-        M68kBudgetChecks.AssertAllocation(image, savedBytes: name is
+        // Exercise the same reads and poisoned-frame expectations for
+        // pointer loads and for the corresponding guest memory helpers.
+        string scenario = name.StartsWith("Native", StringComparison.Ordinal) ? name[6..] : name;
+        M68kBudgetChecks.AssertAllocation(image, savedBytes: scenario is
             nameof(LocalClearFixture.ReadThen) or nameof(LocalClearFixture.Maybe) ? 4 : 0);
         var bus = new TraceBus();
         ResidentCodeSizeExecutionTests.LoadImage(image.Image, 0x10000).CopyTo(bus.Inner.Memory, 0x10000);
@@ -54,7 +70,7 @@ public sealed partial class M68kLoadedCopyTests
         foreach (uint x in new uint[] { 0, 1, 7, 0x7FFFFFFF, 0x80000000, uint.MaxValue })
         foreach (uint n in new uint[] { 0, 1, 0x1234FFFF, uint.MaxValue })
             Check(x, n);
-        uint stackBudget = name switch
+        uint stackBudget = scenario switch
         {
             nameof(LocalClearFixture.TwoHomes) or nameof(LocalClearFixture.CopyBefore) => 20,
             nameof(LocalClearFixture.Maybe) or nameof(LocalClearFixture.ReadThen) or
@@ -69,7 +85,7 @@ public sealed partial class M68kLoadedCopyTests
 
         void Check(uint x, uint n)
         {
-            uint expected = name switch
+            uint expected = scenario switch
             {
                 nameof(LocalClearFixture.Whole) => (x << 8) ^ n,
                 nameof(LocalClearFixture.Reversed) => (x << 8) ^ n,
@@ -110,7 +126,7 @@ public sealed partial class M68kLoadedCopyTests
             Assert.Equal(0x18004u, cpu.State.A[7]);
             Assert.Equal(expected, cpu.State.D[0]);
             peak = Math.Max(peak, (long)cpu.State.Cycles);
-            uint[] reads = name switch
+            uint[] reads = scenario switch
             {
                 nameof(LocalClearFixture.Reversed) or nameof(LocalClearFixture.TwoStores) => [0x3044u, 0x3040u],
                 nameof(LocalClearFixture.SecondOnly) => [0x3044u],
@@ -357,6 +373,103 @@ public static class LocalClearFixture
         Pair p = default;
         Pair q = p;
         Fill(ref p, X(), N());
+        return Read(ref p) ^ Read(ref q);
+    }
+
+    public static unsafe uint NativeWhole()
+    {
+        Pair p = default;
+        Fill(ref p, *(uint*)0x3040, *(uint*)0x3044);
+        return Read(ref p);
+    }
+
+    public static unsafe uint NativeReversed()
+    {
+        Pair p = default;
+        FillBackwards(*(uint*)0x3044, ref p, unchecked((uint)*(int*)0x3040));
+        return Read(ref p);
+    }
+
+    public static unsafe uint NativeDirect()
+    {
+        Pair p = default;
+        p.A = *(uint*)0x3040;
+        p.B = *(uint*)0x3044;
+        return Read(ref p);
+    }
+
+    public static unsafe uint NativeTwoStores()
+    {
+        Pair p = default;
+        p.B = *(uint*)0x3044;
+        p.A = *(uint*)0x3040;
+        return Read(ref p);
+    }
+
+    public static unsafe uint NativeSecondOnly()
+    {
+        Pair p = default;
+        p.B = *(uint*)0x3044;
+        return Read(ref p);
+    }
+
+    public static unsafe uint NativeFirstOnly()
+    {
+        Pair p = default;
+        Partial(ref p, *(uint*)0x3040);
+        return Read(ref p);
+    }
+
+    public static unsafe uint NativeReadThen()
+    {
+        Pair p = default;
+        ReadFirst(ref p, *(uint*)0x3040, *(uint*)0x3044);
+        return Read(ref p);
+    }
+
+    public static unsafe uint NativeRepeatWrite()
+    {
+        Pair p = default;
+        OnlyFirst(ref p, *(uint*)0x3040, *(uint*)0x3044);
+        return Read(ref p);
+    }
+
+    public static unsafe uint NativeMaybe()
+    {
+        Pair p = default;
+        Conditional(ref p, *(uint*)0x3040, *(uint*)0x3044);
+        return Read(ref p);
+    }
+
+    public static unsafe uint NativeThird()
+    {
+        Large p = default;
+        FillThree(ref p, *(uint*)0x3040, *(uint*)0x3044);
+        return ReadThree(ref p);
+    }
+
+    public static unsafe uint NativeLastGap()
+    {
+        Large p = default;
+        p.A = *(uint*)0x3040;
+        p.C = *(uint*)0x3044;
+        return ReadThree(ref p);
+    }
+
+    public static unsafe uint NativeJoined()
+    {
+        Halves p = default;
+        uint x = *(uint*)0x3040;
+        p.High = (ushort)(x >> 16);
+        p.Low = (ushort)x;
+        return ReadHalves(ref p);
+    }
+
+    public static unsafe uint NativeCopyBefore()
+    {
+        Pair p = default;
+        Pair q = p;
+        Fill(ref p, *(uint*)0x3040, *(uint*)0x3044);
         return Read(ref p) ^ Read(ref q);
     }
 }

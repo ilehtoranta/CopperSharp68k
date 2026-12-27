@@ -173,6 +173,10 @@ public sealed class M68kControlFlowCleanupTests
 	[InlineData("address", false)]
 	[InlineData("interior", false)]
 	[InlineData("branch", true)]
+	[InlineData("block-end", true)]
+	[InlineData("call-anchor", false)]
+	[InlineData("previous-entry", false)]
+	[InlineData("previous-anchor", false)]
 	[InlineData("different-effects", false)]
 	public void AdjacentReturnsRequireCompatiblePrivateEntries(string variant, bool merge)
 	{
@@ -181,10 +185,16 @@ public sealed class M68kControlFlowCleanupTests
 		{
 			var a = new M68kAssembler();
 			a.Mark(Entry);
-			bool conditional = variant is "branch" or "different-effects";
+			const string blockEnd = Entry + ":BB0009:end";
+			bool boundary = variant is "block-end" or "previous-entry" or "previous-anchor";
+			bool conditional = boundary || variant is "branch" or "different-effects" or "call-anchor";
 			if (conditional) a.EmitBranch(M68kCondition.Equal, Case);
 			a.EmitWord(0x7003);
+			if (variant == "previous-entry") a.Mark("other:entry");
+			if (variant == "previous-anchor") a.MarkAnalysisAnchor("call:prior");
 			a.EmitWord(0x4E75);
+			if (boundary) a.MarkAnalysisAnchor(blockEnd);
+			if (variant == "call-anchor") a.MarkAnalysisAnchor("call:next");
 			a.Mark(Case);
 			if (variant == "public") a.Mark("public_entry");
 			if (variant == "different-effects")
@@ -200,6 +210,7 @@ public sealed class M68kControlFlowCleanupTests
 			var linked = a.Link(Origin, new Dictionary<string, uint>());
 			Assert.Equal(merge ? 1 : 2, a.GetInstructionStream().Count(i => i.Opcode == 0x4E75));
 			Assert.Equal(0x4E75, ReadWord(linked.Bytes, linked.Labels[Case]));
+			if (boundary) Assert.Equal(linked.Labels[Case], linked.AnalysisAnchors[blockEnd]);
 			if (conditional)
 			{
 				if (merge) Assert.Equal("670270034E75", Convert.ToHexString(linked.Bytes));
@@ -915,10 +926,15 @@ public sealed class M68kControlFlowCleanupTests
 	private sealed record Snapshot(uint D0, uint D1, uint D2, uint A0, uint A6,
 		uint Stack, ushort Ccr, uint Stored, int Instructions);
 
-	private static Snapshot Execute(LinkedCode code, M68kCpuModel model,
+	// Each test owns a bus. Reset its RAM for every independent
+	// execution and construct a fresh CPU for each flags combination.
+	private TestBus? _bus;
+
+	private Snapshot Execute(LinkedCode code, M68kCpuModel model,
 		uint d0 = 0xA5A5_5A5A, uint d1 = 0x1234, uint d2 = 0xFFFF_FFFF, ushort flags = 0)
 	{
-		var bus = new TestBus(0x0010_0000);
+		var bus = _bus ??= new TestBus(0x0010_0000);
+		Array.Clear(bus.Memory);
 		code.Bytes.CopyTo(bus.Memory.AsSpan((int)Origin));
 		bus.WriteLong(Stack, Return);
 		bus.WriteLong(0x5004, 0x1234_5678);

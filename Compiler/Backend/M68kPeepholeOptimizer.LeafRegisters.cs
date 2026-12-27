@@ -240,6 +240,74 @@ internal sealed partial class M68kPeepholeOptimizer
         return false;
     }
 
+    // A masked return can keep its input in D0 on both paths. A
+    // private test and two identical exits need neither a saved
+    // copy of the input nor a separate restore on each path.
+    private bool TryPruneMaskedReturn(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 9 >= code.Count || (code[i].Opcode & 0xFFF8) != 0x2F00) return false;
+        int saved = code[i].Opcode & 7, pop = 0x201F | saved << 9;
+        var guard = code[i + 3];
+        var first = code[i + 5];
+        var alt = code[i + 6];
+        var last = code[i + 9];
+        int copy = code[i + 7].Opcode;
+        if (saved < 2 || code[i + 1].Opcode != (0x2000 | saved << 9) ||
+            code[i + 2].Opcode != 0x4A81 || guard.Kind != M68kInstructionKind.ConditionalBranch ||
+            (guard.Opcode >> 8 & 15) is not (6 or 7 or 10 or 11) ||
+            guard.TargetOffset != alt.Offset || !TryGetBranch(guard.Offset, out var jump) ||
+            code[i + 4].Opcode != pop || first.Opcode != 0x4E75 || alt.Opcode != 0x7000 ||
+            copy != (0x1000 | saved) && copy != (0x3000 | saved) ||
+            code[i + 8].Opcode != pop || last.Opcode != 0x4E75 ||
+            _assembler.TryGetInstructionEffects(first.Offset, out var a) !=
+                _assembler.TryGetInstructionEffects(last.Offset, out var b) || a != b ||
+            !flow.TryGetFacts(last.Offset, out var exit) ||
+            exit.LiveConditionsBefore != M68kConditionCodeSet.None) return false;
+
+        int start = code[i].Offset, end = last.Offset + 2;
+        if (HasNamedEntry(start, end) || _assembler.HasReturnAddressInRange(start + 1, end) ||
+            _assembler.HasRequestedAlignmentInRange(start + 1, end)) return false;
+        for (int n = i; n <= i + 9; n++)
+        {
+            var op = code[n];
+            if (!op.IsDecoded || HasInternalLabel(op) || HasAddressFixup(op) ||
+                n != i + 5 && n != i + 9 && _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+            if (n == i) continue;
+            if (code[n - 1].Offset + code[n - 1].Length != op.Offset ||
+                flow.PredecessorsOf(n) is not [var prior] || prior != (n == i + 6 ? i + 3 : n - 1) ||
+                !HasOnlyLocalEntries(op, code, [prior])) return false;
+        }
+
+        // Invert the branch so the unmodified input goes directly
+        // to the common return. Keep both ABI annotations identical.
+        string label = $"generated:mask-return:{start:X}";
+        if (_buffer.Labels.ContainsKey(label)) return false;
+        _assembler.AddGeneratedBranchLabel(label, last.Offset);
+        _referencedLabelNames.Add(label);
+        _unrelocatableLabelNames.Add(label);
+        _buffer.Branches[_buffer.Branches.IndexOf(jump)] = jump with { Target = label };
+        _buffer.WriteWord(guard.Offset, guard.Opcode ^ 0x0100);
+        if (_cpu is M68kCpuTarget.M68000 or M68kCpuTarget.M68020 && (exit.LiveDataBefore & 2) == 0)
+        {
+            _buffer.WriteWord(alt.Offset, 0x2200);
+            _buffer.WriteWord(alt.Offset + 2, 0x7000);
+            _buffer.WriteWord(alt.Offset + 4, (copy & ~7) | 1);
+        }
+        else
+        {
+            _buffer.WriteWord(alt.Offset, 0x0280);
+            _buffer.WriteWord(alt.Offset + 2, 0);
+            _buffer.WriteWord(alt.Offset + 4, (copy & 0xF000) == 0x1000 ? 255 : 65535);
+        }
+        MoveLabelsToOffset(alt.Offset + 2, last.Offset, alt.Offset);
+        MoveLabelsToOffset(code[i + 4].Offset, alt.Offset, last.Offset);
+        _buffer.RemoveBytes(code[i + 4].Offset, 4);
+        MoveLabelsToOffset(start + 2, start + 4, start);
+        _buffer.RemoveBytes(start, 4);
+        return true;
+    }
+
     // In a guarded min/max, all exits can use D0. The save and
     // restore in each arm only protected a copy of the input. If
     // the guard already subtracted from D0, compensate on the

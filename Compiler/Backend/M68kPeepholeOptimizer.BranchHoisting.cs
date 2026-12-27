@@ -7,6 +7,182 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // When the taken arm follows RTS, invert the guard and share
+    // the final RTS. Restrict this to cores where both branch paths
+    // have the same modeled cost and to short, single-entry arms.
+    private bool TryShareGuardedReturn(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (_cpu is not (M68kCpuTarget.M68040 or M68kCpuTarget.M68060) ||
+            i + 3 >= code.Count || code[i].Kind != M68kInstructionKind.ConditionalBranch ||
+            code[i + 1].Opcode != 0x4E75) return false;
+        var guard = code[i];
+        var first = code[i + 1];
+        if (guard.TargetOffset != first.Offset + 2 || !guard.IsDecoded ||
+            guard.Offset + guard.Length != first.Offset || (guard.Opcode >> 8 & 15) < 2 ||
+            (guard.Opcode & 0xF000) != 0x6000 || !TryGetBranch(guard.Offset, out var jump) ||
+            HasInternalLabel(guard) || _assembler.TryGetInstructionEffects(guard.Offset, out _)) return false;
+        for (int n = i + 1; n < code.Count && n <= i + 5; n++)
+        {
+            var op = code[n];
+            if (op.Offset != code[n - 1].Offset + code[n - 1].Length ||
+                !op.IsDecoded || HasInternalLabel(op) || HasAddressFixup(op) ||
+                flow.PredecessorsOf(n) is not [var from] || from != (n == i + 2 ? i : n - 1) ||
+                !HasOnlyLocalEntries(op, code, [from])) return false;
+            if (n == i + 1) continue;
+            if (op.Opcode != 0x4E75)
+            {
+                if (!PlainOperand(op)) return false;
+                continue;
+            }
+            if (n == i + 2 || op.Kind != M68kInstructionKind.Return ||
+                _assembler.TryGetInstructionEffects(first.Offset, out var left) !=
+                    _assembler.TryGetInstructionEffects(op.Offset, out var right) || left != right ||
+                _assembler.HasRequestedAlignmentInRange(first.Offset, op.Offset + 2)) return false;
+            string label = $"generated:shared-rts:{guard.Offset:X}";
+            if (_buffer.Labels.ContainsKey(label)) return false;
+            _assembler.AddGeneratedBranchLabel(label, op.Offset);
+            _referencedLabelNames.Add(label);
+            _unrelocatableLabelNames.Add(label);
+            _buffer.Branches[_buffer.Branches.IndexOf(jump)] = jump with { Target = label };
+            _buffer.WriteWord(guard.Offset, guard.Opcode ^ 0x0100);
+            MoveLabelsToOffset(first.Offset, first.Offset + 2, op.Offset);
+            _buffer.RemoveBytes(first.Offset, 2);
+            return true;
+        }
+        return false;
+    }
+
+    // After two independent loads a short conditional can select
+    // a quick step, one of two increments, a masked shift or the
+    // width of a copy. Preserve the width and order of both reads.
+    private bool TryFoldLoadedChoice(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 6 >= code.Count || (code[i].Opcode & 0xF1C0) != 0x2000 ||
+            (code[i + 1].Opcode & 0xF1C0) != 0x2000) return false;
+        var load = code[i];
+        var test = code[i + 1];
+        var guard = code[i + 2];
+        var left = code[i + 3];
+        int value = load.Opcode >> 9 & 7, result = test.Opcode >> 9 & 7;
+        bool masked = left.Opcode == (0x0280 | value);
+        bool optional = (left.Opcode & 0xF0FF) == (0x5080 | value);
+        int j = i + (masked ? 5 : 4);
+        bool narrow = left.Opcode == (0x7000 | result << 9) &&
+            code[i + 4].Opcode == (0x3000 | result << 9 | value);
+        int common = narrow ? i + 3 : j;
+        int tail = j + (optional ? 2 : 3);
+        if (value == result || tail >= code.Count ||
+            (load.Opcode & 63) is < 16 or > 57 || (test.Opcode & 63) is < 16 or > 57 ||
+            guard.Kind != M68kInstructionKind.ConditionalBranch ||
+            (guard.Opcode >> 8 & 15) is not (6 or 7 or 10 or 11) ||
+            !PlainOperand(load) || !PlainOperand(test) ||
+            !flow.TryGetFacts(test.Offset, out var input) || input.Effects.IsBarrier ||
+            (input.Effects.UsesData & ((1 << value) | (1 << result))) != 0 ||
+            !TryGetBranch(guard.Offset, out _)) return false;
+
+        var join = code[j];
+        var ret = code[j + 1];
+        var right = code[j + 2];
+        var back = code[tail];
+        int end = back.Offset + back.Length;
+        if (guard.TargetOffset != right.Offset || ret.Opcode != 0x4E75 ||
+            ret.Kind != M68kInstructionKind.Return ||
+            back.Kind != M68kInstructionKind.UnconditionalBranch || back.TargetOffset != code[common].Offset ||
+            !TryGetBranch(back.Offset, out var repeat) ||
+            !flow.TryGetFacts(ret.Offset, out var output) || (output.LiveDataBefore & (1 << value)) != 0 ||
+            _assembler.HasReturnAddressInRange(load.Offset + 1, end) ||
+            _assembler.HasRequestedAlignmentInRange(load.Offset + 1, end) ||
+            RisksLoopPadding(end, back.Length + (masked ? 8 : optional ? 2 : 0))) return false;
+        for (int n = i + 1; n <= tail; n++)
+        {
+            var op = code[n];
+            var incoming = flow.PredecessorsOf(n);
+            int prior = n == j + 2 ? i + 2 : n - 1;
+            if (!op.IsDecoded || code[n - 1].Offset + code[n - 1].Length != op.Offset ||
+                HasInternalLabel(op) || HasAddressFixup(op) ||
+                n != j + 1 && _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                incoming.Count != (n == common ? 2 : 1) || !incoming.Contains(prior) ||
+                n == common && !incoming.Contains(tail) || !HasOnlyLocalEntries(op, code, incoming))
+                return false;
+        }
+        var shift = code[i + 4];
+        if (narrow)
+        {
+            // Replace the mask and jump back to the word copy with
+            // a byte copy. Keep both longword loads intact. A memory
+            // TST can split a device read into separate word accesses.
+            if (right.Opcode != (0x0280 | value) || right.ExtensionLong != 255 ||
+                (output.LiveConditionsBefore & M68kConditionCodeSet.Negative) != 0) return false;
+            _buffer.Branches.Remove(repeat);
+            _buffer.WriteWord(right.Offset, left.Opcode);
+            _buffer.WriteWord(right.Offset + 2, 0x1000 | result << 9 | value);
+            _buffer.WriteWord(right.Offset + 4, 0x4E75);
+            if (_assembler.TryGetInstructionEffects(ret.Offset, out var exit))
+                _assembler.SetInstructionEffects(right.Offset + 4, exit);
+            MoveLabelsToOffset(back.Offset, end, right.Offset + 4);
+            _buffer.RemoveBytes(back.Offset, back.Length);
+            return true;
+        }
+        if (optional)
+        {
+            if (join.Opcode != (0x2000 | result << 9 | value) ||
+                output.LiveConditionsBefore != M68kConditionCodeSet.None) return false;
+        }
+        else if (masked)
+        {
+            if (right.Opcode != left.Opcode || right.ExtensionLong != left.ExtensionLong ||
+                (shift.Opcode & 0xF0FF) != (0xE088 | value) ||
+                join.Opcode != (0x2000 | result << 9 | value) ||
+                output.LiveConditionsBefore != M68kConditionCodeSet.None) return false;
+        }
+        else if (join.Opcode != (0xD080 | result << 9 | value) ||
+            !SmallAdd(left) || !SmallAdd(right)) return false;
+
+        _buffer.WriteWord(load.Offset, (load.Opcode & 0xF1FF) | result << 9);
+        _buffer.WriteWord(test.Offset, (test.Opcode & 0xF1FF) | value << 9);
+        _buffer.Branches.Remove(repeat);
+        if (optional)
+        {
+            // The alternate arm contains only a branch back to the
+            // result copy. The conditional can now target RTS directly.
+            _buffer.WriteWord(left.Offset, (left.Opcode & ~7) | result);
+            MoveLabelsToOffset(back.Offset, end, ret.Offset);
+            _buffer.RemoveBytes(back.Offset, back.Length);
+        }
+        else if (masked)
+        {
+            // Compute the common mask once, before the second load
+            // supplies the condition. Both arms can share the return.
+            _buffer.WriteWord(left.Offset, 0x0280 | result);
+            _buffer.WriteWord(shift.Offset, (shift.Opcode & ~7) | result);
+            MoveLabelsToOffset(right.Offset, end, ret.Offset);
+            _buffer.RemoveBytes(right.Offset, end - right.Offset);
+            _buffer.RotateCodeRanges(test.Offset, left.Offset, shift.Offset, Place, (_, at) => Place(at));
+        }
+        else
+        {
+            // Replace the backwards BRA with an identical return so
+            // neither arm has to jump over the other.
+            _buffer.WriteWord(left.Offset, 0x5080 | (left.Opcode & 7) << 9 | result);
+            _buffer.WriteWord(right.Offset, 0x5080 | (right.Opcode & 7) << 9 | result);
+            _buffer.WriteWord(back.Offset, 0x4E75);
+            if (_assembler.TryGetInstructionEffects(ret.Offset, out var effects))
+                _assembler.SetInstructionEffects(back.Offset, effects);
+            if (back.Length == 4) _buffer.RemoveBytes(back.Offset + 2, 2);
+        }
+        MoveLabelsToOffset(join.Offset, ret.Offset, ret.Offset);
+        _buffer.RemoveBytes(join.Offset, 2);
+        return true;
+
+        bool SmallAdd(M68kEmittedInstruction op) =>
+            (op.Opcode & 0xFF00) == (0x7000 | result << 9) && (op.Opcode & 255) is >= 1 and <= 8;
+
+        int Place(int at) => at < test.Offset || at >= shift.Offset ? at :
+            at == left.Offset ? shift.Offset : at < left.Offset ? at + left.Length : at - (left.Offset - test.Offset);
+    }
+
     // A shifted value and a test of its original low bit can share the
     // shift's carry. On the clear path C and V are zero and N/Z already
     // describe the result. EORI and ORI also leave the shifted bit in X.

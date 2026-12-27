@@ -15,8 +15,8 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kPathTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(28, 88, 26, 17, 28, 7, 28, 7, nameof(PathFixture.Thread))]
-    [CpuBudget(54, 266, 54, 54, 54, 25, 54, 25, nameof(PathFixture.Guard))]
+    [CpuBudget(26, 84, 26, 17, 28, 7, 28, 7, nameof(PathFixture.Thread))]
+    [CpuBudget(52, 266, 52, 54, 52, 25, 52, 25, nameof(PathFixture.Guard))]
     [CpuBudget(24, 152, 24, 32, 24, 13, 24, 13, nameof(PathFixture.Uniform))]
     [CpuBudget(44, 194, 44, 45, 44, 21, 44, 21, nameof(PathFixture.Mixed))]
     [CpuBudget(24, 152, 24, 32, 24, 13, 24, 13, nameof(PathFixture.Masked))]

@@ -249,6 +249,114 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // A compact literal may already have its own register. Moving
+    // it ahead of an independent read leaves the same constant live.
+    // Keep the memory operand in the comparison and reverse its test.
+    private bool TryCompareLoadedConstant(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow, int temp, int size)
+    {
+        if (i + 3 >= code.Count || (code[i + 1].Opcode & 0xF100) != 0x7000) return false;
+        var load = code[i];
+        var literal = code[i + 1];
+        var compare = code[i + 2];
+        int reg = literal.Opcode >> 9 & 7;
+        if (reg == temp || compare.Opcode != (0xB000 | temp << 9 | size << 6 | reg) ||
+            !CanFoldOperands(load, literal) || !CanFoldOperands(literal, compare) ||
+            !flow.TryGetFacts(compare.Offset, out var f) ||
+            (f.LiveDataAfter & (1 << temp)) != 0 &&
+            !BitsAreUnobserved(flow, code, i + 3, temp, uint.MaxValue, generatedOnly: false) ||
+            !TryReverseConsumer(compare, code[i + 3], flow, out int reversed) ||
+            !CanFoldAcrossUnreferencedIlLabels(load.Offset, code[i + 3].Offset) ||
+            RisksLoopPadding(compare.Offset + 2, 2)) return false;
+
+        // A brief index can use the literal register's old value.
+        // Leave that register alone if it dies after the compare.
+        if ((load.Opcode & 0x38) == 0x30 && (load.ExtensionWord >> 12) == reg)
+        {
+            if ((f.LiveDataAfter & (1 << reg)) != 0) return false;
+            reg = temp;
+        }
+        _buffer.WriteWord(load.Offset, (literal.Opcode & 0xF1FF) | reg << 9);
+        _buffer.WriteWord(load.Offset + 2, 0xB000 | reg << 9 | size << 6 | (load.Opcode & 63));
+        if (load.Length == 4) _buffer.WriteWord(load.Offset + 4, load.ExtensionWord);
+        if (load.Length == 6)
+        {
+            _buffer.WriteWord(load.Offset + 4, (int)(load.ExtensionLong >> 16));
+            _buffer.WriteWord(load.Offset + 6, (ushort)load.ExtensionLong);
+        }
+        _buffer.WriteWord(code[i + 3].Offset, reversed);
+        MoveLabelsToOffset(literal.Offset, compare.Offset + 2, load.Offset);
+        _buffer.RemoveBytes(compare.Offset, 2);
+        return true;
+    }
+
+    // Fold a materialized 0/1 into a guarded quick increment. For a
+    // comparison of two loads, consume the second as the CMP source
+    // and keep the first in the actual result register throughout.
+    private bool TryFoldBooleanStep(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        int set = code[i].Opcode, flag = set & 7, condition = set >> 8 & 15;
+        if ((set & 0xF0F8) != 0x50C0 || condition < 2 || i + 3 >= code.Count) return false;
+        int one = code[i + 1].Opcode, normalize = code[i + 2].Opcode;
+        int boolean = one >> 9 & 7;
+        if (one == (0x49C0 | flag) && normalize == (0x4480 | flag)) boolean = flag;
+        else if (one != (0x7001 | boolean << 9) || boolean == flag ||
+            normalize != (0xC000 | boolean << 9 | flag)) return false;
+
+        if (condition == 5 && i > 0 && TryReturnCarry(code, i, flag, boolean, flow)) return true;
+
+        if (i + 4 >= code.Count) return false;
+        var sum = code[i + 3];
+        int result = sum.Opcode >> 9 & 7, other = sum.Opcode & 7;
+        bool direct = other == boolean;
+        if (result == other || (sum.Opcode & 0xF1F8) != 0xD080 && (!direct || (sum.Opcode & 0xF1F8) != 0x9080) ||
+            !direct && result != boolean || (direct ? result : other) == flag ||
+            !flow.TryGetFacts(sum.Offset, out var output) || output.LiveConditionsAfter != M68kConditionCodeSet.None ||
+            (output.LiveDataAfter & ((1 << flag) | (1 << other)) & ~(1 << result)) != 0) return false;
+
+        int start = i, branch = code[i].Offset, end = sum.Offset + 2;
+        if (!direct)
+        {
+            if (i < 2) return false;
+            var compare = code[i - 1];
+            if ((compare.Opcode & 0xFFC0) != (0xB080 | other << 9)) return false;
+            bool separate = (compare.Opcode & 63) == result;
+            start = i - (separate ? 3 : 2);
+            if (start < 0 || (code[start].Opcode & 0xFFC0) != (0x2000 | other << 9)) return false;
+            var operand = code[start + 1];
+            if (separate && (operand.Opcode & 0xFFC0) != (0x2000 | result << 9) ||
+                (operand.Opcode & 63) is < 16 or > 57 ||
+                !flow.TryGetFacts(operand.Offset, out var source) || source.Effects.IsBarrier ||
+                (operand.Opcode & 0x38) == 0x30 && ((operand.ExtensionWord & 0x8000) == 0 &&
+                    (operand.ExtensionWord >> 12 == result || operand.ExtensionWord >> 12 == other)) ||
+                (source.Effects.UsesAddress & 128) != 0) return false;
+            branch = operand.Offset + operand.Length;
+        }
+
+        string label = $"generated:step-exit:{branch:X}";
+        if (_buffer.Labels.ContainsKey(label) || RisksLoopPadding(end, end - branch - 4) ||
+            _assembler.HasRequestedAlignmentInRange(code[start].Offset + 1, end)) return false;
+        for (int n = start; n < i + 3; n++)
+            if (!CanFoldOperands(code[n], code[n + 1])) return false;
+        if (!direct)
+        {
+            var load = code[start];
+            var source = code[start + 1];
+            _buffer.WriteWord(load.Offset, (load.Opcode & 0xF1FF) | result << 9);
+            _buffer.WriteWord(source.Offset, 0xB080 | result << 9 | (source.Opcode & 63));
+        }
+        MoveLabelsToOffset(branch + 2, end, branch);
+        _buffer.WriteWord(branch, 0x6002 | (condition ^ 1) << 8);
+        _buffer.WriteWord(branch + 2, (sum.Opcode >> 12 == 13 ? 0x5280 : 0x5380) | result);
+        _buffer.RemoveBytes(branch + 4, end - branch - 4);
+        _assembler.AddGeneratedBranchLabel(label, branch + 4);
+        _buffer.Branches.Add(new BranchFixup(branch, label, CanRelaxToShort: false));
+        _referencedLabelNames.Add(label);
+        _unrelocatableLabelNames.Add(label);
+        return true;
+    }
+
     private bool TryReverseMemoryComparison(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow, int temp, int size)
     {

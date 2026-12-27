@@ -58,7 +58,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(28, 130, 28, 25, 28, 11, 28, 11, nameof(InvariantSumFixture.PureSeed))]
     [CpuBudget(14, 68, 14, 14, 14, 6, 14, 6, nameof(InvariantSumFixture.FixedValue))]
     [CpuBudget(22, 644, 22, 161, 22, 49, 22, 49, nameof(InvariantSumFixture.Reload))]
-    [CpuBudget(40, 948, 38, 191, 40, 95, 40, 95, nameof(InvariantSumFixture.MixedIndex))]
+    [CpuBudget(38, 912, 38, 191, 40, 95, 40, 95, nameof(InvariantSumFixture.MixedIndex))]
     [CpuBudget(12, 58, 12, 13, 14, 4, 14, 4, nameof(InvariantSumFixture.PlainIndex))]
     [CpuBudget(32, 720, 32, 171, 32, 69, 32, 69, nameof(InvariantSumFixture.Side))]
     [CpuBudget(12, 60, 12, 13, 12, 5, 12, 5, nameof(InvariantSumFixture.SignedFixed))]

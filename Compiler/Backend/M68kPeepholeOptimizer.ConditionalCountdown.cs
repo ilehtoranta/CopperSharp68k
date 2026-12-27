@@ -288,7 +288,7 @@ internal sealed partial class M68kPeepholeOptimizer
         void Write(int word) { _buffer.WriteWord(at, word); at += 2; }
     }
 
-    private static ScanPredicate? PlanSingleScan(IReadOnlyList<M68kEmittedInstruction> code,
+    private ScanPredicate? PlanSingleScan(IReadOnlyList<M68kEmittedInstruction> code,
         int first, int stop, int index, int bound, int limit, int liveAddress, int liveData,
         M68kInstructionDataflow flow)
     {
@@ -298,7 +298,9 @@ internal sealed partial class M68kPeepholeOptimizer
         int basis = 1 << input.Base, live = liveData | liveAddress << 8;
         int cursor = input.Base >= 8 && (live & basis) == 0 ? input.Base - 8 : input.Cursor;
         if (cursor + 8 == input.Base && (live & basis) != 0) return null;
-        var predicate = PlanMaskTest(code, pos, stop, input, cursor);
+        // A short zero-length guard can accommodate a preloaded mask
+        // without adding a word of alignment padding to the 020 loop.
+        var predicate = PlanMaskTest(code, pos, stop, input, cursor, shortEntry: true);
         if (predicate == null && bound >= 0)
             predicate = PlanSampleTest(code, pos, stop, input, cursor);
         if (predicate == null) return null;

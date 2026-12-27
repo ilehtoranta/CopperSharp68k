@@ -165,8 +165,8 @@ public sealed class M68kTraversalTests(ITestOutputHelper output)
     [CpuBudget(20, 60, 20, 14, 20, 5, 20, 5, nameof(TraversalFixture.Range))]
     [CpuBudget(24, 76, 24, 17, 24, 8, 24, 8, nameof(TraversalFixture.Bounded))]
     [CpuBudget(20, 60, 20, 14, 20, 5, 20, 5, nameof(TraversalFixture.Outside))]
-    [CpuBudget(24, 72, 22, 15, 24, 7, 24, 7, nameof(TraversalFixture.Interval))]
-    [CpuBudget(20, 60, 18, 13, 20, 5, 20, 5, nameof(TraversalFixture.Inclusive))]
+    [CpuBudget(22, 68, 22, 15, 24, 7, 24, 7, nameof(TraversalFixture.Interval))]
+    [CpuBudget(18, 56, 18, 13, 20, 5, 20, 5, nameof(TraversalFixture.Inclusive))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()

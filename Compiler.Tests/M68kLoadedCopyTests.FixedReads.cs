@@ -34,11 +34,30 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(16, 128, 16, 28, 16, 9, 16, 9, nameof(FixedReadFixture.TwiceHeld))]
     [CpuBudget(20, 140, 20, 31, 20, 10, 20, 10, nameof(FixedReadFixture.TwiceFar))]
     [CpuBudget(16, 72, 16, 14, 16, 5, 16, 5, nameof(FixedReadFixture.TwiceThenWrite))]
-    [CpuBudget(16, 74, 16, 15, 16, 5, 16, 5, nameof(FixedReadFixture.ThreeReads))]
+    [CpuBudget(14, 68, 14, 15, 14, 4, 14, 4, nameof(FixedReadFixture.ThreeReads))]
     [CpuBudget(20, 104, 20, 24, 20, 8, 20, 8, nameof(FixedReadFixture.OneOrTwo))]
     [CpuBudget(10, 50, 10, 11, 10, 3, 10, 3, nameof(FixedReadFixture.AddNearPair))]
     [CpuBudget(18, 80, 18, 15, 18, 6, 18, 6, nameof(FixedReadFixture.Intervening))]
     [CpuBudget(10, 50, 10, 11, 10, 3, 10, 3, nameof(FixedReadFixture.TwiceWithOffset))]
+    [CpuBudget(10, 50, 10, 11, 10, 3, 10, 3, nameof(FixedReadFixture.RawSum))]
+    [CpuBudget(10, 50, 10, 11, 10, 3, 10, 3, nameof(FixedReadFixture.RawDifference))]
+    [CpuBudget(10, 50, 10, 11, 10, 3, 10, 3, nameof(FixedReadFixture.RawSigned))]
+    [CpuBudget(12, 54, 12, 12, 12, 3, 12, 3, nameof(FixedReadFixture.RawHigh))]
+    [CpuBudget(10, 48, 10, 10, 10, 3, 10, 3, nameof(FixedReadFixture.RawDiscard))]
+    [CpuBudget(10, 48, 10, 10, 10, 3, 10, 3, nameof(FixedReadFixture.RawAgain))]
+    [CpuBudget(12, 56, 12, 11, 12, 4, 12, 4, nameof(FixedReadFixture.RawTwice))]
+    [CpuBudget(10, 50, 10, 11, 10, 3, 10, 3, nameof(FixedReadFixture.RawPair))]
+    [CpuBudget(14, 68, 14, 15, 14, 4, 14, 4, nameof(FixedReadFixture.RawThree))]
+    [CpuBudget(18, 80, 18, 15, 18, 6, 18, 6, nameof(FixedReadFixture.RawBetween))]
+    [CpuBudget(16, 72, 16, 14, 16, 5, 16, 5, nameof(FixedReadFixture.RawWrite))]
+    [CpuBudget(16, 56, 16, 12, 16, 4, 16, 4, nameof(FixedReadFixture.RawGuard))]
+    [CpuBudget(14, 84, 14, 19, 14, 5, 14, 5, nameof(FixedReadFixture.RawHeld))]
+    [CpuBudget(20, 104, 20, 24, 20, 8, 20, 8, nameof(FixedReadFixture.RawKeep))]
+    [CpuBudget(20, 140, 20, 31, 20, 10, 20, 10, nameof(FixedReadFixture.RawFarPair))]
+    [CpuBudget(16, 128, 16, 28, 16, 9, 16, 9, nameof(FixedReadFixture.RawHeldPair))]
+    [CpuBudget(18, 68, 18, 14, 20, 6, 20, 6, nameof(FixedReadFixture.RawAbsorb))]
+    [CpuBudget(16, 68, 16, 15, 14, 5, 14, 5, nameof(FixedReadFixture.RawCarry))]
+    [CpuBudget(16, 68, 16, 15, 14, 5, 14, 5, nameof(FixedReadFixture.RawBorrow))]
     public void CompiledFixedReads(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()
@@ -75,6 +94,25 @@ public sealed partial class M68kLoadedCopyTests
             Assert.Equal(0x18004u, cpu.State.A[7]);
             var expected = name switch
             {
+                nameof(FixedReadFixture.RawSum) => x + y,
+                nameof(FixedReadFixture.RawDifference) => x - y,
+                nameof(FixedReadFixture.RawSigned) => x | y,
+                nameof(FixedReadFixture.RawHigh) => y - x,
+                nameof(FixedReadFixture.RawDiscard) => y,
+                nameof(FixedReadFixture.RawAgain) => x,
+                nameof(FixedReadFixture.RawTwice) => 0u,
+                nameof(FixedReadFixture.RawPair) => x + x,
+                nameof(FixedReadFixture.RawThree) => unchecked(x * 3),
+                nameof(FixedReadFixture.RawBetween) => x + (y ^ x),
+                nameof(FixedReadFixture.RawWrite) => x + 1,
+                nameof(FixedReadFixture.RawGuard) => x == 0 ? 1u : y,
+                nameof(FixedReadFixture.RawHeld) => x | y,
+                nameof(FixedReadFixture.RawKeep) => x == 0 ? 3u : x,
+                nameof(FixedReadFixture.RawFarPair) => 0u,
+                nameof(FixedReadFixture.RawHeldPair) => x + x,
+                nameof(FixedReadFixture.RawAbsorb) => (x & 0xFFFF0000) | (y & 65535),
+                nameof(FixedReadFixture.RawCarry) => unchecked(x + y + (x + y < y ? 1u : 0u)),
+                nameof(FixedReadFixture.RawBorrow) => unchecked(x - y - (x < y ? 1u : 0u)),
                 nameof(FixedReadFixture.ByteSum) => (byte)x + (uint)(byte)y,
                 nameof(FixedReadFixture.WordSum) => (ushort)x + (uint)(ushort)y,
                 nameof(FixedReadFixture.ByteWord) => (byte)x ^ (uint)(ushort)y,
@@ -109,28 +147,36 @@ public sealed partial class M68kLoadedCopyTests
             switch (name)
             {
                 case nameof(FixedReadFixture.AgainHeld):
+                case nameof(FixedReadFixture.RawAgain):
+                case nameof(FixedReadFixture.RawTwice):
+                case nameof(FixedReadFixture.RawPair):
                 case nameof(FixedReadFixture.ReadAgain):
                     Check(left);
                     Check(left);
                     break;
+                case nameof(FixedReadFixture.RawHeldPair):
                 case nameof(FixedReadFixture.TwiceHeld):
                     Check(left);
                     Check(left);
                     break;
+                case nameof(FixedReadFixture.RawFarPair):
                 case nameof(FixedReadFixture.TwiceFar):
                     Check(far);
                     Check(far);
                     break;
+                case nameof(FixedReadFixture.RawWrite):
                 case nameof(FixedReadFixture.TwiceThenWrite):
                     Check(left);
                     Check(left, write: true);
                     Check(left);
                     break;
+                case nameof(FixedReadFixture.RawThree):
                 case nameof(FixedReadFixture.ThreeReads):
                     Check(left);
                     Check(left);
                     Check(left);
                     break;
+                case nameof(FixedReadFixture.RawKeep):
                 case nameof(FixedReadFixture.OneOrTwo):
                     Check(left);
                     if (x != 0) Check(left);
@@ -139,6 +185,7 @@ public sealed partial class M68kLoadedCopyTests
                     Check(left);
                     Check(left);
                     break;
+                case nameof(FixedReadFixture.RawBetween):
                 case nameof(FixedReadFixture.Intervening):
                     Check(left);
                     Check(right);
@@ -149,7 +196,7 @@ public sealed partial class M68kLoadedCopyTests
                     Check(right);
                     break;
                 default:
-                    if (name == nameof(FixedReadFixture.HighInput)) Check(far);
+                    if (name is nameof(FixedReadFixture.HighInput) or nameof(FixedReadFixture.RawHigh)) Check(far);
                     if (name == nameof(FixedReadFixture.KeepSecond)) Check(right);
                     int width = name switch
                     {
@@ -160,9 +207,9 @@ public sealed partial class M68kLoadedCopyTests
                     };
                     Check(left + (uint)(4 - width), width);
                     if (name == nameof(FixedReadFixture.Publish)) Check(right, write: true);
-                    if (name is not (nameof(FixedReadFixture.HighInput) or nameof(FixedReadFixture.KeepSecond) or
+                    if (name is not (nameof(FixedReadFixture.RawHigh) or nameof(FixedReadFixture.HighInput) or nameof(FixedReadFixture.KeepSecond) or
                         nameof(FixedReadFixture.ByteOnly) or nameof(FixedReadFixture.WordOnly)) &&
-                        (name != nameof(FixedReadFixture.Guarded) || x != 0))
+                        (name is not (nameof(FixedReadFixture.Guarded) or nameof(FixedReadFixture.RawGuard)) || x != 0))
                     {
                         if (name == nameof(FixedReadFixture.ByteWord)) width = 2;
                         uint second = name == nameof(FixedReadFixture.TwoReads) ? left : right;
@@ -185,7 +232,11 @@ public sealed partial class M68kLoadedCopyTests
                 }
             }
         }
-        bool usesStack = name is nameof(FixedReadFixture.AgainHeld) or nameof(FixedReadFixture.KeepCall) or
+        bool usesStack = name is nameof(FixedReadFixture.RawHeld) or
+            nameof(FixedReadFixture.RawKeep) or
+            nameof(FixedReadFixture.RawFarPair) or
+            nameof(FixedReadFixture.RawHeldPair) or
+            nameof(FixedReadFixture.AgainHeld) or nameof(FixedReadFixture.KeepCall) or
             nameof(FixedReadFixture.KeepSecond) or nameof(FixedReadFixture.OneOrTwo) or
             nameof(FixedReadFixture.TwiceFar) or nameof(FixedReadFixture.TwiceHeld);
         Assert.Equal(usesStack ? 0x17FFCu : 0x18000u, low);
@@ -195,7 +246,7 @@ public sealed partial class M68kLoadedCopyTests
     }
 }
 
-public static class FixedReadFixture
+public static unsafe class FixedReadFixture
 {
     private static uint X() => APTR.ReadUInt32((APTR)0x3040, 0);
     private static uint Y() => APTR.ReadUInt32((APTR)0x3000, 0x44);
@@ -239,4 +290,31 @@ public static class FixedReadFixture
     public static uint AddNearPair() => X() + X();
     public static uint Intervening() => X() + (Y() ^ X());
     public static uint TwiceWithOffset() => Y() | Y();
+
+    private static uint PX() => *(uint*)0x3040;
+    private static int PS() => *(int*)0x3040;
+    private static uint PY() => *(uint*)0x3044;
+    private static uint PF() => *(uint*)0x33000;
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint PH() => *(uint*)0x3040;
+
+    public static uint RawSum() => PX() + PY();
+    public static uint RawDifference() => PX() - PY();
+    public static uint RawSigned() => unchecked((uint)PS()) | PY();
+    public static uint RawHigh() => PF() - PX();
+    public static uint RawDiscard() { _ = PX(); return PY(); }
+    public static uint RawAgain() { _ = PX(); return PX(); }
+    public static uint RawTwice() => PX() ^ PX();
+    public static uint RawPair() => PX() + PX();
+    public static uint RawThree() => PX() + PX() + PX();
+    public static uint RawBetween() => PX() + (PY() ^ PX());
+    public static uint RawWrite() { uint old = PX(); *(uint*)0x3040 = old + 1; return PX(); }
+    public static uint RawGuard() => PX() == 0 ? 1u : PY();
+    public static uint RawHeld() => PH() | PY();
+    public static uint RawKeep() => PX() == 0 ? 3u : PX();
+    public static uint RawFarPair() => PF() - PF();
+    public static uint RawHeldPair() => PH() + PH();
+    public static uint RawAbsorb() => (PX() & 0xFFFF0000) | (PY() & 65535);
+    public static uint RawCarry() { uint x = PX(), y = PY(), z = x + y; return z < y ? z + 1 : z; }
+    public static uint RawBorrow() { uint x = PX(), y = PY(), z = x - y; return z > x ? z - 1 : z; }
 }

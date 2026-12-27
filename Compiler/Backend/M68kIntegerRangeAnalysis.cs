@@ -191,7 +191,7 @@ internal sealed partial class M68kIntegerRangeAnalysis
 		return null;
 	}
 
-	private static Bounds? NarrowBounds(CilStackValueKind kind) => kind switch
+	internal static Bounds? NarrowBounds(CilStackValueKind kind) => kind switch
 	{
 		CilStackValueKind.BooleanByte or CilStackValueKind.UnsignedByte => new Bounds(0, byte.MaxValue),
 		CilStackValueKind.SignedByte => new Bounds(sbyte.MinValue, sbyte.MaxValue),

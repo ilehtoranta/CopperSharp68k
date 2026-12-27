@@ -818,7 +818,7 @@ internal static partial class M68kMachineModuleOptimizer
 				// cloned, the local optimizer coalesces those copies around the one
 				// field store. Counting them as lasting growth would retain a BSR/RTS
 				// pair for a strictly smaller, faster local store.
-				var forceInline = !additionalMemoryHelper && guestMemoryIntrinsicWrapper ||
+				var forceInline = !additionalMemoryHelper && (guestMemoryIntrinsicWrapper || fixedRead) ||
 					trivialValueTypeConstructor || valueTypeAccessor;
 				var acceptedNormally = delta <= 0 &&
 					M68kTargetCostModel.Accept(beforeCost, afterCost, cpu, sizeFirstCosts);
@@ -1509,7 +1509,7 @@ internal static partial class M68kMachineModuleOptimizer
 			   instruction.SourceInstruction?.OpCode == OpCodes.Ldfld ||
 			   instruction.Operation == M68kMachineOperation.Store &&
 			   instruction.SourceInstruction?.OpCode == OpCodes.Stfld)) &&
-			!(allowAdditionalMemory && IsOrdinaryMemory(instruction)) &&
+			!((allowAdditionalMemory || fixedRead) && IsOrdinaryMemory(instruction)) &&
 			!((allowGuestMemoryIntrinsic || allowAdditionalMemory) &&
 			  IsGuestMemoryIntrinsic(instruction, module))) ||
 			guestMemoryIntrinsicCount + ordinaryMemoryCount > (allowAdditionalMemory || allowValueTypeAccessor || isTrivialValueTypeConstructorBody ? 3 : 1) ||

@@ -965,6 +965,35 @@ public sealed class M68kInstructionDataflowTests
 			assembler.GetInstructionStream().Select(instruction => instruction.Opcode));
 	}
 
+	[Theory]
+	[InlineData(0x4A38, 0x203C, "tst.b\t$203C.w")]
+	[InlineData(0x4A78, 0x203C, "tst.w\t$203C.w")]
+	[InlineData(0x4AB8, 0x203C, "tst.l\t$203C.w")]
+	[InlineData(0x4AB9, 0x33040, "tst.l\t$00033040")]
+	[InlineData(0x4AB2, 0x380C, "tst.l\t12(a2,d3.l)")]
+	public void MemoryTestsKeepAddressWordsAndIndexUses(int opcode, int extension, string expected)
+	{
+		var a = new M68kAssembler();
+		a.EmitWord((ushort)opcode);
+		if (extension > ushort.MaxValue) a.EmitLong((uint)extension);
+		else a.EmitWord((ushort)extension);
+		a.EmitWord(0x4E75);
+		var flow = M68kInstructionDataflow.Analyze(a);
+		var test = flow.Instructions[0];
+		Assert.Equal(2, flow.Instructions.Count);
+		Assert.Equal(extension > ushort.MaxValue ? 6 : 4, test.Length);
+		Assert.True(test.IsDecoded);
+		Assert.Equal(0x4E75, flow.Instructions[1].Opcode);
+		Assert.Contains(expected, a.RenderAssembly(M68kCpuTarget.M68000), StringComparison.Ordinal);
+		Assert.True(flow.TryGetFacts(test.Offset, out var facts));
+		var indexed = opcode == 0x4AB2;
+		Assert.Equal(indexed ? 8 : 0, facts.Effects.UsesData);
+		Assert.Equal(indexed ? 4 : 0, facts.Effects.UsesAddress);
+		Assert.Equal(indexed ? M68kMemorySet.Indirect : M68kMemorySet.Known, facts.Effects.ReadsMemory);
+		Assert.Equal(M68kMemorySet.None, facts.Effects.WritesMemory);
+		Assert.False(facts.Effects.CanRemoveWhenOutputsDead);
+	}
+
 	[Fact]
 	public void RendersAndTracksDirectMemoryAddToDataRegister()
 	{
@@ -5375,8 +5404,13 @@ public sealed class M68kInstructionDataflowTests
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
 		Assert.Contains("move.l\td0,d1", assembly, StringComparison.Ordinal);
-		Assert.Contains("cmpi.l\t#$00000003,d1", assembly, StringComparison.Ordinal);
-		Assert.DoesNotContain("cmpi.l\t#$00000003,d0", assembly, StringComparison.Ordinal);
+		Assert.Contains("moveq\t#3,d0", assembly, StringComparison.Ordinal);
+		Assert.Contains("cmp.l\td0,d1", assembly, StringComparison.Ordinal);
+		// The incoming branch must materialize the constant even when
+		// the copy was skipped. Keep D1 as the comparison destination.
+		var linked = assembler.Link(0x10000, new Dictionary<string, uint>());
+		Assert.Equal(4, linked.Labels["constant"]);
+		Assert.Equal("670222007003B28070004E75", Convert.ToHexString(linked.Bytes));
 	}
 
 	[Fact]

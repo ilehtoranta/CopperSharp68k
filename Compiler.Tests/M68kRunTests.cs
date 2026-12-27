@@ -174,7 +174,7 @@ public sealed class M68kRunTests(ITestOutputHelper output)
     [CpuBudget(16, 64, 16, 14, 16, 6, 16, 6, nameof(RunFixture.SelectNegative))]
     [CpuBudget(18, 64, 18, 14, 18, 5, 18, 5, nameof(RunFixture.SelectSigned))]
     [CpuBudget(22, 82, 22, 17, 22, 7, 22, 7, nameof(RunFixture.SelectValue))]
-    [CpuBudget(26, 100, 26, 21, 26, 8, 26, 8, nameof(RunFixture.SelectTwo))]
+    [CpuBudget(26, 100, 26, 21, 24, 8, 24, 8, nameof(RunFixture.SelectTwo))]
     public void Compiled(M68kCpuTarget cpuTarget, M68kCpuModel model, int bytes, int cycles,
         string name)
     {

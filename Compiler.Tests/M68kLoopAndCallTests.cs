@@ -19,7 +19,7 @@ public sealed class M68kLoopAndCallTests(ITestOutputHelper output)
     [CpuBudget(24, 3372, 24, 842, 24, 260, 24, 260, nameof(LoopAndCallFixture.TwoFields))]
     [CpuBudget(32, 168, 32, 36, 32, 15, 32, 15, nameof(LoopAndCallFixture.AcrossCalls))]
     [CpuBudget(30, 4412, 30, 1101, 30, 389, 30, 389, nameof(LoopAndCallFixture.CallLoop))]
-    [CpuBudget(24, 70, 26, 18, 24, 7, 24, 7, nameof(LoopAndCallFixture.Compare))]
+    [CpuBudget(20, 62, 20, 15, 20, 7, 20, 7, nameof(LoopAndCallFixture.Compare))]
     [CpuBudget(28, 3158, 32, 851, 28, 262, 28, 262, nameof(LoopAndCallFixture.Combine))]
     [CpuBudget(28, 3268, 32, 850, 28, 326, 28, 326, nameof(LoopAndCallFixture.DotSum))]
     [CpuBudget(20, 998, 20, 354, 20, 92, 20, 92, nameof(LoopAndCallFixture.FindZero))]

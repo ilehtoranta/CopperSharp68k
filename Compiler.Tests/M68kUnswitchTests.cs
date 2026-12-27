@@ -16,7 +16,7 @@ public sealed class M68kUnswitchTests(ITestOutputHelper output)
 {
     [Theory]
     [CpuBudget(26, 906, 28, 177, 26, 104, 26, 104, nameof(UnswitchFixture.Guard))]
-    [CpuBudget(18, 66, 18, 14, 18, 6, 18, 6, nameof(UnswitchFixture.Changing))]
+    [CpuBudget(16, 66, 16, 14, 16, 6, 16, 6, nameof(UnswitchFixture.Changing))]
     [CpuBudget(22, 90, 22, 19, 22, 8, 22, 8, nameof(UnswitchFixture.Join))]
     [CpuBudget(26, 1360, 28, 243, 26, 168, 26, 168, nameof(UnswitchFixture.Chain))]
     [CpuBudget(20, 86, 20, 19, 20, 8, 20, 8, nameof(UnswitchFixture.Select))]

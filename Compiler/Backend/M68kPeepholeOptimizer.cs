@@ -4305,7 +4305,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		{
 			if ((instruction.Opcode & 0xF100) != 0x7000 ||
 				instruction.Length != 2 ||
-				IsReferencedLabelAt(instruction.Offset) ||
+				!PlainOperand(instruction) ||
 				!dataflow.TryGetFacts(instruction.Offset, out var facts) ||
 				facts.LiveConditionsAfter != M68kConditionCodeSet.None)
 			{
@@ -4316,9 +4316,23 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			var immediate = unchecked((uint)(int)(sbyte)(instruction.Opcode & 0xFF));
 			if (!dataflow.GetDataValueBefore(instruction.Offset, register)
 				.IsExact(out var value) ||
-				value != immediate)
+				value != immediate || RisksLoopPadding(instruction.Offset + 2, 2))
 			{
 				continue;
+			}
+
+			// A branch to a repeated comparison can encounter the same
+			// MOVEQ twice. Each way into the second copy must be local and
+			// carry the exact same value. MOVEQ never changes X.
+			if (IsReferencedLabelAt(instruction.Offset))
+			{
+				if (!TryGetInstructionIndex(dataflow.Instructions, instruction.Offset, out var index) ||
+					index == 0 || index + 1 >= dataflow.Instructions.Count ||
+					(dataflow.Instructions[index + 1].Opcode & 0xF1C0) != 0xB080 ||
+					dataflow.PredecessorsOf(index).Count == 0 ||
+					!HasOnlyLocalEntries(instruction, dataflow.Instructions, dataflow.PredecessorsOf(index)))
+					continue;
+				MoveLabelsToOffset(instruction.Offset, instruction.Offset + 2, instruction.Offset + 2);
 			}
 
 			_buffer.RemoveBytes(instruction.Offset, instruction.Length);
@@ -8437,7 +8451,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			if (zero.Length != 2 ||
 				(zero.Opcode & 0xF1FF) != 0x7000 ||
 				(zero.Opcode & 0xFF) != 0 ||
-				(compare.Opcode & 0xF1C0) != 0xB080 ||
+				(compare.Opcode & 0xF1F8) != 0xB080 ||
 				compare.Length != 2 ||
 				(compare.Opcode & 7) != (zero.Opcode >> 9 & 7) ||
 				// A direct incoming edge to CMP would bypass MOVEQ.  When CMP
@@ -8471,10 +8485,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 	private bool TryFoldMoveQuickIntoCompareImmediate(
 		M68kInstructionDataflow dataflow)
 	{
-		// With instructions in the MC68020 cache, MOVEQ and register CMP
-		// cost two clocks each. CMPI.L costs six clocks after fetching its
-		// long immediate, and is also two bytes larger, so retain the
-		// compact register form on this target.
+		// On the 68020 a quick constant and register comparison
+		// cost fewer cycles and save one extension word.
 		if (_cpu == M68kCpuTarget.M68020)
 		{
 			return false;
@@ -8488,7 +8500,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			if ((moveQuick.Opcode & 0xF100) != 0x7000 ||
 				moveQuick.Length != 2 ||
 				(moveQuick.Opcode & 0xFF) == 0 ||
-				(compare.Opcode & 0xF1C0) != 0xB080 ||
+				(compare.Opcode & 0xF1F8) != 0xB080 ||
 				compare.Length != 2 ||
 				(compare.Opcode & 7) != ((moveQuick.Opcode >> 9) & 7) ||
 				((compare.Opcode >> 9) & 7) == ((moveQuick.Opcode >> 9) & 7) ||
@@ -8505,6 +8517,16 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			}
 
 			var destinationRegister = (compare.Opcode >> 9) & 7;
+			if (!CanFoldOperands(moveQuick, compare) ||
+				_buffer.Labels.HasOffset(moveQuick.Offset) && HasNamedEntry(moveQuick.Offset - 1, compare.Offset + compare.Length)) continue;
+			// A live loaded operand followed by Scc still needs the
+			// register. Do not expand its compact compare into CMPI.
+			if (index > 0 && index + 2 < instructions.Count &&
+				(instructions[index + 2].Opcode & 0xF0F8) == 0x50C0 &&
+				(instructions[index - 1].Opcode & 0xFFC0) == (0x2000 | destinationRegister << 9) &&
+				(instructions[index - 1].Opcode & 63) is >= 16 and <= 57 &&
+				((facts.LiveDataAfter & (1 << destinationRegister)) != 0 ||
+				 (instructions[index - 1].Opcode & 0x38) == 0x30)) continue;
 			if (_cpu == M68kCpuTarget.M68060 &&
 				index > 0 &&
 				!IsReferencedLabelAt(moveQuick.Offset))
@@ -8540,6 +8562,20 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			}
 
 			var immediate = unchecked((uint)(int)(sbyte)(moveQuick.Opcode & 0xFF));
+			if (_cpu == M68kCpuTarget.M68000)
+			{
+				// Keep the four-byte register compare unless its input
+				// can take a destructive SUBQ. A preceding copy can keep
+				// the original value live in the other register.
+				if (immediate is < 1 or > 8 ||
+					(facts.LiveDataAfter & (1 << immediateDestination)) != 0 ||
+					(facts.LiveConditionsAfter & M68kConditionCodeSet.Extend) != 0 ||
+					hasCopiedCompareSource && !CanFoldOperands(instructions[index - 1], moveQuick)) continue;
+				_buffer.WriteWord(moveQuick.Offset, 0x5180 | ((int)immediate & 7) << 9 | immediateDestination);
+				MoveLabelsToOffset(compare.Offset, compare.Offset + 2, compare.Offset + 2);
+				_buffer.RemoveBytes(compare.Offset, 2);
+				return true;
+			}
 			if (_cpu == M68kCpuTarget.M68060 && hasCopiedCompareSource)
 			{
 				// On the superscalar MC68060, avoid the long CMPI
@@ -8594,7 +8630,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 	private bool TryUseRegisterCompareForSmallImmediate(
 		M68kInstructionDataflow dataflow)
 	{
-		if (_cpu != M68kCpuTarget.M68020)
+		if (_cpu is not (M68kCpuTarget.M68000 or M68kCpuTarget.M68020))
 		{
 			return false;
 		}
@@ -8603,7 +8639,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		{
 			if ((compare.Opcode & 0xFFF8) != 0x0C80 ||
 				compare.Length != 6 ||
-				HasAddressFixup(compare) ||
+				!PlainOperand(compare) || RisksLoopPadding(compare.Offset + 6, 2) ||
 				!dataflow.TryGetFacts(compare.Offset, out var facts))
 			{
 				continue;
@@ -8616,7 +8652,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			}
 
 			var destination = compare.Opcode & 7;
-			for (var scratch = 0; scratch < 8; scratch++)
+			int limit = _cpu == M68kCpuTarget.M68000 ? 2 : 8;
+			for (var scratch = 0; scratch < limit; scratch++)
 			{
 				if (scratch == destination ||
 					(facts.LiveDataAfter & (1 << scratch)) != 0)
@@ -8624,8 +8661,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 					continue;
 				}
 
-				// MC68020 cache case: MOVEQ plus register CMP is four
-				// clocks and four bytes; CMPI.L is six clocks and six bytes.
+				// Use only a dead volatile register on the 68000.
 				_buffer.WriteWord(
 					compare.Offset,
 					(ushort)(0x7000 | (scratch << 9) | (byte)immediate));
@@ -8654,7 +8690,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				(moveQuick.Opcode & 0xF100) != 0x7000 ||
 				moveQuick.Length != 2 ||
 				(moveQuick.Opcode & 0xFF) == 0 ||
-				(compare.Opcode & 0xF1C0) != 0xB080 ||
+				(compare.Opcode & 0xF1F8) != 0xB080 ||
 				compare.Length != 2 ||
 				IsReferencedLabelAt(moveQuick.Offset) ||
 				IsReferencedLabelAt(compare.Offset) ||
@@ -8678,7 +8714,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				continue;
 			}
 
-			if (_cpu == M68kCpuTarget.M68020)
+			if (_cpu is M68kCpuTarget.M68000 or M68kCpuTarget.M68020)
 			{
 				// Dsrc is the value being compared and is dead afterwards.
 				// Put the constant in the dead copy destination instead:

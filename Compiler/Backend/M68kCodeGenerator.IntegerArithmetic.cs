@@ -138,7 +138,11 @@ internal sealed partial class M68kCodeGenerator
 			case M68kIntegerArithmeticKind.UnsignedPowerOfTwoDivision:
 				var shift = BitOperations.TrailingZeroCount(unchecked((uint)plan.Constant));
 				var mask = unchecked((uint)plan.Constant) - 1;
-				if (paired)
+				if (paired && shift == 16 && _request.Cpu == M68kCpuTarget.M68000)
+				{
+					EmitUnsignedHalves(remainder ? M68kRegister.D2 : M68kRegister.D3, highInD0: !remainder);
+				}
+				else if (paired)
 				{
 					if (remainder)
 					{
@@ -174,6 +178,12 @@ internal sealed partial class M68kCodeGenerator
 				if (paired)
 				{
 					var other = remainder ? M68kRegister.D2 : M68kRegister.D3;
+					if (!signed && _request.Cpu == M68kCpuTarget.M68000)
+					{
+						// DIVU.W packs the remainder above the quotient.
+						EmitUnsignedHalves(other, highInD0: remainder);
+						return true;
+					}
 					EmitAllocatedMove(M68kRegister.D0, other, M68kMachineValueWidth.Long);
 					if (remainder) _assembler.EmitWord(0x4840); // SWAP D0
 					else _assembler.EmitWord((ushort)(0x4840 | (int)other));
@@ -205,6 +215,17 @@ internal sealed partial class M68kCodeGenerator
 			if (signed) _assembler.EmitWord((ushort)(0x48C0 | (int)register)); // EXT.L Dn
 			else EmitMask(register, ushort.MaxValue);
 		}
+	}
+
+	// Split D0 into two unsigned words in the existing result registers.
+	// Clearing the low half before SWAP zero-extends the high one.
+	private void EmitUnsignedHalves(M68kRegister other, bool highInD0)
+	{
+		if (!highInD0) _assembler.EmitWord(0x4840); // SWAP D0
+		_assembler.EmitWord((ushort)(0x7000 | (int)other << 9));
+		_assembler.EmitWord((ushort)(0x3000 | (int)other << 9)); // MOVE.W D0,other
+		_assembler.EmitWord(0x4240); // CLR.W D0
+		_assembler.EmitWord(0x4840); // SWAP D0
 	}
 
 	private void EmitMinimumDivision(bool remainder, bool paired)
@@ -254,16 +275,51 @@ internal sealed partial class M68kCodeGenerator
 		var quotient = remainderFirst ? M68kRegister.D2 : M68kRegister.D0;
 		var residue = remainderFirst ? M68kRegister.D0 : M68kRegister.D3;
 		uint magnitude = (uint)Math.Abs((long)divisor);
-		EmitAllocatedMove(M68kRegister.D0, remainderFirst ? quotient : residue, M68kMachineValueWidth.Long);
-		EmitImmediateShift(OpCodes.Shr, 4, BitOperations.TrailingZeroCount(magnitude), quotient);
-		_assembler.EmitWord((ushort)(0x0280 | (int)residue)); // ANDI.L
-		_assembler.EmitLong(magnitude - 1);
 		var done = UniqueLabel("signed-power-pair");
-		_assembler.EmitBranch(M68kCondition.Equal, done);
-		_assembler.EmitWord((ushort)(0x4A80 | (int)quotient));
-		_assembler.EmitBranch(M68kCondition.Plus, done);
+		bool halves = magnitude == 65536 && _request.Cpu == M68kCpuTarget.M68000;
+		if (halves && !remainderFirst)
+		{
+			// The low word is the unsigned residue. EXT.L on the
+			// quotient also tests the sign of the original dividend.
+			_assembler.EmitWord(0x7600); // MOVEQ #0,D3
+			_assembler.EmitWord(0x3600); // MOVE.W D0,D3
+			_assembler.EmitWord(0x4840); // SWAP D0
+			_assembler.EmitWord(0x48C0); // EXT.L D0
+			_assembler.EmitBranch(M68kCondition.Plus, done);
+			_assembler.EmitWord(0x4A43); // TST.W D3
+			_assembler.EmitBranch(M68kCondition.Equal, done);
+		}
+		else
+		{
+			if (halves)
+			{
+				_assembler.EmitWord(0x4840); // SWAP D0
+				_assembler.EmitWord(0x3400); // MOVE.W D0,D2
+				_assembler.EmitWord(0x48C2); // EXT.L D2
+				_assembler.EmitWord(0x4240); // CLR.W D0
+				_assembler.EmitWord(0x4840); // SWAP D0
+			}
+			else
+			{
+				EmitAllocatedMove(M68kRegister.D0, remainderFirst ? quotient : residue, M68kMachineValueWidth.Long);
+				EmitImmediateShift(OpCodes.Shr, 4, BitOperations.TrailingZeroCount(magnitude), quotient);
+				_assembler.EmitWord((ushort)(0x0280 | (int)residue)); // ANDI.L
+				_assembler.EmitLong(magnitude - 1);
+			}
+			_assembler.EmitBranch(M68kCondition.Equal, done);
+			_assembler.EmitWord((ushort)(0x4A80 | (int)quotient));
+			_assembler.EmitBranch(M68kCondition.Plus, done);
+		}
 		_assembler.EmitWord((ushort)(0x5280 | (int)quotient)); // ADDQ.L #1
-		if (magnitude <= 8)
+		if (halves)
+		{
+			// The residue's high half is zero. Invert only that half
+			// to subtract 65536 in the same six bytes as ADDI.L.
+			_assembler.EmitWord((ushort)(0x4840 | (int)residue));
+			_assembler.EmitWord((ushort)(0x4640 | (int)residue));
+			_assembler.EmitWord((ushort)(0x4840 | (int)residue));
+		}
+		else if (magnitude <= 8)
 			_assembler.EmitWord((ushort)(0x5180 | ((int)magnitude & 7) << 9 | (int)residue));
 		else
 		{

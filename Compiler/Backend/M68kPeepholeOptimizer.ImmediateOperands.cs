@@ -17,7 +17,8 @@ internal sealed partial class M68kPeepholeOptimizer
         int op = test.Opcode & 0xFF38;
         if (op is not (0x4A00 or 0x0C00) || (test.Opcode & 7) != temp ||
             !CanFoldOperands(load, test) || !flow.TryGetFacts(test.Offset, out var facts) ||
-            (facts.LiveDataAfter & (1 << temp)) != 0) return false;
+            (facts.LiveDataAfter & (1 << temp)) != 0 &&
+            !BitsAreUnobserved(flow, code, i + 2, temp, uint.MaxValue, generatedOnly: false)) return false;
 
         bool compare = op == 0x0C00;
         int width = test.Opcode >> 6 & 3;
@@ -37,18 +38,41 @@ internal sealed partial class M68kPeepholeOptimizer
         int end = test.Offset + test.Length;
         if (!CanFoldAcrossUnreferencedIlLabels(start, end)) return false;
         int next = start + 2;
-        _buffer.WriteWord(start, op | size << 6 | (load.Opcode & 63));
-        if (compare)
+        // A dead sample register can hold a signed byte constant.
+        // Compare in reverse, keeping the read width and the address
+        // update. Other consumers may still test Z or the original X.
+        if (compare && size == 2 && unchecked((int)literal) is >= -128 and <= 127 &&
+            i + 2 < code.Count && TryReverseConsumer(test, code[i + 2], flow, out int reversed) &&
+            !RisksLoopPadding(end, 4))
         {
-            if (size == 2)
-            {
-                _buffer.WriteWord(next, (int)(literal >> 16));
-                next += 2;
-            }
-            _buffer.WriteWord(next, (ushort)literal);
+            _buffer.WriteWord(start, 0x7000 | temp << 9 | ((int)literal & 255));
+            _buffer.WriteWord(next, 0xB080 | temp << 9 | (load.Opcode & 63));
+            _buffer.WriteWord(code[i + 2].Offset, reversed);
             next += 2;
         }
-        if (load.Length == 4)
+        else
+        {
+            if (RisksLoopPadding(end, end - start - load.Length - (compare ? size == 2 ? 4 : 2 : 0)))
+                return false;
+            _buffer.WriteWord(start, op | size << 6 | (load.Opcode & 63));
+            if (compare)
+            {
+                if (size == 2)
+                {
+                    _buffer.WriteWord(next, (int)(literal >> 16));
+                    next += 2;
+                }
+                _buffer.WriteWord(next, (ushort)literal);
+                next += 2;
+            }
+        }
+        if (load.Length == 6)
+        {
+            _buffer.WriteWord(next, (int)(load.ExtensionLong >> 16));
+            _buffer.WriteWord(next + 2, (ushort)load.ExtensionLong);
+            next += 4;
+        }
+        else if (load.Length == 4)
         {
             _buffer.WriteWord(next, load.ExtensionWord);
             next += 2;

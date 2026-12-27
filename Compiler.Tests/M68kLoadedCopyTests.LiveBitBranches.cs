@@ -13,10 +13,10 @@ namespace CopperSharp.Compiler.Tests;
 public sealed partial class M68kLoadedCopyTests
 {
     [Theory]
-    [CpuBudget(22, 84, 22, 17, 22, 7, 22, 7, nameof(BitBranchFixture.SumOrXor))]
-    [CpuBudget(22, 84, 22, 17, 22, 7, 22, 7, nameof(BitBranchFixture.Cancel))]
+    [CpuBudget(22, 84, 22, 17, 20, 7, 20, 7, nameof(BitBranchFixture.SumOrXor))]
+    [CpuBudget(22, 84, 22, 17, 20, 7, 20, 7, nameof(BitBranchFixture.Cancel))]
     [CpuBudget(20, 82, 20, 16, 20, 7, 20, 7, nameof(BitBranchFixture.AddBoth))]
-    [CpuBudget(22, 84, 22, 17, 22, 7, 22, 7, nameof(BitBranchFixture.RemoveXor))]
+    [CpuBudget(22, 84, 22, 17, 20, 7, 20, 7, nameof(BitBranchFixture.RemoveXor))]
     [CpuBudget(20, 88, 20, 19, 20, 8, 20, 8, nameof(BitBranchFixture.RemoveAnd))]
     [CpuBudget(30, 102, 30, 22, 30, 10, 30, 10, nameof(BitBranchFixture.RemoveOr))]
     [CpuBudget(24, 94, 24, 20, 24, 8, 24, 8, nameof(BitBranchFixture.High))]
@@ -26,7 +26,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(24, 96, 24, 20, 24, 9, 24, 9, nameof(BitBranchFixture.Multiple))]
     [CpuBudget(24, 96, 24, 20, 24, 9, 24, 9, nameof(BitBranchFixture.Variable))]
     [CpuBudget(24, 82, 24, 17, 24, 8, 24, 8, nameof(BitBranchFixture.Another))]
-    [CpuBudget(24, 90, 28, 20, 24, 9, 24, 9, nameof(BitBranchFixture.Truncated))]
+    [CpuBudget(24, 90, 28, 20, 22, 9, 22, 9, nameof(BitBranchFixture.Truncated))]
     [CpuBudget(20, 82, 20, 16, 20, 7, 20, 7, nameof(BitBranchFixture.SameOther))]
     [CpuBudget(30, 102, 30, 22, 30, 10, 30, 10, nameof(BitBranchFixture.OtherOrder))]
     [CpuBudget(28, 104, 28, 22, 28, 9, 28, 9, nameof(BitBranchFixture.LongMask))]

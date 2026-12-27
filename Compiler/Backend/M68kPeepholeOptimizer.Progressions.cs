@@ -455,6 +455,81 @@ internal sealed partial class M68kPeepholeOptimizer
             [initial, done, bypass, back], testLongLength: true);
     }
 
+    // Strength reduction can leave the old zero-based index with
+    // nothing to do except increment. Keep the existing latch entry,
+    // so an empty loop still bypasses every operation in the body.
+    private bool TryDropUnusedIndex(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 5 >= code.Count || (code[i].Opcode & 0xF1FF) != 0x7000 ||
+            (code[i + 1].Opcode & 0xFF00) != 0x6000 ||
+            code[i + 1].TargetOffset is not int latch || !TryGetBranch(code[i + 1].Offset, out var enter) ||
+            !TryGetInstructionIndex(code, latch, out int test) || test < i + 4 || test > i + 26) return false;
+        int index = code[i].Opcode >> 9 & 7, bound = code[test].Opcode & 7;
+        bool counted = (code[test].Opcode & 0xFFF8) == 0x51C8;
+        int back = counted ? test : test + 1;
+        if (index == bound || back + 1 >= code.Count || code[test - 1].Opcode != (0x5280 | index) ||
+            code[back].TargetOffset != code[i + 2].Offset || !TryGetBranch(code[back].Offset, out var repeat) ||
+            !counted && (code[test].Opcode != (0xB080 | index << 9 | bound) ||
+                (code[back].Opcode & 0xFF00) is not (0x6500 or 0x6D00) ||
+                !HasUnsignedWordBound(code, i, bound, flow, out _, acceptQuickMask: true))) return false;
+        int begin = code[i].Offset, end = code[back + 1].Offset;
+        if (!HasSingleLoopEntry(begin, end, repeat, begin, latch) || HasNamedEntry(begin, end) ||
+            !flow.TryGetFacts(end, out var after) || after.LiveConditionsBefore != M68kConditionCodeSet.None ||
+            (after.LiveDataBefore & (1 << index)) != 0 ||
+            !counted && (after.LiveDataBefore & (1 << bound)) != 0) return false;
+
+        int reserved = (1 << index) | (counted ? 0 : 1 << bound);
+        for (int n = i; n <= back; n++)
+        {
+            var op = code[n];
+            if (!op.IsDecoded || op.Offset + op.Length != code[n + 1].Offset || HasInternalLabel(op) ||
+                HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+            if (n == i + 1 || n == back) continue;
+            if (op.Kind != M68kInstructionKind.Normal) return false;
+            if (n >= i + 2 && n < test - 1 &&
+                (!flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier ||
+                    facts.Effects.ReadsConditions != M68kConditionCodeSet.None ||
+                    ((facts.Effects.UsesData | facts.Effects.DefinesData) & reserved) != 0)) return false;
+        }
+
+        // A terminal DBRA costs more than the original first test on
+        // the 020. Bias the bound and skip the empty loop with BCS.
+        bool guard = !counted && _cpu == M68kCpuTarget.M68020;
+        if (!counted)
+        {
+            if (guard && end - begin > 120) return false;
+            _assembler.RetireLoopAlignments(begin, end, repeat.Target);
+            if (guard)
+            {
+                // Only the original entry jump could reach this
+                // private comparison label. Reuse it for the exit.
+                _buffer.Labels[enter.Target] = end;
+                _buffer.Branches[_buffer.Branches.IndexOf(enter)] = enter with { CanRelaxToShort = false };
+                _buffer.WriteWord(begin, 0x5340 | bound);
+                _buffer.WriteWord(code[i + 1].Offset, 0x6502);
+            }
+            _buffer.Branches.Remove(repeat);
+            MoveLabelsToOffset(latch + 2, end, latch);
+            _buffer.WriteWord(latch, 0x51C8 | bound);
+            _buffer.WriteWord(latch + 2, 0);
+            _buffer.Branches.Add(new(latch, repeat.Target, CanRelaxToShort: false));
+            if (end > latch + 4) _buffer.RemoveBytes(latch + 4, end - latch - 4);
+        }
+        MoveLabelsToOffset(latch - 2, latch, latch);
+        _buffer.RemoveBytes(latch - 2, 2);
+        if (guard)
+        {
+            if (code[i + 1].Length == 4) _buffer.RemoveBytes(begin + 4, 2);
+        }
+        else
+        {
+            MoveLabelsToOffset(begin, begin + 2, begin + 2);
+            _buffer.RemoveBytes(begin, 2);
+        }
+        return true;
+    }
+
     // Entering a word countdown through its latch executes the body exactly
     // length times, including zero. A private repeated update can use the
     // original length directly, even when the update wraps around 32 bits.
@@ -728,8 +803,9 @@ internal sealed partial class M68kPeepholeOptimizer
             (code[at + 1].Opcode & 0xFF00) == 0x6000;
         // A temporary can take the bound out of a register which the
         // body reuses for the opposite progression (base - i).
+        bool directTest = (code[at + 1].Opcode & 0xFFF8) == (0xB080 | index << 9);
         bool copyBound = !split && (code[at].Opcode & 0xF1F8) == 0x2000 &&
-            (code[at + 1].Opcode & 0xF1FF) == (0x2000 | index);
+            (directTest || (code[at + 1].Opcode & 0xF1FF) == (0x2000 | index));
         if (split || copyBound) at++;
         bool countdown = false;
         bool bottom = (code[at].Opcode & 0xFF00) == 0x6000;
@@ -760,9 +836,9 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             header = at;
             int temp = code[at].Opcode >> 9 & 7;
-            test = at + 1;
+            test = (code[at].Opcode & 0xFFF8) == (0xB080 | index << 9) ? at : at + 1;
             bound = code[test].Opcode & 7;
-            if (temp == index || temp == bound || code[at].Opcode != (0x2000 | temp << 9 | index) ||
+            if (test != at && (temp == index || code[at].Opcode != (0x2000 | temp << 9 | index)) || temp == bound ||
                 code[test].Opcode != (0xB080 | temp << 9 | bound) ||
                 (code[test + 1].Opcode & 0xFF00) is not (0x6400 or 0x6C00) ||
                 code[test + 1].TargetOffset is not int target ||
@@ -805,9 +881,22 @@ internal sealed partial class M68kPeepholeOptimizer
         int basis = code[at].Opcode & 7;
         bool copy = (code[at].Opcode & 0xF1F8) == 0x2000;
         if (copy) at++;
-        bool multiply = split || at + 1 < step && code[at + 1].Opcode == 0x4C01;
+        // A 68000 product with both inputs already available can use
+        // the index directly for both low words. Check the entire
+        // expansion and all its scratch registers before removing it.
+        bool inlineProduct = _cpu == M68kCpuTarget.M68000 && !split && !copyBound &&
+            copy && term == 0 && basis >= 4 && index >= 4 && bound >= 4 && at + 11 < step &&
+            new RunBody(code, at).Match(0,
+                0x2400, 0x2600 | index, 0x4842, 0x4843, 0xC4C0 | index, 0xC6C0, 0xD443,
+                0x4842, 0x4242, 0xC0C0 | index, 0xD082);
+        bool multiply = inlineProduct || split || at + 1 < step && code[at + 1].Opcode == 0x4C01;
         int dead = (1 << index) | (1 << bound) | (1 << term);
-        if (multiply)
+        if (inlineProduct)
+        {
+            at += 11;
+            dead |= (1 << 2) | (1 << 3);
+        }
+        else if (multiply)
         {
             if (!copy || term != 0 || basis < 2 || index < 2 ||
                 code[at++].Opcode != (0x2200 | index)) return false;
@@ -836,9 +925,13 @@ internal sealed partial class M68kPeepholeOptimizer
         }
         else
         {
-            if ((code[at].Opcode & 0xFFF8) != (0xD080 | term << 9) ||
-                (!copy && (bottom || term != (code[header].Opcode >> 9 & 7)))) return false;
-            int add = code[at++].Opcode & 7;
+            // ADD.L accepts an address-register source too. Copy that
+            // seed into the running data register once, without changing
+            // the allocation of any accumulator or the address register.
+            if ((code[at].Opcode & 0xFFF0) != (0xD080 | term << 9) ||
+                (!copy && (bottom || test == header || term != (code[header].Opcode >> 9 & 7)))) return false;
+            int add = code[at++].Opcode & 15;
+            if (add == 15) return false;
             if (!copy || basis == index) basis = add;
             else if (add != index) return false;
         }
@@ -851,7 +944,7 @@ internal sealed partial class M68kPeepholeOptimizer
         // When the original index reaches the exit, initialize it to the
         // trip count. A dead base can become the running sample instead.
         // Leave the DBRA entry and its zero-length behavior intact.
-        if (countdown && !multiply && copy && step == at + 1 && basis != index &&
+        if (countdown && !multiply && copy && step == at + 1 && basis < 8 && basis != index &&
             (output.LiveDataBefore & (1 << index)) != 0 &&
             (output.LiveDataBefore & (1 << basis | 1 << term)) == 0 &&
             (code[at].Opcode & 0xF1FF) == (0xD080 | term))
@@ -876,6 +969,15 @@ internal sealed partial class M68kPeepholeOptimizer
         for (; at < step; at++)
         {
             int word = code[at].Opcode;
+            if (copyBound && !descending && at + 2 < step &&
+                word == (0x2000 | term << 9 | basis) &&
+                code[at + 1].Opcode == (0x9080 | term << 9 | index))
+            {
+                if (alsoIndex) return false;
+                descending = true;
+                at++;
+                continue;
+            }
             if (copyBound && !descending && at + 3 < step &&
                 word == (0x2000 | scratch << 9 | index) &&
                 code[at + 1].Opcode == (0x2000 | term << 9 | basis) &&
@@ -892,7 +994,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 code[at].Length != 2) return false;
             int src = xor ? word >> 9 & 7 : word & 7;
             int dest = xor ? word & 7 : word >> 9 & 7;
-            if ((kind & 0xC0) == 0xC0 ? dest == 7 : ((dead | 1 << basis) & (1 << dest)) != 0)
+            if ((kind & 0xC0) == 0xC0 ? dest == 7 || dest + 8 == basis : ((dead | 1 << basis) & (1 << dest)) != 0)
                 return false;
             if (src == term)
             {
@@ -910,12 +1012,12 @@ internal sealed partial class M68kPeepholeOptimizer
             int Source(int reg) => xor ? (word & 0xF1FF) | reg << 9 : (word & ~7) | reg;
             plan.Body.Add(word);
         }
-        if (uses < 2 || copyBound != descending) return false;
+        if (uses < 2 || copyBound && !descending && !directTest) return false;
         // A dying base can be its own running sample. The original
         // index is then free, including when a second series uses the
         // old sample register. Preserve established 020 loop alignment.
         int sample = index;
-        if (!multiply && !readsBasis && (output.LiveDataBefore & (1 << basis)) == 0 &&
+        if (!multiply && basis < 8 && !readsBasis && (output.LiveDataBefore & (1 << basis)) == 0 &&
             (_cpu != M68kCpuTarget.M68020 || alsoIndex && !countdown) && AlreadyAssigned())
         {
             sample = basis;
@@ -927,10 +1029,15 @@ internal sealed partial class M68kPeepholeOptimizer
                 plan.Body[p] = (word & 0xF1F8) == 0xB180 ? (word & 0xF1FF) | basis << 9 : (word & ~7) | basis;
             }
         }
+        // A private MOVEA.L seed can load the running data register
+        // directly, including on an empty loop. The other induction may
+        // start from that value before either progression takes a step.
+        int seed = basis >= 8 && (output.LiveAddressBefore & (1 << (basis - 8))) == 0 ? FindSeed() : -1;
+        if (seed >= 0) plan.Setup.Clear();
         if (descending || alsoIndex)
         {
             // Keep the other series in the original sample temporary.
-            plan.Setup.Add((descending ? 0x2000 | basis : 0x7000) | term << 9);
+            plan.Setup.Add((descending ? 0x2000 | (seed >= 0 ? index : basis) : 0x7000) | term << 9);
             plan.Body.Add((descending ? 0x5380 : 0x5280) | term);
         }
         plan.Body.Add(multiply ? 0xD080 | index << 9 | basis : 0x5280 | sample);
@@ -940,12 +1047,46 @@ internal sealed partial class M68kPeepholeOptimizer
         int required = 10 + 2 * (plan.Setup.Count + plan.Body.Count);
         // Reserve one further word when a rotated 020 loop can need
         // new padding at the body.
-        int margin = countdown ? 0 : _cpu == M68kCpuTarget.M68020 ? 4 : 2;
+        int margin = countdown ? 0 : _cpu == M68kCpuTarget.M68020 && (bottom || seed < 0) ? 4 : 2;
+        // Once both branches are already short there are no branch
+        // extension words left to count against the replacement.
+        bool compact = basis >= 8 && !countdown && code[back].Length == 2 &&
+            code[bottom ? i + 1 : test + 1].Length == 2 &&
+            !_assembler.HasRequestedAlignmentInRange(begin, end);
+        if (compact)
+        {
+            margin = 0;
+            required -= 2; // The zero-trip branch also fits in one word.
+        }
         if (end - begin < required + margin) return false;
         if (bottom) _assembler.MoveLoopAlignment(branches[0].Target, loop.Target);
         // The preheader copy is removed. Count down in its original source.
         int length = copyBound ? scratch : bound;
-        return EmitArithmeticStream(begin, end, length, length, 0, plan, loop.Target, doneLabel, branches);
+        if (!EmitArithmeticStream(begin, end, length, length, 0, plan, loop.Target, doneLabel, branches,
+                compactEntry: compact))
+            return false;
+        if (seed >= 0)
+            _buffer.WriteWord(code[seed].Offset, 0x2000 | index << 9 | (code[seed].Opcode & 63));
+        return true;
+
+        int FindSeed()
+        {
+            int addressBit = 1 << (basis - 8);
+            for (int p = i - 1; p >= 0 && p >= i - 16; p--)
+            {
+                var op = code[p];
+                if (!CanFoldOperands(op, code[p + 1]) ||
+                    flow.PredecessorsOf(p + 1) is not [var prior] || prior != p ||
+                    !flow.TryGetFacts(op.Offset, out var f) || f.Effects.IsBarrier) return -1;
+                if ((op.Opcode & 0xFFC0) == (0x2040 | (basis - 8) << 9) &&
+                    (op.Opcode & 63) <= 57 &&
+                    (f.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) == 0 &&
+                    (f.LiveDataAfter & (1 << index)) == 0) return p;
+                if (((f.Effects.UsesAddress | f.Effects.DefinesAddress) & addressBit) != 0 ||
+                    ((f.Effects.UsesData | f.Effects.DefinesData) & (1 << index)) != 0) return -1;
+            }
+            return -1;
+        }
 
         bool AlreadyAssigned()
         {

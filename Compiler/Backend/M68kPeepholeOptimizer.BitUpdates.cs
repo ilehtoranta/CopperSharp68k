@@ -15,7 +15,7 @@ internal sealed partial class M68kPeepholeOptimizer
             if (TryFoldDynamicBit(code, i, flow)) return true;
             if (i + 3 >= code.Count) continue;
             var test = code[i];
-            if ((test.Opcode & 0xF100) == 0x7000 && i + 4 < code.Count &&
+            if (((test.Opcode & 0xF100) == 0x7000 || (test.Opcode & 0xF1F8) == 0x2000) && i + 4 < code.Count &&
                 TryToggleAndTest(code, i, flow)) return true;
             if ((test.Opcode & 0xFFF8) != 0x0800 || test.Length != 4 || test.ExtensionWord > 31) continue;
             var branch = code[i + 1];
@@ -32,7 +32,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 CanReplaceRegisterSequence(code, i, i + 3, flow, fixup, out _))
                 return ReplaceRegisterSequence(test.Offset, code[i + 3].Offset, [update, bit], fixup);
 
-            if (i > 0 && i + 7 < code.Count && bit < 7 &&
+            if (i > 0 && i + 7 < code.Count &&
                 TryFoldBitReturn(code, i, flow, reg, bit, cc == 0x67)) return true;
         }
         return false;
@@ -86,25 +86,33 @@ internal sealed partial class M68kPeepholeOptimizer
     // BCHG produces both D and the old bit's zero flag.
     private bool TryToggleAndTest(IReadOnlyList<M68kEmittedInstruction> code, int i, M68kInstructionDataflow flow)
     {
-        int mask = code[i].Opcode & 255, m = code[i].Opcode >> 9 & 7;
-        int copy = code[i + 1].Opcode, src = copy & 7, dst = copy >> 9 & 7;
+        bool copiedFirst = (code[i].Opcode & 0xF1F8) == 0x2000;
+        int literal = code[copiedFirst ? i + 1 : i].Opcode;
+        int mask = literal & 255, m = literal >> 9 & 7;
+        int copy = code[copiedFirst ? i : i + 1].Opcode, src = copy & 7, dst = copy >> 9 & 7;
         var branch = code[i + 4];
-        if (mask is 0 or > 127 || (mask & (mask - 1)) != 0 || (copy & 0xF1F8) != 0x2000 ||
+        bool inPlace = code[i + 2].Opcode == (0xB180 | m << 9 | src);
+        int result = inPlace ? src : dst, scratch = inPlace ? dst : src;
+        if ((literal & 0xF100) != 0x7000 || mask is 0 or > 127 ||
+            (mask & (mask - 1)) != 0 || (copy & 0xF1F8) != 0x2000 ||
             src == dst || src == m || dst == m ||
-            code[i + 2].Opcode != (0xB180 | m << 9 | dst) ||
-            code[i + 3].Opcode != (0xC080 | src << 9 | m) ||
+            code[i + 2].Opcode != (0xB180 | m << 9 | result) ||
+            code[i + 3].Opcode != (0xC080 | scratch << 9 | m) &&
+            code[i + 3].Opcode != (0xC080 | m << 9 | scratch) ||
             branch.Kind != M68kInstructionKind.ConditionalBranch ||
             _assembler.TryGetInstructionEffects(branch.Offset, out _) ||
             (branch.Opcode & 0xFE00) != 0x6600 || !TryGetBranch(branch.Offset, out _) ||
             !flow.TryGetFacts(branch.Offset, out var facts) ||
-            (facts.LiveDataAfter & ((1 << m) | (1 << src))) != 0 ||
+            (facts.LiveDataAfter & ((1 << m) | (1 << scratch))) != 0 ||
             (facts.LiveConditionsAfter & ~(M68kConditionCodeSet.Zero | M68kConditionCodeSet.Extend)) != 0 ||
             !CanFoldAcrossUnreferencedIlLabels(code[i].Offset, branch.Offset) ||
             _assembler.HasReturnAddressInRange(code[i].Offset + 1, branch.Offset)) return false;
         for (int j = i; j < i + 4; j++)
             if (!PlainOperand(code[j])) return false;
+        int bit = System.Numerics.BitOperations.TrailingZeroCount((uint)mask);
+        if (RisksLoopPadding(branch.Offset, inPlace ? 4 : 2)) return false;
         return ReplaceRegisterSequence(code[i].Offset, branch.Offset,
-            [copy, 0x0840 | dst, System.Numerics.BitOperations.TrailingZeroCount((uint)mask)], null);
+            inPlace ? [0x0840 | src, bit] : [copy, 0x0840 | dst, bit], null);
     }
 
     // Two return paths: modify a single bit or apply a quick adjustment
@@ -112,22 +120,30 @@ internal sealed partial class M68kPeepholeOptimizer
     private bool TryFoldBitReturn(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow, int temp, int bit, bool set)
     {
-        int result = code[i - 1].Opcode & 7;
+        var input = code[i - 1];
+        int result = code[i + 3].Opcode >> 9 & 7;
+        bool load = (input.Opcode & 0xF1C0) == 0x2000 && (input.Opcode & 63) is >= 16 and <= 57;
         var branch = code[i + 1];
         var quick = code[i + 2];
         var literal = code[i + 5];
         int mask = set ? 1 << bit : ~(1 << bit);
-        if (branch.Kind != M68kInstructionKind.ConditionalBranch || result == temp || code[i - 1].Opcode != (0x2000 | temp << 9 | result) ||
+        bool combine = bit < 7 && (literal.Opcode & 255) == (mask & 255);
+        if (branch.Kind != M68kInstructionKind.ConditionalBranch || result == temp ||
+            _assembler.HasReturnAddressInRange(input.Offset + 1, code[i + 7].Offset) ||
+            _assembler.HasRequestedAlignmentInRange(input.Offset + 1, code[i + 7].Offset) ||
+            (input.Opcode >> 9 & 7) != temp || !load && input.Opcode != (0x2000 | temp << 9 | result) ||
+            RisksLoopPadding(code[i + 7].Offset, (load ? 2 : 4) + (combine ? 4 : 0)) ||
             (quick.Opcode & 0xF0FF) != (0x5080 | temp) ||
             code[i + 3].Opcode != (0x2000 | result << 9 | temp) ||
             code[i + 4].Opcode != 0x4E75 || branch.TargetOffset != literal.Offset ||
-            literal.Opcode != (0x7000 | result << 9 | (mask & 255)) ||
+            (literal.Opcode & 0xFF00) != (0x7000 | result << 9) ||
             code[i + 6].Opcode != ((set ? 0x8080 : 0xC080) | result << 9 | temp) ||
             code[i + 7].Opcode != 0x4E75 ||
             !DeadAtReturn(i + 4) || !DeadAtReturn(i + 7)) return false;
         for (int j = i - 1; j <= i + 6; j++)
         {
-            if (j != i + 4 && j != i + 1 && !PlainOperand(code[j])) return false;
+            if (code[j].Offset + code[j].Length != code[j + 1].Offset ||
+                j != i + 4 && j != i + 1 && !PlainOperand(code[j])) return false;
             if (j == i - 1) continue;
             var incoming = flow.PredecessorsOf(j);
             if (incoming is not [var prior] || prior != (j == i + 5 ? i + 1 : j - 1) ||
@@ -138,13 +154,28 @@ internal sealed partial class M68kPeepholeOptimizer
 
         // Delete in descending offset order so the branch fixup and all
         // entry labels continue to refer to the corresponding instructions.
-        MoveLabelsToOffset(literal.Offset, literal.Offset + 4, literal.Offset + 4);
-        _buffer.RemoveBytes(literal.Offset, 4);
+        if (combine)
+        {
+            MoveLabelsToOffset(literal.Offset, literal.Offset + 4, literal.Offset + 4);
+            _buffer.RemoveBytes(literal.Offset, 4);
+        }
+        else
+        {
+            // A different mask still allows both paths to use the
+            // result register. Leave the tested bit unchanged.
+            _buffer.WriteWord(literal.Offset, (literal.Opcode & 0xF1FF) | temp << 9);
+            _buffer.WriteWord(literal.Offset + 2, (set ? 0x8080 : 0xC080) | result << 9 | temp);
+        }
         _buffer.WriteWord(quick.Offset, (quick.Opcode & ~7) | result);
         MoveLabelsToOffset(quick.Offset + 2, quick.Offset + 4, quick.Offset);
         _buffer.RemoveBytes(quick.Offset + 2, 2);
-        return ReplaceRegisterSequence(code[i - 1].Offset, branch.Offset,
-            [(set ? 0x08C0 : 0x0880) | result, bit], null);
+        int update = (!combine ? 0x0800 : set ? 0x08C0 : 0x0880) | result;
+        if (!load) return ReplaceRegisterSequence(input.Offset, branch.Offset, [update, bit], null);
+        // Keep the original read, including its access width and any
+        // address update, and direct it into the return register.
+        _buffer.WriteWord(input.Offset, (input.Opcode & 0xF1FF) | result << 9);
+        _buffer.WriteWord(code[i].Offset, update);
+        return true;
 
         // Keep the return instructions and their ABI effect annotations.
         bool DeadAtReturn(int index) => code[index].Kind == M68kInstructionKind.Return &&

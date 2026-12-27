@@ -7,6 +7,44 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // ADD and SUB write the same bit to C and X. MOVEQ preserves
+    // X, so adding zero to itself with extend builds an unsigned 0/1
+    // without setting a register to $FF and normalizing it afterwards.
+    private bool TryReturnCarry(IReadOnlyList<M68kEmittedInstruction> code, int i, int flag, int result,
+        M68kInstructionDataflow flow)
+    {
+        var op = code[i - 1];
+        var set = code[i];
+        var last = code[i + 2];
+        int word = op.Opcode, end = last.Offset + last.Length;
+        if ((word & 0xF1C0) is not (0xD080 or 0x9080) && (word & 0xF0F8) != 0x5080 &&
+                (word & 0xFFF8) is not (0x0680 or 0x0480) ||
+            !CanFoldOperands(op, set) || !CanFoldOperands(set, code[i + 1]) ||
+            !CanFoldOperands(code[i + 1], last) ||
+            !flow.TryGetFacts(last.Offset, out var output) || output.LiveConditionsAfter != M68kConditionCodeSet.None ||
+            flag != result && (output.LiveDataAfter & (1 << flag)) != 0 ||
+            _assembler.HasRequestedAlignmentInRange(op.Offset + 1, end)) return false;
+
+        // A borrow test may have saved the minuend for a comparison
+        // which has already folded. Drop the copy if both values die.
+        int dst = word >> 9 & 7, source = i >= 2 ? code[i - 2].Opcode & 7 : 0;
+        bool copy = i >= 2 && (word & 0xF1F8) is 0xD080 or 0x9080 && (word & 7) != dst &&
+            code[i - 2].Opcode == (0x2000 | dst << 9 | source) && CanFoldOperands(code[i - 2], op) &&
+            (output.LiveDataAfter & ((1 << dst) | (1 << source)) & ~(1 << result)) == 0 &&
+            !_assembler.HasRequestedAlignmentInRange(code[i - 2].Offset + 1, op.Offset + 1);
+        if (RisksLoopPadding(end, copy ? 4 : 2)) return false;
+        _buffer.WriteWord(set.Offset, 0x7000 | result << 9);
+        _buffer.WriteWord(set.Offset + 2, 0xD100 | result << 9 | result); // ADDX.B Dr,Dr
+        MoveLabelsToOffset(set.Offset + 2, end, set.Offset);
+        _buffer.RemoveBytes(set.Offset + 4, end - set.Offset - 4);
+        if (copy)
+        {
+            _buffer.WriteWord(op.Offset, (word & 0xF1FF) | source << 9);
+            _buffer.RemoveBytes(code[i - 2].Offset, 2);
+        }
+        return true;
+    }
+
     // ADD sets C iff the sum is below the unchanged addend. SUB sets
     // C iff the difference is above the original unsigned minuend.
     private bool TryReuseCarry(IReadOnlyList<M68kEmittedInstruction> code, int i, M68kInstructionDataflow flow)

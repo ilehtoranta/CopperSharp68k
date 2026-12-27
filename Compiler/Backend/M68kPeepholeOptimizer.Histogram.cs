@@ -64,7 +64,20 @@ internal sealed partial class M68kPeepholeOptimizer
         int scale = ByteIndexScale(width);
         if (mask < 0) (width == 1 || scale != 0 ? plan.Setup : plan.Body).Add(0x7000 | key << 9);
         plan.Body.Add(0x1018 | key << 9 | read);
-        if (mask >= 0) plan.Body.AddRange([0x0240 | key, mask]);
+        if (mask >= 0 && _cpu == M68kCpuTarget.M68000)
+        {
+            // The 020 may need an extra alignment word if the mask
+            // moves across the loop entry. Only move it on the 000.
+            // The original sample and mask had distinct registers. Keep
+            // the mask in its register so the table base can still move
+            // directly into an address register before the loop.
+            plan.Setup.Add(0x7000 | key << 9 | mask);
+            plan.Body[^1] = 0x1018 | sample << 9 | read;
+            plan.Body.Add(0xC040 | sample << 9 | key);
+            written &= ~(1 << key);
+            key = sample;
+        }
+        else if (mask >= 0) plan.Body.AddRange([0x0240 | key, mask]);
         if (scale == 0 && width == 2) plan.Body.Add(0xD040 | key << 9 | key);
         if (scale == 0 && width == 4) plan.Body.Add(0xE548 | key);
         plan.Body.Add((op & 0xFFF8) | 0x30 | bins); // ADDQ/SUBQ #n,(An,Dn.W)

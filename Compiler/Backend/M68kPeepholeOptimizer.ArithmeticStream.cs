@@ -209,7 +209,14 @@ internal sealed partial class M68kPeepholeOptimizer
         bool shortEntry = longCountdown && (testLongLength || compactEntry) &&
             plan.Setup.Count + plan.Body.Count + (plan.Finish != 0 ? 1 : 0) <= 58 &&
             (plan.Finish == 0 || testLongLength) && !plan.FinishExtension.HasValue;
+        // A small word-counted loop may have been linked with both
+        // branches already short. Keep the replacement BCS in range
+        // even after one word of alignment and the DBRA extension.
+        bool shortWord = compactEntry && !longCountdown && bound >= 0 && counter == bound &&
+            origin == 0 && plan.Setup.Count + plan.Body.Count <= 58 &&
+            plan.Finish == 0 && !plan.FinishExtension.HasValue;
         if (longCountdown || testLongLength) seed = shortEntry ? 4 : 6;
+        else if (shortWord) seed = 4;
         seed += 2 * (plan.Prefix?.Count ?? 0);
         if (plan.LengthLoad is { } move) seed += move.Length - 2;
         if (bound >= 0 && origin >= 8) seed += 2;
@@ -260,7 +267,8 @@ internal sealed partial class M68kPeepholeOptimizer
             else { Write(0x0440 | counter); Write(origin + 1); }
             _buffer.Labels[done] = exit;
             _buffer.Branches.Add(new(at, done));
-            Write(split ? 0x6300 : 0x6500); Write(0);
+            if (shortWord) Write(0x6502);
+            else { Write(split ? 0x6300 : 0x6500); Write(0); }
             if (split) Write(0x5340 | counter);
         }
         else if (count <= 128) Write(0x7000 | counter << 9 | (count - 1));

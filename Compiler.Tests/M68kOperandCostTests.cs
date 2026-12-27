@@ -239,99 +239,113 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(28, 118, 28, 26, 28, 12, 28, 12, nameof(OperandFixture.AddFromPointer))]
-    [CpuBudget(32, 126, 32, 28, 32, 13, 32, 13, nameof(OperandFixture.FieldOffset))]
-    [CpuBudget(38, 164, 38, 37, 38, 17, 38, 17, nameof(OperandFixture.JoinByteSum))]
-    [CpuBudget(26, 106, 26, 24, 26, 10, 26, 10, nameof(OperandFixture.Window))]
-    [CpuBudget(36, 158, 34, 34, 36, 13, 36, 13, nameof(OperandFixture.SignedWindow))]
-    [CpuBudget(20, 92, 20, 20, 20, 7, 20, 7, nameof(OperandFixture.SetOld))]
-    [CpuBudget(20, 94, 20, 20, 20, 7, 20, 7, nameof(OperandFixture.ClearOld))]
-    [CpuBudget(26, 102, 26, 23, 26, 9, 26, 9, nameof(OperandFixture.FlipOld))]
-    [CpuBudget(28, 106, 28, 23, 28, 12, 28, 12, nameof(OperandFixture.NextPtr))]
+    [CpuBudget(22, 74, 22, 17, 22, 8, 22, 8, nameof(OperandFixture.AddFromPointer))]
+    [CpuBudget(22, 82, 22, 17, 22, 9, 22, 9, nameof(OperandFixture.FieldOffset))]
+    [CpuBudget(22, 80, 22, 17, 22, 9, 22, 9, nameof(OperandFixture.JoinByteSum))]
+    [CpuBudget(20, 68, 20, 15, 20, 7, 20, 7, nameof(OperandFixture.Window))]
+    [CpuBudget(24, 82, 24, 17, 26, 8, 26, 8, nameof(OperandFixture.SignedWindow))]
+    [CpuBudget(14, 58, 14, 12, 14, 5, 14, 5, nameof(OperandFixture.SetOld))]
+    [CpuBudget(14, 60, 14, 12, 14, 5, 14, 5, nameof(OperandFixture.ClearOld))]
+    [CpuBudget(16, 60, 16, 13, 14, 5, 14, 5, nameof(OperandFixture.FlipOld))]
+    [CpuBudget(28, 102, 28, 23, 28, 11, 28, 11, nameof(OperandFixture.NextPtr))]
     [CpuBudget(14, 74, 14, 18, 14, 6, 14, 6, nameof(OperandFixture.PrevPtr))]
-    [CpuBudget(26, 106, 26, 24, 26, 10, 26, 10, nameof(OperandFixture.WideWindow))]
-    [CpuBudget(28, 110, 28, 25, 28, 11, 28, 11, nameof(OperandFixture.LiveWindow))]
-    [CpuBudget(28, 102, 28, 23, 28, 9, 28, 9, nameof(OperandFixture.OtherBit))]
-    [CpuBudget(46, 176, 46, 39, 46, 19, 46, 19, nameof(OperandFixture.AddressClobber))]
-    [CpuBudget(50, 1830, 58, 379, 50, 232, 50, 232, nameof(OperandFixture.AffineMismatch))]
-    [CpuBudget(30, 148, 30, 33, 30, 13, 30, 13, nameof(OperandFixture.CarryEqual))]
-    [CpuBudget(34, 156, 34, 35, 34, 15, 34, 15, nameof(OperandFixture.BorrowEqual))]
-    [CpuBudget(40, 154, 40, 34, 40, 16, 40, 16, nameof(OperandFixture.AddressJoin))]
+    [CpuBudget(20, 68, 20, 15, 20, 7, 20, 7, nameof(OperandFixture.WideWindow))]
+    [CpuBudget(24, 76, 24, 17, 24, 9, 24, 9, nameof(OperandFixture.LiveWindow))]
+    [CpuBudget(20, 64, 20, 14, 20, 6, 20, 6, nameof(OperandFixture.OtherBit))]
+    [CpuBudget(38, 134, 38, 29, 38, 15, 38, 15, nameof(OperandFixture.AddressClobber))]
+    [CpuBudget(40, 1758, 42, 361, 40, 227, 40, 227, nameof(OperandFixture.AffineMismatch))]
+    [CpuBudget(20, 76, 20, 16, 20, 8, 20, 8, nameof(OperandFixture.CarryEqual))]
+    [CpuBudget(22, 80, 22, 17, 22, 9, 22, 9, nameof(OperandFixture.BorrowEqual))]
+    [CpuBudget(32, 116, 32, 24, 32, 13, 32, 13, nameof(OperandFixture.AddressJoin))]
     [CpuBudget(22, 80, 22, 19, 22, 7, 22, 7, nameof(OperandFixture.AddressSplit))]
-    [CpuBudget(46, 1578, 56, 349, 46, 200, 46, 200, nameof(OperandFixture.AffineStride))]
-    [CpuBudget(46, 1578, 56, 349, 46, 200, 46, 200, nameof(OperandFixture.AffineOffset))]
-    [CpuBudget(32, 150, 32, 33, 32, 12, 32, 12, nameof(OperandFixture.CarryStep))]
-    [CpuBudget(34, 154, 34, 34, 34, 13, 34, 13, nameof(OperandFixture.BorrowStep))]
-    [CpuBudget(28, 142, 28, 33, 28, 12, 28, 12, nameof(OperandFixture.CarryFlag))]
-    [CpuBudget(30, 146, 32, 35, 32, 14, 32, 14, nameof(OperandFixture.BorrowFlag))]
-    [CpuBudget(42, 264, 42, 60, 42, 23, 42, 23, nameof(OperandFixture.RepeatMix))]
-    [CpuBudget(58, 2664, 66, 661, 58, 264, 58, 264, nameof(OperandFixture.TermMask))]
-    [CpuBudget(30, 148, 30, 35, 30, 12, 30, 12, nameof(OperandFixture.NegFlag))]
-    [CpuBudget(30, 148, 30, 35, 30, 12, 30, 12, nameof(OperandFixture.PlusFlag))]
-    [CpuBudget(30, 156, 30, 36, 30, 13, 30, 13, nameof(OperandFixture.MinusFlag))]
-    [CpuBudget(30, 148, 30, 34, 30, 13, 30, 13, nameof(OperandFixture.Bump))]
-    [CpuBudget(32, 156, 32, 36, 32, 13, 32, 13, nameof(OperandFixture.Choice))]
-    [CpuBudget(46, 994, 54, 260, 48, 109, 48, 109, nameof(OperandFixture.FixedTerm))]
-    [CpuBudget(58, 2680, 70, 666, 58, 266, 58, 266, nameof(OperandFixture.CallTerm))]
-    [CpuBudget(48, 2330, 60, 504, 48, 262, 48, 262, nameof(OperandFixture.Changing))]
-    [CpuBudget(16, 84, 16, 19, 16, 6, 16, 6, nameof(OperandFixture.SameArgs))]
-    [CpuBudget(20, 102, 20, 24, 20, 8, 20, 8, nameof(OperandFixture.SameMix))]
-    [CpuBudget(38, 228, 38, 50, 38, 19, 38, 19, nameof(OperandFixture.SplitArgs))]
-    [CpuBudget(30, 146, 30, 33, 30, 12, 30, 12, nameof(OperandFixture.ReadArgs))]
-    [CpuBudget(40, 1214, 50, 256, 40, 138, 40, 138, nameof(OperandFixture.Twins))]
-    [CpuBudget(42, 1206, 50, 285, 42, 138, 42, 138, nameof(OperandFixture.Paired))]
-    [CpuBudget(50, 1706, 60, 381, 50, 232, 50, 232, nameof(OperandFixture.Different))]
-    [CpuBudget(42, 184, 42, 41, 42, 16, 42, 16, nameof(OperandFixture.JoinMask))]
-    [CpuBudget(56, 198, 58, 45, 56, 17, 56, 17, nameof(OperandFixture.DeepMask))]
-    [CpuBudget(32, 156, 32, 33, 32, 12, 32, 12, nameof(OperandFixture.CallMask))]
-    [CpuBudget(18, 98, 16, 38, 16, 6, 16, 6, nameof(OperandFixture.ProductAlign))]
-    [CpuBudget(22, 116, 20, 40, 20, 7, 20, 7, nameof(OperandFixture.ProductBits))]
-    [CpuBudget(16, 104, 16, 20, 16, 6, 16, 6, nameof(OperandFixture.SignShift))]
-    [CpuBudget(30, 158, 30, 35, 30, 13, 30, 13, nameof(OperandFixture.BoundShift))]
-    [CpuBudget(32, 210, 32, 36, 32, 14, 32, 14, nameof(OperandFixture.WideShift))]
-    [CpuBudget(16, 78, 16, 18, 16, 7, 16, 7, nameof(OperandFixture.WordMask))]
-    [CpuBudget(50, 276, 50, 62, 50, 24, 50, 24, nameof(OperandFixture.BothCalls))]
-    [CpuBudget(20, 92, 20, 21, 20, 6, 20, 6, nameof(OperandFixture.ReturnMask))]
-    [CpuBudget(22, 100, 22, 22, 22, 7, 22, 7, nameof(OperandFixture.ArgumentMask))]
-    [CpuBudget(20, 92, 20, 21, 20, 7, 20, 7, nameof(OperandFixture.ArgumentTest))]
-    [CpuBudget(54, 236, 54, 53, 56, 20, 56, 20, nameof(OperandFixture.Uncertain))]
-    [CpuBudget(34, 156, 34, 34, 34, 13, 34, 13, nameof(OperandFixture.Disjoint))]
-    [CpuBudget(12, 70, 12, 16, 12, 5, 12, 5, nameof(OperandFixture.PackedLow))]
-    [CpuBudget(36, 164, 36, 35, 38, 14, 38, 14, nameof(OperandFixture.Overlap))]
-    [CpuBudget(42, 990, 56, 292, 42, 109, 42, 109, nameof(OperandFixture.ExitFour))]
-    [CpuBudget(40, 978, 54, 288, 40, 108, 40, 108, nameof(OperandFixture.ExitOne))]
-    [CpuBudget(58, 420, 68, 86, 58, 52, 58, 52, nameof(OperandFixture.ExitBreak))]
-    [CpuBudget(58, 1494, 70, 325, 56, 174, 56, 174, nameof(OperandFixture.Products))]
-    [CpuBudget(12, 74, 12, 16, 12, 5, 12, 5, nameof(OperandFixture.SetFlag))]
-    [CpuBudget(12, 74, 12, 16, 12, 5, 12, 5, nameof(OperandFixture.Impossible))]
-    [CpuBudget(28, 102, 28, 23, 28, 9, 28, 9, nameof(OperandFixture.Maybe))]
-    [CpuBudget(42, 1222, 52, 258, 42, 139, 42, 139, nameof(OperandFixture.Stride))]
-    [CpuBudget(50, 1350, 62, 322, 50, 172, 50, 172, nameof(OperandFixture.OddStride))]
-    [CpuBudget(30, 160, 30, 35, 30, 13, 30, 13, nameof(OperandFixture.StrideTest))]
-    [CpuBudget(52, 1478, 62, 321, 52, 172, 52, 172, nameof(OperandFixture.Shared))]
-    [CpuBudget(58, 1738, 70, 356, 58, 205, 58, 205, nameof(OperandFixture.Distinct))]
-    [CpuBudget(58, 1738, 66, 353, 58, 205, 58, 205, nameof(OperandFixture.Separated))]
-    [CpuBudget(44, 1214, 54, 287, 44, 139, 44, 139, nameof(OperandFixture.Dual))]
-    [CpuBudget(52, 1478, 62, 321, 52, 172, 52, 172, nameof(OperandFixture.Triple))]
-    [CpuBudget(40, 1916, 44, 429, 40, 198, 40, 198, nameof(OperandFixture.Fold))]
-    [CpuBudget(30, 136, 30, 31, 30, 13, 30, 13, nameof(OperandFixture.WordCall))]
-    [CpuBudget(18, 112, 18, 26, 18, 8, 18, 8, nameof(OperandFixture.SignedCall))]
-    [CpuBudget(24, 128, 24, 28, 24, 9, 24, 9, nameof(OperandFixture.Narrow))]
-    [CpuBudget(56, 240, 56, 54, 60, 23, 60, 23, nameof(OperandFixture.Mixed))]
-    [CpuBudget(18, 102, 18, 22, 18, 8, 18, 8, nameof(OperandFixture.ShiftMask))]
-    [CpuBudget(24, 102, 24, 22, 24, 8, 24, 8, nameof(OperandFixture.Packed))]
-    [CpuBudget(42, 176, 42, 38, 42, 13, 42, 13, nameof(OperandFixture.Merge))]
-    [CpuBudget(38, 176, 38, 40, 40, 14, 40, 14, nameof(OperandFixture.Unknown))]
-    [CpuBudget(30, 148, 30, 33, 30, 11, 30, 11, nameof(OperandFixture.SafeAdd))]
-    [CpuBudget(20, 130, 20, 42, 20, 9, 20, 9, nameof(OperandFixture.Scale))]
-    [CpuBudget(24, 194, 24, 51, 24, 10, 24, 10, nameof(OperandFixture.UnsignedProduct))]
+    [CpuBudget(36, 1506, 40, 331, 36, 195, 36, 195, nameof(OperandFixture.AffineStride))]
+    [CpuBudget(36, 1506, 40, 331, 36, 195, 36, 195, nameof(OperandFixture.AffineOffset))]
+    [CpuBudget(16, 68, 16, 15, 14, 5, 14, 5, nameof(OperandFixture.CarryStep))]
+    [CpuBudget(16, 68, 16, 15, 14, 5, 14, 5, nameof(OperandFixture.BorrowStep))]
+    [CpuBudget(14, 58, 14, 13, 14, 5, 14, 5, nameof(OperandFixture.CarryFlag))]
+    [CpuBudget(14, 58, 14, 13, 14, 5, 14, 5, nameof(OperandFixture.BorrowFlag))]
+    [CpuBudget(30, 188, 30, 42, 30, 17, 30, 17, nameof(OperandFixture.RepeatMix))]
+    [CpuBudget(48, 2592, 50, 643, 48, 259, 48, 259, nameof(OperandFixture.TermMask))]
+    [CpuBudget(14, 64, 14, 13, 14, 5, 14, 5, nameof(OperandFixture.NegFlag))]
+    [CpuBudget(14, 64, 14, 13, 14, 5, 14, 5, nameof(OperandFixture.PlusFlag))]
+    [CpuBudget(18, 80, 18, 18, 18, 7, 18, 7, nameof(OperandFixture.MinusFlag))]
+    [CpuBudget(14, 66, 14, 13, 14, 5, 14, 5, nameof(OperandFixture.Bump))]
+    [CpuBudget(18, 66, 18, 14, 18, 5, 18, 5, nameof(OperandFixture.Choice))]
+    [CpuBudget(36, 922, 38, 242, 36, 104, 36, 104, nameof(OperandFixture.FixedTerm))]
+    [CpuBudget(50, 2612, 50, 646, 48, 261, 48, 261, nameof(OperandFixture.CallTerm))]
+    [CpuBudget(38, 2258, 44, 486, 38, 257, 38, 257, nameof(OperandFixture.Changing))]
+    [CpuBudget(8, 40, 8, 8, 8, 3, 8, 3, nameof(OperandFixture.SameArgs))]
+    [CpuBudget(12, 58, 12, 13, 12, 5, 12, 5, nameof(OperandFixture.SameMix))]
+    [CpuBudget(28, 156, 28, 33, 28, 14, 28, 14, nameof(OperandFixture.SplitArgs))]
+    [CpuBudget(12, 56, 12, 11, 12, 4, 12, 4, nameof(OperandFixture.ReadArgs))]
+    [CpuBudget(28, 1138, 32, 237, 28, 132, 28, 132, nameof(OperandFixture.Twins))]
+    [CpuBudget(30, 1130, 32, 266, 30, 132, 30, 132, nameof(OperandFixture.Paired))]
+    [CpuBudget(34, 1382, 38, 300, 34, 164, 34, 164, nameof(OperandFixture.Different))]
+    [CpuBudget(32, 112, 32, 24, 32, 11, 32, 11, nameof(OperandFixture.JoinMask))]
+    [CpuBudget(46, 126, 46, 27, 44, 11, 44, 11, nameof(OperandFixture.DeepMask))]
+    [CpuBudget(20, 78, 20, 16, 20, 6, 20, 6, nameof(OperandFixture.CallMask))]
+    [CpuBudget(14, 64, 12, 30, 12, 4, 12, 4, nameof(OperandFixture.ProductAlign))]
+    [CpuBudget(18, 82, 16, 32, 16, 5, 16, 5, nameof(OperandFixture.ProductBits))]
+    [CpuBudget(12, 70, 12, 12, 12, 4, 12, 4, nameof(OperandFixture.SignShift))]
+    [CpuBudget(20, 86, 20, 18, 22, 7, 22, 7, nameof(OperandFixture.BoundShift))]
+    [CpuBudget(22, 138, 22, 19, 24, 8, 24, 8, nameof(OperandFixture.WideShift))]
+    [CpuBudget(10, 40, 10, 9, 12, 3, 12, 3, nameof(OperandFixture.WordMask))]
+    [CpuBudget(36, 196, 36, 42, 36, 17, 36, 17, nameof(OperandFixture.BothCalls))]
+    [CpuBudget(12, 48, 12, 10, 12, 3, 12, 3, nameof(OperandFixture.ReturnMask))]
+    [CpuBudget(14, 56, 14, 11, 14, 4, 14, 4, nameof(OperandFixture.ArgumentMask))]
+    [CpuBudget(12, 52, 12, 10, 12, 5, 12, 5, nameof(OperandFixture.ArgumentTest))]
+    [CpuBudget(30, 120, 30, 27, 30, 9, 30, 9, nameof(OperandFixture.Uncertain))]
+    [CpuBudget(22, 80, 22, 16, 24, 6, 24, 6, nameof(OperandFixture.Disjoint))]
+    [CpuBudget(8, 36, 8, 8, 8, 3, 8, 3, nameof(OperandFixture.PackedLow))]
+    [CpuBudget(26, 92, 26, 18, 26, 7, 26, 7, nameof(OperandFixture.Overlap))]
+    [CpuBudget(32, 918, 40, 274, 32, 104, 32, 104, nameof(OperandFixture.ExitFour))]
+    [CpuBudget(30, 906, 38, 270, 30, 103, 30, 103, nameof(OperandFixture.ExitOne))]
+    [CpuBudget(48, 344, 56, 70, 48, 47, 48, 47, nameof(OperandFixture.ExitBreak))]
+    [CpuBudget(48, 1418, 50, 305, 50, 169, 50, 169, nameof(OperandFixture.Products))]
+    [CpuBudget(8, 40, 8, 8, 8, 3, 8, 3, nameof(OperandFixture.SetFlag))]
+    [CpuBudget(8, 40, 8, 8, 8, 3, 8, 3, nameof(OperandFixture.Impossible))]
+    [CpuBudget(18, 60, 18, 13, 18, 5, 18, 5, nameof(OperandFixture.Maybe))]
+    [CpuBudget(30, 902, 32, 236, 30, 103, 30, 103, nameof(OperandFixture.Stride))]
+    [CpuBudget(40, 1278, 42, 301, 40, 167, 40, 167, nameof(OperandFixture.OddStride))]
+    [CpuBudget(22, 92, 22, 19, 22, 9, 22, 9, nameof(OperandFixture.StrideTest))]
+    [CpuBudget(40, 1402, 42, 301, 40, 167, 40, 167, nameof(OperandFixture.Shared))]
+    [CpuBudget(46, 1662, 50, 336, 46, 200, 46, 200, nameof(OperandFixture.Distinct))]
+    [CpuBudget(46, 1662, 50, 336, 46, 200, 46, 200, nameof(OperandFixture.Separated))]
+    [CpuBudget(34, 1142, 38, 269, 34, 134, 34, 134, nameof(OperandFixture.Dual))]
+    [CpuBudget(40, 1402, 42, 301, 40, 167, 40, 167, nameof(OperandFixture.Triple))]
+    [CpuBudget(36, 1882, 38, 422, 36, 196, 36, 196, nameof(OperandFixture.Fold))]
+    [CpuBudget(16, 82, 16, 18, 18, 6, 18, 6, nameof(OperandFixture.ByteMaskCall))]
+    [CpuBudget(16, 82, 16, 18, 18, 6, 18, 6, nameof(OperandFixture.SmallWordCall))]
+    [CpuBudget(20, 90, 18, 20, 20, 7, 20, 7, nameof(OperandFixture.ByteSignCall))]
+    [CpuBudget(16, 82, 16, 18, 18, 6, 18, 6, nameof(OperandFixture.SmallSignCall))]
+    [CpuBudget(16, 86, 16, 18, 16, 7, 16, 7, nameof(OperandFixture.LowSignCall))]
+    [CpuBudget(18, 86, 18, 20, 20, 7, 20, 7, nameof(OperandFixture.WordSignCall))]
+    [CpuBudget(22, 94, 22, 21, 24, 7, 24, 7, nameof(OperandFixture.WordByteCall))]
+    [CpuBudget(24, 102, 24, 22, 24, 7, 24, 7, nameof(OperandFixture.WideMaskCall))]
+    [CpuBudget(18, 104, 16, 20, 16, 7, 16, 7, nameof(OperandFixture.HighByteCall))]
+    [CpuBudget(16, 82, 16, 19, 16, 7, 16, 7, nameof(OperandFixture.HighWordCall))]
+    [CpuBudget(18, 86, 18, 21, 18, 8, 18, 8, nameof(OperandFixture.HighSignCall))]
+    [CpuBudget(22, 128, 22, 23, 22, 8, 22, 8, nameof(OperandFixture.HighWideCall))]
+    [CpuBudget(32, 118, 32, 25, 34, 9, 34, 9, nameof(OperandFixture.ShortArms))]
+    [CpuBudget(38, 130, 38, 28, 40, 10, 40, 10, nameof(OperandFixture.ByteArms))]
+    [CpuBudget(16, 82, 16, 18, 18, 6, 18, 6, nameof(OperandFixture.WordCall))]
+    [CpuBudget(14, 78, 14, 18, 14, 6, 14, 6, nameof(OperandFixture.SignedCall))]
+    [CpuBudget(18, 86, 18, 19, 20, 7, 20, 7, nameof(OperandFixture.Narrow))]
+    [CpuBudget(32, 124, 32, 28, 32, 10, 32, 10, nameof(OperandFixture.Mixed))]
+    [CpuBudget(12, 64, 12, 13, 12, 5, 12, 5, nameof(OperandFixture.ShiftMask))]
+    [CpuBudget(18, 64, 18, 13, 18, 5, 18, 5, nameof(OperandFixture.Packed))]
+    [CpuBudget(18, 88, 18, 18, 20, 6, 20, 6, nameof(OperandFixture.Merge))]
+    [CpuBudget(20, 64, 20, 14, 20, 6, 20, 6, nameof(OperandFixture.Unknown))]
+    [CpuBudget(20, 76, 20, 16, 20, 6, 20, 6, nameof(OperandFixture.SafeAdd))]
+    [CpuBudget(14, 92, 14, 33, 14, 6, 14, 6, nameof(OperandFixture.Scale))]
+    [CpuBudget(12, 118, 12, 33, 12, 4, 12, 4, nameof(OperandFixture.UnsignedProduct))]
     [CpuBudget(674, 1392, 670, 315, 670, 106, 670, 106, nameof(OperandFixture.GuardedAdd))]
-    [CpuBudget(30, 152, 30, 32, 30, 13, 30, 13, nameof(OperandFixture.Combine))]
-    [CpuBudget(26, 144, 26, 30, 26, 11, 26, 11, nameof(OperandFixture.KeepLeft))]
-    [CpuBudget(32, 160, 32, 33, 32, 14, 32, 14, nameof(OperandFixture.Chain))]
-    [CpuBudget(56, 210, 56, 46, 56, 16, 56, 16, nameof(OperandFixture.Base))]
-    [CpuBudget(70, 308, 70, 67, 70, 26, 70, 26, nameof(OperandFixture.Local))]
-    [CpuBudget(80, 352, 80, 75, 80, 31, 80, 31, nameof(OperandFixture.Replace))]
+    [CpuBudget(18, 76, 18, 14, 18, 7, 18, 7, nameof(OperandFixture.Combine))]
+    [CpuBudget(16, 72, 16, 13, 16, 6, 16, 6, nameof(OperandFixture.KeepLeft))]
+    [CpuBudget(20, 84, 20, 15, 20, 8, 20, 8, nameof(OperandFixture.Chain))]
+    [CpuBudget(46, 138, 46, 29, 46, 11, 46, 11, nameof(OperandFixture.Base))]
+    [CpuBudget(42, 176, 42, 36, 42, 14, 42, 14, nameof(OperandFixture.Local))]
+    [CpuBudget(52, 216, 56, 47, 52, 18, 52, 18, nameof(OperandFixture.Replace))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         bool checks = name is nameof(OperandFixture.SafeAdd) or nameof(OperandFixture.Scale) or
@@ -346,8 +360,7 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
             MemoryManagement = M68kMemoryManagement.None,
             ExceptionMode = checks ? M68kExceptionMode.Full : M68kExceptionMode.Yolo
         });
-        M68kBudgetChecks.AssertAllocation(image, savedBytes: name is nameof(OperandFixture.Mixed) or
-            nameof(OperandFixture.Uncertain) ? 4 : 0);
+        M68kBudgetChecks.AssertAllocation(image);
         Assert.InRange(image.Code.Length, 1, bytes);
         var bus = new TestBus();
         image.Code.CopyTo(bus.Memory.AsSpan(0x10000));
@@ -370,6 +383,8 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
             nameof(OperandFixture.LiveWindow) or nameof(OperandFixture.WideWindow) or nameof(OperandFixture.OtherBit) or
             nameof(OperandFixture.SetOld) or nameof(OperandFixture.ClearOld) or nameof(OperandFixture.FlipOld)
             ? [.. values, 3, 4, 5, 7, 8, 9, 10, 11, 16, 24, 25, 26, 499, 500, 501, 0x80000004, 0x80000005, 0x80000006]
+            : name.EndsWith("Call", StringComparison.Ordinal) || name is nameof(OperandFixture.ShortArms) or
+                nameof(OperandFixture.ByteArms) ? [.. values, 127, 128, 255, 256, 65536, 0x00ff0000, 0x80010000]
             : values;
         foreach (uint x in inputs)
         foreach (uint y in values)
@@ -461,6 +476,20 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
                 nameof(OperandFixture.Dual) => Accumulate(x, y, 0),
                 nameof(OperandFixture.Triple) => Accumulate(x, y, 1),
                 nameof(OperandFixture.Fold) => Accumulate(x, y, 2),
+                nameof(OperandFixture.ByteMaskCall) => (byte)x + 1u,
+                nameof(OperandFixture.SmallWordCall) => (byte)x + 3u,
+                nameof(OperandFixture.ByteSignCall) => (uint)((sbyte)x + 5),
+                nameof(OperandFixture.SmallSignCall) => (byte)x + 7u,
+                nameof(OperandFixture.LowSignCall) => (x & 127) + 4u,
+                nameof(OperandFixture.WordSignCall) => (uint)((short)x + 2),
+                nameof(OperandFixture.WordByteCall) => (byte)x + 5u,
+                nameof(OperandFixture.WideMaskCall) => (ushort)x + 7u,
+                nameof(OperandFixture.HighByteCall) => (x >> 24) + 3u,
+                nameof(OperandFixture.HighWordCall) => (x >> 16) + 1u,
+                nameof(OperandFixture.HighSignCall) => (uint)((short)(x >> 16) + 4),
+                nameof(OperandFixture.HighWideCall) => (ushort)(x >> 15) + 6u,
+                nameof(OperandFixture.ShortArms) => (y == 0 ? x & 255 : (ushort)x) + 6u,
+                nameof(OperandFixture.ByteArms) => (byte)x + 6u,
                 nameof(OperandFixture.WordCall) => (ushort)x + 7u,
                 nameof(OperandFixture.SignedCall) => (uint)((short)x + 5),
                 nameof(OperandFixture.Narrow) => (byte)x + 9u,
@@ -1019,6 +1048,42 @@ public static unsafe class OperandFixture
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static uint Either(uint x, uint y) => y == 0 ? x & 255 : x;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint ByteMask() => X() & 255;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint LowMask() => X() & 127;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint WideMask() => X() & 131071;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint UpperByte() => X() >> 24;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint UpperWord() => X() >> 16;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint UpperWide() => X() >> 15;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint TwoWidths(uint x, uint y) => y == 0 ? x & 255 : x & 65535;
+
+    public static uint ByteMaskCall() => (byte)ByteMask() + 1u;
+    public static uint SmallWordCall() => (ushort)ByteMask() + 3u;
+    public static uint ByteSignCall() => (uint)((sbyte)ByteMask() + 5);
+    public static uint SmallSignCall() => (uint)((short)ByteMask() + 7);
+    public static uint LowSignCall() => (uint)((sbyte)LowMask() + 4);
+    public static uint WordSignCall() => (uint)((short)Word() + 2);
+    public static uint WordByteCall() => (byte)Word() + 5u;
+    public static uint WideMaskCall() => (ushort)WideMask() + 7u;
+    public static uint HighByteCall() => (byte)UpperByte() + 3u;
+    public static uint HighWordCall() => (ushort)UpperWord() + 1u;
+    public static uint HighSignCall() => (uint)((short)UpperWord() + 4);
+    public static uint HighWideCall() => (ushort)UpperWide() + 6u;
+    public static uint ShortArms() => (ushort)TwoWidths(X(), Y()) + 6u;
+    public static uint ByteArms() => (byte)TwoWidths(X(), Y()) + 6u;
 
     public static uint WordCall() => (ushort)Word() + 7u;
     public static int SignedCall() => (short)Signed() + 5;

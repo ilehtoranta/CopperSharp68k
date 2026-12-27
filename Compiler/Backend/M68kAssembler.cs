@@ -275,6 +275,8 @@ internal sealed partial class M68kAssembler
 		new(0xF1F8, 0x5180, static opcode => "subq.l\t#" + QuickCount(opcode) + ",d" + (opcode & 7)),
 		new(0xF1F8, 0x5040, static opcode => "addq.w\t#" + QuickCount(opcode) + ",d" + (opcode & 7)),
 		new(0xF1F8, 0x5140, static opcode => "subq.w\t#" + QuickCount(opcode) + ",d" + (opcode & 7)),
+		new(0xF1F8, 0x5048, static opcode => "addq.w\t#" + QuickCount(opcode) + ",a" + (opcode & 7)),
+		new(0xF1F8, 0x5148, static opcode => "subq.w\t#" + QuickCount(opcode) + ",a" + (opcode & 7)),
 		new(0xF1F8, 0x5088, static opcode => "addq.l\t#" + QuickCount(opcode) + ",a" + (opcode & 7)),
 		new(0xF1F8, 0x5188, static opcode => "subq.l\t#" + QuickCount(opcode) + ",a" + (opcode & 7))
 	];
@@ -3056,7 +3058,11 @@ internal sealed partial class M68kAssembler
 			0x4A00 => "tst",
 			_ => null
 		};
-		if (operation is not null && size < 3 && mode is 2 or 3 or 4 or 5 &&
+		// The displacement or absolute address can itself look like
+		// an opcode. Keep it attached to the unary memory instruction.
+		if (operation is not null && size < 3 &&
+			(mode is >= 2 and <= 5 || mode == 7 && (opcode & 7) <= 1 ||
+			 mode == 6 && TryReadWord(context.Offset + 2, out var index) && (index & 0x0100) == 0) &&
 			TryDecodeEffectiveAddress(context.Offset + 2, mode, opcode & 7, 1 << size,
 				out var memory, context.RenderText))
 		{

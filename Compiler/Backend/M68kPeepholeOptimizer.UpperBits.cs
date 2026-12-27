@@ -57,6 +57,183 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // MOVE.L and TST.L set Z from the whole register and clear VC.
+    // On the zero edge a repeated MOVEQ #0 would also leave X intact.
+    private bool TryDropProvenClear(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var clear = code[i];
+        if ((clear.Opcode & 0xF1FF) != 0x7000 || !PlainOperand(clear) ||
+            !TryGetTestedZero(code, i, flow, out int reg) || (clear.Opcode >> 9 & 7) != reg ||
+            _assembler.HasRequestedAlignmentInRange(clear.Offset, clear.Offset + 2) ||
+            RisksLoopPadding(clear.Offset + 2, 2)) return false;
+        MoveLabelsToOffset(clear.Offset, clear.Offset + 2, clear.Offset + 2);
+        _buffer.RemoveBytes(clear.Offset, 2);
+        return true;
+    }
+
+    private bool TryGetTestedZero(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow, out int reg)
+    {
+        reg = -1;
+        if (flow.PredecessorsOf(i) is not [var prior] || prior <= 0) return false;
+        var jump = code[prior];
+        var test = code[prior - 1];
+        var arm = code[i];
+        if (jump.Kind != M68kInstructionKind.ConditionalBranch || !jump.IsDecoded ||
+            jump.TargetOffset is not int target || (jump.Opcode & 0xFF00) != (target == arm.Offset ? 0x6700 : 0x6600) ||
+            jump.Offset + jump.Length == target ||
+            target != arm.Offset && (jump.Offset + jump.Length != arm.Offset ||
+                jump.Length == 2 && target == arm.Offset + arm.Length) ||
+            test.Offset + test.Length != jump.Offset || !PlainOperand(test) ||
+            !TryGetBranch(jump.Offset, out _) || HasInternalLabel(jump) ||
+            _assembler.TryGetInstructionEffects(jump.Offset, out _) ||
+            flow.PredecessorsOf(prior) is not [var prev] || prev != prior - 1 ||
+            !HasOnlyLocalEntries(jump, code, [prev]) || !HasOnlyLocalEntries(arm, code, [prior])) return false;
+        if ((test.Opcode & 0xFFF8) == 0x4A80) reg = test.Opcode & 7;
+        else if ((test.Opcode & 0xF1C0) == 0x2000) reg = test.Opcode >> 9 & 7;
+        return reg >= 0;
+    }
+
+    // Copying a masked result needs only its low byte or word.
+    // On the zero edge of TST the tested Dn is already clear. It can
+    // also serve as scratch when the result must stay in its old Dn.
+    private bool TryNarrowMaskResult(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var mask = code[i];
+        if ((mask.Opcode & 0xFFF8) != 0x0280 || mask.ExtensionLong is not (255 or 65535) ||
+            !PlainOperand(mask) || !flow.TryGetFacts(mask.Offset, out var output)) return false;
+        int data = mask.Opcode & 7, move = mask.ExtensionLong == 255 ? 0x1000 : 0x3000;
+        var copy = code[i + 1];
+        int dest = copy.Opcode >> 9 & 7, end = mask.Offset + mask.Length;
+        if ((copy.Opcode & 0xF1FF) == (0x2000 | data) && dest != data && CanFoldOperands(mask, copy) &&
+            flow.TryGetFacts(copy.Offset, out var result) && (result.LiveDataAfter & (1 << data)) == 0 &&
+            (result.LiveConditionsAfter & M68kConditionCodeSet.Negative) == 0 &&
+            !_assembler.HasRequestedAlignmentInRange(mask.Offset + 1, end + 2) &&
+            !RisksLoopPadding(end + 2, 4))
+        {
+            _buffer.WriteWord(mask.Offset, 0x7000 | dest << 9);
+            _buffer.WriteWord(mask.Offset + 2, move | dest << 9 | data);
+            MoveLabelsToOffset(end, end + 2, mask.Offset);
+            _buffer.RemoveBytes(mask.Offset + 4, 4);
+            return true;
+        }
+
+        if (_cpu is not (M68kCpuTarget.M68000 or M68kCpuTarget.M68020) ||
+            !TryGetTestedZero(code, i, flow, out int scratch) || scratch == data ||
+            (output.LiveDataAfter & (1 << scratch)) != 0 ||
+            _assembler.HasRequestedAlignmentInRange(mask.Offset, end) || RisksLoopPadding(end, 2)) return false;
+        _buffer.WriteWord(mask.Offset, move | scratch << 9 | data);
+        _buffer.WriteWord(mask.Offset + 2, 0x2000 | data << 9 | scratch);
+        _buffer.RemoveBytes(mask.Offset + 4, 2);
+        return true;
+    }
+
+    // The full-register copy sets NZVC from the zero-extended value.
+    // On the 040/060 a single ANDI.L has the same size and flags.
+    private bool TryMaskInPlace(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (_cpu is not (M68kCpuTarget.M68040 or M68kCpuTarget.M68060) ||
+            i + 2 >= code.Count || (code[i].Opcode & 0xF1FF) != 0x7000) return false;
+        var clear = code[i];
+        var narrow = code[i + 1];
+        var copy = code[i + 2];
+        int temp = clear.Opcode >> 9 & 7, data = narrow.Opcode & 7;
+        if (temp == data || (narrow.Opcode & 0xF1F8) is not (0x1000 or 0x3000) ||
+            (narrow.Opcode >> 9 & 7) != temp || copy.Opcode != (0x2000 | data << 9 | temp) ||
+            !CanFoldOperands(clear, narrow) || !CanFoldOperands(narrow, copy) ||
+            _assembler.HasRequestedAlignmentInRange(clear.Offset + 1, copy.Offset + 2) ||
+            !flow.TryGetFacts(copy.Offset, out var output) || (output.LiveDataAfter & (1 << temp)) != 0)
+            return false;
+        MoveLabelsToOffset(clear.Offset + 1, copy.Offset + 2, clear.Offset);
+        _buffer.WriteWord(clear.Offset, 0x0280 | data);
+        _buffer.WriteWord(narrow.Offset, 0);
+        _buffer.WriteWord(copy.Offset, narrow.Opcode >> 12 == 1 ? 255 : 65535);
+        return true;
+    }
+
+    // Preserve the long bus access, including address side effects. An
+    // otherwise dead caller-saved register can hold the unmasked value.
+    // MOVE.B/W reports the sign of the narrow result, while ANDI.L
+    // always clears N here. The other condition codes agree.
+    private bool TryExtractMaskedRead(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var read = code[i];
+        var mask = code[i + 1];
+        if (_cpu is not (M68kCpuTarget.M68000 or M68kCpuTarget.M68020) ||
+            (read.Opcode & 0xF1C0) != 0x2000 || (read.Opcode & 63) is < 16 or > 57 ||
+            (read.Opcode & 7) == 7 && (read.Opcode & 63) < 56) return false;
+        if (!CanFoldOperands(read, mask)) return false;
+        int destination = read.Opcode >> 9 & 7, literal = -1, move;
+        var last = mask;
+        if (mask.Opcode == (0x0280 | destination) && mask.ExtensionLong is 255 or 65535)
+            move = mask.ExtensionLong == 255 ? 0x1000 : 0x3000;
+        else
+        {
+            if (!TryGetNarrowMask(code, i + 1, out int use, out move)) return false;
+            literal = mask.Opcode >> 9 & 7;
+            last = code[use];
+            if (literal == destination || last.Opcode != (0xC080 | destination << 9 | literal)) return false;
+        }
+        int end = last.Offset + last.Length, saved = end - mask.Offset - 4;
+        if (_assembler.HasRequestedAlignmentInRange(read.Offset + 1, end) || RisksLoopPadding(end, saved) ||
+            !flow.TryGetFacts(read.Offset, out var input) || input.Effects.IsBarrier ||
+            !flow.TryGetFacts(last.Offset, out var output) ||
+            literal >= 0 && (output.LiveDataAfter & (1 << literal)) != 0 ||
+            (output.LiveConditionsAfter & M68kConditionCodeSet.Negative) != 0) return false;
+        int available = 3 & ~(output.LiveDataAfter | (1 << destination));
+        if (available == 0) return false;
+        int scratch = (available & 2) != 0 ? 1 : 0;
+        _buffer.WriteWord(read.Offset, (read.Opcode & 0xF1FF) | scratch << 9);
+        _buffer.WriteWord(mask.Offset, 0x7000 | destination << 9);
+        _buffer.WriteWord(mask.Offset + 2, move | destination << 9 | scratch);
+        MoveLabelsToOffset(mask.Offset + 2, end, mask.Offset);
+        _buffer.RemoveBytes(mask.Offset + 4, saved);
+        return true;
+    }
+
+    // The mask can be a full literal or the result of NOT.B/W on
+    // a cleared register. The final AND replaces the same flags.
+    private bool TryGetNarrowMask(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        out int use, out int move)
+    {
+        var mask = code[i];
+        use = i + 1;
+        move = 0;
+        if ((mask.Opcode & 0xF1FF) == 0x203C && mask.ExtensionLong is 255 or 65535)
+            move = mask.ExtensionLong == 255 ? 0x1000 : 0x3000;
+        else if ((mask.Opcode & 0xF1FF) == 0x7000 && i + 2 < code.Count)
+        {
+            var next = code[i + 1];
+            if ((next.Opcode & 7) != (mask.Opcode >> 9 & 7) || !CanFoldOperands(mask, next)) return false;
+            move = (next.Opcode & 0xFFF8) switch { 0x4600 => 0x1000, 0x4640 => 0x3000, _ => 0 };
+            use++;
+        }
+        return move != 0 && use < code.Count && CanFoldOperands(code[use - 1], code[use]);
+    }
+
+    // AND into a literal mask is a zero-extending register copy. No
+    // scratch register is needed and the source may remain live.
+    private bool TryCopyMaskedValue(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (!TryGetNarrowMask(code, i, out int use, out int move)) return false;
+        int result = code[i].Opcode >> 9 & 7, source = code[use].Opcode & 7;
+        int begin = code[i].Offset, end = code[use].Offset + 2;
+        if (result == source || code[use].Opcode != (0xC080 | result << 9 | source) ||
+            _assembler.HasRequestedAlignmentInRange(begin + 1, end) || RisksLoopPadding(end, end - begin - 4) ||
+            !flow.TryGetFacts(code[use].Offset, out var output) ||
+            (output.LiveConditionsAfter & M68kConditionCodeSet.Negative) != 0) return false;
+        _buffer.WriteWord(begin, 0x7000 | result << 9);
+        _buffer.WriteWord(begin + 2, move | result << 9 | source);
+        MoveLabelsToOffset(begin + 2, end, begin);
+        _buffer.RemoveBytes(begin + 4, end - begin - 4);
+        return true;
+    }
+
     // A routine can return its zero-extended length while DBcc consumes
     // only a word. Read the original longword into the counter and copy
     // its word into the cleared result, leaving all memory accesses intact.

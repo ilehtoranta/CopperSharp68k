@@ -15,9 +15,9 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kRangeFlowTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(14, 56, 14, 11, 14, 4, 14, 4, nameof(RangeFlowFixture.Argument))]
+    [CpuBudget(12, 48, 12, 10, 14, 4, 14, 4, nameof(RangeFlowFixture.Argument))]
     [CpuBudget(12, 52, 12, 10, 12, 5, 12, 5, nameof(RangeFlowFixture.Result))]
-    [CpuBudget(46, 210, 46, 47, 48, 21, 48, 21, nameof(RangeFlowFixture.Mixed))]
+    [CpuBudget(44, 202, 44, 46, 44, 21, 44, 21, nameof(RangeFlowFixture.Mixed))]
     [CpuBudget(22, 106, 22, 23, 22, 9, 22, 9, nameof(RangeFlowFixture.Clear))]
     [CpuBudget(24, 114, 24, 26, 24, 11, 24, 11, nameof(RangeFlowFixture.Partial))]
     [CpuBudget(22, 74, 22, 16, 22, 7, 22, 7, nameof(RangeFlowFixture.Correlated))]
