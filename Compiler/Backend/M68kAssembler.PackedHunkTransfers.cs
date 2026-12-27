@@ -226,6 +226,17 @@ internal sealed partial class M68kAssembler
 			for (var span = 1; span <= 3; span++)
 				ExchangeTransfers(includeShortRelocations: false, loadLimit - 4, span);
 		}
+		// Final shortening can open a narrow landing interval. A method
+		// following a generated copy ending in RTS is also a closed caller.
+		while (TryMovePackedCallerEarlier(rewritten ?? packed, Offset, singleCallOnly: true,
+			includeCopyEnds: true) is { } lateCaller)
+			rewritten = lateCaller;
+		if (FoldPackedBooleanMasks(rewritten ?? packed) is { } booleans)
+		{
+			rewritten = booleans;
+			while (TryCompactPackedUnconditionalBranches(rewritten) is { } compactBoolean)
+				rewritten = compactBoolean;
+		}
 		return rewritten;
 
 		void ExchangeTransfers(bool includeShortRelocations, int? limit = null, int span = 1)
