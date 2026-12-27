@@ -15,19 +15,19 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kRangeFlowTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(22, 96, 22, 22, 22, 7, 22, 7, nameof(RangeFlowFixture.Argument))]
-    [CpuBudget(20, 96, 20, 21, 20, 8, 20, 8, nameof(RangeFlowFixture.Result))]
-    [CpuBudget(52, 248, 52, 56, 54, 24, 54, 24, nameof(RangeFlowFixture.Mixed))]
+    [CpuBudget(14, 56, 14, 11, 14, 4, 14, 4, nameof(RangeFlowFixture.Argument))]
+    [CpuBudget(12, 52, 12, 10, 12, 5, 12, 5, nameof(RangeFlowFixture.Result))]
+    [CpuBudget(46, 210, 46, 47, 48, 21, 48, 21, nameof(RangeFlowFixture.Mixed))]
     [CpuBudget(22, 106, 22, 23, 22, 9, 22, 9, nameof(RangeFlowFixture.Clear))]
     [CpuBudget(24, 114, 24, 26, 24, 11, 24, 11, nameof(RangeFlowFixture.Partial))]
-    [CpuBudget(34, 150, 34, 34, 34, 13, 34, 13, nameof(RangeFlowFixture.Correlated))]
-    [CpuBudget(52, 230, 52, 67, 52, 21, 52, 21, nameof(RangeFlowFixture.Different))]
-    [CpuBudget(34, 160, 34, 37, 34, 14, 34, 14, nameof(RangeFlowFixture.Converge))]
-    [CpuBudget(26, 104, 24, 24, 22, 7, 22, 7, nameof(RangeFlowFixture.Signed))]
-    [CpuBudget(40, 124, 38, 30, 38, 11, 38, 11, nameof(RangeFlowFixture.CrossZero))]
-    [CpuBudget(60, 192, 60, 45, 60, 17, 60, 17, nameof(RangeFlowFixture.FullSplit))]
-    [CpuBudget(60, 214, 56, 48, 56, 19, 56, 19, nameof(RangeFlowFixture.PartialSplit))]
-    [CpuBudget(36, 1014, 44, 285, 36, 141, 36, 141, nameof(RangeFlowFixture.LoopPhi))]
+    [CpuBudget(22, 74, 22, 16, 22, 7, 22, 7, nameof(RangeFlowFixture.Correlated))]
+    [CpuBudget(42, 158, 42, 50, 42, 16, 42, 16, nameof(RangeFlowFixture.Different))]
+    [CpuBudget(22, 84, 22, 19, 22, 8, 22, 8, nameof(RangeFlowFixture.Converge))]
+    [CpuBudget(18, 60, 16, 13, 14, 4, 14, 4, nameof(RangeFlowFixture.Signed))]
+    [CpuBudget(32, 80, 30, 19, 30, 8, 30, 8, nameof(RangeFlowFixture.CrossZero))]
+    [CpuBudget(52, 148, 52, 34, 52, 14, 52, 14, nameof(RangeFlowFixture.FullSplit))]
+    [CpuBudget(52, 170, 48, 37, 48, 16, 48, 16, nameof(RangeFlowFixture.PartialSplit))]
+    [CpuBudget(30, 976, 34, 212, 30, 138, 30, 138, nameof(RangeFlowFixture.LoopPhi))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()

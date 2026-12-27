@@ -15,14 +15,14 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kBitsTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(26, 132, 26, 30, 26, 11, 26, 11, nameof(BitsFixture.Narrow))]
-    [CpuBudget(34, 160, 34, 34, 34, 13, 34, 13, nameof(BitsFixture.Shared))]
+    [CpuBudget(16, 60, 16, 13, 16, 6, 16, 6, nameof(BitsFixture.Narrow))]
+    [CpuBudget(22, 82, 22, 17, 22, 7, 22, 7, nameof(BitsFixture.Shared))]
     [CpuBudget(20, 102, 20, 22, 20, 8, 20, 8, nameof(BitsFixture.Pack))]
     [CpuBudget(40, 184, 40, 43, 40, 18, 40, 18, nameof(BitsFixture.Unpack))]
-    [CpuBudget(30, 150, 30, 34, 30, 10, 30, 10, nameof(BitsFixture.Discard))]
-    [CpuBudget(54, 268, 46, 67, 46, 18, 46, 18, nameof(BitsFixture.Consume))]
+    [CpuBudget(18, 98, 18, 21, 18, 6, 18, 6, nameof(BitsFixture.Discard))]
+    [CpuBudget(46, 200, 38, 51, 38, 14, 38, 14, nameof(BitsFixture.Consume))]
     [CpuBudget(50, 182, 48, 45, 48, 2000, 48, 2000, nameof(BitsFixture.Padded))]
-    [CpuBudget(200, 2000, 200, 2000, 200, 2000, 200, 2000, nameof(BitsFixture.Both))]
+    [CpuBudget(40, 294, 32, 80, 32, 19, 32, 19, nameof(BitsFixture.Both))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()

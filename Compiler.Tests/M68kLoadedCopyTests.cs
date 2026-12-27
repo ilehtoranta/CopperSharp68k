@@ -2813,7 +2813,7 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
     {
         public TestBus Inner { get; } = new(0x81000);
         public List<(uint, int, bool)> Accesses { get; } = [];
-        private void Record(uint a, int width, bool write) { if (a is >= 0x3000 and < 0x3200) Accesses.Add((a, width, write)); }
+        private void Record(uint a, int width, bool write) { if (a is >= 0x3000 and < 0x3200 or >= 0x33000 and < 0x33004) Accesses.Add((a, width, write)); }
         public byte ReadByte(uint a, ref long c, M68kBusAccessKind k) { Record(a, 1, false); return Inner.ReadByte(a, ref c, k); }
         public ushort ReadWord(uint a, ref long c, M68kBusAccessKind k) { Record(a, 2, false); return Inner.ReadWord(a, ref c, k); }
         public uint ReadLong(uint a, ref long c, M68kBusAccessKind k) { Record(a, 4, false); return Inner.ReadLong(a, ref c, k); }

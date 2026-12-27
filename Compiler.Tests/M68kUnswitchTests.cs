@@ -15,14 +15,14 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kUnswitchTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(44, 996, 48, 200, 44, 112, 44, 112, nameof(UnswitchFixture.Guard))]
-    [CpuBudget(34, 156, 34, 36, 34, 14, 34, 14, nameof(UnswitchFixture.Changing))]
-    [CpuBudget(40, 180, 40, 41, 40, 16, 40, 16, nameof(UnswitchFixture.Join))]
-    [CpuBudget(44, 1450, 48, 265, 44, 176, 44, 176, nameof(UnswitchFixture.Chain))]
-    [CpuBudget(38, 176, 38, 41, 38, 16, 38, 16, nameof(UnswitchFixture.Select))]
-    [CpuBudget(44, 1180, 46, 262, 44, 142, 44, 142, nameof(UnswitchFixture.Rotate))]
-    [CpuBudget(52, 216, 52, 49, 52, 20, 52, 20, nameof(UnswitchFixture.Mix))]
-    [CpuBudget(48, 1466, 54, 268, 48, 178, 48, 178, nameof(UnswitchFixture.Twin))]
+    [CpuBudget(26, 906, 28, 177, 26, 104, 26, 104, nameof(UnswitchFixture.Guard))]
+    [CpuBudget(18, 66, 18, 14, 18, 6, 18, 6, nameof(UnswitchFixture.Changing))]
+    [CpuBudget(22, 90, 22, 19, 22, 8, 22, 8, nameof(UnswitchFixture.Join))]
+    [CpuBudget(26, 1360, 28, 243, 26, 168, 26, 168, nameof(UnswitchFixture.Chain))]
+    [CpuBudget(20, 86, 20, 19, 20, 8, 20, 8, nameof(UnswitchFixture.Select))]
+    [CpuBudget(26, 1090, 26, 238, 26, 134, 26, 134, nameof(UnswitchFixture.Rotate))]
+    [CpuBudget(26, 98, 26, 21, 26, 9, 26, 9, nameof(UnswitchFixture.Mix))]
+    [CpuBudget(30, 1376, 34, 246, 30, 170, 30, 170, nameof(UnswitchFixture.Twin))]
     [CpuBudget(34, 178, 34, 40, 34, 15, 34, 15, nameof(UnswitchFixture.ReadPair))]
     [CpuBudget(26, 122, 26, 27, 26, 11, 26, 11, nameof(UnswitchFixture.WritePair))]
     [CpuBudget(60, 314, 60, 79, 60, 34, 60, 34, nameof(UnswitchFixture.MixedOrigins))]
@@ -39,9 +39,8 @@ public sealed class M68kUnswitchTests(ITestOutputHelper output)
         output.WriteLine($"ASM {target} {name} {Convert.ToHexString(image.Code)}");
         M68kBudgetChecks.AssertAllocation(image, savedBytes: name switch
         {
-            nameof(UnswitchFixture.Changing) or nameof(UnswitchFixture.Rotate) or nameof(UnswitchFixture.Guard) => 12,
+            nameof(UnswitchFixture.Rotate) or nameof(UnswitchFixture.Guard) => 12,
             nameof(UnswitchFixture.Twin) or nameof(UnswitchFixture.Chain) => 8,
-            nameof(UnswitchFixture.Mix) => 4,
             _ => 0
         });
         Assert.InRange(image.Code.Length, 1, bytes);
@@ -83,15 +82,13 @@ public sealed class M68kUnswitchTests(ITestOutputHelper output)
             using var cpu = M68kCoreFactory.Default.Create(model, bus);
             cpu.Reset(0x10000 + image.EntryPoint, 0x18000);
             for (int r = 0; r < 8; r++) cpu.State.D[r] = 0xCAFE0000u + (uint)r;
-            bool leaf = name is nameof(UnswitchFixture.Chain) or nameof(UnswitchFixture.Rotate) or
-                nameof(UnswitchFixture.Twin);
+            bool leaf = name is not (nameof(UnswitchFixture.ReadPair) or nameof(UnswitchFixture.WritePair) or
+                nameof(UnswitchFixture.MixedOrigins));
             for (int k = 0; k < 5000 && cpu.State.ProgramCounter != 0x1000; k++)
             {
-                uint pc = cpu.State.ProgramCounter, sp = cpu.State.A[7];
                 cpu.ExecuteInstruction();
-                // Only a call to X or Y may push its return address.
-                if (leaf && cpu.State.A[7] < sp)
-                    Assert.Equal(0x6100, bus.ReadWord(pc) & 0xFF00);
+                // Both inputs are read in place. No call or save is necessary.
+                if (leaf) Assert.True(cpu.State.A[7] >= 0x18000u);
             }
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
             Assert.Equal(0x18004u, cpu.State.A[7]);

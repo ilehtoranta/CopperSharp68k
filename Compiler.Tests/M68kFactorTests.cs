@@ -16,13 +16,13 @@ public sealed class M68kFactorTests(ITestOutputHelper output)
 {
     [Theory]
     [CpuBudget(44, 1004, 46, 201, 44, 112, 44, 112, nameof(FactorFixture.Guard))]
-    [CpuBudget(66, 2318, 78, 527, 66, 308, 66, 310, nameof(FactorFixture.Changing))]
-    [CpuBudget(30, 146, 30, 33, 30, 12, 30, 12, nameof(FactorFixture.Reverse))]
-    [CpuBudget(50, 342, 34, 54, 34, 14, 34, 14, nameof(FactorFixture.Products))]
-    [CpuBudget(26, 150, 26, 33, 26, 11, 26, 11, nameof(FactorFixture.Scale))]
-    [CpuBudget(32, 152, 32, 33, 32, 12, 32, 12, nameof(FactorFixture.Masks))]
-    [CpuBudget(200, 2000, 200, 2000, 200, 2000, 200, 2000, nameof(FactorFixture.Mixed))]
-    [CpuBudget(100, 1000, 100, 1000, 100, 1000, 100, 1000, nameof(FactorFixture.Unequal))]
+    [CpuBudget(28, 94, 28, 20, 28, 9, 28, 9, nameof(FactorFixture.Changing))]
+    [CpuBudget(12, 56, 12, 11, 12, 4, 12, 4, nameof(FactorFixture.Reverse))]
+    [CpuBudget(42, 274, 20, 35, 20, 7, 20, 7, nameof(FactorFixture.Products))]
+    [CpuBudget(12, 68, 12, 15, 12, 4, 12, 4, nameof(FactorFixture.Scale))]
+    [CpuBudget(20, 76, 20, 15, 20, 6, 20, 6, nameof(FactorFixture.Masks))]
+    [CpuBudget(42, 204, 42, 44, 42, 22, 42, 22, nameof(FactorFixture.Mixed))]
+    [CpuBudget(16, 90, 16, 19, 16, 6, 16, 6, nameof(FactorFixture.Unequal))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()

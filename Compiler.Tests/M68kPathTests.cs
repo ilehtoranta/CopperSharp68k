@@ -15,12 +15,12 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kPathTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(42, 168, 40, 36, 42, 14, 42, 14, nameof(PathFixture.Thread))]
-    [CpuBudget(60, 304, 60, 63, 60, 28, 60, 28, nameof(PathFixture.Guard))]
-    [CpuBudget(32, 220, 32, 48, 32, 17, 32, 17, nameof(PathFixture.Uniform))]
-    [CpuBudget(52, 262, 52, 61, 52, 25, 52, 25, nameof(PathFixture.Mixed))]
-    [CpuBudget(32, 220, 32, 48, 32, 17, 32, 17, nameof(PathFixture.Masked))]
-    [CpuBudget(58, 320, 58, 74, 58, 30, 58, 30, nameof(PathFixture.Dynamic))]
+    [CpuBudget(28, 88, 26, 17, 28, 7, 28, 7, nameof(PathFixture.Thread))]
+    [CpuBudget(54, 266, 54, 54, 54, 25, 54, 25, nameof(PathFixture.Guard))]
+    [CpuBudget(24, 152, 24, 32, 24, 13, 24, 13, nameof(PathFixture.Uniform))]
+    [CpuBudget(44, 194, 44, 45, 44, 21, 44, 21, nameof(PathFixture.Mixed))]
+    [CpuBudget(24, 152, 24, 32, 24, 13, 24, 13, nameof(PathFixture.Masked))]
+    [CpuBudget(46, 206, 46, 47, 46, 21, 46, 21, nameof(PathFixture.Dynamic))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()

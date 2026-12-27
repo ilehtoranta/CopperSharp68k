@@ -35,14 +35,16 @@ internal sealed partial class M68kCodeGenerator
 				method.Signature.ReturnType is not { Size: 4, Kind: CilTypeKind.SignedInteger or CilTypeKind.UnsignedInteger } ||
 				!functions.TryGetValue(method.Identity, out var body) || !EligibleUnusedArgumentFunction(body) ||
 				body.ArgumentHomes.Count != 0 || body.ManagedByrefTypes.Count != 0 ||
-				body.Blocks is not [var block] || block.Instructions.Any(i => i.LogicalCall != null) ||
+				(body.Blocks.Count != 1 && !_tailLoopMethods.Contains(method.Identity)) ||
+				body.Blocks.Any(b => b.Instructions.Any(i => i.LogicalCall != null)) ||
 				GetInternalCallAbi(method).RegisterOnlyLocations is not [M68kRegister.D0, M68kRegister.D1] ||
 				IsAlwaysInlinedMethod(method) || IsNativeShadowMathLeaf(method) ||
 				TryGetInlineCandidate(method, [M68kRegister.D0, M68kRegister.D1], out _)) continue;
-			var args = block.Instructions.Where(i => i.Operation == M68kMachineOperation.Argument)
+			var args = body.Blocks[0].Instructions.Where(i => i.Operation == M68kMachineOperation.Argument)
 				.OrderBy(i => i.ArgumentIndex).ToArray();
 			if (args is [{ ArgumentIndex: 0, Definitions: [var a] }, { ArgumentIndex: 1, Definitions: [var b] }] &&
-				StandardPair(body, a, b)) candidates.Add(method.Identity, [(body, a, b)]);
+				StandardPair(body, a, b) && (body.Blocks.Count == 1 || ReturnsSecondAccumulator(body, b)))
+				candidates.Add(method.Identity, [(body, a, b)]);
 		}
 		if (candidates.Count == 0) return;
 		foreach (var alias in _foldedMethodAliases.Values) candidates.Remove(alias.Identity);
@@ -68,7 +70,8 @@ internal sealed partial class M68kCodeGenerator
 			if (!candidates.TryGetValue(id, out var sites)) continue;
 			if (op.Uses is [var a, var b] && StandardPair(caller, a, b) &&
 				block.Id == caller.EntryBlockId && EligibleUnusedArgumentFunction(caller) &&
-				ForwardsReversedPair(block, caller, op, a, b)) sites.Add((caller, a, b));
+				(_tailLoopMethods.Contains(id) ? LoadsIndependentPair(caller, op, a, b) :
+					ForwardsReversedPair(block, caller, op, a, b))) sites.Add((caller, a, b));
 			else candidates.Remove(id);
 		}
 		foreach (var (id, sites) in candidates)
@@ -90,6 +93,56 @@ internal sealed partial class M68kCodeGenerator
 
 		static bool StandardPair(M68kMachineFunction body, int a, int b) =>
 			body.Values[a].PrecoloredRegister == M68kRegister.D0 && body.Values[b].PrecoloredRegister == M68kRegister.D1;
+	}
+
+	// A tail loop that returns the second argument's running value
+	// can keep that phi in D0 from the first to the last iteration.
+	// Restrict this to two independent inputs with no live-through
+	// values at any caller, so choosing D1 first costs no swap.
+	private static bool ReturnsSecondAccumulator(M68kMachineFunction body, int second)
+	{
+		if (body.Blocks is not [var pre, var head, var latch, var exit] ||
+			pre.StartIlOffset != -1 || head.Phis.Count != 2 || latch.Phis.Count != 0 ||
+			head.Successors.Count != 2 || !latch.Successors.SequenceEqual([head.Id]) ||
+			exit.Instructions is not [{ Operation: M68kMachineOperation.Return, Uses: [var value] }] ||
+			head.Phis.Find(p => p.Definition == value) is not { } phi ||
+			!phi.Inputs.TryGetValue(pre.Id, out int seed) || !phi.Inputs.TryGetValue(latch.Id, out int next))
+			return false;
+		return pre.Instructions.Any(i => i.Operation == M68kMachineOperation.Copy &&
+				i.Uses is [var input] && input == second && i.Definitions is [var output] && output == seed) &&
+			latch.Instructions.Any(i => i.Operation == M68kMachineOperation.Add &&
+				i.Definitions is [var sum] && sum == next && i.Uses is [var left, var right] &&
+				head.Phis.Any(p => p.Definition != value &&
+					(left == value && right == p.Definition || right == value && left == p.Definition)));
+	}
+
+	private bool LoadsIndependentPair(M68kMachineFunction caller, M68kMachineInstruction call, int first, int second)
+	{
+		if (caller.Blocks is not [var block] || caller.LocalHomes.Count != 0 ||
+			caller.ArgumentHomes.Count != 0 || !caller.ReservedRegisters.IsEmpty ||
+			block.Instructions.Count is < 7 or > 13 ||
+			block.Instructions[^1].Operation != M68kMachineOperation.Return ||
+			!(block.Instructions[^2] == call || block.Instructions[^3] == call &&
+			  block.Instructions[^2].Operation == M68kMachineOperation.Copy)) return false;
+		var constants = new HashSet<int>();
+		var reads = new Dictionary<int, int>();
+		int count = 0;
+		foreach (var op in block.Instructions)
+		{
+			if (op == call) break;
+			if (op.Definitions is not [var dest]) return false;
+			if (op.Operation == M68kMachineOperation.Constant) constants.Add(dest);
+			else if (op.Operation == M68kMachineOperation.Copy && op.Uses is [var source])
+			{
+				if (constants.Contains(source)) constants.Add(dest);
+				else if (reads.TryGetValue(source, out int order)) reads.Add(dest, order);
+				else return false;
+			}
+			else if (op.Uses is [var address] && constants.Contains(address) &&
+				M68kMachineModuleOptimizer.IsFixedAddressRead(op, _module)) reads.Add(dest, ++count);
+			else return false;
+		}
+		return count == 2 && reads.GetValueOrDefault(first) == 1 && reads.GetValueOrDefault(second) == 2;
 	}
 
 	private static bool ForwardsReversedPair(M68kMachineBlock block, M68kMachineFunction caller,

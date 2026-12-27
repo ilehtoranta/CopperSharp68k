@@ -7,6 +7,77 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // CMP and SUBQ give the same branch decision. If the rejected
+    // path discards the input, subtract the threshold once and adjust
+    // the accepted path by only the difference between the constants.
+    private bool TryShareGuardedStep(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 3 >= code.Count) return false;
+        var first = code[i];
+        int dest, amount, temp = -1;
+        int j = i + 1;
+        if ((first.Opcode & 0xFFF8) == 0x0C80 && first.Length == 6 &&
+            first.ExtensionLong is >= 1 and <= 8 && PlainOperand(first))
+        {
+            dest = first.Opcode & 7;
+            amount = (int)first.ExtensionLong;
+        }
+        else
+        {
+            temp = first.Opcode >> 9 & 7;
+            amount = first.Opcode & 255;
+            var compare = code[j++];
+            dest = compare.Opcode >> 9 & 7;
+            if ((first.Opcode & 0xF100) != 0x7000 || amount is < 1 or > 8 ||
+                compare.Opcode != (0xB080 | dest << 9 | temp) || temp == dest ||
+                !CanFoldOperands(first, compare)) return false;
+        }
+        var guard = code[j];
+        int begin = first.Offset, next = guard.Offset + guard.Length;
+        if (guard.Kind != M68kInstructionKind.ConditionalBranch || (guard.Opcode >> 8) is < 0x62 or > 0x65 ||
+            guard.TargetOffset is not int target || target <= next || !TryGetBranch(guard.Offset, out _) ||
+            !guard.IsDecoded || HasInternalLabel(guard) || HasAddressFixup(guard) ||
+            _assembler.TryGetInstructionEffects(guard.Offset, out _) ||
+            code[j - 1].Offset + code[j - 1].Length != guard.Offset ||
+            _assembler.HasReturnAddressInRange(begin + 1, next) ||
+            !CanFoldAcrossUnreferencedIlLabels(begin, next)) return false;
+
+        bool taken = (guard.Opcode & 0x100) == 0;
+        int k = j + 1;
+        if (taken)
+        {
+            while (k < code.Count && code[k].Offset < target && k - j <= 6) k++;
+            if (k >= code.Count || code[k].Offset != target ||
+                !HasUniqueBranchPredecessor(code, j, target)) return false;
+        }
+        var sub = code[k];
+        if (!taken && sub.Offset != next || !PlainOperand(sub) ||
+            !HasOnlyLocalEntries(sub, code, taken ? [j] : []) ||
+            !flow.TryGetFacts(taken ? next : target, out var other) ||
+            (other.LiveConditionsBefore & M68kConditionCodeSet.Extend) != 0 ||
+            (other.LiveDataBefore & (1 << dest)) != 0 ||
+            !flow.TryGetFacts(sub.Offset, out var output) ||
+            temp >= 0 && ((other.LiveDataBefore | output.LiveDataAfter) & (1 << temp)) != 0)
+            return false;
+
+        int delta;
+        if ((sub.Opcode & 0xF1FF) == (0x5180 | dest)) delta = amount - QuickCount(sub.Opcode);
+        else if (temp >= 0 && sub.Opcode == (0x9080 | dest << 9 | temp)) delta = 0;
+        else return false;
+        int end = sub.Offset + 2;
+        int saved = guard.Offset - begin - 2 + (delta == 0 ? 2 : 0);
+        if (delta != 0 && !output.ConditionsAreDeadAfter ||
+            _assembler.HasRequestedAlignmentInRange(begin + 1, end) || RisksLoopPadding(end, saved)) return false;
+
+        if (delta == 0) _buffer.RemoveBytes(sub.Offset, 2);
+        else _buffer.WriteWord(sub.Offset, (delta < 0 ? 0x5180 : 0x5080) | Math.Abs(delta) << 9 | dest);
+        _buffer.WriteWord(begin, 0x5180 | (amount & 7) << 9 | dest);
+        MoveLabelsToOffset(begin + 2, guard.Offset, begin);
+        _buffer.RemoveBytes(begin + 2, guard.Offset - begin - 2);
+        return true;
+    }
+
     private static int ReverseComparisonCondition(int condition) => condition switch
     {
         2 => 5, 3 => 4, 4 => 3, 5 => 2, 6 or 7 => condition,

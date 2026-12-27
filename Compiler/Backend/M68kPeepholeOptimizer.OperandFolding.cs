@@ -37,6 +37,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryReuseResultFlags(code, i, flow) ||
                 TryFuseArithmeticSign(code, i, flow) ||
                 TryFoldProvenBranch(code, i, flow) ||
+                TryShareGuardedStep(code, i, flow) ||
                 TryFuseGuardedSubtract(code, i, flow) ||
                 TryTestBoundary(code, i, flow) ||
                 TryFoldSignBit(code, i, flow) ||
@@ -63,6 +64,10 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryReuseLoopCursor(code, i, flow) ||
                 TryFoldSeparatedAddressCopy(code, i, flow) ||
                 TryFoldShortAddressLoad(code, i, flow) ||
+                TryRetargetNarrowRead(code, i, flow) ||
+                TryShortenAbsoluteMove(first) ||
+                TryFoldFixedAccess(code, i, flow) ||
+                TryFoldFixedPair(code, i, flow) ||
                 TryFoldScannedDistance(code, i, flow) ||
                 TrySkipLoopSeed(code, i, flow) ||
                 TryShareWordCounterLoad(code, i, flow) ||
@@ -604,6 +609,131 @@ internal sealed partial class M68kPeepholeOptimizer
         int maxSize = mask == 255 ? 0 : 1;
         return (word >> 12) is 8 or 9 or 12 or 13 && (word >> 9 & 7) == reg &&
             (word >> 6 & 7) <= maxSize;
+    }
+
+    // Load into the cleared register when the temporary only supplies
+    // the low byte or word. The final MOVE still tests the same width.
+    private bool TryRetargetNarrowRead(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 2 >= code.Count) return false;
+        var load = code[i];
+        var clear = code[i + 1];
+        var copy = code[i + 2];
+        int op = load.Opcode, temp = op >> 9 & 7, dest = clear.Opcode >> 9 & 7;
+        int mode = op >> 3 & 7;
+        if ((op & 0xF1C0) is not (0x1000 or 0x3000) || temp == dest ||
+            !(mode is >= 2 and <= 5 && (op & 7) != 7 || mode == 7 && (op & 7) <= 1) ||
+            load.Length is not (2 or 4 or 6) || clear.Opcode != (0x7000 | dest << 9) ||
+            copy.Opcode != ((op & 0xF000) | dest << 9 | temp) ||
+            !CanFoldOperands(load, clear) || !CanFoldOperands(clear, copy) ||
+            _assembler.HasRequestedAlignmentInRange(load.Offset + 1, copy.Offset + 2) ||
+            !flow.TryGetFacts(copy.Offset, out var output) || (output.LiveDataAfter & (1 << temp)) != 0 ||
+            RisksLoopPadding(copy.Offset + 2, 2)) return false;
+
+        MoveLabelsToOffset(load.Offset + 2, copy.Offset + 2, load.Offset);
+        for (int n = load.Length - 2; n > 0; n -= 2)
+            _buffer.WriteWord(load.Offset + n + 2, _buffer.ReadWord(load.Offset + n));
+        _buffer.WriteWord(load.Offset, clear.Opcode);
+        _buffer.WriteWord(load.Offset + 2, (op & 0xF1FF) | dest << 9);
+        _buffer.RemoveBytes(copy.Offset, 2);
+        return true;
+    }
+
+    // Numeric absolute long operands can use a sign-extended word.
+    // Symbolic addresses must keep their relocation and full width.
+    private bool TryShortenAbsoluteMove(M68kEmittedInstruction op)
+    {
+        if (op.Length != 6 || !IsSignedWord(op.ExtensionLong)) return false;
+        int word = op.Opcode;
+        bool load = (word & 0xF1FF) is 0x1039 or 0x3039;
+        if (!load && (word & 0xFFF8) is not (0x13C0 or 0x33C0)) return false;
+        int start = op.Offset, end = start + op.Length;
+        if (!PlainOperand(op) || _assembler.HasRequestedAlignmentInRange(start + 1, end) ||
+            _assembler.HasReturnAddressInRange(start + 1, end) ||
+            !CanFoldAcrossUnreferencedIlLabels(start, end) || RisksLoopPadding(end, 2)) return false;
+        _buffer.WriteWord(start, word & ~(load ? 1 : 0x200));
+        _buffer.WriteWord(start + 2, (ushort)op.ExtensionLong);
+        _buffer.RemoveBytes(start + 4, 2);
+        return true;
+    }
+
+    // Eliminate a private constant base even for a displaced access.
+    // MOVEA.W sign-extends before the displacement is added. Only the
+    // resulting address decides whether absolute short is encodable.
+    private bool TryFoldFixedAccess(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var address = code[i];
+        if ((address.Opcode & 0xF1FF) is not (0x307C or 0x207C)) return false;
+        int temp = address.Opcode >> 9 & 7;
+        var access = code[i + 1];
+        int op = access.Opcode, dest = op >> 9 & 7;
+        bool disp = access.Length == 4;
+        if (temp == 7 || access.Length is not (2 or 4) ||
+            address.Length != ((address.Opcode & 0x1000) != 0 ? 4 : 6)) return false;
+
+        bool store = (op >> 12) is 1 or 2 or 3 && (op & 0x38) == 0 &&
+            dest == temp && (op >> 6 & 7) == (disp ? 5 : 2);
+        if (!store)
+        {
+            if ((op & 63) != ((disp ? 0x28 : 0x10) | temp)) return false;
+            bool arithmetic = (op & 0x1C0) <= 0x80 && (op >> 12) is 8 or 9 or 11 or 12 or 13;
+            bool movea = (op & 0xF1C0) is 0x2040 or 0x3040 && dest != 7;
+            if (!arithmetic && !movea && DataMoveWidth(op) == 0) return false;
+        }
+
+        uint value = address.Length == 4 ? unchecked((uint)(short)address.ExtensionWord) : address.ExtensionLong;
+        if (disp) value = unchecked(value + (uint)(short)access.ExtensionWord);
+        bool narrow = IsSignedWord(value);
+        int start = address.Offset, end = access.Offset + access.Length;
+        int saved = end - start - (narrow ? 4 : 6);
+        if (saved <= 0 || RisksLoopPadding(end, saved) || !PlainOperand(address) || !PlainOperand(access) ||
+            address.Offset + address.Length != access.Offset || HasNamedEntry(start, end) ||
+            _assembler.HasReturnAddressInRange(start + 1, end) ||
+            _assembler.HasRequestedAlignmentInRange(start + 1, end) ||
+            !CanReassignLoad(code, i, i + 1, flow, latch: -1) ||
+            !flow.TryGetFacts(access.Offset, out var output) ||
+            (output.LiveAddressAfter & ~output.Effects.DefinesAddress & (1 << temp)) != 0)
+            return false;
+
+        // Only the effective address changes. Keep the access width,
+        // instruction order, destination register and condition codes.
+        int word = store ? (op & 0xF007) | (narrow ? 0x01C0 : 0x03C0)
+                         : (op & 0xFFC0) | (narrow ? 0x38 : 0x39);
+        MoveLabelsToOffset(access.Offset, end, start);
+        _buffer.WriteWord(start, word);
+        if (!narrow) _buffer.WriteWord(start + 2, (int)(value >> 16));
+        _buffer.WriteWord(start + (narrow ? 2 : 4), (ushort)value);
+        _buffer.RemoveBytes(end - saved, saved);
+        return true;
+    }
+
+    // In a commutative combination the first load can go into the
+    // result and the second can be the source of the operation. Preserve
+    // both reads, in order, even when they refer to the same address.
+    private bool TryFoldFixedPair(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var first = code[i];
+        var second = code[i + 1];
+        if (i + 2 >= code.Count || (first.Opcode & 0xF1FE) != 0x2038 ||
+            (second.Opcode & 0xF1FE) != 0x2038) return false;
+        var combine = code[i + 2];
+        int temp = first.Opcode >> 9 & 7, result = second.Opcode >> 9 & 7;
+        int op = combine.Opcode;
+        int start = first.Offset, end = combine.Offset + 2;
+        if (temp == result || (op & 0xF1F8) is not (0xD080 or 0x8080 or 0xC080) ||
+            (op & 7) != temp || (op >> 9 & 7) != result || combine.Length != 2 ||
+            !CanFoldOperands(first, second) || !CanFoldOperands(second, combine) ||
+            _assembler.HasRequestedAlignmentInRange(start + 1, end) ||
+            !flow.TryGetFacts(combine.Offset, out var output) || (output.LiveDataAfter & (1 << temp)) != 0 ||
+            RisksLoopPadding(end, 2)) return false;
+        _buffer.WriteWord(start, (first.Opcode & 0xF1FF) | result << 9);
+        _buffer.WriteWord(second.Offset, (op & 0xFFC0) | (second.Opcode & 63));
+        MoveLabelsToOffset(combine.Offset, end, end);
+        _buffer.RemoveBytes(combine.Offset, 2);
+        return true;
     }
 
     private bool TryFoldShortAddressLoad(IReadOnlyList<M68kEmittedInstruction> code, int i,

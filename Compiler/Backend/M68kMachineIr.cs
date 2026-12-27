@@ -361,7 +361,8 @@ internal enum M68kMachineConditionSourceKind
 {
 	Test,
 	Compare,
-	Predicate
+	Predicate,
+	BitTest
 }
 
 internal sealed record M68kMachineBranchCondition(
@@ -1125,6 +1126,13 @@ internal static class M68kMachineIrVerifier
 			throw Invalid(
 				function,
 				$"Conditional branch {instruction.Id} has {instruction.Uses.Length} operands; expected {expectedUses}.");
+		}
+		if (instruction.BranchCondition.SourceKind == M68kMachineConditionSourceKind.BitTest &&
+			(instruction.Immediate is not (>= 0 and < 32) ||
+			 instruction.BranchCondition.Condition is not (M68kCondition.Equal or M68kCondition.NotEqual) ||
+			 function.Values[instruction.Uses[0]].AllowedRegisters.Overlaps(M68kRegisterSet.Address)))
+		{
+			throw Invalid(function, $"Bit branch {instruction.Id} requires a data register, bit number and Z test.");
 		}
 		if (instruction.BranchCondition.SourceKind ==
 			M68kMachineConditionSourceKind.Predicate &&

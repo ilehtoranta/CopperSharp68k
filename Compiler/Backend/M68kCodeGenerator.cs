@@ -367,7 +367,6 @@ internal sealed partial class M68kCodeGenerator
 		EliminateOverwrittenInitialization(methods, rawFunctions, optimizerRoots);
 		EliminateUnusedPrivateResults(methods, rawFunctions, optimizerRoots);
 		ElideUnusedRegisterArguments(methods, rawFunctions, specialized);
-		ReassignPrivateArguments(methods, rawFunctions, optimizerRoots);
 		AnalyzeRegisterPreservation(methods, rawFunctions, optimizerRoots);
 		if (_request.RuntimeProfile == M68kRuntimeProfile.Freestanding &&
 			_request.ExceptionMode == M68kExceptionMode.Yolo && !_usesExceptionRuntime &&
@@ -375,6 +374,8 @@ internal sealed partial class M68kCodeGenerator
 			foreach (var candidate in methods)
 				if (!optimizerRoots.Contains(candidate.Identity) && rawFunctions.TryGetValue(candidate.Identity, out var body))
 					EliminateSelfTailCall(candidate, body);
+		// Assign private argument registers once tail calls have become loop phis.
+		ReassignPrivateArguments(methods, rawFunctions, optimizerRoots);
 		AnalyzeApplicationLeafSites(rawFunctions);
 		methods = OrderMethodsForRomSize(methods, rawFunctions);
 		PlanResidentInvocationContext();
@@ -1884,6 +1885,7 @@ internal sealed partial class M68kCodeGenerator
 		var internalAbi = GetInternalCallAbi(method);
 		M68kCallAbiLowering.FinalizeLogicalCalls(machineFunction);
 		FoldNativeMemoryLogicalOperands(method, machineFunction);
+		SelectLiveBitBranch(method, machineFunction);
 		_integerArithmeticPlans = M68kMachineArithmeticOptimizer.Run(machineFunction, _request.Cpu, _module,
 			SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.NarrowOperations);
 		var allocatedFunction = M68kRegisterAllocatorPipeline.Run(

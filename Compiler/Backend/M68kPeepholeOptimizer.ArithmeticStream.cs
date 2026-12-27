@@ -14,6 +14,7 @@ internal sealed partial class M68kPeepholeOptimizer
     // both the back edge and the empty-input path.
     private sealed class ArithmeticStream
     {
+        public M68kEmittedInstruction? LengthLoad;
         public List<int>? Prefix; // Independent seeds needed on both paths
         public readonly List<int> Setup = [];
         public readonly List<int> Body = [];
@@ -21,6 +22,7 @@ internal sealed partial class M68kPeepholeOptimizer
         public int SpareData;
         public int Finish;
         public int? FinishExtension;
+        public int? LatchCompare;
         public int ExitCondition = 1; // DBF (DBRA) unless an explicit early exit matches.
 
         public int Branch(int condition)
@@ -209,6 +211,7 @@ internal sealed partial class M68kPeepholeOptimizer
             plan.Finish == 0 && !plan.FinishExtension.HasValue;
         if (longCountdown || testLongLength) seed = shortEntry ? 4 : 6;
         seed += 2 * (plan.Prefix?.Count ?? 0);
+        if (plan.LengthLoad is { } move) seed += move.Length - 2;
         if (bound >= 0 && origin >= 8) seed += 2;
         if (plan.Finish != 0) seed += 2;
         if (plan.FinishExtension.HasValue) seed += 2;
@@ -232,7 +235,13 @@ internal sealed partial class M68kPeepholeOptimizer
             foreach (int word in prefix) Write(word);
         if (longCountdown || testLongLength)
         {
-            Write(testLongLength ? 0x4A80 | bound : 0x2000 | counter << 9 | bound);
+            if (plan.LengthLoad is { } load)
+            {
+                Write(load.Opcode);
+                if (load.Length == 6) Write((int)(load.ExtensionLong >> 16));
+                Write((int)(load.Length == 6 ? load.ExtensionLong : load.ExtensionWord) & 0xFFFF);
+            }
+            else Write(testLongLength ? 0x4A80 | bound : 0x2000 | counter << 9 | bound);
             _buffer.Labels[done] = exit;
             _buffer.Branches.Add(new(at, done));
             if (shortEntry) Write(0x6702);
@@ -272,9 +281,9 @@ internal sealed partial class M68kPeepholeOptimizer
         foreach (int word in plan.Body) Write(word);
         if (longCountdown)
         {
-            Write(0x5380 | counter);
+            Write(plan.LatchCompare ?? (0x5380 | counter));
             _buffer.Branches.Add(new(at, loop));
-            Write(0x6602);
+            Write(plan.LatchCompare.HasValue ? 0x6502 : 0x6602);
         }
         else
         {

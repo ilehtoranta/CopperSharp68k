@@ -154,6 +154,59 @@ internal sealed partial class M68kCodeGenerator
         }
     }
 
+    // When the tested value is still needed on a successor, allocating
+    // both a mask and a destructive copy can require saved registers.
+    // Describe BTST to the allocator as a single nondestructive use.
+    private void SelectLiveBitBranch(CilMethod method, M68kMachineFunction function)
+    {
+        if (_request.RuntimeProfile != M68kRuntimeProfile.Freestanding ||
+            _request.ExceptionMode != M68kExceptionMode.Yolo || _request.MemoryManagement != M68kMemoryManagement.None ||
+            method.InternalRegisterAbi != null || method.PreserveScratchRegisters ||
+            function.HasExceptionHandlers || function.ExceptionRegions.Count != 0 ||
+            function.Blocks.Count is < 3 or > 6 || function.Blocks.Any(b => b.LoopDepth != 0)) return;
+        var block = function.Blocks[0];
+        var code = block.Instructions;
+        if (block.Id != function.EntryBlockId || code.Count < 4 ||
+            code[^1] is not { Operation: M68kMachineOperation.ConditionalBranch,
+                Uses: [var test], BranchCondition: null, SourceInstruction: { } cil, Immediate: null,
+                ConsumesConditionCodes: false, ProducesConditionCodes: false } branch ||
+            !TryGetBooleanBranchCondition(cil.OpCode, out var condition) ||
+            code[^2] is not { Operation: M68kMachineOperation.And, Definitions: [var result],
+                Uses: [var left, var right] } and || result != test ||
+            code[^3] is not { Operation: M68kMachineOperation.Constant, Definitions: [var mask],
+                ConstantValue: { Kind: M68kMachineConstantKind.Int32 } k } constant ||
+            code[^4] is not { Operation: M68kMachineOperation.Copy, Definitions: [var copied],
+                Uses: [var source] } copy || left != copied || right != mask ||
+            !M68kMachineOptimizer.IsPlainInteger(function, constant) ||
+            !M68kMachineOptimizer.IsPlainInteger(function, and) ||
+            !M68kMachineOptimizer.IsPlainInteger(function, copy) ||
+            function.Values[source].AllowedRegisters.Overlaps(M68kRegisterSet.Address) ||
+            !BitOperations.IsPow2(unchecked((uint)k.Bits))) return;
+
+        // If both arms begin with an addition, the late pass can
+        // share it before the test and reuse the dying input for
+        // the branch. Keep that register assignment available.
+        if (block.Successors.Count == 2 && function.Blocks
+            .Where(b => block.Successors.Contains(b.Id))
+            .All(b => b.Instructions.FirstOrDefault(op => op.Operation is not
+                (M68kMachineOperation.Copy or M68kMachineOperation.Constant))?.Operation ==
+                M68kMachineOperation.Add)) return;
+        int bit = BitOperations.TrailingZeroCount(unchecked((uint)k.Bits));
+        var uses = M68kConditionFlowOptimizer.BuildUseCounts(function);
+        if (bit == 31 || uses.GetValueOrDefault(result) != 1 || uses.GetValueOrDefault(mask) != 1 ||
+            uses.GetValueOrDefault(copied) != 1 || uses.GetValueOrDefault(source) < 2 ||
+            !function.Blocks.Skip(1).Any(b => b.Instructions.Any(op => op.Uses.Contains(source)))) return;
+        code[^1] = branch with
+        {
+            Uses = [source], Immediate = bit,
+            BranchCondition = new(M68kMachineConditionSourceKind.BitTest, condition)
+        };
+        code.RemoveRange(code.Count - 4, 3);
+        function.Values.Remove(result);
+        function.Values.Remove(mask);
+        function.Values.Remove(copied);
+    }
+
     private void PrepareAllocatedBitBranches(CilMethod method, M68kAllocatedFunction allocated)
     {
         _allocatedBitBranches.Clear();

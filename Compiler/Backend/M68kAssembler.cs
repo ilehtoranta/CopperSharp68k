@@ -1093,9 +1093,27 @@ internal sealed partial class M68kAssembler
 				continue;
 			}
 
+			// A short call can cross just this jump, e.g. a call and a
+			// tail call to the same adjacent callee. Removing the jump
+			// would encode displacement zero, the word-form escape. Use
+			// one of the removed words for its extension and move the
+			// return address and block boundaries past it together.
+			int at = branch.OpcodeOffset, previous = at - 2;
+			bool widen = previous >= 0 && IsShortBranchOpcode(_buffer.ReadWord(previous)) &&
+				_branches.Any(b => b.OpcodeOffset == previous &&
+					_labels.TryGetValue(b.Target, out int to) && to == targetOffset);
+			if (widen && _addresses.Count != 0 && new M68kPeepholeOptimizer.AddressEntryBoundaryIndex(
+				_buffer, addendsOnly: true).BlocksReplacement(previous, targetOffset)) continue;
+
 			_branches.RemoveAt(index);
 			wordBranches?.Removed(index);
-			_buffer.RemoveBytes(branch.OpcodeOffset, length);
+			_buffer.RemoveBytes(at, length);
+			if (widen)
+			{
+				_buffer.InsertBytes(at, 2, shiftBoundaryLabels: true, shiftBoundaryAnchors: true);
+				_buffer.WriteWord(previous, _buffer.ReadWord(previous) & 0xFF00);
+				_buffer.WriteWord(at, 2);
+			}
 			return true;
 		}
 
@@ -2094,11 +2112,33 @@ internal sealed partial class M68kAssembler
 		foreach (var branch in _branches)
 		{
 			int at = branch.OpcodeOffset, body = at + 6;
-			if (!branch.CanRelaxToShort || !padded.Contains(body) ||
-				!_labels.TryGetValue(branch.Target, out int end) || end - body is < 2 or > 126 ||
-				HasAlignmentInRange(alignments, body + 1, end - 1) ||
-				end > (_buffer.DataStartOffset ?? Offset)) continue;
+			if (!branch.CanRelaxToShort || !_labels.TryGetValue(branch.Target, out int end) ||
+				end - body is < 2 or > 126 || end > (_buffer.DataStartOffset ?? Offset)) continue;
 			int guard = _buffer.ReadWord(at);
+			// A top-tested loop can have its padding immediately before
+			// the target of the entry BRA. Removing both that NOP and
+			// the displacement word keeps the comparison aligned and
+			// removes the NOP from every trip through the body.
+			if (guard == 0x6000 && padded.Contains(end))
+			{
+				int pad = end - 2;
+				if (_buffer.ReadWord(pad) != 0x4E71 ||
+					HasAlignmentInRange(alignments, at + 1, end - 1) ||
+					Enumerable.Range(at + 1, 3).Any(_buffer.HasLabelAt) ||
+					_buffer.HasLabelAt(pad) || _buffer.HasLabelAt(pad + 1) ||
+					_buffer.InstructionEffectOverrides.ContainsKey(at) ||
+					_buffer.InstructionEffectOverrides.ContainsKey(pad) ||
+					_buffer.AnalysisAnchors.Any(entry => entry.Value > at && entry.Value < at + 4 ||
+						entry.Value > pad && entry.Value < end) ||
+					_addresses.Count != 0 && (entries ??= new(_buffer)).BlocksReplacement(at, end))
+					continue;
+				_buffer.WriteWord(at, guard | (end - body));
+				removals.Add((at + 2, 2));
+				removals.Add((pad, 2));
+				padded.Remove(end);
+				continue;
+			}
+			if (!padded.Contains(body) || HasAlignmentInRange(alignments, body + 1, end - 1)) continue;
 			if (guard < 0x6200 || guard > 0x6F00 || (guard & 255) != 0 ||
 				_buffer.ReadWord(at + 4) != 0x4E71 ||
 				Enumerable.Range(at + 1, 5).Any(_buffer.HasLabelAt) ||
@@ -3083,7 +3123,10 @@ internal sealed partial class M68kAssembler
 		} : null;
 		var wordAddress = addressOp != null && (context.Opcode & 0x0100) == 0;
 		var wordCompare = (context.Opcode & 0xF1C0) == 0xB040 && mode is 1 or 2 or 5 or 6;
-		var narrow = mode is 2 or 3 or 4 || mode is 5 or 6 && (context.Opcode & 0xF1C0) is 0xD000 or 0xD040 ||
+		// Treat each displacement or absolute address as part of the
+		// arithmetic instruction. It can otherwise look like an opcode
+		// and consume the following instruction as its extension.
+		var narrow = mode is >= 2 and <= 6 || mode == 7 && (context.Opcode & 7) is 0 or 1 ||
 			mode == 1 && (context.Opcode & 0xF1C0) is 0xD040 or 0x9040
 			? (context.Opcode & 0xF1C0) switch
 		{

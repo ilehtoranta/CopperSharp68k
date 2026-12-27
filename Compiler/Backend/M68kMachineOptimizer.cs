@@ -117,8 +117,23 @@ internal static partial class M68kMachineOptimizer
 		statistics.LoopInstructionsHoisted +=
 			M68kMachineLoopOptimizer.HoistLoopInvariants(function);
 		UnswitchGuardedLoop(function, statistics);
+		var foldedCount = FoldGuardedCount(function, statistics);
 		var packedProducts = FoldPackedWordProducts(function);
-		if (statistics.LoopInstructionsHoisted != 0 || packedProducts)
+		if (foldedCount)
+		{
+			// A folded counter leaves its local initialization behind.
+			// No local or argument in these functions has a home. Let
+			// dead-code removal discard the now-unused SSA definitions
+			// before they can interfere with the two live input registers.
+			foreach (var block in function.Blocks)
+			for (int i = 0; i < block.Instructions.Count; i++)
+			{
+				var op = block.Instructions[i];
+				var plain = CountValue(op);
+				if (op != plain && IsPlainInteger(function, plain)) block.Instructions[i] = plain;
+			}
+		}
+		if (statistics.LoopInstructionsHoisted != 0 || packedProducts || foldedCount)
 		{
 			RemoveDeadInstructions(function, statistics);
 			RemoveUnreferencedValues(function);

@@ -575,7 +575,8 @@ internal sealed partial class M68kPeepholeOptimizer
 
         const int limit = 32;
         Span<(int Opcode, int Index)> words = stackalloc (int, int)[limit];
-        int pair = 1 | (1 << src), earliest = i;
+        int pair = 1 | (1 << src), earliest = i, detached = -1;
+        (int Opcode, int Index) side = default;
         for (int n = i - 1; n >= 0 && i - n <= limit; n--)
         {
             var op = code[n];
@@ -589,8 +590,14 @@ internal sealed partial class M68kPeepholeOptimizer
                 !flow.TryGetFacts(op.Offset, out var f)) return false;
             foreach (int p in incoming)
             {
-                if (p >= i) return false;
-                earliest = Math.Min(earliest, p);
+                if (p >= i)
+                {
+                    if (detached >= 0 || last != i + 1 || p != i + 3 ||
+                        !TryIncludeReturnArm(n + 1, out int head)) return false;
+                    detached = p - 1;
+                    earliest = Math.Min(earliest, head);
+                }
+                else earliest = Math.Min(earliest, p);
             }
             // A search may return a constant on the no-match path.
             // Leave both instructions of that side exit untouched.
@@ -608,7 +615,7 @@ internal sealed partial class M68kPeepholeOptimizer
                         M68kInstructionKind.Dbcc) ||
                     !TryGetBranch(op.Offset, out _) || op.TargetOffset is not int target ||
                     !TryGetInstructionIndex(code, target, out int to) ||
-                    to > i && !ConstantExit(to)) return false;
+                    to > i && to != detached && !ConstantExit(to)) return false;
                 earliest = Math.Min(earliest, to);
             }
             int word = op.Opcode, extension = -1;
@@ -623,6 +630,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 !flow.PredecessorsOf(n).Any(p => p >= n && p < i) &&
                 CanFoldAcrossUnreferencedIlLabels(op.Offset, op.Offset + 2))
             {
+                if (detached >= 0) ApplyDataExchange(code[detached], side);
                 for (int p = n + 1; p < i; p++)
                     ApplyDataExchange(code[p], words[i - p - 1]);
                 MoveLabelsToOffset(copy.Offset, end, end);
@@ -641,6 +649,7 @@ internal sealed partial class M68kPeepholeOptimizer
                  (f.LiveDataBefore & 1) != 0 &&
                     !BitsAreUnobserved(flow, code, n, 0, uint.MaxValue, generatedOnly: false))) continue;
 
+            if (detached >= 0) ApplyDataExchange(code[detached], side);
             for (int p = n; p < i; p++)
                 ApplyDataExchange(code[p], words[i - p - 1]);
             MoveLabelsToOffset(copy.Offset, end, end);
@@ -648,6 +657,29 @@ internal sealed partial class M68kPeepholeOptimizer
             return true;
         }
         return false;
+
+        // A short alternative may follow RTS and branch back to a
+        // common result. Include the operation only when this one
+        // guard and join account for all paths through the arm.
+        bool TryIncludeReturnArm(int join, out int head)
+        {
+            head = -1;
+            var arm = code[i + 2];
+            var back = code[i + 3];
+            if (flow.PredecessorsOf(i + 2) is not [var guard] || guard >= join ||
+                code[guard].Kind != M68kInstructionKind.ConditionalBranch ||
+                code[guard].TargetOffset != arm.Offset || arm.Offset != end + 2 ||
+                !HasOnlyLocalEntries(arm, code, [guard]) || !PlainOperand(arm) || arm.Length != 2 ||
+                (arm.Opcode & 0xF1F8) is not (0x8080 or 0x9080 or 0xB180 or 0xC080 or 0xD080) ||
+                back.Offset != arm.Offset + 2 || back.Kind != M68kInstructionKind.UnconditionalBranch ||
+                back.TargetOffset != code[join].Offset || !TryGetBranch(back.Offset, out _) ||
+                !HasOnlyLocalEntries(back, code, [i + 2]) || HasInternalLabel(back) ||
+                _assembler.TryGetInstructionEffects(back.Offset, out _) ||
+                _assembler.HasRequestedAlignmentInRange(end, back.Offset + back.Length) ||
+                !TryExchangeDataFields(arm, src, out side.Opcode, out side.Index)) return false;
+            head = guard;
+            return true;
+        }
 
         // An exchange can start with two live inputs after a call. A
         // full-width commutative operation gives the same result and
@@ -706,7 +738,10 @@ internal sealed partial class M68kPeepholeOptimizer
                     !flow.TryGetFacts(op.Offset, out var f) || f.Effects.IsBarrier) return false;
                 int touched = f.Effects.UsesData | f.Effects.DefinesData;
                 if ((touched & (1 << temp | 1 << dest)) == 0) continue;
-                if ((op.Opcode & 0xF100) != 0x7000 && (op.Opcode & 0xF1F8) != 0x2000 ||
+                // A fixed long read has the same width and flags in any
+                // data register. Keep its address and bus order unchanged.
+                if ((op.Opcode & 0xF100) != 0x7000 && (op.Opcode & 0xF1F8) != 0x2000 &&
+                    (op.Opcode & 0xF1FE) != 0x2038 ||
                     (op.Opcode >> 9 & 7) != temp || p == n - 1 ||
                     _assembler.HasReturnAddressInRange(op.Offset + 1, end) || HasNamedEntry(op.Offset, end) ||
                     _assembler.HasRequestedAlignmentInRange(op.Offset + 1, end) ||

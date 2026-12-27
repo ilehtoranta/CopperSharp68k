@@ -6830,10 +6830,12 @@ internal sealed partial class M68kCodeGenerator
 		ushort data = (ushort)(reserved & 3), address = (ushort)(0xFC | (reserved >> 8 & 3));
 		if (tailCaller != null)
 		{
-			// A tail jump also publishes the caller's restored registers.
-			// Only unreserved volatile registers absent from the argument
-			// list can be dead at this boundary.
-			data |= 0xFC;
+			// Match EmitAllocatedReturn. A root-only entry has no
+			// caller-owned D2-D7 to restore. Keep every reserved register
+			// live and account for the actual ABI arguments below.
+			data |= allocated.Function.RequiresCalleeSaves
+				? (ushort)0xFC
+				: (ushort)(reserved & M68kRegisterSet.Data.Bits);
 			if (_d1PreservingLeaves.Contains(tailCaller.Identity)) data |= 2;
 		}
 		foreach (var argument in abi.Arguments)
@@ -12624,6 +12626,12 @@ internal sealed partial class M68kCodeGenerator
 		{
 			switch (branchCondition.SourceKind)
 			{
+				case M68kMachineConditionSourceKind.BitTest:
+					var tested = allocated.Allocation.Registers[instruction.Uses[0]].Register;
+					_assembler.EmitWord((ushort)(0x0800 | (int)tested)); // BTST #bit,Dn
+					_assembler.EmitWord((ushort)instruction.Immediate!.Value);
+					break;
+
 				case M68kMachineConditionSourceKind.Test:
 					EmitAllocatedTest(
 						allocated.Allocation.Registers[instruction.Uses[0]].Register,

@@ -151,13 +151,26 @@ internal static partial class M68kMachineModuleOptimizer
 				f.OptimizationStatistics = M68kMachineOptimizer.Run(f, cpu);
 		var graph = BuildCallGraph(functions, module, foldedMethodAliases);
 		var components = FindStronglyConnectedComponents(graph);
-		var singleUseCandidates = inlineSingleUseMethods || inlineMemoryHelpers
-			? FindSingleUseInlineCandidates(
-				functions,
-				module,
-				roots ?? functions.Keys.ToHashSet(),
-				foldedMethodAliases)
-			: new HashSet<CilMethodIdentity>();
+		// Closed-world roots and address-taken methods still need a body.
+		// A single private fixed-address read can replace its call without
+		// duplicating the load. Consider repeating a short absolute
+		// operand only when the whole shared body goes away.
+		var fixedReads = new HashSet<CilMethodIdentity>();
+		var shortReads = new HashSet<CilMethodIdentity>();
+		if (roots != null)
+			foreach (var (id, body) in functions)
+				if (IsFixedRead(body, module, out bool near))
+				{
+					fixedReads.Add(id);
+					if (near) shortReads.Add(id);
+				}
+		var uniqueCalls = inlineSingleUseMethods || inlineMemoryHelpers || fixedReads.Count != 0
+			? FindSingleUseInlineCandidates(functions, module, roots ?? functions.Keys.ToHashSet(),
+				foldedMethodAliases, shortReads)
+			: [];
+		fixedReads.IntersectWith(uniqueCalls);
+		fixedReads.UnionWith(shortReads);
+		var singleUseCandidates = inlineSingleUseMethods || inlineMemoryHelpers ? uniqueCalls : [];
 		// Keep the ordering stable and explicitly bottom-up for the summary and
 		// inlining stages that follow this closed-world discovery pass.
 		var componentByMethod = components
@@ -188,7 +201,7 @@ internal static partial class M68kMachineModuleOptimizer
 					cpu,
 					noInlineMethods,
 					foldedMethodAliases,
-					singleUseCandidates,
+					singleUseCandidates, fixedReads,
 					inlineMemoryHelpers, sizeFirstCosts,
 					ref singleUseInlined);
 			}
@@ -215,7 +228,7 @@ internal static partial class M68kMachineModuleOptimizer
 				!methodsByIdentity.TryGetValue(identity, out var method)) continue;
 			lateInlined += InlineScalarCalls(method, caller, methodsByIdentity,
 				functions, componentByMethod, module, cpu, noInlineMethods,
-				foldedMethodAliases, singleUseCandidates, inlineMemoryHelpers,
+				foldedMethodAliases, singleUseCandidates, fixedReads, inlineMemoryHelpers,
 				sizeFirstCosts, ref singleUseInlined, tinyMemoryOnly: true);
 		}
 		if (lateInlined != 0)
@@ -631,7 +644,7 @@ internal static partial class M68kMachineModuleOptimizer
 		M68kCpuTarget cpu,
 		IReadOnlySet<CilMethodIdentity>? noInlineMethods,
 		IReadOnlyDictionary<CilMethodIdentity, CilMethod>? foldedMethodAliases,
-		IReadOnlySet<CilMethodIdentity> singleUseCandidates,
+		IReadOnlySet<CilMethodIdentity> singleUseCandidates, IReadOnlySet<CilMethodIdentity> fixedReads,
 		bool inlineMemoryHelpers, bool sizeFirstCosts,
 		ref int singleUseInlined, bool tinyMemoryOnly = false)
 	{
@@ -722,12 +735,18 @@ internal static partial class M68kMachineModuleOptimizer
 					(targetMethod.Attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Private &&
 					!caller.HasExceptionHandlers && !caller.HasDynamicStackAllocation &&
 					!caller.Values.Values.Any(v => v.IsGcReference);
+				bool fixedRead = !tinyMemoryOnly && bodyIdentity == targetIdentity && fixedReads.Contains(bodyIdentity) &&
+					block.LoopDepth == 0 && caller.Blocks.Count(b => b.LoopDepth != 0) <= 2 &&
+					caller.LocalHomes.Count == 0 && caller.ArgumentHomes.Count == 0 &&
+					!caller.HasExceptionHandlers && !caller.HasDynamicStackAllocation &&
+					!caller.Values.Values.Any(v => v.IsGcReference);
 				if (!TryGetScalarInlineBody(
 						target,
 						caller,
 						logicalCall,
 						module,
-						aggressive,
+						aggressive || fixedRead,
+						fixedRead,
 						trivialValueTypeConstructor,
 						valueTypeAccessor,
 						additionalMemoryHelper,
@@ -1396,6 +1415,7 @@ internal static partial class M68kMachineModuleOptimizer
 		M68kMachineLogicalCall logicalCall,
 		CompilationModule module,
 		bool allowGuestMemoryIntrinsic,
+		bool fixedRead,
 		bool allowTrivialValueTypeConstructor,
 		bool allowValueTypeAccessor,
 		bool allowAdditionalMemory,
@@ -1419,7 +1439,9 @@ internal static partial class M68kMachineModuleOptimizer
 			{
 				Operation: M68kMachineOperation.Return
 			} returnInstruction ||
-			returnInstruction.Uses.Length != logicalCall.ResultValueIds.Length)
+			// A discarded result can omit the ABI copy, never the read.
+			returnInstruction.Uses.Length != logicalCall.ResultValueIds.Length &&
+			!(fixedRead && logicalCall.ResultValueIds.Length == 0 && returnInstruction.Uses.Length == 1))
 		{
 			return false;
 		}
@@ -1631,7 +1653,8 @@ internal static partial class M68kMachineModuleOptimizer
 
 	private static bool IsGuestMemoryIntrinsic(
 		M68kMachineInstruction instruction,
-		CompilationModule module)
+		CompilationModule module,
+		bool fixedRead = false)
 	{
 		if (instruction.Operation != M68kMachineOperation.Call ||
 			instruction.LogicalCall is null ||
@@ -1644,8 +1667,8 @@ internal static partial class M68kMachineModuleOptimizer
 		}
 		var reference = module.ResolveMethodToken(
 			token, origin.SourceMethod, origin.SourceInstruction.Offset);
-		return M68kMachineInliningPolicy.IsGuestMemoryIntrinsic(
-			reference.ImportName);
+		return fixedRead ? reference.ImportName == "intrinsic:aptr-read-uint32"
+			: M68kMachineInliningPolicy.IsGuestMemoryIntrinsic(reference.ImportName);
 	}
 
 	private static List<M68kMachineInstruction> CloneScalarInlineBody(
@@ -1833,7 +1856,8 @@ internal static partial class M68kMachineModuleOptimizer
 		IReadOnlyDictionary<CilMethodIdentity, M68kMachineFunction> functions,
 		CompilationModule module,
 		IReadOnlySet<CilMethodIdentity> roots,
-		IReadOnlyDictionary<CilMethodIdentity, CilMethod>? foldedMethodAliases)
+		IReadOnlyDictionary<CilMethodIdentity, CilMethod>? foldedMethodAliases,
+		HashSet<CilMethodIdentity>? shortReads = null)
 	{
 		var references = functions.Keys.ToDictionary(
 			static identity => identity,
@@ -1878,6 +1902,11 @@ internal static partial class M68kMachineModuleOptimizer
 
 		var physicalRoots = roots.Select(root =>
 			PhysicalMethodIdentity(root, foldedMethodAliases)).ToHashSet();
+		if (shortReads is { Count: > 0 })
+		{
+			shortReads.RemoveWhere(id => references[id] is < 2 or > 3 || physicalRoots.Contains(id));
+			if (shortReads.Count != 0) KeepLocalReadGroups(functions.Values, references, shortReads);
+		}
 		return references
 			.Where(item => item.Value == 1 && !physicalRoots.Contains(item.Key))
 			.Select(static item => item.Key)

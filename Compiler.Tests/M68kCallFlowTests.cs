@@ -15,11 +15,11 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kCallFlowTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(36, 186, 36, 42, 36, 15, 36, 15, nameof(CallFlowFixture.Keep))]
-    [CpuBudget(38, 174, 38, 39, 38, 15, 38, 15, nameof(CallFlowFixture.Sink))]
-    [CpuBudget(40, 984, 40, 195, 40, 110, 40, 110, nameof(CallFlowFixture.Sum))]
-    [CpuBudget(46, 232, 48, 54, 46, 22, 46, 22, nameof(CallFlowFixture.Swap))]
-    [CpuBudget(48, 2932, 48, 618, 48, 272, 48, 272, nameof(CallFlowFixture.NonTail))]
+    [CpuBudget(18, 96, 18, 20, 18, 7, 18, 7, nameof(CallFlowFixture.Keep))]
+    [CpuBudget(24, 94, 24, 20, 24, 8, 24, 8, nameof(CallFlowFixture.Sink))]
+    [CpuBudget(20, 890, 20, 172, 20, 101, 20, 101, nameof(CallFlowFixture.Sum))]
+    [CpuBudget(26, 100, 28, 22, 26, 10, 26, 10, nameof(CallFlowFixture.Swap))]
+    [CpuBudget(30, 2842, 30, 596, 30, 264, 30, 264, nameof(CallFlowFixture.NonTail))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()
@@ -74,7 +74,7 @@ public sealed class M68kCallFlowTests(ITestOutputHelper output)
                 low = Math.Min(low, cpu.State.A[7]);
             }
             if (name is nameof(CallFlowFixture.Sum) or nameof(CallFlowFixture.Swap))
-                Assert.Equal(0x17FFCu, low); // only the return address of X or Y
+                Assert.Equal(0x18000u, low); // All argument reads run in place.
             if (name == nameof(CallFlowFixture.NonTail) && n == 32)
                 Assert.True(low < 0x17FF0u);
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);

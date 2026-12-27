@@ -96,7 +96,7 @@ public sealed class M68kFlowTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(34, 1168, 40, 208, 34, 161, 34, 161, nameof(FlowFixture.Loop))]
+    [CpuBudget(28, 656, 28, 117, 28, 76, 28, 76, nameof(FlowFixture.Loop))]
     [CpuBudget(78, 320, 78, 52, 78, 29, 78, 29, nameof(FlowFixture.Pressure))]
     [CpuBudget(30, 110, 30, 23, 30, 11, 30, 11, nameof(FlowFixture.Diamond))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)

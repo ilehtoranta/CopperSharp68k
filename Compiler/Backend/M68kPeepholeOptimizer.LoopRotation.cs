@@ -10,7 +10,8 @@ internal sealed partial class M68kPeepholeOptimizer
     // The setup and test belong to the same loop. No other branch,
     // address, call or public entry can reach the removed instructions.
     private bool PrivateCountdown(IReadOnlyList<M68kEmittedInstruction> code, int i, int test, int last,
-        int dead, M68kInstructionDataflow flow, out BranchFixup done, out BranchFixup repeat)
+        int dead, M68kInstructionDataflow flow, out BranchFixup done, out BranchFixup repeat,
+        bool keepFlags = false)
     {
         done = repeat = default;
         int start = code[i].Offset, end = code[last + 1].Offset;
@@ -20,13 +21,45 @@ internal sealed partial class M68kPeepholeOptimizer
             !TryGetBranch(code[test + 1].Offset, out done) || !TryGetBranch(back.Offset, out repeat) ||
             !HasSingleLoopEntry(start, end, repeat, start, back.Offset) || HasNamedEntry(start, end) ||
             !flow.TryGetFacts(end, out var exit) || (exit.LiveDataBefore & dead) != 0 ||
-            exit.LiveConditionsBefore != M68kConditionCodeSet.None) return false;
+            !keepFlags && exit.LiveConditionsBefore != M68kConditionCodeSet.None) return false;
         for (int n = i; n <= last; n++)
         {
             var op = code[n];
             if (op.Offset + op.Length != code[n + 1].Offset || !op.IsDecoded || HasInternalLabel(op) ||
                 HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
         }
+        return true;
+    }
+
+    // Induct the combined sample when the original loop recomputes
+    // k * (base + i) for each element. Repeated addition and the
+    // running value agree modulo 2^32, including across wraparound.
+    private static bool TryInductScaledSample(IReadOnlyList<M68kEmittedInstruction> code,
+        int first, int step, int index, int length, int sum, ArithmeticStream plan,
+        M68kInstructionDataflow flow)
+    {
+        if (step - first is < 5 or > 11) return false;
+        int load = code[first].Opcode, basis = load & 15, temp = load >> 9 & 7;
+        int copy = code[first + 2].Opcode, term = copy >> 9 & 7;
+        if ((load & 0xF1F0) != 0x2000 || basis == 15 ||
+            !RunBody.Distinct(basis, temp, term, index, length, sum) ||
+            code[first + 1].Opcode != (0xD080 | temp << 9 | index) ||
+            copy != (0x2000 | term << 9 | temp)) return false;
+        for (int n = first + 3; n < step - 1; n++)
+            if (code[n].Opcode != (0xD080 | term << 9 | temp)) return false;
+        int use = code[step - 1].Opcode;
+        bool xor = use == (0xB180 | term << 9 | sum);
+        if (!xor && ((use & 0x0FFF) != (0x80 | sum << 9 | term) ||
+                (use >> 12) is not (8 or 9 or 12 or 13)) ||
+            !flow.TryGetFacts(code[step + 2].Offset, out var exit) ||
+            (exit.LiveDataBefore & (1 << temp | 1 << term)) != 0)
+            return false;
+
+        plan.Setup.Add(load);
+        for (int n = first + 2; n < step - 1; n++) plan.Setup.Add(code[n].Opcode);
+        plan.Body.Add(use);
+        int scale = step - first - 3;
+        plan.Body.Add(0x5080 | (scale & 7) << 9 | term);
         return true;
     }
 
@@ -38,24 +71,35 @@ internal sealed partial class M68kPeepholeOptimizer
     {
         if (seed + 6 >= code.Count || (code[seed].Opcode & 0xF1FF) != 0x7000) return false;
         int index = code[seed].Opcode >> 9 & 7;
-        // Other accumulators may have independent seeds. They still
-        // need to be initialized when the loop executes zero times.
-        int i = seed - 2, touched = 0;
-        while ((code[i].Opcode & 0xF1F8) != 0x2000)
+        // A scheduled length copy may immediately follow the index
+        // seed. In that case the accumulator is already initialized.
+        bool lateCopy = (code[seed + 1].Opcode & 0xF1F8) == 0x2000;
+        int i = seed, touched = 0;
+        if (!lateCopy)
         {
-            if (i == 0 || seed - i >= 8) return false;
-            var literal = code[i + 1];
-            int reg = literal.Opcode >> 9 & 7;
-            if ((literal.Opcode & 0xF100) == 0x7000 || (literal.Opcode & 0xF1FF) == 0x203C)
-                touched |= 1 << reg;
-            else if ((literal.Opcode & 0xF1FF) != 0x307C || reg == 7) return false;
-            i--;
+            // Other accumulators may have independent seeds. They still
+            // need to be initialized when the loop executes zero times.
+            if (seed < 2) return false;
+            i = seed - 2;
+            while ((code[i].Opcode & 0xF1F8) != 0x2000 && (code[i].Opcode & 0xF1FE) != 0x2038)
+            {
+                if (i == 0 || seed - i >= 8) return false;
+                var literal = code[i + 1];
+                int reg = literal.Opcode >> 9 & 7;
+                if ((literal.Opcode & 0xF100) == 0x7000 || (literal.Opcode & 0xF1FF) == 0x203C)
+                    touched |= 1 << reg;
+                else if ((literal.Opcode & 0xF1FF) != 0x307C || reg == 7) return false;
+                i--;
+            }
         }
-        int length = code[i].Opcode >> 9 & 7, sum = code[i].Opcode & 7;
+        var copy = code[lateCopy ? seed + 1 : i];
+        bool absolute = (copy.Opcode & 0xF1FE) == 0x2038;
+        int length = copy.Opcode >> 9 & 7;
+        int sum = absolute ? code[i + 1].Opcode >> 9 & 7 : copy.Opcode & 7;
         if (!RunBody.Distinct(length, sum, index) ||
-            code[i + 1].Opcode != (0x7000 | sum << 9) ||
+            !lateCopy && code[i + 1].Opcode != (0x7000 | sum << 9) ||
             (touched & (1 << length | 1 << sum | 1 << index)) != 0) return false;
-        int test = seed + 1;
+        int test = seed + (lateCopy ? 2 : 1);
         int dead = (1 << length) | (1 << index);
         if ((code[test].Opcode & 0xF1FF) == 0x203C && code[test].Length == 6)
         {
@@ -88,17 +132,46 @@ internal sealed partial class M68kPeepholeOptimizer
             indexed |= (f.Effects.UsesData & (1 << index)) != 0;
         }
         if (!indexed || step < test + 4 || step + 2 >= code.Count || step > test + 14 ||
-            !PrivateCountdown(code, i, test, step + 1, dead, flow, out var done, out var repeat)) return false;
+            !flow.TryGetFacts(code[step + 2].Offset, out var exit)) return false;
+        bool canKeep = absolute && test == seed + 1 &&
+            code[step].Offset - code[test + 2].Offset == 2 * (step - test - 2);
+        bool keepCompare = canKeep &&
+            ((exit.LiveDataBefore & dead) != 0 || exit.LiveConditionsBefore != M68kConditionCodeSet.None);
+        if (!PrivateCountdown(code, i, test, step + 1, keepCompare ? 0 : dead, flow,
+                out var done, out var repeat, keepFlags: keepCompare)) return false;
 
         var plan = new ArithmeticStream();
         int start = code[i].Offset, end = code[step + 2].Offset;
+        if (absolute)
+        {
+            // Keep the original load as the only memory operation in
+            // the preheader. Its flags can guard the entire loop if
+            // the independent zero seed precedes the read.
+            plan.LengthLoad = copy;
+            plan.Prefix = [code[i + 1].Opcode];
+        }
+        else if (!lateCopy) plan.Setup.Add(code[i + 1].Opcode);
         for (int at = code[i + 2].Offset; at < code[seed].Offset; at += 2)
             (plan.Prefix ??= []).Add(_buffer.ReadWord(at));
-        plan.Setup.Add(code[i + 1].Opcode);
-        for (int at = code[seed].Offset; at < code[test].Offset; at += 2)
-            plan.Setup.Add(_buffer.ReadWord(at));
-        for (int at = code[test + 2].Offset; at < code[step + 1].Offset; at += 2)
-            plan.Body.Add(_buffer.ReadWord(at));
+        int afterSeed = seed + (lateCopy ? 2 : 1);
+        if (keepCompare || test != afterSeed ||
+            !TryInductScaledSample(code, test + 2, step, index, length, sum, plan, flow))
+        {
+            // CMP.L saves two cycles over SUBQ.L at a 68000 latch.
+            // Retaining the comparison also preserves both operands
+            // and the flags at exit. A zero load has the same NZVC as
+            // CMP.L 0,0 and neither instruction changes X.
+            if (canKeep && (keepCompare || _cpu == M68kCpuTarget.M68000))
+            {
+                plan.Prefix!.Add(code[seed].Opcode);
+                plan.LatchCompare = code[test].Opcode;
+            }
+            else plan.Setup.Add(code[seed].Opcode);
+            for (int at = code[afterSeed].Offset; at < code[test].Offset; at += 2)
+                plan.Setup.Add(_buffer.ReadWord(at));
+            for (int at = code[test + 2].Offset; at < code[step + 1].Offset; at += 2)
+                plan.Body.Add(_buffer.ReadWord(at));
+        }
         return EmitArithmeticStream(start, end, length, sum, 0, plan, repeat.Target,
             done.Target, [repeat, done], longCountdown: true, compactEntry: true);
     }
@@ -268,7 +341,8 @@ internal sealed partial class M68kPeepholeOptimizer
             // Avoid an unconditional entry jump even on zero-trip input.
             // A literal mask may separate the index seed from the test.
             int seed = (code[init].Opcode & 0xF1FF) == 0x203C ? init - 1 : init;
-            if (seed >= 2 && TryUseIndexedLength(code, seed, dataflow)) return true;
+            if (seed > 0 && (code[seed].Opcode & 0xF1F8) == 0x2000) seed--;
+            if (seed >= 0 && TryUseIndexedLength(code, seed, dataflow)) return true;
             // A positive invariant limit can be either a MOVEQ or a
             // full long literal, for instance 256 in a byte-domain sum.
             bool hoisted = TryReadLoopLimit(code[init], out int limit, out int trips) && trips > 0 &&
