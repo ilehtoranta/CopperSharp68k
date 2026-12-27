@@ -196,10 +196,21 @@ internal sealed partial class M68kAssembler
 			rewritten = shorter;
 		var leafEntries = GetPackedLeafOriginals();
 		if (leafEntries.Count != 0)
+		{
+			// A caller can also depend on a nearby copy. Moving it toward
+			// its absolute callee may bring the original leaf back in range.
 			for (var span = 1; span <= 3; span++)
-				while (TryExchangePackedTransfer(rewritten ?? packed, true, Offset, false, span, leafEntries)
+				while ((TryExchangePackedTransfer(rewritten ?? packed, true, Offset, false, span, leafEntries) ??
+					TryExchangePackedTransfer(rewritten ?? packed, false, Offset, false, span, leafEntries))
 					is { } exchangedLeaf)
+				{
 					rewritten = exchangedLeaf;
+					while (TryRelaxInRange(rewritten, includeShortRelocations: true) is { } relaxedLeaf)
+						rewritten = relaxedLeaf;
+				}
+			while (TryCompactPackedUnconditionalBranches(rewritten ?? packed) is { } compactLeaf)
+				rewritten = compactLeaf;
+		}
 		return rewritten;
 
 		void ExchangeTransfers(bool includeShortRelocations, int? limit = null, int span = 1)
