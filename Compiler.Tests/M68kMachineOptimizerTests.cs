@@ -1457,8 +1457,23 @@ public sealed class M68kMachineOptimizerTests
 		if (scenario is "missing" or "ordered" or "dead")
 		{
 			Assert.Contains(entry.Instructions, op => op.Definitions.Contains(a) && op.Uses.SequenceEqual([x, y]));
-			Assert.Contains(join.Instructions, op => op.Uses.Contains(a));
 			Assert.DoesNotContain(join.Phis, phi => phi.Definition == duplicate);
+			if (scenario == "dead")
+				Assert.Contains(join.Instructions, op => op.Uses.Contains(a));
+			else
+			{
+				// The lifted value cancels on the left. Only the right
+				// arm still needs the XOR, and the join returns its phi.
+				Assert.DoesNotContain(left.Instructions, op => op.Operation == M68kMachineOperation.Xor);
+				var phi = Assert.Single(join.Phis);
+				Assert.Equal(x, phi.Inputs[left.Id]);
+				var xor = Assert.Single(right.Instructions, op => op.Operation == M68kMachineOperation.Xor);
+				Assert.Equal([b, a], xor.Uses);
+				Assert.Equal(phi.Inputs[right.Id], Assert.Single(xor.Definitions));
+				var ret = Assert.Single(join.Instructions);
+				Assert.Equal(M68kMachineOperation.Return, ret.Operation);
+				Assert.Equal(phi.Definition, Assert.Single(ret.Uses));
+			}
 		}
 		else if (reuse)
 		{

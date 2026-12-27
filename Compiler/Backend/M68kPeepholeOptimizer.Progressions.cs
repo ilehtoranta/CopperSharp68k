@@ -192,16 +192,20 @@ internal sealed partial class M68kPeepholeOptimizer
         int step = copy ? (add & ~7) | index : last.Opcode;
         int input = kind == 0xB100 ? op >> 9 & 7 : op & 7;
         int sum = kind == 0xB100 ? op & 7 : op >> 9 & 7;
+        // ADDA and SUBA preserve the step's flags and use a separate
+        // address register, even if its number matches the counter.
+        bool address = (op & 0xF1F8) is 0x90C0 or 0x91C0 or 0xD0C0 or 0xD1C0;
+        int width = address ? ((op & 0x100) == 0 ? 0x40 : 0x80) : op & 0xC0;
         // A narrowed temporary still provides all the low bits consumed
         // by a byte or word reduction. Retain the index's actual width.
         if ((add & 0xF03F) != (0x5000 | temp) || (step & 0xFF3F) != ((add & 0xFF00) | index) ||
             (add & 0xC0) == 0xC0 || (step & 0xC0) == 0xC0 ||
-            (op & 0xC0) > Math.Min(add & 0xC0, step & 0xC0) ||
-            kind is not (0xD000 or 0x9000 or 0x8000 or 0xC000 or 0xB100) ||
-            input != temp || !RunBody.Distinct(index, temp, sum) ||
+            width > Math.Min(add & 0xC0, step & 0xC0) ||
+            !address && kind is not (0xD000 or 0x9000 or 0x8000 or 0xC000 or 0xB100) ||
+            input != temp || (address ? sum == 7 || index == temp : !RunBody.Distinct(index, temp, sum)) ||
             !flow.TryGetFacts(last.Offset, out var output) || (output.LiveDataAfter & (1 << temp)) != 0 ||
-            (output.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
-            !copy && kind is 0xD000 or 0x9000 && output.LiveConditionsAfter != M68kConditionCodeSet.None)
+            (!address || copy) && (output.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
+            !copy && !address && kind is 0xD000 or 0x9000 && output.LiveConditionsAfter != M68kConditionCodeSet.None)
             return false;
 
         int start = code[i].Offset, end = last.Offset + 2;

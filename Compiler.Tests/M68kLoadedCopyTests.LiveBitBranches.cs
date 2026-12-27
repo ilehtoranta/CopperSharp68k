@@ -13,11 +13,11 @@ namespace CopperSharp.Compiler.Tests;
 public sealed partial class M68kLoadedCopyTests
 {
     [Theory]
-    [CpuBudget(30, 102, 30, 22, 30, 10, 30, 10, nameof(BitBranchFixture.SumOrXor))]
-    [CpuBudget(30, 102, 30, 22, 30, 10, 30, 10, nameof(BitBranchFixture.Cancel))]
-    [CpuBudget(24, 94, 24, 20, 24, 8, 24, 8, nameof(BitBranchFixture.AddBoth))]
-    [CpuBudget(30, 102, 30, 22, 30, 10, 30, 10, nameof(BitBranchFixture.RemoveXor))]
-    [CpuBudget(22, 88, 22, 19, 22, 8, 22, 8, nameof(BitBranchFixture.RemoveAnd))]
+    [CpuBudget(22, 84, 22, 17, 22, 7, 22, 7, nameof(BitBranchFixture.SumOrXor))]
+    [CpuBudget(22, 84, 22, 17, 22, 7, 22, 7, nameof(BitBranchFixture.Cancel))]
+    [CpuBudget(20, 82, 20, 16, 20, 7, 20, 7, nameof(BitBranchFixture.AddBoth))]
+    [CpuBudget(22, 84, 22, 17, 22, 7, 22, 7, nameof(BitBranchFixture.RemoveXor))]
+    [CpuBudget(20, 88, 20, 19, 20, 8, 20, 8, nameof(BitBranchFixture.RemoveAnd))]
     [CpuBudget(30, 102, 30, 22, 30, 10, 30, 10, nameof(BitBranchFixture.RemoveOr))]
     [CpuBudget(24, 94, 24, 20, 24, 8, 24, 8, nameof(BitBranchFixture.High))]
     [CpuBudget(22, 88, 22, 19, 22, 8, 22, 8, nameof(BitBranchFixture.Middle))]
@@ -25,9 +25,9 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(30, 108, 30, 23, 30, 10, 30, 10, nameof(BitBranchFixture.Sign))]
     [CpuBudget(24, 96, 24, 20, 24, 9, 24, 9, nameof(BitBranchFixture.Multiple))]
     [CpuBudget(24, 96, 24, 20, 24, 9, 24, 9, nameof(BitBranchFixture.Variable))]
-    [CpuBudget(28, 96, 28, 21, 28, 10, 28, 10, nameof(BitBranchFixture.Another))]
-    [CpuBudget(32, 108, 36, 25, 32, 12, 32, 12, nameof(BitBranchFixture.Truncated))]
-    [CpuBudget(24, 94, 24, 20, 24, 8, 24, 8, nameof(BitBranchFixture.SameOther))]
+    [CpuBudget(24, 82, 24, 17, 24, 8, 24, 8, nameof(BitBranchFixture.Another))]
+    [CpuBudget(24, 90, 28, 20, 24, 9, 24, 9, nameof(BitBranchFixture.Truncated))]
+    [CpuBudget(20, 82, 20, 16, 20, 7, 20, 7, nameof(BitBranchFixture.SameOther))]
     [CpuBudget(30, 102, 30, 22, 30, 10, 30, 10, nameof(BitBranchFixture.OtherOrder))]
     [CpuBudget(28, 104, 28, 22, 28, 9, 28, 9, nameof(BitBranchFixture.LongMask))]
     [CpuBudget(24, 94, 24, 20, 24, 8, 24, 8, nameof(BitBranchFixture.NextRead))]
@@ -36,7 +36,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(26, 102, 26, 21, 26, 9, 26, 9, nameof(BitBranchFixture.Different))]
     [CpuBudget(24, 92, 24, 20, 24, 9, 24, 9, nameof(BitBranchFixture.CondOnly))]
     [CpuBudget(30, 106, 30, 22, 30, 10, 30, 10, nameof(BitBranchFixture.Shared))]
-    [CpuBudget(34, 102, 34, 22, 34, 11, 34, 11, nameof(BitBranchFixture.WithAdd))]
+    [CpuBudget(30, 100, 30, 20, 30, 10, 30, 10, nameof(BitBranchFixture.WithAdd))]
     public void CompiledBitBranches(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()

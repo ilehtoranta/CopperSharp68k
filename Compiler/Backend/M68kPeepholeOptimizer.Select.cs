@@ -142,6 +142,20 @@ internal sealed partial class M68kPeepholeOptimizer
             }
             else return false;
         }
+        // The entire comparison and return selection can share a
+        // destructive subtraction. Both returns kill X. The old
+        // operands must be dead or fully defined by the selection.
+        if (begin == jump.Offset && i >= 2 && CanRewriteCompare(out var test, out int compared) &&
+            (test.Opcode & 0xF1F8) == 0xB080 && code[i - 2] is var number &&
+            (number.Opcode & 0xF100) == 0x7000 && (number.Opcode & 255) is >= 1 and <= 8 &&
+            (number.Opcode >> 9 & 7) == (test.Opcode & 7) && (test.Opcode & 7) != compared &&
+            (compared == reg || (live & (1 << compared)) == 0) &&
+            ((test.Opcode & 7) == reg || (live & (1 << (test.Opcode & 7))) == 0) &&
+            CanFoldOperands(number, test) && !RisksLoopPadding(last.Offset, 2))
+        {
+            words.Insert(0, 0x5180 | (number.Opcode & 7) << 9 | compared);
+            begin = number.Offset;
+        }
         _buffer.InstructionEffectOverrides.Remove(first.Offset);
         return ReplaceRegisterSequence(begin, last.Offset, words, branch);
 

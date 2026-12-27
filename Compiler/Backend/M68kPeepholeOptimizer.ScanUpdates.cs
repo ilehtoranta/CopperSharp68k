@@ -256,6 +256,14 @@ internal sealed partial class M68kPeepholeOptimizer
         bool wordPosition = bound < 0 && position >= 8 && count <= short.MaxValue &&
             _cpu != M68kCpuTarget.M68020;
         bool fullRange = position < 8 && bound < 0 && count == 65536;
+        // Both index plans read (An)+ into a single sample register.
+        // Only that sample, the best, the position and the DBRA counter
+        // can be written by the loop. A free D0 can preserve count - 1
+        // until the final subtraction, avoiding a second long literal.
+        int sample = plan.Test[0] >> 9 & 7;
+        bool shareCount = bound < 0 && count > 128 && (live & 1) == 0 &&
+            index != 0 && position != 0 && plan.Result != 0 && sample != 0 &&
+            (plan.Inputs & 1) == 0 && !(position < 8 && (count & (count - 1)) == 0);
         plan.Update.Add(move | index | (wordPosition ? 0x1000 : 0));
         if (bound >= 0)
         {
@@ -298,13 +306,16 @@ internal sealed partial class M68kPeepholeOptimizer
                 plan.Setup.Add(move | index);
                 plan.Setup.Add(0x5280 | position);
             }
-            if (count <= 128) finish.Add(0x7000 | index << 9 | (count - 1));
+            int origin = shareCount ? 0 : index;
+            if (shareCount)
+                plan.Setup.Insert(0, 0x2000 | index << 9); // MOVE.L D0,Dcounter
+            else if (count <= 128) finish.Add(0x7000 | index << 9 | (count - 1));
             else finish.AddRange([0x203C | index << 9, 0, count - 1]);
-            finish.Add(0x9080 | index << 9 | position);
-            finish.Add(move | index);
+            finish.Add(0x9080 | origin << 9 | position);
+            finish.Add(move | origin);
         }
         // Other fixed counts using MOVE.L need zero upper bits.
         return plan with { Inputs = bound < 0 ? 0 : 1 << bound, ExtraResults = 1 << position,
-            Finish = finish, FullCounter = !wordPosition && !fullRange };
+            Finish = finish, FullCounter = shareCount || !wordPosition && !fullRange, SharedCount = shareCount };
     }
 }

@@ -10,7 +10,7 @@ internal sealed partial class M68kPeepholeOptimizer
     private sealed record GuardedReduction(int Result, int Inputs, List<int> Setup,
         List<int> Test, int Condition, List<int> Update, List<int>? Finish = null,
         FirstExtremum? First = null, int ExtraResults = 0, int Restored = 0, int Advance = 0,
-        bool FullCounter = false);
+        bool FullCounter = false, bool SharedCount = false);
 
     private sealed record FirstExtremum(int Result, BranchFixup Branch, int Condition,
         int Move, int NextCompare);
@@ -39,6 +39,14 @@ internal sealed partial class M68kPeepholeOptimizer
         }
         if (TryReadLoopLimit(code[at], out int limit, out int count))
         {
+            // MOVEQ #127 plus ADDQ.W materializes limits 128..135
+            // on targets where that pair is cheaper than MOVE.L.
+            if (count == 127 && at + 3 < code.Count &&
+                (code[at + 1].Opcode & 0xF1FF) == (0x5040 | limit))
+            {
+                int add = code[++at].Opcode >> 9 & 7;
+                count += add == 0 ? 8 : add;
+            }
             if (operand >= 8 || limit == index || limit == operand ||
                 code[++at].Opcode != (0xB080 | operand << 9 | limit)) return false;
         }
@@ -141,7 +149,13 @@ internal sealed partial class M68kPeepholeOptimizer
         if (input.Scratch == 0 && ((live | plan.Inputs) & baseBit) != 0) return false;
         int cursorSetup = input.Base == cursor + 8 ? 0 : 0x2040 | cursor << 9 | input.Base;
         bool quickSeed = count <= 128 || count == 65536 && !plan.FullCounter;
-        int seed = bound < 0 ? quickSeed ? 2 : plan.FullCounter ? 6 : 4 : counter == bound ? 6 : 8;
+        // A complemented byte or word needs two instructions. Form
+        // it before the counter copy so a two-byte alignment gap on
+        // the 020 cannot consume the saving and add an executed NOP.
+        int complement = plan.SharedCount && _cpu is M68kCpuTarget.M68000 or M68kCpuTarget.M68020
+            ? count switch { >= 129 and <= 256 => 255, >= 65409 and <= 65536 => 65535, _ => 0 }
+            : 0;
+        int seed = bound < 0 ? quickSeed ? 2 : plan.FullCounter && complement == 0 ? 6 : 4 : counter == bound ? 6 : 8;
         int words = plan.Setup.Count + plan.Test.Count + plan.Update.Count + (plan.Finish?.Count ?? 0);
         if (plan.First != null) words += 4;
         if (plan.Advance != 0) words++;
@@ -154,6 +168,9 @@ internal sealed partial class M68kPeepholeOptimizer
         _buffer.Branches.Remove(bypass);
         _buffer.Branches.Remove(repeat);
         at = begin;
+        // The base can arrive in D0. Install it before sharing the
+        // initial count with the final index subtraction.
+        if (plan.SharedCount && cursorSetup != 0) Write(cursorSetup);
         if (bound >= 0)
         {
             if (counter != bound) Write(0x2000 | counter << 9 | bound);
@@ -162,9 +179,18 @@ internal sealed partial class M68kPeepholeOptimizer
             Write(0x6500); Write(0);
         }
         else if (quickSeed) Write(0x7000 | counter << 9 | ((count - 1) & 255));
-        else if (plan.FullCounter) { Write(0x203C | counter << 9); Write(0); Write(count - 1); }
+        else if (complement != 0)
+        {
+            Write(0x7000 | ((count - 1) ^ complement));
+            Write(complement == 255 ? 0x4600 : 0x4640);
+        }
+        else if (plan.FullCounter)
+        {
+            Write(plan.SharedCount ? 0x203C : 0x203C | counter << 9);
+            Write(0); Write(count - 1);
+        }
         else { Write(0x303C | counter << 9); Write(count - 1); }
-        if (cursorSetup != 0) Write(cursorSetup);
+        if (!plan.SharedCount && cursorSetup != 0) Write(cursorSetup);
         foreach (int word in plan.Setup) Write(word);
         _buffer.Labels[initial.Target] = at;
         foreach (int word in plan.Test) Write(word);

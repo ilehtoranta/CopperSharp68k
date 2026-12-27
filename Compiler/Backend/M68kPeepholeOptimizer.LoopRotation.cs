@@ -182,17 +182,22 @@ internal sealed partial class M68kPeepholeOptimizer
     private bool TryFoldTailCountdown(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow)
     {
-        if (i + 6 >= code.Count || (code[i].Opcode & 0xF1F8) != 0x2000) return false;
-        int source = code[i].Opcode & 7, counter = code[i].Opcode >> 9 & 7;
-        if (source == counter || code[i + 1].Opcode != (0x4A80 | counter) ||
-            (code[i + 2].Opcode & 0xFF00) != 0x6700) return false;
+        // Register coalescing can leave the counter in its input
+        // register. The exchange loop then starts directly at TST.
+        bool copied = (code[i].Opcode & 0xF1F8) == 0x2000;
+        int test = copied ? i + 1 : i;
+        if (test + 5 >= code.Count) return false;
+        int source = code[i].Opcode & 7, counter = copied ? code[i].Opcode >> 9 & 7 : source;
+        if (copied && source == counter || code[test].Opcode != (0x4A80 | counter) ||
+            (code[test + 1].Opcode & 0xFF00) != 0x6700) return false;
 
-        bool swap = code[i + 3].Opcode == (0x5380 | counter);
-        int back = i + (swap ? 5 : 7);
+        bool swap = code[test + 2].Opcode == (0x5380 | counter);
+        if (!swap && !copied) return false;
+        int back = test + (swap ? 4 : 6);
         if (back + 1 >= code.Count) return false;
         int start = code[i].Offset, end = code[back + 1].Offset;
         int pair = (1 << counter) | (1 << source);
-        if (!PrivateCountdown(code, i, i + 1, back, pair, flow, out var done, out var repeat)) return false;
+        if (!PrivateCountdown(code, i, test, back, pair, flow, out var done, out var repeat)) return false;
 
         if (!swap)
         {
@@ -212,22 +217,51 @@ internal sealed partial class M68kPeepholeOptimizer
 
         // Two independent exchanges cancel. Test parity once, retaining
         // the original EXG for odd counts, including data/address pairs.
-        var exchange = code[i + 4];
+        var exchange = code[test + 3];
         if ((exchange.Opcode & 0xF1F8) is not (0xC140 or 0xC148 or 0xC188) ||
             !flow.TryGetFacts(exchange.Offset, out var f) ||
             ((f.Effects.UsesData | f.Effects.DefinesData) & pair) != 0 ||
             ((f.Effects.UsesAddress | f.Effects.DefinesAddress) & 128) != 0) return false;
-        bool bit = _cpu == M68kCpuTarget.M68020;
+        // A private address register can just be a staging copy of
+        // the odd result. Select its original data source directly.
+        int odd = exchange.Opcode;
+        if (!copied && i > 0 && (odd & 0xF1F8) == 0xC188)
+        {
+            var move = code[i - 1];
+            int address = odd & 7, data = odd >> 9 & 7, alternate = move.Opcode & 7;
+            if (move.Opcode == (0x2040 | address << 9 | alternate) &&
+                alternate != source && alternate != data && move.Offset + 2 == start &&
+                PlainOperand(move) && flow.TryGetFacts(end, out var output) &&
+                (output.LiveAddressBefore & (1 << address)) == 0 &&
+                HasSingleLoopEntry(move.Offset, end, repeat, move.Offset, code[back].Offset) &&
+                !HasNamedEntry(move.Offset, end) &&
+                !_assembler.HasRequestedAlignmentInRange(move.Offset + 1, end))
+            {
+                odd = 0x2000 | data << 9 | alternate;
+                start = move.Offset;
+            }
+        }
+        // On the 020 a bit test costs an extra cycle on zero input.
+        // Retain the empty guard unless a copy also disappeared.
+        bool guarded = !copied && start == code[i].Offset && _cpu == M68kCpuTarget.M68020;
+        bool bit = !guarded && _cpu == M68kCpuTarget.M68020;
         _assembler.RetireLoopAlignments(start, end);
         MoveLabelsToOffset(start + 2, end, start);
         _buffer.Branches.Remove(repeat);
         _buffer.Branches.Remove(done);
+        if (guarded)
+        {
+            _buffer.WriteWord(start, 0x4A80 | source);
+            _buffer.Branches.Add(new(start + 2, done.Target));
+            _buffer.WriteWord(start + 2, 0x6702);
+            start += 4;
+        }
         _buffer.WriteWord(start, (bit ? 0x0800 : 0xE208) | source); // BTST #0 or LSR.B #1
         if (bit) _buffer.WriteWord(start + 2, 0);
         int branch = start + (bit ? 4 : 2);
         _buffer.Branches.Add(new(branch, done.Target));
         _buffer.WriteWord(branch, bit ? 0x6702 : 0x6402);
-        _buffer.WriteWord(branch + 2, exchange.Opcode);
+        _buffer.WriteWord(branch + 2, odd);
         _buffer.RemoveBytes(branch + 4, end - branch - 4);
         return true;
     }
@@ -239,30 +273,89 @@ internal sealed partial class M68kPeepholeOptimizer
     {
         if (i + 6 >= code.Count || (code[i].Opcode & 0xF1FF) != 0x7000) return false;
         int index = code[i].Opcode >> 9 & 7, length = code[i + 1].Opcode & 7;
-        if (index == length || code[i + 1].Opcode != (0xB080 | index << 9 | length) ||
-            (code[i + 2].Opcode & 0xFF00) != 0x6400) return false;
+        // A final immediate shift of the bound also establishes Z.
+        // Leave the shift in the preheader and branch on it directly.
+        var adjust = code[i + 1];
+        bool shifted = adjust.Length == 2 && (adjust.Opcode & 0xF0F8) is 0xE080 or 0xE088;
+        int test = i + (shifted ? 2 : 1);
+        if (index == length || code[test].Opcode != (0xB080 | index << 9 | length) ||
+            (code[test + 1].Opcode & 0xFF00) != 0x6400) return false;
         int pair = (1 << index) | (1 << length);
-        int step = i + 3;
-        for (; step + 2 < code.Count && step <= i + 15; step++)
+        int readData = 0;
+        int step = test + 2;
+        for (; step + 2 < code.Count && step <= test + 14; step++)
         {
             var op = code[step];
             if (op.Opcode == (0x5280 | index)) break;
-            if (op.Length != 2 || op.Kind != M68kInstructionKind.Normal ||
-                !(IsCountedLoopInstruction(op.Opcode) || (op.Opcode & 0xF1F8) == 0xC140) ||
+            bool read = IsAbsoluteLoad(op);
+            if (op.Kind != M68kInstructionKind.Normal ||
+                !read && (op.Length != 2 || !(IsCountedLoopInstruction(op.Opcode) ||
+                    (op.Opcode & 0xF1F8) == 0xC140)) ||
                 !flow.TryGetFacts(op.Offset, out var f) || f.Effects.IsBarrier ||
-                (f.Effects.ReadsMemory | f.Effects.WritesMemory) != M68kMemorySet.None ||
+                !read && (f.Effects.ReadsMemory | f.Effects.WritesMemory) != M68kMemorySet.None ||
                 (f.Effects.UsesAddress | f.Effects.DefinesAddress) != 0 ||
                 ((f.Effects.UsesData | f.Effects.DefinesData) & pair) != 0 ||
                 f.Effects.ReadsConditions != M68kConditionCodeSet.None) return false;
+            // A narrow absolute load preserves upper bits but does not
+            // consume them. Any following use is checked independently.
+            if (!read) readData |= f.Effects.UsesData;
         }
-        if (step == i + 3 || step + 2 >= code.Count || step > i + 15) return false;
+        if (step == test + 2 || step + 2 >= code.Count || step > test + 14) return false;
         int start = code[i].Offset, end = code[step + 2].Offset;
-        if (!PrivateCountdown(code, i, i + 1, step + 1, pair, flow, out var done, out var repeat)) return false;
+        if (!PrivateCountdown(code, i, test, step + 1, pair, flow, out var done, out var repeat)) return false;
         var plan = new ArithmeticStream();
-        for (int n = i + 3; n < step; n++) plan.Body.Add(code[n].Opcode);
+        if (shifted) plan.LengthLoad = adjust;
+        // A final literal need only be written once on nonempty input.
+        // Leave every preceding read in the loop, even if the literal
+        // overwrites its destination. The latch supplies its own flags.
+        int last = step;
+        var tail = code[step - 1];
+        if (step > test + 3 && (tail.Opcode & 0xF100) == 0x7000 &&
+            (readData & (1 << (tail.Opcode >> 9 & 7))) == 0)
+        {
+            plan.Finish = tail.Opcode;
+            last--;
+        }
+        for (int n = test + 2; n < last; n++)
+        {
+            var op = code[n];
+            plan.Body.Add(op.Opcode);
+            if (op.Length > 2) plan.Body.Add(op.ExtensionWord);
+            if (op.Length == 6) plan.Body.Add(op.LastExtensionWord);
+        }
         return EmitArithmeticStream(start, end, length, length, 0, plan, repeat.Target,
             done.Target, [repeat, done], longCountdown: true, testLongLength: true);
     }
+
+    // After word-count selection, a full literal assignment following
+    // an absolute read can also move past DBRA. The read has no input
+    // registers, DBRA ignores CCR, and every entry takes at least one trip.
+    private bool TrySinkCountdownLiteral(IReadOnlyList<M68kEmittedInstruction> code, int i)
+    {
+        if (i == 0 || i + 1 >= code.Count || (code[i].Opcode & 0xF100) != 0x7000) return false;
+        var load = code[i - 1];
+        var literal = code[i];
+        var back = code[i + 1];
+        int counter = back.Opcode & 7;
+        if ((back.Opcode & 0xFFF8) != 0x51C8 || back.TargetOffset != load.Offset ||
+            (literal.Opcode >> 9 & 7) == counter || (load.Opcode >> 9 & 7) == counter ||
+            !IsAbsoluteLoad(load) || !PlainOperand(load) || !PlainOperand(literal) ||
+            load.Offset + load.Length != literal.Offset || literal.Offset + 2 != back.Offset ||
+            back.Length != 4 || HasInternalLabel(back) || HasAddressFixup(back) ||
+            _assembler.TryGetInstructionEffects(back.Offset, out _) ||
+            !TryGetBranch(back.Offset, out var repeat) ||
+            !HasSingleLoopEntry(load.Offset, back.Offset + 4, repeat, load.Offset, back.Offset) ||
+            HasNamedEntry(load.Offset, back.Offset + 4) ||
+            _assembler.HasRequestedAlignmentInRange(load.Offset + 1, back.Offset + 4)) return false;
+        _buffer.WriteWord(literal.Offset, back.Opcode);
+        _buffer.WriteWord(back.Offset, 0);
+        _buffer.WriteWord(back.Offset + 2, literal.Opcode);
+        _buffer.Branches[_buffer.Branches.IndexOf(repeat)] = repeat with { OpcodeOffset = literal.Offset };
+        return true;
+    }
+
+    private static bool IsAbsoluteLoad(M68kEmittedInstruction op) =>
+        IsShortAbsoluteLoad(op) || op.Length == 6 && (op.Opcode & 0xF1FF) is 0x1039 or 0x2039 or 0x3039;
 
     // A fixed address is independent of both loop registers. Keep its
     // load in place in the body, even if the memory changes on every read.
@@ -324,6 +417,57 @@ internal sealed partial class M68kPeepholeOptimizer
     // Keep an observable ascending index. After DBRA selection has had its
     // chance, rotate [compare, exit branch, body, BRA] into [BRA to test,
     // body, compare, continue branch]. A known first iteration skips the BRA.
+    // The last ADDQ/SUBQ already tells whether the trip count is
+    // zero. Branch straight to the body after the first iteration.
+    // The entry test and its zero-trip path remain unchanged.
+    private bool TryRotateCountdown(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i < 3 || i + 1 >= code.Count) return false;
+        var back = code[i];
+        var step = code[i - 1];
+        if ((back.Opcode & 0xFF00) != 0x6000 || (step.Opcode & 0xF038) != 0x5000 ||
+            (step.Opcode & 0xC0) == 0xC0 || back.TargetOffset is not int head || head >= step.Offset ||
+            back.Offset - head > 116 || !TryGetBranch(back.Offset, out var repeat) ||
+            step.Offset + 2 != back.Offset || flow.PredecessorsOf(i) is not [var prior] || prior != i - 1 ||
+            !step.IsDecoded || !back.IsDecoded || HasInternalLabel(back) || HasControlTransferAddend(back) ||
+            !HasOnlyLocalEntries(back, code, [prior]) || HasAddressFixup(step) || HasAddressFixup(back) ||
+            _assembler.TryGetInstructionEffects(step.Offset, out _) ||
+            _assembler.TryGetInstructionEffects(back.Offset, out _)) return false;
+        int first = InstructionIndexAtOrAfter(code, head);
+        if (first < 0 || first + 3 > i || code[first].Offset != head ||
+            code[first].Opcode != (0x4A00 | (step.Opcode & 0xC7))) return false;
+        var stop = code[first + 1];
+        int body = code[first + 2].Offset, exit = back.Offset + back.Length;
+        const M68kConditionCodeSet changed = M68kConditionCodeSet.Carry | M68kConditionCodeSet.Overflow;
+        if (!code[first].IsDecoded || !stop.IsDecoded || stop.Offset != head + 2 ||
+            (stop.Opcode & 0xFF00) != 0x6700 ||
+            stop.TargetOffset != exit || stop.Offset + stop.Length != body ||
+            code[i + 1].Offset != exit || !TryGetBranch(stop.Offset, out _) ||
+            _assembler.TryGetInstructionEffects(head, out _) ||
+            _assembler.TryGetInstructionEffects(stop.Offset, out _) ||
+            !flow.TryGetFacts(body, out var enter) || (enter.LiveConditionsBefore & changed) != 0 ||
+            !flow.TryGetFacts(exit, out var leave) || (leave.LiveConditionsBefore & changed) != 0 ||
+            RotatedBodyLabel(body) is not { } target) return false;
+        _buffer.WriteWord(back.Offset, 0x6600 | (back.Opcode & 255));
+        _buffer.Branches[_buffer.Branches.IndexOf(repeat)] = repeat with { Target = target };
+        _referencedLabelNames.Add(target);
+        _unrelocatableLabelNames.Add(target);
+        return true;
+    }
+
+    private string? RotatedBodyLabel(int body)
+    {
+        var scope = _assembler.AnalysisLabelNames;
+        string? label = _buffer.Labels.FirstOrDefault(l => l.Value == body &&
+            (scope == null || scope.Contains(l.Key))).Key;
+        if (label != null || scope != null) return label;
+        label = $"generated:rotated-body:{body:X}";
+        if (_buffer.Labels.ContainsKey(label)) return null;
+        _buffer.Labels.Add(label, body);
+        return label;
+    }
+
     private bool TryRotateIndexLoop(M68kInstructionDataflow dataflow)
     {
         var code = ExecutableCandidates(dataflow);
@@ -455,6 +599,9 @@ internal sealed partial class M68kPeepholeOptimizer
                 }
             }
 
+            if (variable && !countdown && first == test && i == test + 4 &&
+                (code[test + 2].Opcode & 0xF1F8) == 0xD080 &&
+                TryUseRemainingLength(code, init, dataflow)) return true;
             if (needsCountdown && !countdown)
             {
                 if (variable && test == init + 1 && entry.LiveConditionsBefore == M68kConditionCodeSet.None &&
@@ -463,16 +610,8 @@ internal sealed partial class M68kPeepholeOptimizer
             }
             if (variable && !countdown && _cpu is M68kCpuTarget.M68000 or M68kCpuTarget.M68020 &&
                 TryReverseIndexReduction(code, init, dataflow, guardEntry: true)) return true;
-            var scope = _assembler.AnalysisLabelNames;
-            string? label = _buffer.Labels.FirstOrDefault(l => l.Value == body &&
-                (scope == null || scope.Contains(l.Key))).Key;
-            if (label == null)
-            {
-                if (scope != null) continue;
-                label = $"generated:rotated-body:{body:X}";
-                if (_buffer.Labels.ContainsKey(label)) continue;
-                _buffer.Labels.Add(label, body);
-            }
+            string? label = RotatedBodyLabel(body);
+            if (label == null) continue;
             int move = branch.Offset - head;
             int Place(int offset) => offset < head || offset >= back.Offset ? offset :
                 offset < branch.Offset ? offset + back.Offset - branch.Offset : offset - move;

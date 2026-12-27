@@ -387,6 +387,16 @@ internal sealed partial class M68kPeepholeOptimizer
         var op = code[i + 1];
         if ((copy.Opcode & 0xF1F8) != 0x2008 || (copy.Opcode & 7) == 7) return false;
         int temp = copy.Opcode >> 9 & 7;
+        // A long comparison can take the address register on either
+        // side. CMPA.L has the same subtraction order and sets NZVC.
+        if ((op.Opcode & 0xFFF0) == (0xB080 | temp << 9) && (op.Opcode & 15) != temp &&
+            (op.Opcode & 15) != 15 && flow.TryGetFacts(op.Offset, out var compared) &&
+            (compared.LiveDataAfter & (1 << temp)) == 0 &&
+            (compared.LiveConditionsBefore & ~M68kConditionCodeSet.Extend) == 0 &&
+            CanFoldOperands(copy, op) && !RisksLoopPadding(op.Offset + 2, 2) &&
+            !_assembler.HasRequestedAlignmentInRange(copy.Offset + 1, op.Offset + 2))
+            return ReplaceRegisterSequence(copy.Offset, op.Offset + 2,
+                [0xB1C0 | (copy.Opcode & 7) << 9 | (op.Opcode & 15)], null);
         int kind = op.Opcode & 0xF1F8;
         int end = op.Offset + 2;
         bool address = kind is 0x90C0 or 0x91C0 or 0xB0C0 or 0xB1C0 or 0xD0C0 or 0xD1C0;

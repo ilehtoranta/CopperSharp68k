@@ -23487,14 +23487,19 @@ public sealed partial class CompilerExecutionTests
 		Assert.Matches(@"(?:move|add)\.l\t12\(a[0-6],d[0-7]\.l\*4\),d[0-7]", m68040.Text);
 	}
 
-	[Fact]
-	public void FusesConstantM68kAddressOffsetsIntoDirectMemoryAccess()
+	[Theory]
+	[InlineData(M68kCpuTarget.M68000)]
+	[InlineData(M68kCpuTarget.M68020)]
+	[InlineData(M68kCpuTarget.M68040)]
+	[InlineData(M68kCpuTarget.M68060)]
+	public void FusesConstantM68kAddressOffsetsIntoDirectMemoryAccess(M68kCpuTarget cpu)
 	{
 		var read = M68kCompiler.Compile(new M68kCompilationRequest
 		{
 			AssemblyPath = FixtureAssembly,
 			EntryPoint = "CopperSharp.Compiler.Tests.CompilerFixtures::AddressReadConstantEntry",
 			IncludedExportNames = ["fixture.add"],
+			Cpu = cpu,
 			OutputFormat = M68kOutputFormat.Assembly
 		});
 		var write = M68kCompiler.Compile(new M68kCompilationRequest
@@ -23502,12 +23507,13 @@ public sealed partial class CompilerExecutionTests
 			AssemblyPath = FixtureAssembly,
 			EntryPoint = "CopperSharp.Compiler.Tests.CompilerFixtures::AddressWriteConstantEntry",
 			IncludedExportNames = ["fixture.add"],
+			Cpu = cpu,
 			OutputFormat = M68kOutputFormat.Assembly
 		});
 
-		Assert.Contains("move.l\t8(a0),d0", read.Text, StringComparison.Ordinal);
+		Assert.Contains("move.l\t$4008.w,d0", read.Text, StringComparison.Ordinal);
 		Assert.DoesNotContain("adda.l\td0,a0", read.Text, StringComparison.Ordinal);
-		Assert.Matches(@"move\.l\td[0-7],8\(a0\)", write.Text);
+		Assert.Contains("move.l\td0,$4008.w", write.Text, StringComparison.Ordinal);
 		Assert.DoesNotContain("adda.l\td1,a0", write.Text, StringComparison.Ordinal);
 	}
 
@@ -23550,15 +23556,20 @@ public sealed partial class CompilerExecutionTests
 		Assert.Equal(0x05E0u, actual);
 	}
 
-	[Fact]
-	public void ConstantAddressDisplacementUsesDirectFormOnlyWhenLegal()
+	[Theory]
+	[InlineData(M68kCpuTarget.M68000)]
+	[InlineData(M68kCpuTarget.M68020)]
+	[InlineData(M68kCpuTarget.M68040)]
+	[InlineData(M68kCpuTarget.M68060)]
+	public void ConstantAddressDisplacementUsesDirectFormOnlyWhenLegal(M68kCpuTarget cpu)
 	{
-		static string CompileAddressMethod(string method) =>
+		string CompileAddressMethod(string method) =>
 			M68kCompiler.Compile(new M68kCompilationRequest
 			{
 				AssemblyPath = FixtureAssembly,
 				EntryPoint = $"CopperSharp.Compiler.Tests.CompilerFixtures::{method}",
 				IncludedExportNames = ["fixture.add"],
+				Cpu = cpu,
 				OutputFormat = M68kOutputFormat.Assembly
 			}).Text!;
 
@@ -23566,9 +23577,9 @@ public sealed partial class CompilerExecutionTests
 		var large = CompileAddressMethod("AddressReadLargeEntry");
 		var dynamic = CompileAddressMethod("AddressReadDynamicEntry");
 
-		Assert.Matches(@"move\.l\t-8\(a[0-6]\),d[0-7]", negative);
+		Assert.Contains("move.l\t$3FF8.w,d0", negative, StringComparison.Ordinal);
 		Assert.DoesNotMatch(@"move\.l\t40000\(a[0-6]\),d[0-7]", large);
-		Assert.Matches(@"(?:add|adda)\.l\t", large);
+		Assert.Contains("move.l\t$0000DC40,d0", large, StringComparison.Ordinal);
 		Assert.DoesNotMatch(@"move\.l\t-?\d+\(a[0-6]\),d[0-7]", dynamic);
 		Assert.Matches(@"(?:add|adda)\.l\t", dynamic);
 	}

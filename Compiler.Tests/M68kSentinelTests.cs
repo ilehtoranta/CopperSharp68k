@@ -25,7 +25,7 @@ public sealed class M68kSentinelTests(ITestOutputHelper output)
     [CpuBudget(20, 1496, 22, 405, 20, 137, 20, 137, nameof(SentinelFixture.PointerLong), 4, "pointer")]
     [CpuBudget(18, 1224, 20, 402, 18, 136, 18, 136, nameof(SentinelFixture.PointerByte), 1, "pointer")]
     [CpuBudget(20, 1234, 22, 405, 20, 137, 20, 137, nameof(SentinelFixture.PointerWord), 2, "pointer")]
-    [CpuBudget(28, 1252, 30, 410, 28, 140, 28, 140, nameof(SentinelFixture.SafeLength), 2, "safe")]
+    [CpuBudget(26, 1248, 30, 410, 26, 139, 26, 139, nameof(SentinelFixture.SafeLength), 2, "safe")]
     [CpuBudget(34, 2396, 36, 853, 34, 201, 34, 201, nameof(SentinelFixture.BinsByte), 1, "inc")]
     [CpuBudget(36, 2904, 36, 789, 34, 201, 34, 201, nameof(SentinelFixture.BinsWord), 2, "inc")]
     [CpuBudget(36, 3800, 36, 853, 34, 201, 34, 201, nameof(SentinelFixture.BinsLong), 4, "inc")]

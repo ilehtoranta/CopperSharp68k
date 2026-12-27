@@ -73,24 +73,25 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
     [InlineData(M68kCpuTarget.M68020)]
     [InlineData(M68kCpuTarget.M68040)]
     [InlineData(M68kCpuTarget.M68060)]
-    public void AbsoluteShortPointerLoadsPreserveSignExtensionAndDestination(M68kCpuTarget target)
+    public void AbsolutePointerLoadsPreserveSignExtensionAndDestination(M68kCpuTarget target)
     {
         var a = new M68kAssembler();
         a.EmitWord(0x307C); a.EmitWord(0x8000); // MOVEA.W #$8000,A0
         a.EmitWord(0x2050); // MOVEA.L (A0),A0 overwrites its own base
         a.EmitWord(0x227C); a.EmitLong(0xFFFFFFFE); // MOVEA.L #-2,A1
         a.EmitWord(0x2451); // MOVEA.L (A1),A2
+        a.EmitWord(0x267C); a.EmitLong(0x00008000); // Positive $8000 needs absolute long
+        a.EmitWord(0x2653); // MOVEA.L (A3),A3
         a.EmitWord(0x4E75);
         a.OptimizeForCpu(target);
         var linked = a.Link(0x10000, new Dictionary<string, uint>());
-        Assert.Equal("207880002478FFFE4E75", Convert.ToHexString(linked.Bytes));
+        Assert.Equal("207880002478FFFE2679000080004E75", Convert.ToHexString(linked.Bytes));
     }
 
     [Theory]
     [InlineData("live")]
     [InlineData("entry")]
     [InlineData("effects")]
-    [InlineData("wide")]
     [InlineData("fixup")]
     [InlineData("stack")]
     [InlineData("alignment")]
@@ -98,8 +99,7 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
     {
         var a = new M68kAssembler();
         if (guard == "entry") a.EmitBranch(M68kCondition.Equal, "load");
-        if (guard == "wide") { a.EmitWord(0x207C); a.EmitLong(0x8000); }
-        else if (guard == "fixup") { a.EmitWord(0x207C); a.EmitAddress("external", external: true); }
+        if (guard == "fixup") { a.EmitWord(0x207C); a.EmitAddress("external", external: true); }
         else { a.EmitWord(guard == "stack" ? (ushort)0x3E7C : (ushort)0x307C); a.EmitWord(0x3000); }
         if (guard == "entry") a.Mark("load");
         if (guard == "effects")
@@ -2816,7 +2816,14 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
         private void Record(uint a, int width, bool write) { if (a is >= 0x3000 and < 0x3200 or >= 0x33000 and < 0x33004) Accesses.Add((a, width, write)); }
         public byte ReadByte(uint a, ref long c, M68kBusAccessKind k) { Record(a, 1, false); return Inner.ReadByte(a, ref c, k); }
         public ushort ReadWord(uint a, ref long c, M68kBusAccessKind k) { Record(a, 2, false); return Inner.ReadWord(a, ref c, k); }
-        public uint ReadLong(uint a, ref long c, M68kBusAccessKind k) { Record(a, 4, false); return Inner.ReadLong(a, ref c, k); }
+        public bool AdvanceSample { get; init; }
+        public uint ReadLong(uint a, ref long c, M68kBusAccessKind k)
+        {
+            Record(a, 4, false);
+            uint value = Inner.ReadLong(a, ref c, k);
+            if (AdvanceSample && a == 0x3048) Inner.WriteLong(a, unchecked(value + 1));
+            return value;
+        }
         public void WriteByte(uint a, byte v, ref long c, M68kBusAccessKind k) { Record(a, 1, true); Inner.WriteByte(a, v, ref c, k); }
         public void WriteWord(uint a, ushort v, ref long c, M68kBusAccessKind k) { Record(a, 2, true); Inner.WriteWord(a, v, ref c, k); }
         public void WriteLong(uint a, uint v, ref long c, M68kBusAccessKind k) { Record(a, 4, true); Inner.WriteLong(a, v, ref c, k); }

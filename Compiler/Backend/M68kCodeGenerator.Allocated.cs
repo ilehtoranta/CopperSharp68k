@@ -2575,6 +2575,27 @@ internal sealed partial class M68kCodeGenerator
 					if (constantMultiply.Partial is null && constantMultiply.Factor < 0)
 						_assembler.EmitWord(0x4480); // NEG.L D0
 				}
+				else if (_request.Cpu != M68kCpuTarget.M68000 &&
+					instruction.SourceInstruction?.OpCode == OpCodes.Mul &&
+					allocated.Function.Values[instruction.Definitions[0]].Kind == CilStackValueKind.Int32 &&
+					Location(instruction.Uses[0]).Register <= M68kRegister.D7 &&
+					Location(instruction.Uses[1]).Register <= M68kRegister.D7 &&
+					Location(instruction.Definitions[0]).Register <= M68kRegister.D7)
+				{
+					// Products introduced after CIL lowering have no fixed
+					// D0/D1 argument copies. Encode the allocated registers
+					// directly, using either operand as the destination.
+					var multiplicandRegister = Location(instruction.Uses[0]).Register;
+					var multiplierRegister = Location(instruction.Uses[1]).Register;
+					var productRegister = Location(instruction.Definitions[0]).Register;
+					if (productRegister == multiplierRegister)
+						(multiplicandRegister, multiplierRegister) = (multiplierRegister, multiplicandRegister);
+					EmitAllocatedMove(multiplicandRegister, productRegister, M68kMachineValueWidth.Long);
+					_assembler.EmitWord((ushort)(0x4C00 | (int)multiplierRegister));
+					_assembler.EmitWord((ushort)(0x0800 | (int)productRegister << 12));
+					EmitAllocatedDefinitionNormalization(allocated, instruction, productRegister);
+					return;
+				}
 				else
 				{
 					EmitMultiply(allocated.Function.Values[instruction.Definitions[0]].Kind);

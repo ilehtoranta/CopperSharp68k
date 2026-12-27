@@ -48,6 +48,7 @@ internal static class M68kMachineArithmeticOptimizer
 		// Pairing is also useful for native long division on 68020 and later.
 		CombineDivisions(function, cpu, module);
 		if (module != null) M68kMachineLoopOptimizer.HoistLoopLoads(function, module);
+		M68kMachineOptimizer.FoldFixedSum(function, cpu);
 		M68kMachineOptimizer.FoldTerminalProgression(function);
 		var ranges = new M68kIntegerRangeAnalysis(function);
 		ranges.ProveArrayAccesses();

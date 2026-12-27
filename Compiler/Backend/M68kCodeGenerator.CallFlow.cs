@@ -47,6 +47,15 @@ internal sealed partial class M68kCodeGenerator
 		}
 		var calls = f.Blocks.SelectMany(b => b.Instructions.Where(i => i.Operation == M68kMachineOperation.Call)
 			.Select(i => (Block: b, Call: i))).ToArray();
+		// At most one fixed guest read may follow a pure descent.
+		// The recurrence matcher must retain it once per level.
+		M68kMachineInstruction? fixedRead = null;
+		if (count == 2 && calls is [(var descend, _), (var load, var read)] &&
+			descend == load && M68kMachineModuleOptimizer.IsFixedAddressRead(read, _module))
+		{
+			fixedRead = read;
+			calls = calls[..1];
+		}
 		if (calls is not [(var tail, var call)] || tail == entry || tail.Successors.Count != 0 ||
 			call.RequiresLiveCallerFrame || call.HasExplicitPlatformBase || call.StackVarargsRegister != null ||
 			call.SourceInstruction?.OpCode != OpCodes.Call || call.Uses.Length != count ||
@@ -54,6 +63,16 @@ internal sealed partial class M68kCodeGenerator
 				ResolvedTargets: [var target], ArgumentValueIds: var next } ||
 			target != method.Identity || next.Length != count) return false;
 		int site = tail.Instructions.IndexOf(call);
+		if (count == 2 && M68kMachineOptimizer.FoldRecursiveOffset(f, call, fixedRead, out bool returnSecond,
+			out var recurrence))
+		{
+			if (recurrence != null)
+				return MakeTailLoop(recurrence, tail.Instructions.Count);
+			if (returnSecond) _secondArgumentResults.Add(method.Identity);
+			f.OptimizationStatistics = M68kMachineOptimizer.Run(f, _request.Cpu);
+			return true;
+		}
+		if (fixedRead != null) return false;
 		var trailing = tail.Instructions.Skip(site + 1).ToArray();
 		if (site < count || trailing.LastOrDefault()?.Operation != M68kMachineOperation.Return ||
 			trailing[..^1].Any(i => i.Operation != M68kMachineOperation.Copy) ||
@@ -66,37 +85,42 @@ internal sealed partial class M68kCodeGenerator
 				output != call.Uses[n] || uses.GetValueOrDefault(output) != 1) return false;
 		}
 
-		var preheader = new M68kMachineBlock(entry.Id, -1);
-		var header = new M68kMachineBlock(f.Blocks.Max(b => b.Id) + 1, 0);
-		for (int n = 0; n < count * 2; n += 2)
+		return MakeTailLoop(next, site - count);
+
+		bool MakeTailLoop(IReadOnlyList<int> updates, int replaceAt)
 		{
-			var arg = entry.Instructions[n];
-			var copy = entry.Instructions[n + 1];
-			int value = copy.Definitions[0];
-			int initial = f.CreateValue(CilStackValueKind.Int32, M68kMachineValueWidth.Long,
-				f.Values[value].AllowedRegisters).Id;
-			preheader.Instructions.Add(arg);
-			preheader.Instructions.Add(copy with { Definitions = [initial] });
-			header.Phis.Add(new M68kMachinePhi(value, new Dictionary<int, int>
-				{ [preheader.Id] = initial, [tail.Id] = next[arg.ArgumentIndex!.Value] }));
+			var preheader = new M68kMachineBlock(entry.Id, -1);
+			var header = new M68kMachineBlock(f.Blocks.Max(b => b.Id) + 1, 0);
+			for (int n = 0; n < count * 2; n += 2)
+			{
+				var arg = entry.Instructions[n];
+				var copy = entry.Instructions[n + 1];
+				int value = copy.Definitions[0];
+				int initial = f.CreateValue(CilStackValueKind.Int32, M68kMachineValueWidth.Long,
+					f.Values[value].AllowedRegisters).Id;
+				preheader.Instructions.Add(arg);
+				preheader.Instructions.Add(copy with { Definitions = [initial] });
+				header.Phis.Add(new M68kMachinePhi(value, new Dictionary<int, int>
+					{ [preheader.Id] = initial, [tail.Id] = updates[arg.ArgumentIndex!.Value] }));
+			}
+			header.Instructions.AddRange(entry.Instructions.Skip(2 * count));
+			header.Successors.AddRange(entry.Successors);
+			foreach (var b in f.Blocks)
+				for (int i = 0; i < b.Predecessors.Count; i++)
+					if (b.Predecessors[i] == entry.Id) b.Predecessors[i] = header.Id;
+			f.Blocks[0] = preheader;
+			f.Blocks.Insert(1, header);
+			tail.Instructions.RemoveRange(replaceAt, tail.Instructions.Count - replaceAt);
+			tail.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Branch, call.IlOffset,
+				sourceInstruction: new CilInstruction(call.IlOffset, OpCodes.Br, 0, call.IlOffset + 1)));
+			f.AddEdge(preheader, header);
+			f.AddEdge(tail, header);
+			f.SynchronizeNormalEdges();
+			_tailLoopMethods.Add(method.Identity);
+			M68kControlFlowAnalysis.ComputeLoopDepths(f);
+			f.OptimizationStatistics = M68kMachineOptimizer.Run(f, _request.Cpu);
+			return true;
 		}
-		header.Instructions.AddRange(entry.Instructions.Skip(2 * count));
-		header.Successors.AddRange(entry.Successors);
-		foreach (var b in f.Blocks)
-			for (int i = 0; i < b.Predecessors.Count; i++)
-				if (b.Predecessors[i] == entry.Id) b.Predecessors[i] = header.Id;
-		f.Blocks[0] = preheader;
-		f.Blocks.Insert(1, header);
-		tail.Instructions.RemoveRange(site - count, tail.Instructions.Count - site + count);
-		tail.Instructions.Add(f.CreateInstruction(M68kMachineOperation.Branch, call.IlOffset,
-			sourceInstruction: new CilInstruction(call.IlOffset, OpCodes.Br, 0, call.IlOffset + 1)));
-		f.AddEdge(preheader, header);
-		f.AddEdge(tail, header);
-		f.SynchronizeNormalEdges();
-		_tailLoopMethods.Add(method.Identity);
-		M68kControlFlowAnalysis.ComputeLoopDepths(f);
-		f.OptimizationStatistics = M68kMachineOptimizer.Run(f, _request.Cpu);
-		return true;
 	}
 
 	// A scalar leaf with a single input and only unary operations needs

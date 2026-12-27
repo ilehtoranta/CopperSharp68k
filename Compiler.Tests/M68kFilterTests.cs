@@ -26,7 +26,12 @@ public sealed class M68kFilterTests(ITestOutputHelper output)
     [CpuBudget(32, 2254, 32, 785, 32, 269, 32, 269, nameof(FilterFixture.FixedMax), 1, ">", -1)]
     [CpuBudget(32, 2124, 32, 784, 32, 267, 32, 267, nameof(FilterFixture.FixedMin), 2, "<", 65535)]
     [CpuBudget(28, 2097212, 30, 786447, 28, 262152, 28, 262152, nameof(FilterFixture.FixedFullMax), 1, ">", 127)]
-    [CpuBudget(38, 16504, 40, 6176, 38, 2063, 38, 2063, nameof(FilterFixture.FixedOddMin), 2, "<", 65535)]
+    [CpuBudget(36, 16500, 38, 6176, 36, 2063, 36, 2063, nameof(FilterFixture.FixedOddMin), 2, "<", 65535)]
+    [CpuBudget(32, 4166, 32, 1551, 32, 521, 32, 521, nameof(FilterFixture.FixedQuickMin), 2, "<", 65535)]
+    [CpuBudget(34, 4202, 34, 1564, 36, 525, 36, 525, nameof(FilterFixture.FixedSplitMin), 2, "<", 65535)]
+    [CpuBudget(34, 8234, 34, 3076, 36, 1029, 36, 1029, nameof(FilterFixture.FixedNearByteMin), 2, "<", 65535)]
+    [CpuBudget(36, 1048690, 38, 393247, 36, 131086, 36, 131086, nameof(FilterFixture.FixedWideMin), 2, "<", 65535)]
+    [CpuBudget(34, 2097198, 34, 786436, 36, 262150, 36, 262150, nameof(FilterFixture.FixedNearWordMin), 2, "<", 65535)]
     [CpuBudget(40, 2148, 44, 791, 40, 269, 40, 269, nameof(FilterFixture.MaxSeed), 1, ">", 127)]
     [CpuBudget(40, 2160, 44, 793, 40, 273, 40, 273, nameof(FilterFixture.MaxSByte), -1, ">", -128)]
     [CpuBudget(34, 2012, 36, 663, 34, 266, 34, 266, nameof(FilterFixture.ByteSumXor), 1, "sumxor", 0)]
@@ -83,14 +88,19 @@ public sealed class M68kFilterTests(ITestOutputHelper output)
         {
             nameof(FilterFixture.FixedFullMax) => [65536],
             nameof(FilterFixture.FixedOddMin) => [513],
+            nameof(FilterFixture.FixedQuickMin) => [128],
+            nameof(FilterFixture.FixedSplitMin) => [129],
+            nameof(FilterFixture.FixedNearByteMin) => [255],
+            nameof(FilterFixture.FixedWideMin) => [32769],
+            nameof(FilterFixture.FixedNearWordMin) => [65535],
             _ when fixedSize => [64],
             _ => [64, 0, 1, 2, 5, 15, 16, 17, 32768, 65535]
         };
         foreach (int count in counts)
-        for (int pass = 0; pass < (count == 65536 ? 4 : count == 513 ? 2 : 1); pass++)
+        for (int pass = 0; pass < (count == 513 ? 2 : fixedSize && count > 64 ? 4 : 1); pass++)
         {
             bool miss = pass == 1;
-            int winner = pass switch { 2 => 0, 3 => 32768, _ => count - 1 };
+            int winner = pass switch { 2 => 0, 3 => count / 2, _ => count - 1 };
             int[] destinations = filter && count == 64 ? [0x70000, source, source - stride, source + stride] : [0x70000];
             foreach (int destination in destinations)
             {
@@ -111,7 +121,9 @@ public sealed class M68kFilterTests(ITestOutputHelper output)
                     if (count == 16) raw = (uint)i;
                     if (count == 17) raw = 0;
                     if (count == 513 && miss) raw = ushort.MaxValue;
-                    if (count >= 32768)
+                    if (fixedSize && count > 64 && count != 513 && width == 2)
+                        raw = i == winner && !miss ? 0u : ushort.MaxValue;
+                    else if (count >= 32768)
                         raw = i == winner && count >= 65535 && !miss ? operation switch
                         {
                             "<" or "<=" => width < 0 ? 0x8000u : 0u,
@@ -180,7 +192,7 @@ public sealed class M68kFilterTests(ITestOutputHelper output)
                 Assert.Equal((uint)expected, cpu.State.D[0]);
                 if (filter) Assert.True(reference.AsSpan(destination - 4, count * stride + 8)
                     .SequenceEqual(bus.Memory.AsSpan(destination - 4, count * stride + 8)));
-                if (count is 64 or 513 or 65536 && !miss && destination == 0x70000)
+                if ((count == 64 || fixedSize) && !miss && destination == 0x70000)
                 {
                     if (pass == 0)
                         output.WriteLine($"BENCH {cpuTarget} {name} {image.Code.Length} bytes, {cpu.State.Cycles} cycles");
@@ -446,6 +458,66 @@ public static unsafe class FilterFixture
         var p = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
         int best = 65535, position = -1;
         for (int i = 0; i < 513; i++)
+        {
+            var x = p[i];
+            if (x < best) { best = x; position = i; }
+        }
+        return position;
+    }
+
+    public static int FixedQuickMin()
+    {
+        var p = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int best = 65535, position = -1;
+        for (int i = 0; i < 128; i++)
+        {
+            var x = p[i];
+            if (x < best) { best = x; position = i; }
+        }
+        return position;
+    }
+
+    public static int FixedSplitMin()
+    {
+        var p = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int best = 65535, position = -1;
+        for (int i = 0; i < 129; i++)
+        {
+            var x = p[i];
+            if (x < best) { best = x; position = i; }
+        }
+        return position;
+    }
+
+    public static int FixedNearByteMin()
+    {
+        var p = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int best = 65535, position = -1;
+        for (int i = 0; i < 255; i++)
+        {
+            var x = p[i];
+            if (x < best) { best = x; position = i; }
+        }
+        return position;
+    }
+
+    public static int FixedWideMin()
+    {
+        var p = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int best = 65535, position = -1;
+        for (int i = 0; i < 32769; i++)
+        {
+            var x = p[i];
+            if (x < best) { best = x; position = i; }
+        }
+        return position;
+    }
+
+    public static int FixedNearWordMin()
+    {
+        var p = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int best = 65535, position = -1;
+        for (int i = 0; i < 65535; i++)
         {
             var x = p[i];
             if (x < best) { best = x; position = i; }

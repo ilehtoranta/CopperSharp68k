@@ -204,16 +204,24 @@ internal sealed partial class M68kPeepholeOptimizer
 				if (!next.IsDecoded || (next.Kind != M68kInstructionKind.Normal && !conditionalExit) ||
 					IsReferencedLabelAt(next.Offset) || HasInternalLabel(next) ||
 					!CanFoldAcrossUnreferencedIlLabels(next.Offset - 1, next.Offset + next.Length, allowUnreferencedMarkers: true) ||
-					!GeneratedSizeEligible(first.Offset, next.Offset + next.Length) ||
+					!LoopRangeEligible(first.Offset, next.Offset + next.Length) ||
 					_assembler.TryGetInstructionEffects(next.Offset, out _) ||
 					!dataflow.TryGetFacts(next.Offset, out var facts) || (facts.Effects.IsBarrier && !conditionalExit)) break;
 				// An outgoing Bcc preserves the register on its fall-through edge.
 				// Any incoming target before a later reload still stops the scan.
 				if (next.Opcode == first.Opcode && next.Length == 6 &&
-					next.ExtensionLong == first.ExtensionLong && !HasAddressFixup(next))
+					next.ExtensionLong == first.ExtensionLong && !HasAddressFixup(next) &&
+					!RisksLoopPadding(next.Offset + next.Length, next.Length))
 				{
-					// MOVEA does not change CCR. Preserve every intervening memory
-					// access, including MMIO strobes; only its unchanged base reload dies.
+					// If both bases can disappear, keep the direct operands
+					// when they save the same space or more. The 040 and 060
+					// can issue the two accesses without a separate MOVEA.
+					if (TrySelectFixedAccess(instructions, i, dataflow, out var left) &&
+						TrySelectFixedAccess(instructions, j, dataflow, out var right) &&
+						(left.Saved + right.Saved >= next.Length ||
+							_cpu is M68kCpuTarget.M68040 or M68kCpuTarget.M68060)) break;
+					// MOVEA does not change CCR. Keep all accesses in order,
+					// including repeated writes to the same device register.
 					_buffer.RemoveBytes(next.Offset, next.Length);
 					RecordGeneratedTransportRewrite(next.Length);
 					return true;

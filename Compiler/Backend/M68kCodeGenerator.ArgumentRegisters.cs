@@ -12,6 +12,7 @@ namespace CopperSharp.Compiler.Backend;
 internal sealed partial class M68kCodeGenerator
 {
 	private readonly HashSet<CilMethodIdentity> _reversedDataArguments = new();
+	private readonly HashSet<CilMethodIdentity> _secondArgumentResults = new();
 
 	// Change the private convention only on unanimous evidence. Restrict
 	// targets to leaves so changing one cannot invalidate a caller proof.
@@ -70,7 +71,8 @@ internal sealed partial class M68kCodeGenerator
 			if (!candidates.TryGetValue(id, out var sites)) continue;
 			if (op.Uses is [var a, var b] && StandardPair(caller, a, b) &&
 				block.Id == caller.EntryBlockId && EligibleUnusedArgumentFunction(caller) &&
-				(_tailLoopMethods.Contains(id) ? LoadsIndependentPair(caller, op, a, b) :
+				(_tailLoopMethods.Contains(id) || _secondArgumentResults.Contains(id)
+					? LoadsIndependentPair(caller, op, a, b) :
 					ForwardsReversedPair(block, caller, op, a, b))) sites.Add((caller, a, b));
 			else candidates.Remove(id);
 		}

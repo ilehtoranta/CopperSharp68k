@@ -207,8 +207,8 @@ internal sealed partial class M68kPeepholeOptimizer
         // footprint of an already relaxed CMP/Bcc and BRA. Reserve room
         // for the decrement, back edge and at most one alignment word.
         bool shortEntry = longCountdown && (testLongLength || compactEntry) &&
-            plan.Setup.Count + plan.Body.Count <= 58 &&
-            plan.Finish == 0 && !plan.FinishExtension.HasValue;
+            plan.Setup.Count + plan.Body.Count + (plan.Finish != 0 ? 1 : 0) <= 58 &&
+            (plan.Finish == 0 || testLongLength) && !plan.FinishExtension.HasValue;
         if (longCountdown || testLongLength) seed = shortEntry ? 4 : 6;
         seed += 2 * (plan.Prefix?.Count ?? 0);
         if (plan.LengthLoad is { } move) seed += move.Length - 2;
@@ -239,7 +239,7 @@ internal sealed partial class M68kPeepholeOptimizer
             {
                 Write(load.Opcode);
                 if (load.Length == 6) Write((int)(load.ExtensionLong >> 16));
-                Write((int)(load.Length == 6 ? load.ExtensionLong : load.ExtensionWord) & 0xFFFF);
+                if (load.Length > 2) Write((int)(load.Length == 6 ? load.ExtensionLong : load.ExtensionWord) & 0xFFFF);
             }
             else Write(testLongLength ? 0x4A80 | bound : 0x2000 | counter << 9 | bound);
             _buffer.Labels[done] = exit;

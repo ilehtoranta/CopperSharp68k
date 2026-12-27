@@ -15,7 +15,7 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kFactorTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(44, 1004, 46, 201, 44, 112, 44, 112, nameof(FactorFixture.Guard))]
+    [CpuBudget(32, 928, 34, 183, 32, 106, 32, 106, nameof(FactorFixture.Guard))]
     [CpuBudget(28, 94, 28, 20, 28, 9, 28, 9, nameof(FactorFixture.Changing))]
     [CpuBudget(12, 56, 12, 11, 12, 4, 12, 4, nameof(FactorFixture.Reverse))]
     [CpuBudget(42, 274, 20, 35, 20, 7, 20, 7, nameof(FactorFixture.Products))]

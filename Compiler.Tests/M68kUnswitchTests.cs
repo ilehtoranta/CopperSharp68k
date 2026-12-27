@@ -21,11 +21,11 @@ public sealed class M68kUnswitchTests(ITestOutputHelper output)
     [CpuBudget(26, 1360, 28, 243, 26, 168, 26, 168, nameof(UnswitchFixture.Chain))]
     [CpuBudget(20, 86, 20, 19, 20, 8, 20, 8, nameof(UnswitchFixture.Select))]
     [CpuBudget(26, 1090, 26, 238, 26, 134, 26, 134, nameof(UnswitchFixture.Rotate))]
-    [CpuBudget(26, 98, 26, 21, 26, 9, 26, 9, nameof(UnswitchFixture.Mix))]
+    [CpuBudget(22, 86, 22, 17, 22, 8, 22, 8, nameof(UnswitchFixture.Mix))]
     [CpuBudget(30, 1376, 34, 246, 30, 170, 30, 170, nameof(UnswitchFixture.Twin))]
-    [CpuBudget(34, 178, 34, 40, 34, 15, 34, 15, nameof(UnswitchFixture.ReadPair))]
+    [CpuBudget(16, 98, 16, 23, 16, 7, 16, 7, nameof(UnswitchFixture.ReadPair))]
     [CpuBudget(26, 122, 26, 27, 26, 11, 26, 11, nameof(UnswitchFixture.WritePair))]
-    [CpuBudget(60, 314, 60, 79, 60, 34, 60, 34, nameof(UnswitchFixture.MixedOrigins))]
+    [CpuBudget(42, 234, 42, 62, 42, 26, 42, 26, nameof(UnswitchFixture.MixedOrigins))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()

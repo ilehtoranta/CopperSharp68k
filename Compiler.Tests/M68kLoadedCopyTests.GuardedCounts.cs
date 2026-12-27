@@ -18,30 +18,30 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(26, 86, 26, 19, 26, 8, 26, 8, nameof(GuardedCountFixture.EqualThreshold))]
     [CpuBudget(38, 108, 36, 23, 38, 10, 38, 10, nameof(GuardedCountFixture.Underflow))]
     [CpuBudget(32, 108, 32, 24, 32, 11, 32, 11, nameof(GuardedCountFixture.WiderStep))]
-    [CpuBudget(64, 1396, 74, 353, 64, 176, 62, 177, nameof(GuardedCountFixture.VaryingLimit))]
-    [CpuBudget(66, 2318, 78, 527, 66, 308, 66, 310, nameof(GuardedCountFixture.SignedInput))]
-    [CpuBudget(68, 2326, 78, 464, 68, 309, 68, 309, nameof(GuardedCountFixture.LiveLimit))]
-    [CpuBudget(64, 2870, 68, 586, 64, 304, 62, 336, nameof(GuardedCountFixture.ReadOnUpdate))]
+    [CpuBudget(34, 116, 34, 25, 34, 12, 34, 12, nameof(GuardedCountFixture.VaryingLimit))]
+    [CpuBudget(42, 118, 40, 25, 42, 12, 42, 12, nameof(GuardedCountFixture.SignedInput))]
+    [CpuBudget(42, 122, 40, 23, 42, 12, 42, 12, nameof(GuardedCountFixture.LiveLimit))]
+    [CpuBudget(50, 2412, 54, 569, 50, 235, 50, 235, nameof(GuardedCountFixture.ReadOnUpdate))]
     [CpuBudget(32, 102, 32, 24, 32, 10, 32, 10, nameof(GuardedCountFixture.IncrementTwo))]
-    [CpuBudget(60, 2174, 70, 524, 60, 274, 58, 275, nameof(GuardedCountFixture.Weighted))]
-    [CpuBudget(40, 122, 40, 26, 40, 12, 40, 12, nameof(GuardedCountFixture.LimitedCaller))]
+    [CpuBudget(46, 1840, 52, 442, 40, 15, 40, 15, nameof(GuardedCountFixture.Weighted))]
+    [CpuBudget(28, 92, 28, 19, 28, 9, 28, 9, nameof(GuardedCountFixture.LimitedCaller))]
     [CpuBudget(26, 84, 26, 18, 26, 8, 26, 8, nameof(GuardedCountFixture.Unguarded))]
-    [CpuBudget(36, 116, 34, 26, 36, 10, 36, 10, nameof(GuardedCountFixture.ZeroBias))]
+    [CpuBudget(24, 94, 24, 22, 24, 8, 24, 8, nameof(GuardedCountFixture.ZeroBias))]
     [CpuBudget(34, 116, 34, 26, 34, 11, 34, 11, nameof(GuardedCountFixture.CrossThreshold))]
-    [CpuBudget(50, 2286, 62, 457, 50, 304, 50, 304, nameof(GuardedCountFixture.TripleStep))]
-    [CpuBudget(50, 2286, 62, 457, 50, 304, 50, 304, nameof(GuardedCountFixture.WrapStep))]
+    [CpuBudget(28, 1552, 32, 339, 28, 200, 28, 200, nameof(GuardedCountFixture.TripleStep))]
+    [CpuBudget(34, 118, 34, 28, 34, 13, 34, 13, nameof(GuardedCountFixture.WrapStep))]
     [CpuBudget(34, 114, 34, 26, 34, 11, 34, 11, nameof(GuardedCountFixture.LastWord))]
-    [CpuBudget(32, 100, 30, 22, 32, 9, 32, 9, nameof(GuardedCountFixture.PlainStep))]
+    [CpuBudget(20, 78, 20, 18, 20, 7, 20, 7, nameof(GuardedCountFixture.PlainStep))]
     [CpuBudget(18, 68, 18, 15, 18, 6, 18, 6, nameof(GuardedCountFixture.ToZero))]
     [CpuBudget(22, 76, 22, 19, 22, 7, 22, 7, nameof(GuardedCountFixture.CountDown))]
     [CpuBudget(18, 68, 18, 15, 18, 6, 18, 6, nameof(GuardedCountFixture.ThroughOne))]
     [CpuBudget(34, 102, 32, 21, 34, 10, 34, 10, nameof(GuardedCountFixture.ThroughTwelve))]
-    [CpuBudget(36, 114, 34, 26, 36, 10, 36, 10, nameof(GuardedCountFixture.SubtractFour))]
+    [CpuBudget(24, 92, 24, 22, 24, 8, 24, 8, nameof(GuardedCountFixture.SubtractFour))]
     [CpuBudget(36, 116, 36, 25, 38, 12, 38, 12, nameof(GuardedCountFixture.AboveWord))]
     [CpuBudget(32, 98, 32, 21, 34, 10, 34, 10, nameof(GuardedCountFixture.AboveByte))]
     [CpuBudget(28, 94, 28, 20, 28, 9, 28, 9, nameof(GuardedCountFixture.StrictGuard))]
-    [CpuBudget(50, 2286, 62, 457, 50, 304, 50, 304, nameof(GuardedCountFixture.NonzeroBarrier))]
-    [CpuBudget(56, 2670, 70, 521, 56, 400, 56, 400, nameof(GuardedCountFixture.VaryingStep))]
+    [CpuBudget(20, 76, 20, 16, 20, 7, 20, 7, nameof(GuardedCountFixture.NonzeroBarrier))]
+    [CpuBudget(28, 1552, 32, 339, 28, 200, 28, 200, nameof(GuardedCountFixture.VaryingStep))]
     public void CompiledGuardedCounts(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()
@@ -61,27 +61,17 @@ public sealed partial class M68kLoadedCopyTests
         foreach (uint x in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 17, 255, 256, 65535, 65536, 65544, 0x7FFFFFFF, 0x80000000, uint.MaxValue })
         foreach (uint n in new uint[] { 0, 1, 2, 3, 5, 15, 32 })
             Check(x, n);
-        if (name is nameof(GuardedCountFixture.Limit) or nameof(GuardedCountFixture.EqualThreshold) or
-            nameof(GuardedCountFixture.Underflow) or nameof(GuardedCountFixture.WiderStep) or
-            nameof(GuardedCountFixture.IncrementTwo) or nameof(GuardedCountFixture.LimitedCaller) or
-            nameof(GuardedCountFixture.Unguarded) or nameof(GuardedCountFixture.CrossThreshold) or
-            nameof(GuardedCountFixture.PlainStep) or nameof(GuardedCountFixture.ZeroBias) or
-            nameof(GuardedCountFixture.ToZero) or nameof(GuardedCountFixture.CountDown) or
-            nameof(GuardedCountFixture.ThroughOne) or nameof(GuardedCountFixture.ThroughTwelve) or
-            nameof(GuardedCountFixture.SubtractFour) or nameof(GuardedCountFixture.AboveWord) or
-            nameof(GuardedCountFixture.AboveByte) or nameof(GuardedCountFixture.StrictGuard) or
-            nameof(GuardedCountFixture.LastWord))
+        bool repeated = name is nameof(GuardedCountFixture.ReadOnUpdate) or nameof(GuardedCountFixture.TripleStep) or
+            nameof(GuardedCountFixture.VaryingStep) ||
+            name == nameof(GuardedCountFixture.Weighted) &&
+            model is M68kCpuModel.M68000 or M68kCpuModel.M68020;
+        if (!repeated)
         {
             foreach (uint x in new uint[] { 0, 3, 5, 6, 8, 9, 0x7FFFFFFF, 0x80000000, uint.MaxValue })
-            foreach (uint n in new uint[] { 0x10000, 0x10001, 0x80000000, uint.MaxValue })
+            foreach (uint n in new uint[] { 0x10000, 0x10001, 0x7FFFFFFF, 0x80000000, uint.MaxValue })
                 Check(x, n);
         }
-        bool usesStack = name is nameof(GuardedCountFixture.LimitedCaller) or nameof(GuardedCountFixture.LiveLimit) or
-            nameof(GuardedCountFixture.NonzeroBarrier) or nameof(GuardedCountFixture.ReadOnUpdate) or
-            nameof(GuardedCountFixture.SignedInput) or nameof(GuardedCountFixture.TripleStep) or
-            nameof(GuardedCountFixture.VaryingLimit) or nameof(GuardedCountFixture.VaryingStep) or
-            nameof(GuardedCountFixture.Weighted) or nameof(GuardedCountFixture.WrapStep);
-        Assert.Equal(usesStack ? 0x17FFCu : 0x18000u, low);
+        Assert.Equal(0x18000u, low);
         output.WriteLine($"BENCH {target} {name} {image.Code.Length} {peak}");
         Assert.InRange(image.Code.Length, 1, bytes);
         Assert.InRange(peak, 1, cycles);
@@ -99,6 +89,8 @@ public sealed partial class M68kLoadedCopyTests
 
         static uint Wrap(uint value, uint count)
         {
+            if (count > 32)
+                return (value & 3) == 3 ? 2 * count : 2 * Math.Min(count, value / 4);
             uint result = 0;
             while (count != 0 && value > 2)
             {
@@ -121,7 +113,7 @@ public sealed partial class M68kLoadedCopyTests
                 nameof(GuardedCountFixture.SignedInput) => (int)x < 0 ? 0 : total,
                 nameof(GuardedCountFixture.LiveLimit) => x < 5 ? 7 : total ^ (x - total),
                 nameof(GuardedCountFixture.IncrementTwo) => x < 5 ? 7 : total * 2,
-                nameof(GuardedCountFixture.Weighted) => x < 5 ? 7 : total * (total - 1) / 2,
+                nameof(GuardedCountFixture.Weighted) => x < 5 ? 7 : unchecked((uint)((ulong)total * (total - 1) / 2)),
                 nameof(GuardedCountFixture.Unguarded) => x <= 2 ? 0u : Math.Min(n, x - 2),
                 nameof(GuardedCountFixture.ZeroBias) => Math.Min(n, (x >> 2)) * 8,
                 nameof(GuardedCountFixture.CrossThreshold) => Math.Min(n, (x <= 7 ? 0u : (x - 4) >> 2)) * 4,
@@ -137,7 +129,7 @@ public sealed partial class M68kLoadedCopyTests
                 nameof(GuardedCountFixture.AboveWord) => x <= 65535 ? 0u : Math.Min(n, (x - 65528) >> 3),
                 nameof(GuardedCountFixture.AboveByte) => x <= 255 ? 0u : Math.Min(n, x - 255),
                 nameof(GuardedCountFixture.StrictGuard) => x <= 4 ? 7 : x == 5 ? 0u : Math.Min(n, x - 5),
-                nameof(GuardedCountFixture.NonzeroBarrier) => x < 3 ? n : Math.Min(n, x - 3),
+                nameof(GuardedCountFixture.NonzeroBarrier) => Math.Min(n, unchecked(x - 3)),
                 nameof(GuardedCountFixture.VaryingStep) => Variable(x, n),
                 _ => total
             };

@@ -13,7 +13,8 @@ internal static partial class M68kMachineOptimizer
 {
 	// Restrict both algebra and reordering to ordinary longword SSA operations.
 	// A checked CIL opcode is a boundary even before lowering adds MayThrow.
-	internal static bool IsPlainInteger(M68kMachineFunction function, M68kMachineInstruction op, bool allowNarrow = false)
+	internal static bool IsPlainInteger(M68kMachineFunction function, M68kMachineInstruction op,
+		bool allowNarrow = false, bool allowD0Input = false)
 	{
 		if (op.Operation is not (Op.Copy or Op.Constant or Op.Add or Op.Subtract or Op.And or Op.Or or Op.Xor) ||
 			op.Definitions is not [var result] || op.MayThrow || op.IsSafepoint ||
@@ -27,7 +28,7 @@ internal static partial class M68kMachineOptimizer
 		if (code == OpCodes.Add_Ovf || code == OpCodes.Add_Ovf_Un ||
 			code == OpCodes.Sub_Ovf || code == OpCodes.Sub_Ovf_Un) return false;
 		foreach (int input in op.Uses)
-			if (!Scalar(input)) return false;
+			if (!Scalar(input, allowD0Input)) return false;
 		return op.Operation switch
 		{
 			Op.Copy => op.Uses.Length == 1,
@@ -35,9 +36,10 @@ internal static partial class M68kMachineOptimizer
 			_ => op.Uses.Length == 2
 		};
 
-		bool Scalar(int id) => function.Values[id] is
+		bool Scalar(int id, bool allowD0 = false) => function.Values[id] is
 			{ Kind: var kind, Width: var width, IsGcReference: false,
-			  PrecoloredRegister: null, IsSpillTemporary: false } && !function.ManagedByrefTypes.ContainsKey(id) &&
+			  PrecoloredRegister: var assigned, IsSpillTemporary: false } &&
+			(assigned == null || allowD0 && assigned == M68kRegister.D0) && !function.ManagedByrefTypes.ContainsKey(id) &&
 			(kind == CilStackValueKind.Int32 && width == M68kMachineValueWidth.Long ||
 			 allowNarrow && IsBitInteger(kind) && width is M68kMachineValueWidth.Long or
 				 M68kMachineValueWidth.Word or M68kMachineValueWidth.Byte);

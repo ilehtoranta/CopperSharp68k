@@ -1500,7 +1500,7 @@ When an entry branch tests a single bit and the original value remains live, the
 
 The decoder treats immediate and register bit numbers as part of the same memory instruction. An unknown word before a branch or data boundary cannot consume the branch or the next section as its operand.
 
-A preceding value-producing operation can supply a test's flags at the matching width. A comparison at a signed or unsigned boundary can use TST and a remapped condition when no later use needs different flags. EXT.W only describes the low word. Variable shift counts can preserve X, so a later extend operation still blocks an unsafe fold. An independent MOVEQ can run before a register operation so its result flags reach a branch without a second test. The 68000 application pass can also remove a dead full-width copy that repeats the preceding instruction's flags.
+A preceding value-producing operation can supply a test's flags at the matching width. A comparison at a signed or unsigned boundary can use TST and a remapped condition when no later use needs different flags. EXT.W only describes the low word. Variable shift counts can preserve X, so a later extend operation still blocks an unsafe fold. An independent MOVEQ can run before a register operation so its result flags reach a branch without a second test. An arithmetic or logical instruction with an identity operand can disappear when the register still holds that literal and all affected flags are dead. The 68000 application pass can also remove a dead full-width copy that repeats the preceding instruction's flags.
 
 A bounded walk follows the bits changed by a mask, extension, shift or partial write through consumers and branches. It stops at unsupported operations, external transfers and calls. This permits word immediates, quick arithmetic and shorter normalization sequences when the upper bits are dead. The 68020 and later can use EXTB.L and scaled brief indexes. The 68000 and 68020 can build selected long literals with MOVEQ followed by SWAP or a narrow NOT when the required flags agree.
 
@@ -1512,9 +1512,11 @@ A canonical boolean followed by SEQ or SNE can collapse to one comparison result
 
 ### Loops and addressing modes
 
+A loop ending in a quick increment or decrement can use that operation’s zero flag for the next iteration. Only the original entry needs the zero-trip test. The step and test must use the same register and width, and the changed carry and overflow flags must be dead on both successors.
+
 The counted-loop matcher handles preheaders laid out after the body, lengths returned in zero-extended form, signed scaling, full-width products on the 68020 and later, and cursor copies needed only on exit. A setup value can be skipped on subsequent DBcc iterations if the next partial write replaces every bit that can reach a consumer. The 68020 checks how many words disappear before an aligned header. Two independent savings can be paired to avoid executing a new alignment NOP.
 
-A fixed register-only sum of an arithmetic progression can use `n * base + stride * n * (n - 1) / 2` plus its initial value. For wrapping 32-bit arithmetic, a count between 2 and 256 can scale the base with one shift or with two shifts and an addition or subtraction. The multiplier must have the form `2^k` or `(2^k ± 1) * 2^j`. The compiler checks every incoming edge and rejects calls, memory accesses, observable flags, or an index, limit or updated sample needed after the loop. For a leaf method returning a sum, the same proof can remove the loop before allocation. An input read that was already outside the loop remains in the entry block.
+After register allocation, a fixed register-only sum of an arithmetic progression can use `n * base + stride * n * (n - 1) / 2` plus its initial value. For wrapping 32-bit arithmetic, a count between 2 and 256 can scale the base with one shift or with two shifts and an addition or subtraction. The multiplier must have the form `2^k` or `(2^k ± 1) * 2^j`. The compiler checks every incoming edge and rejects calls, memory accesses, observable flags, or an index, limit or updated sample needed after the loop. For a leaf method returning a sum, the same proof can remove the loop before allocation. An input read that was already outside the loop remains in the entry block. Before allocation the compiler can also split `base + i` or `base - i` into a scaled base and a constant bias, including a separate block for the index increment. Where a longer shift sequence would grow the code, the 68040 and 68060 can use a native long multiply. The 68000 and 68020 keep the loop for those cases.
 
 Rectangular transfers can reuse a proven dead pitch register for the gap to the next row. The optimizer also checks the saved column bound and any private temporary frame before simplifying a rotated pair of loops. Rolling windows accept longer constant spans. Signed byte streams accept either two extensions or a single EXTB.L on CPUs that support it. Signed word filters can accumulate through MOVEA.W and ADDA.W. Distance loops use the subtraction's carry or signed condition to obtain an unsigned magnitude, including the difference between signed extremes. Reusing earlier samples, widening memory accesses, and native memory updates retain their respective memory policy gates.
 
@@ -1534,13 +1536,15 @@ Internal register-only calls can use the argument list to determine which volati
 
 A rotated reduction can share one increment between the next index and an update of the sum. A narrow operation must see the same low bits, and a live X must come from the same arithmetic. Even when the entry block is separate, a one-based reduction can copy the bound to the index and branch on that copy's flags at the latch. A signed loop skips negative counts. For an ascending index with multiple accumulators, the independent seeds execute before the zero-length guard so the empty case still returns each initial value.
 
-A tail countdown that exchanges two registers once per step depends only on the low bit of its input. Testing that bit and executing EXG at most once handles the entire unsigned range, including zero and `0xFFFFFFFF`. A body that adds or subtracts the old counter value still executes in descending order. Both folds require a private loop, dead scratch registers and dead exit flags.
+A tail countdown that exchanges two registers once per step depends only on the low bit of its input. Testing that bit and executing EXG at most once handles the entire unsigned range, including zero and `0xFFFFFFFF`. A body that adds or subtracts the old counter value still executes in descending order. Both folds require a private loop, dead scratch registers and dead exit flags. The 68020 keeps the zero guard when a parity test alone would slow that path.
 
 Returning calls with known effects can stay in a counted loop when they leave the index, bound and stack position intact. The compiler keeps frame addresses and fixed stack reads in their original order relative to calls and stores. When only the argument uses `base + i`, the base can advance one step per call and a separate long count can run down to zero. Signed negative lengths still skip the loop. The 68020 retains the original control flow where rotation could require extra alignment.
 
 A fixed-count stream that rereads the last or next element can use the advanced pointer. A single postincrement per iteration and a known DBRA count determine the displacement. A last-element read uses predecrement, preserving the memory read even if another stream aliases it. Both pointer values must be dead on exit.
 
 A guarded reduction can keep its seed, loop value and final arithmetic in one data register. If two signed byte extrema are subtracted, their difference fits in a signed word. The 68000 can extend the difference once. For signed word extrema a word source for `SUBA` supplies the sign extension. When returning the winning index, the upper word of the original length cancels against the same upper word in the saved countdown value. The mask remains when the normalized length or its flags have another consumer. The final index calculation can add the difference to the existing −1 sentinel when the loop preserves it and the resulting carry and extend are dead. A reduction that stops updating at a fixed unsigned limit can stop iterating at that limit too. A guarded DBEQ tests both the remaining length and the cap. A repeated AND or OR with the same input needs only one operation. Byte and word AND reductions keep the full empty result and can initialize only the low bits after the length test on the 68000 and 68020. On the 68040 and 68060 a repeated wrapping addition or subtraction can use a long multiply followed by a single update.
+
+For a fixed scan, the instruction setting up DBRA can supply the constant for the final index calculation. The unmodified count must fit in a register that stays free across the entire scan. A small complement or a short increment can also construct a word count just outside MOVEQ range. The comparison and update use the original element width.
 
 At exactly 65,536 iterations a winning index can be recorded as its full complement. DBRA preserves the upper ones from MOVEQ #-1. A zero sentinel becomes -1 on the final NOT.L. The scan for a zero terminator can return its postincremented address minus one element directly. Pointer differences from that scan are exact multiples of the element width, so signed division by the element width needs no rounding correction.
 
@@ -1554,7 +1558,19 @@ For a byte prefix sum the accumulator can occupy the result register throughout 
 
 For an aligned loop, a word branch over the body followed by compiler-owned padding can shrink by four bytes. A short branch replaces the word branch and the NOP. The end marker of the preceding block follows the new instruction boundary. Return addresses, independent labels, addend references and unrelated analysis anchors protect the original words.
 
-For an unsigned bounded count that decreases a tested value on each success, every success precedes the first failure. The compiler checks that the trip bound cannot change, that the decrement cannot underflow and that the counter and result have no other uses. The number of successes is the smaller of the trip bound and the number of decrements needed to reach the floor. Subtracting a reduced bias before a right shift avoids a rounding overflow for inputs near the unsigned maximum. The zero-trip path and any outer guard retain their input reads.
+For a guarded count, the successful iterations must form a prefix. A fixed power-of-two step usually needs just a bias, a logical shift and a comparison with the trip bound. The bias is subtracted before shifting to keep all 32 input bits. When a step can cross zero, the low bits identify the residue class. If it contains no value at or below the floor, all iterations succeed. A unit step with an equality stop uses the wrapping difference. Signed comparisons retain a signed guard. A bound that decreases once per success limits the prefix to `n - (n >> 1)`. The zero-trip path and any outer guard retain their input reads.
+
+An update that accumulates the index sums the integers from zero through `k - 1` for a successful prefix of length `k`. On the 68040 and 68060 the compiler forms `(k >> 1) * ((k - 1) | 1)`. Dividing the even factor before multiplication preserves bit 31. The 68000 and 68020 keep the additions and exit on the first failure if all subsequent tests are guaranteed to fail. The same proof can remove the inactive suffix of a variable-step loop. Any guest accesses inside a successful update still execute in order.
+
+A loop whose only live output is overwritten on every iteration can return the last value directly. The initial result still applies on an empty range. For linear updates, the compiler combines the step with the iteration count using wrapping arithmetic at the original width. A repeated XOR by a literal uses parity. An invariant AND or OR needs only the first nonempty iteration. Fixed sums can reuse a previously hoisted call or load without duplicating it. Repeated guest reads must still execute the original number of times.
+
+For an unsigned index ranging from zero up to but excluding `n`, a conditional overwrite with an invariant value needs only the first matching index. For `(i & mask) != 0` that index is `mask & -mask` when the mask is nonzero. A count over the same range can use a prefix, a suffix, or residues modulo a power of two. Subtracting the first match before shifting avoids overflow near `uint.MaxValue`. For example, the number of odd indices is `n >> 1` and the number of even indices is `n - (n >> 1)`.
+
+For a conditional assignment of the index itself, the compiler uses the last matching index. A prefix caps that index. A low-bit equality rounds down to the last complete period after the first match. For a failed masked inequality, the previous match lies immediately before the run of equal masked values. All three calculations retain the original result for an empty range or a range without a match.
+
+A repeated read on alternating iterations can still produce a different value on every access. The compiler counts the matching indices and runs the read once for each, in order. When an immediate long shift supplies the count, its zero flag also supplies the entry test.
+
+For a private scalar function counting down to zero, constant adjustments to both the argument and the recursive result can be combined. For example, `f(n, x) = f(n - 1, x + 1) + 1` with `f(0, x) = x` returns `x + 2*n`. The update `k - f(n - 1, x)` cancels in pairs. A depth-dependent term can be accumulated in a loop. A repeated read during the return path needs exactly one ordered access per level, including zero accesses at depth zero. The compiler checks the direct self call, unsigned stopping rule, base case, argument copies and wrapping integer operations before changing control flow.
 
 A reduction over a scaled induction variable can advance the sample by the scale with ADDQ. It keeps the original index or bound when the latch or exit still needs it. A load that already establishes the empty-loop flags can replace a separate test. The 68000 can keep CMP.L for the latch when it costs less than a separate countdown.
 
@@ -1570,11 +1586,15 @@ For a straight-line reduction that spills on its first allocation, the compiler 
 
 An initial clear of a private stack longword can disappear when direct scalar field stores overwrite all four bytes before any observation. The proof stops at calls, safepoints and control transfers. For a small freestanding frame without collection or exception handling, a direct static call with no arguments can precede the overwrite if no local address has been formed and the call cannot observe the caller’s frame. It excludes exception handlers, garbage collector roots, unknown pointer uses and volatile stores, and leaves large runs of frame clears to their existing size comparison.
 
+When a caller initializes a private frame slot through a direct call, a straight-line callee must write every byte before any read. The proof tracks field offsets, widths and padding. It rejects escaping addresses, unknown accesses and managed references. Two halves taken from the same longword can initialize a fresh aligned stack slot in one store. This transformation applies only to the private slot.
+
+After register allocation, separate return paths can drop a common save if no path writes the saved register. All restores must match the save, with no outside entries, other stack accesses or uses of the flags produced by the removed instructions. A short XOR mask can apply directly to a dying argument before a final addition, freeing a temporary register. A dying transfer from an address register into a data register for a long comparison can use CMPA.L if the compared values and required flags are unchanged. Where the 68020 would need new alignment padding, adjacent absolute references can be shortened together if their combined saving preserves loop alignment.
+
 For a private temporary in a register-only leaf, the compiler first looks for a call-clobbered register unused throughout the body. It respects both halves of a wide result and any promise to preserve D1. A sum can instead live in A0 or A1 if the flags set by the original addition or subtraction are dead. An index can take over a limit register when the limit only feeds comparisons and can move to a free address register. A zero seed can use SUBA, or MOVEA.W on the 68020 when the shorter instruction would put alignment padding inside the loop. A full input copy can also let the two registers exchange roles, removing the final return copy even when both inputs are needed.
 
 A register-only leaf with no calls, stack references or external entries can narrow a matched MOVEM pair to registers the body still writes. One remaining register can use ordinary stack moves when their condition codes are dead. When the last clobber disappears, both instructions can go. The stack update matcher requires an unchanged address and checks the live flags after the final store. A fixed stack displacement can retain a DBRA loop around an internal call, provided the frame stays balanced and the bound is independent of every access. When a saved data register holds a copied argument, its uses can stay in the original argument register if every path through the uses includes the assignment and no later instruction needs that argument register.
 
-A small private helper that reads a fixed guest address can be expanded at its call site. The compiler restricts sharing to cases where the direct reads fit in the space of the calls and helper. Each access still executes at its original point, including repeated reads and discarded results. The absolute short form needs a sign-extended 16-bit address. Address folding also checks the effective address after applying any displacement.
+A small private helper that reads a fixed guest address can be expanded at its call site. The compiler restricts sharing to cases where the direct reads fit in the space of the calls and helper. Each access still executes at its original point, including repeated reads and discarded results. The absolute short form needs a sign-extended 16-bit address. Address folding also checks the effective address after applying any displacement. A fixed store can keep its value in a register while the address becomes part of the store instruction. A constant added to or subtracted from an address register can fold into the base if the offset register and the flags it produced are dead. Several nearby accesses can share one base. Independent absolute accesses remain when sharing would cost more bytes or cycles.
 
 After tail-call conversion the private argument assignment can put a returned accumulator directly in D0. A shared return value can use D0 across a second branch arm when neither arm needs the old D0 and both reach the same return. The compiler keeps a call's word displacement if removing the following jump would otherwise leave a short displacement of zero.
 
@@ -1598,10 +1618,10 @@ The table compares the same 744 benchmark cases per CPU against the compiler at 
 
 | CPU | Cases improved | Total bytes | Total modeled cycles |
 | --- | ---: | ---: | ---: |
-| 68000 | 557 of 744 | 29,458 → 25,772 | 5,773,692 → 5,680,462 |
-| 68020 | 574 of 744 | 32,338 → 26,950 | 2,004,177 → 1,936,582 |
-| 68040 | 590 of 744 | 30,602 → 25,602 | 706,196 → 666,097 |
-| 68060 | 590 of 744 | 30,626 → 25,602 | 707,099 → 666,097 |
+| 68000 | 559 of 744 | 29,458 → 25,400 | 5,773,692 → 5,674,992 |
+| 68020 | 579 of 744 | 32,338 → 26,570 | 2,004,177 → 1,935,376 |
+| 68040 | 596 of 744 | 30,602 → 25,228 | 706,196 → 665,535 |
+| 68060 | 596 of 744 | 30,626 → 25,228 | 707,099 → 665,535 |
 
 Selected cases show bytes/cycles. Each row names the test suite and the fixture method.
 
@@ -1629,7 +1649,7 @@ Selected cases show bytes/cycles. Each row names the test suite and the fixture 
 | Sentinel.EndWord | 24/1250 → 14/1212 | 26/407 → 18/401 | 24/139 → 14/134 | 24/139 → 14/134 |
 | ArithmeticLoop.HighBits | 32/3892 → 28/3248 | 28/974 → 26/845 | 26/325 → 24/324 | 26/325 → 24/324 |
 | Clamp.DistanceWord | 46/7198 → 36/6094 | 74/3355 → 38/2259 | 72/1421 → 36/391 | 72/1421 → 36/391 |
-| EffectFlow.Observed | 112/5796 → 94/5120 | 114/1230 → 102/1193 | 108/574 → 94/476 | 108/574 → 94/476 |
+| EffectFlow.Observed | 112/5796 → 72/5008 | 114/1230 → 78/1167 | 108/574 → 72/466 | 108/574 → 72/466 |
 | Selection.WordTable | 46/84 → 40/72 | 128/30 → 36/15 | 128/13 → 38/5 | 128/13 → 38/5 |
 | RangeSelection.ArrayLoop | 840/7300 → 696/1838 | 838/1084 → 700/552 | 832/408 → 696/207 | 832/408 → 696/207 |
 | Unswitch.Changing | 62/2168 → 18/66 | 70/544 → 18/14 | 62/276 → 18/6 | 62/276 → 18/6 |
@@ -1639,15 +1659,20 @@ Selected cases show bytes/cycles. Each row names the test suite and the fixture 
 | Unswitch.Rotate | 60/1902 → 26/1090 | 60/413 → 26/238 | 60/275 → 26/134 | 60/275 → 26/134 |
 | Unswitch.Guard | 62/1914 → 26/906 | 66/387 → 28/177 | 62/245 → 26/104 | 62/245 → 26/104 |
 | EffectFlow.LoopMask | 42/2850 → 34/2606 | 46/569 → 34/490 | 42/298 → 34/261 | 42/298 → 34/261 |
-| EffectFlow.UpdateField | 90/1668 → 76/1438 | 92/340 → 82/300 | 86/192 → 76/157 | 86/192 → 76/157 |
+| EffectFlow.UpdateField | 90/1668 → 54/1326 | 92/340 → 58/274 | 86/192 → 54/147 | 86/192 → 54/147 |
 | Unswitch.Chain | 54/1502 → 26/1360 | 58/276 → 28/243 | 54/181 → 26/168 | 54/181 → 26/168 |
 | Unswitch.Twin | 54/1506 → 30/1376 | 58/276 → 34/246 | 54/181 → 30/170 | 54/181 → 30/170 |
 | EffectFlow.Pressure | 90/4718 → 66/3942 | 94/904 → 66/692 | 90/631 → 66/461 | 90/631 → 66/461 |
-| Factor.Guard | 50/1586 → 44/1004 | 62/363 → 46/201 | 50/209 → 44/112 | 50/209 → 44/112 |
+| Factor.Guard | 50/1586 → 32/928 | 62/363 → 34/183 | 50/209 → 32/106 | 50/209 → 32/106 |
 | Factor.Changing | 74/2702 → 28/94 | 86/623 → 28/20 | 74/404 → 28/9 | 74/406 → 28/9 |
 | Flow.Loop | 36/1172 → 28/656 | 42/209 → 28/117 | 38/163 → 28/76 | 38/163 → 28/76 |
 | CallFlow.Sink | 38/174 → 24/94 | 38/39 → 24/20 | 38/15 → 24/8 | 38/15 → 24/8 |
-| Unswitch.Mix | 48/212 → 26/98 | 48/48 → 26/21 | 48/19 → 26/9 | 48/19 → 26/9 |
+| Unswitch.Mix | 48/212 → 22/86 | 48/48 → 22/17 | 48/19 → 22/8 | 48/19 → 22/8 |
+| CallFlow.NonTail | 54/3316 → 12/56 | 54/714 → 12/11 | 54/368 → 12/4 | 54/368 → 12/4 |
+| EffectFlow.FixedPure | 34/284 → 18/96 | 38/79 → 18/22 | 34/29 → 18/7 | 34/29 → 18/7 |
+| RangeFlow.LoopPhi | 36/1014 → 14/46 | 44/285 → 14/11 | 36/141 → 14/4 | 36/141 → 14/4 |
+| EffectFlow.Bounded | 34/814 → 12/60 | 40/155 → 12/13 | 34/108 → 14/4 | 34/108 → 14/4 |
+| Filter.FixedOddMin | 52/16536 → 36/16500 | 52/6182 → 38/6176 | 52/2067 → 36/2063 | 52/2067 → 36/2063 |
 
 Allocation checks cover the entry point and the compiled callees. They bound spill counts, reloads, spill-frame space and saved register bytes. Stack-free kernels also check the emitted instructions. Instruction-sequence tests compare live registers, live condition codes, memory accesses and contents with the unoptimized sequence for each input. Additional arithmetic tests cover signed limits, variable division, high-word products and the cost of each 16-bit multiplier.
 

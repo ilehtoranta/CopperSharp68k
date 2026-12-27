@@ -300,7 +300,7 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
     [CpuBudget(28, 102, 28, 23, 28, 9, 28, 9, nameof(OperandFixture.Maybe))]
     [CpuBudget(42, 1222, 52, 258, 42, 139, 42, 139, nameof(OperandFixture.Stride))]
     [CpuBudget(50, 1350, 62, 322, 50, 172, 50, 172, nameof(OperandFixture.OddStride))]
-    [CpuBudget(32, 164, 32, 36, 32, 14, 32, 14, nameof(OperandFixture.StrideTest))]
+    [CpuBudget(30, 160, 30, 35, 30, 13, 30, 13, nameof(OperandFixture.StrideTest))]
     [CpuBudget(52, 1478, 62, 321, 52, 172, 52, 172, nameof(OperandFixture.Shared))]
     [CpuBudget(58, 1738, 70, 356, 58, 205, 58, 205, nameof(OperandFixture.Distinct))]
     [CpuBudget(58, 1738, 66, 353, 58, 205, 58, 205, nameof(OperandFixture.Separated))]

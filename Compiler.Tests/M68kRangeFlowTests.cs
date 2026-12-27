@@ -27,7 +27,7 @@ public sealed class M68kRangeFlowTests(ITestOutputHelper output)
     [CpuBudget(32, 80, 30, 19, 30, 8, 30, 8, nameof(RangeFlowFixture.CrossZero))]
     [CpuBudget(52, 148, 52, 34, 52, 14, 52, 14, nameof(RangeFlowFixture.FullSplit))]
     [CpuBudget(52, 170, 48, 37, 48, 16, 48, 16, nameof(RangeFlowFixture.PartialSplit))]
-    [CpuBudget(30, 976, 34, 212, 30, 138, 30, 138, nameof(RangeFlowFixture.LoopPhi))]
+    [CpuBudget(14, 46, 14, 11, 14, 4, 14, 4, nameof(RangeFlowFixture.LoopPhi))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()

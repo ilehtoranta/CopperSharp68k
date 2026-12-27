@@ -303,10 +303,8 @@ internal sealed partial class M68kPeepholeOptimizer
 		return true;
 	}
 
-	// Inlining a branch to a bare epilogue can strand the original
-	// return after another RTS. Only coalesce private, unreachable
-	// copies. Method entries, landing pads and address-taken labels
-	// must retain their original instruction.
+	// Adjacent identical returns can share a private target. Keep
+	// method entries, landing pads and address-taken labels separate.
 	private bool TryRemoveUnusedReturns(IReadOnlyList<M68kEmittedInstruction> instructions)
 	{
 		var candidates = new HashSet<int>();
@@ -329,9 +327,24 @@ internal sealed partial class M68kPeepholeOptimizer
 
 		// Inlining removed edges after the original label set was
 		// captured. Check the surviving fixups, including aliases.
-		var referenced = _buffer.Branches.Select(branch => branch.Target)
-			.Concat(_buffer.PcRelative.Select(reference => reference.Target))
+		var referenced = _buffer.PcRelative.Select(reference => reference.Target)
 			.Concat(_buffer.Addresses.Select(address => address.Target)).ToHashSet(StringComparer.Ordinal);
+		foreach (var fixup in _buffer.Branches)
+		{
+			if (!_buffer.Labels.TryGetValue(fixup.Target, out int end) || !candidates.Contains(end)) continue;
+			// Only private forward Bcc edges can move to the preceding
+			// return. Leave room for a nonzero short displacement and
+			// require identical return effects on both paths.
+			int at = fixup.OpcodeOffset;
+			if (at < 0 || at >= end - 4 || !IsPrivateControlFlowLabel(fixup.Target) ||
+				!TryInstructionAt(instructions, at, out var jump) ||
+				jump.Kind != M68kInstructionKind.ConditionalBranch ||
+				at + jump.Length >= end - 2 || HasInternalLabel(jump) ||
+				_buffer.InstructionEffectOverrides.TryGetValue(end, out var effects) !=
+					_buffer.InstructionEffectOverrides.TryGetValue(end - 2, out var previous) || effects != previous ||
+				_buffer.AnalysisAnchors.Any(pair => pair.Value == end))
+				referenced.Add(fixup.Target);
+		}
 		var removals = new List<(int Offset, int Count)>();
 		var groups = _buffer.Labels.Where(pair => candidates.Contains(pair.Value))
 			.ToLookup(pair => pair.Value, pair => pair.Key);
@@ -513,8 +526,10 @@ internal sealed partial class M68kPeepholeOptimizer
 			var operand = (add.Opcode & 0x0100) != 0
 				? unchecked((int)value) : unchecked((short)value);
 			var displacement = (add.Opcode & 0xF000) == 0x9000 ? -(long)operand : operand;
-			if (displacement is < short.MinValue or > short.MaxValue) continue;
 			var address = (add.Opcode >> 9) & 7;
+			if (copy == null && index > 0 && TryCombineAddressLiteral(instructions, index - 1, index + 1,
+				unchecked((int)displacement), address, dataflow)) return true;
+			if (displacement is < short.MinValue or > short.MaxValue) continue;
 			var sourceAddress = copy is { } addressCopy ? addressCopy.Opcode & 7 : address;
 			_buffer.WriteWord(load.Offset, 0x41E8 | (address << 9) | sourceAddress);
 			_buffer.WriteWord(load.Offset + 2, unchecked((ushort)(short)displacement));

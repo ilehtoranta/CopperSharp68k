@@ -179,6 +179,110 @@ internal static partial class M68kMachineOptimizer
 		return result;
 	}
 
+	// A straight-line callee that writes every byte before any read
+	// can initialize a private frame home. Keep both initializations if
+	// the address escapes earlier, the callee reads, or padding remains.
+	internal static bool RemoveRedundantLocalClear(M68kMachineFunction f, CompilationModule module,
+		IReadOnlyDictionary<CilMethodIdentity, M68kMachineFunction> functions,
+		IReadOnlyDictionary<CilMethodIdentity, List<FieldWrite>> writers)
+	{
+		if (f.LocalHomes.Count != 1 || f.HasDynamicStackAllocation || f.HasExceptionHandlers ||
+			f.ExceptionRegions.Count != 0 || f.SourceMethod is not { } method ||
+			f.ArgumentHomes.Count != 0 || f.Values.Values.Any(v => v.IsGcReference)) return false;
+		var home = f.LocalHomes.Values.Single();
+		if (home.Size is not (4 or 8 or 12 or 16) || home.HasGcReferences ||
+			!f.LocalHomes.ContainsKey(home.Index) || (uint)home.Index >= method.Locals.Length) return false;
+		var entry = f.Blocks[0];
+		if (entry.Id != f.EntryBlockId || entry.Predecessors.Count != 0 || entry.Phis.Count != 0)
+			return false;
+		var addresses = new HashSet<int>();
+		var constants = new HashSet<int>();
+		int covered = 0;
+		M68kArithmeticFrameMemory? memory = null;
+		M68kMachineInstruction? clear = null;
+		foreach (var op in entry.Instructions)
+		{
+			if (op.SourceInstruction?.IsVolatile == true || op.TransportsManagedByrefOwner ||
+				op.RequiresLiveCallerFrame || (op.MemoryEffect & M68kMachineMemoryEffect.Volatile) != 0)
+				return false;
+			if (op is { Operation: Op.LocalAddress, Definitions: [var pointer] } &&
+				op.ArgumentIndex == home.Index && op.MemoryOffset == 0)
+			{
+				addresses.Add(pointer);
+				continue;
+			}
+			if (op.Operation == Op.Copy && op.MemoryEffect == M68kMachineMemoryEffect.Write &&
+				op.Uses is [var input] && !addresses.Contains(input) && IsPlainInteger(f, CountValue(op))) continue;
+			if (op.MemoryEffect == M68kMachineMemoryEffect.None && !op.IsSafepoint && !op.MayThrow &&
+				op.LogicalCall == null && op.ExactMemoryAccesses.IsDefaultOrEmpty)
+			{
+				if (op.Operation == Op.Argument) continue;
+				if (op.Operation == Op.Constant && op.Definitions is [var literal])
+				{
+					constants.Add(literal);
+					continue;
+				}
+				if (op.Operation is Op.Shift or Op.Convert && op.Uses.All(v => !addresses.Contains(v)) &&
+					op.SourceInstruction?.OpCode is { } code &&
+					(code == OpCodes.Shr_Un || code == OpCodes.Conv_U2)) continue;
+				if (op is { Operation: Op.Copy, Uses: [var src], Definitions: [var dst], Immediate: null })
+				{
+					if (addresses.Contains(src)) addresses.Add(dst);
+					if (constants.Contains(src)) constants.Add(dst);
+					continue;
+				}
+			}
+			if (op.Operation == Op.AggregateIndirectInitialize && clear == null && covered == 0 && op.MemoryOffset == 0 &&
+				op.Uses is [var dest] && addresses.Contains(dest) &&
+				op.SourceInstruction is { OpCode: var init, Operand: int token } && init == OpCodes.Initobj &&
+				(op.Origin == null || op.Origin.SourceMethodIdentity == method.Identity) &&
+				module.TryGetIndirectInitializeLayout(module.ResolveTypeToken(token, method, op.IlOffset),
+					method.ModuleName, out var layout) && layout.Size == home.Size)
+			{
+				clear = op;
+				continue;
+			}
+			if (op is { Operation: Op.Store, Uses: [var owner, var value],
+				MemoryEffect: M68kMachineMemoryEffect.Write, MemorySize: 0, MemoryOffset: 0 } &&
+				addresses.Contains(owner) && !addresses.Contains(value) &&
+				op.SourceInstruction?.OpCode == OpCodes.Stfld && IsBitInteger(f.Values[value].Kind))
+			{
+				memory ??= new(f, module, entry.Instructions.Where(i => i.Definitions.Length == 1)
+					.ToDictionary(i => i.Definitions[0]));
+				if (!memory.TryField(op, out int offset, out int size) || size is not (1 or 2 or 4) ||
+					offset < 0 || offset > home.Size - size) return false;
+				covered |= ((1 << size) - 1) << offset;
+				if (covered == (1 << home.Size) - 1) return Discard();
+				continue;
+			}
+			if (op.Operation != Op.Call) return false;
+			// A guest read has no pointer to an unexposed local.
+			if (M68kMachineModuleOptimizer.IsFixedAddressRead(op, module) &&
+				op.Uses is [var addr] && constants.Contains(addr)) continue;
+			if (DirectTarget(op) is not { } target ||
+				!writers.TryGetValue(target, out var writes) || !functions.TryGetValue(target, out var callee) ||
+				callee.Blocks is not [var body] || body.Instructions.Any(i => i.Operation == Op.Load ||
+					(i.MemoryEffect & M68kMachineMemoryEffect.Read) != 0)) return false;
+			var args = op.LogicalCall!.ArgumentValueIds;
+			foreach (var write in writes)
+			{
+				if ((uint)write.Argument >= args.Length || !addresses.Contains(args[write.Argument]) ||
+					(uint)write.Offset > home.Size - 4 || write.Size != 4) return false;
+				covered |= 15 << write.Offset;
+			}
+			return covered == (1 << home.Size) - 1 && Discard();
+		}
+		return false;
+
+		bool Discard()
+		{
+			if (clear == null && !home.Initialize) return false;
+			if (clear != null) entry.Instructions.Remove(clear);
+			f.LocalHomes[home.Index] = home with { Initialize = false };
+			return true;
+		}
+	}
+
 	internal static bool ForwardAcrossCalls(M68kMachineFunction f, CompilationModule module,
 		IReadOnlySet<CilMethodIdentity> readOnly, IReadOnlyDictionary<CilMethodIdentity, List<FieldWrite>> writers)
 	{

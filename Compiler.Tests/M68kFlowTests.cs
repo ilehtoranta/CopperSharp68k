@@ -98,7 +98,7 @@ public sealed class M68kFlowTests(ITestOutputHelper output)
     [Theory]
     [CpuBudget(28, 656, 28, 117, 28, 76, 28, 76, nameof(FlowFixture.Loop))]
     [CpuBudget(78, 320, 78, 52, 78, 29, 78, 29, nameof(FlowFixture.Pressure))]
-    [CpuBudget(30, 110, 30, 23, 30, 11, 30, 11, nameof(FlowFixture.Diamond))]
+    [CpuBudget(24, 94, 24, 18, 24, 9, 24, 9, nameof(FlowFixture.Diamond))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()

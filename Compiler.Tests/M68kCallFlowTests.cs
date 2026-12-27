@@ -19,7 +19,7 @@ public sealed class M68kCallFlowTests(ITestOutputHelper output)
     [CpuBudget(24, 94, 24, 20, 24, 8, 24, 8, nameof(CallFlowFixture.Sink))]
     [CpuBudget(20, 890, 20, 172, 20, 101, 20, 101, nameof(CallFlowFixture.Sum))]
     [CpuBudget(26, 100, 28, 22, 26, 10, 26, 10, nameof(CallFlowFixture.Swap))]
-    [CpuBudget(30, 2842, 30, 596, 30, 264, 30, 264, nameof(CallFlowFixture.NonTail))]
+    [CpuBudget(12, 56, 12, 11, 12, 4, 12, 4, nameof(CallFlowFixture.NonTail))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()
@@ -31,7 +31,7 @@ public sealed class M68kCallFlowTests(ITestOutputHelper output)
             ExceptionMode = M68kExceptionMode.Yolo, Hunk = new() { IncludeSymbols = false }
         });
         output.WriteLine($"ASM {target} {name} {Convert.ToHexString(image.Code)}");
-        M68kBudgetChecks.AssertAllocation(image, savedBytes: name is nameof(CallFlowFixture.NonTail) or
+        M68kBudgetChecks.AssertAllocation(image, savedBytes: name is
             nameof(CallFlowFixture.Swap) or nameof(CallFlowFixture.Sum) ? 4 : 0);
         Assert.InRange(image.Code.Length, 1, bytes);
         var bus = new TestBus(0x100000);
@@ -50,11 +50,12 @@ public sealed class M68kCallFlowTests(ITestOutputHelper output)
             };
             Check((int)x, (int)y, expected);
         }
-        if (name == nameof(CallFlowFixture.Swap))
+        if (name is nameof(CallFlowFixture.Swap) or nameof(CallFlowFixture.NonTail))
         {
-            // The original tail count is a full unsigned longword.
+            // Both the parity and the offset use the original unsigned count.
             foreach (uint n in new uint[] { 0x10000, 0x10001, 0x80000000, uint.MaxValue })
-                Check(51, unchecked((int)n), (n & 1) == 0 ? 51u : ~51u);
+                Check(51, unchecked((int)n), name == nameof(CallFlowFixture.NonTail) ?
+                    unchecked(51u + n) : (n & 1) == 0 ? 51u : ~51u);
         }
         output.WriteLine($"BENCH {target} {name} {image.Code.Length} {peak}");
         Assert.InRange(peak, 1, cycles);
@@ -67,16 +68,15 @@ public sealed class M68kCallFlowTests(ITestOutputHelper output)
             cpu.Reset(0x10000 + image.EntryPoint, 0x18000);
             for (int r = 0; r < 8; r++) cpu.State.D[r] = 0xCAFE0000u + (uint)r;
             uint low = 0x18000;
-            int steps = name == nameof(CallFlowFixture.Swap) ? 128 : 2500 + 80 * n;
+            int steps = name is nameof(CallFlowFixture.Swap) or nameof(CallFlowFixture.NonTail)
+                ? 128 : 2500 + 80 * n;
             for (int k = 0; k < steps && cpu.State.ProgramCounter != 0x1000; k++)
             {
                 cpu.ExecuteInstruction();
                 low = Math.Min(low, cpu.State.A[7]);
             }
-            if (name is nameof(CallFlowFixture.Sum) or nameof(CallFlowFixture.Swap))
+            if (name != nameof(CallFlowFixture.Keep))
                 Assert.Equal(0x18000u, low); // All argument reads run in place.
-            if (name == nameof(CallFlowFixture.NonTail) && n == 32)
-                Assert.True(low < 0x17FF0u);
             Assert.Equal(0x1000u, cpu.State.ProgramCounter);
             Assert.Equal(0x18004u, cpu.State.A[7]);
             Assert.Equal(expected, cpu.State.D[0]);

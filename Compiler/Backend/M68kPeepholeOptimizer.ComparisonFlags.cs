@@ -35,6 +35,21 @@ internal sealed partial class M68kPeepholeOptimizer
         }
         var guard = code[j];
         int begin = first.Offset, next = guard.Offset + guard.Length;
+        // A register Scc only consumes NZVC and replaces its low byte.
+        // SUBQ supplies the same comparison and frees the mask register
+        // when the original destination and the extra X write are dead.
+        if ((guard.Opcode & 0xF0F8) == 0x50C0 && PlainOperand(guard) &&
+            (guard.Opcode >> 8 & 15) > 1 && CanFoldOperands(code[j - 1], guard) &&
+            flow.TryGetFacts(guard.Offset, out var set) &&
+            (set.LiveConditionsAfter & M68kConditionCodeSet.Extend) == 0 &&
+            BitsAreUnobserved(flow, code, j + 1, dest,
+                (guard.Opcode & 7) == dest ? 0xFFFFFF00 : uint.MaxValue, generatedOnly: false) &&
+            (temp < 0 || BitsAreUnobserved(flow, code, j + 1, temp,
+                (guard.Opcode & 7) == temp ? 0xFFFFFF00 : uint.MaxValue, generatedOnly: false)) &&
+            !RisksLoopPadding(next, guard.Offset - begin - 2) &&
+            !_assembler.HasRequestedAlignmentInRange(begin + 1, next))
+            return ReplaceRegisterSequence(begin, guard.Offset, [0x5180 | (amount & 7) << 9 | dest], null);
+
         if (guard.Kind != M68kInstructionKind.ConditionalBranch || (guard.Opcode >> 8) is < 0x62 or > 0x65 ||
             guard.TargetOffset is not int target || target <= next || !TryGetBranch(guard.Offset, out _) ||
             !guard.IsDecoded || HasInternalLabel(guard) || HasAddressFixup(guard) ||

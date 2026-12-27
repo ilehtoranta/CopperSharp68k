@@ -466,6 +466,7 @@ internal static partial class M68kMachineModuleOptimizer
 						function,
 						CanonicalOwners: annotation.CanonicalOwners));
 				var forwarded = M68kMachineOptimizer.ForwardAcrossCalls(function, module, readOnly, writers);
+				forwarded |= M68kMachineOptimizer.RemoveRedundantLocalClear(function, module, functions, writers);
 				var reused = M68kMachineOptimizer.ReusePureCalls(function, pure);
 				if (!M68kMachineOptimizer.HoistPureCalls(function, pure) && !reused && !forwarded && !promotion.Changed)
 				{
@@ -736,8 +737,8 @@ internal static partial class M68kMachineModuleOptimizer
 					!caller.HasExceptionHandlers && !caller.HasDynamicStackAllocation &&
 					!caller.Values.Values.Any(v => v.IsGcReference);
 				bool fixedRead = !tinyMemoryOnly && bodyIdentity == targetIdentity && fixedReads.Contains(bodyIdentity) &&
-					block.LoopDepth == 0 && caller.Blocks.Count(b => b.LoopDepth != 0) <= 2 &&
-					caller.LocalHomes.Count == 0 && caller.ArgumentHomes.Count == 0 &&
+					caller.ArgumentHomes.Count == 0 &&
+					CanEmbedFixedRead(caller, block, module, fixedReads) &&
 					!caller.HasExceptionHandlers && !caller.HasDynamicStackAllocation &&
 					!caller.Values.Values.Any(v => v.IsGcReference);
 				if (!TryGetScalarInlineBody(
