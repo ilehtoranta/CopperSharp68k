@@ -7,6 +7,50 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kAssembler
 {
+	private HunkFunctionTableLayout? FoldPackedBooleanMasks(HunkFunctionTableLayout packed)
+	{
+		var entries = GetInstructionRewriteDestinations();
+		entries.UnionWith(_labels.Where(label => !IsIlLabel(label.Key)).Select(label => label.Value));
+		var operands = _addresses.Select(address => address.Offset)
+			.Concat(_pcRelative.Select(fixup => fixup.DisplacementOffset)).ToHashSet();
+		var code = GetExecutableInstructionStream();
+		var cuts = new List<(int Offset, int Count)>();
+		for (var i = 2; i < code.Count; i++)
+		{
+			var set = code[i - 2];
+			var neg = code[i - 1];
+			var mask = code[i];
+			var reg = set.Opcode & 7;
+			if (!set.IsDecoded || !neg.IsDecoded || !mask.IsDecoded ||
+				set.Offset <= packed.Slot || mask.Offset + 6 > packed.Method ||
+				set.Length != 2 || neg.Length != 2 || mask.Length != 6 ||
+				set.Offset + 2 != neg.Offset || neg.Offset + 2 != mask.Offset ||
+				(set.Opcode & 0xF0F8) != 0x50C0 || neg.Opcode != (0x4400 | reg) ||
+				mask.Opcode != (0x0280 | reg) || _buffer.ReadLong(mask.Offset + 2) != 255 ||
+				TryGetInstructionEffects(set.Offset, out _) || TryGetInstructionEffects(neg.Offset, out _) ||
+				TryGetInstructionEffects(mask.Offset, out _))
+				continue;
+
+			var safe = true;
+			for (var offset = neg.Offset; offset < mask.Offset + 6; offset += 2)
+				if (entries.Contains(offset) || operands.Contains(offset)) safe = false;
+			if (safe) cuts.Add((mask.Offset + 4, 2));
+		}
+		if (cuts.Count == 0 || RemovePackedInstructions(packed, cuts, 2,
+			nameof(M68kCodeSizeOptions.PlaceHunkCallTargets)) is not { } adjusted) return null;
+
+		// Scc followed by NEG.B leaves exactly 0 or 1. Sign extension
+		// therefore zero-extends too, with identical NZVC and unchanged X.
+		for (var i = 0; i < cuts.Count; i++)
+		{
+			var offset = cuts[i].Offset - 4 - 2 * i;
+			var reg = _buffer.ReadWord(offset) & 7;
+			_buffer.WriteWord(offset, 0x4880 | reg);
+			_buffer.WriteWord(offset + 2, 0x48C0 | reg);
+		}
+		return adjusted;
+	}
+
 	private HunkFunctionTableLayout? FoldPackedUnsignedLoads(HunkFunctionTableLayout packed)
 	{
 		var entries = GetInstructionRewriteDestinations();

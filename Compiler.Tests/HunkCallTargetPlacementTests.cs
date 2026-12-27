@@ -144,6 +144,21 @@ public sealed class HunkCallTargetPlacementTests
 		Assert.Equal(new ushort[] { 0x7200, 0x322B, 0xFFF8, 0x4A81, 0x4E75 }, code[..5]);
 	}
 
+	[Theory]
+	[InlineData(0x56C3, 0x4403, 255, false, true)]
+	[InlineData(0x57C3, 0x4403, 255, true, false)]
+	[InlineData(0x56C2, 0x4403, 255, false, false)]
+	[InlineData(0x56C3, 0x4402, 255, false, false)]
+	[InlineData(0x1602, 0x4403, 255, false, false)]
+	[InlineData(0x56C3, 0x4403, 254, false, false)]
+	public void ExtendsOnlyProvenBooleanBytes(int set, int neg, int mask, bool entry, bool folded)
+	{
+		var words = LinkWords([0x4E71, 0x4E71, (ushort)set, (ushort)neg],
+			[0x0283, 0, (ushort)mask], entry);
+		Assert.Equal(folded ? new ushort[] { 0x4883, 0x48C3, 0x4E75 }
+			: new ushort[] { 0x0283, 0, (ushort)mask }, words[2..]);
+	}
+
 	private static int LinkSequence(int first, int middle, int last, bool entry) =>
 		LinkSequence([(ushort)first, (ushort)middle], [(ushort)last], entry);
 
@@ -548,10 +563,11 @@ public sealed class HunkCallTargetPlacementTests
 	}
 
 	[Theory]
-	[InlineData(false, false)]
-	[InlineData(true, false)]
-	[InlineData(true, true)]
-	public void PackedHunkMovesALateCallerEarlierWithoutBreakingItsIncomingBranch(bool singleCall, bool exchange)
+	[InlineData(false, false, false)]
+	[InlineData(true, false, false)]
+	[InlineData(true, true, false)]
+	[InlineData(true, false, true)]
+	public void PackedHunkMovesALateCallerEarlierWithoutBreakingItsIncomingBranch(bool singleCall, bool exchange, bool afterCopy)
 	{
 		const string caller = "method:caller";
 		const string first = "first";
@@ -590,7 +606,13 @@ public sealed class HunkCallTargetPlacementTests
 			a.Mark("pinned");
 			a.EmitWord(0x4E75);
 		}
-		CloseMethodAt(0x11800 - 2, "method:before-caller");
+		if (afterCopy)
+		{
+			Pad(0x11800 - 2);
+			a.Mark("generated:hunk-far-call-leaf:previous");
+			a.EmitWord(0x4E75);
+		}
+		else CloseMethodAt(0x11800 - 2, "method:before-caller");
 		a.Mark(caller);
 		a.EmitJsr(first, external: false);
 		if (!singleCall) a.EmitJsr(second, external: false);

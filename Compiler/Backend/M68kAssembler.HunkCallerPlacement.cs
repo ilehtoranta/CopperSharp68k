@@ -115,10 +115,11 @@ internal sealed partial class M68kAssembler
 	}
 
 	private HunkFunctionTableLayout? TryMovePackedCallerEarlier(HunkFunctionTableLayout layout, int sizeLimit,
-		bool singleCallOnly = false)
+		bool singleCallOnly = false, bool includeCopyEnds = false)
 	{
-		var slots = SafeHunkCodeEnds(_buffer.DataStartOffset!.Value)
-			.Where(slot => slot > layout.Slot && slot < layout.Method).OrderDescending().ToArray();
+		var slots = includeCopyEnds ? GetPackedCodeBoundaries(layout).OrderDescending().ToArray() :
+			SafeHunkCodeEnds(_buffer.DataStartOffset!.Value)
+				.Where(slot => slot > layout.Slot && slot < layout.Method).OrderDescending().ToArray();
 		var boundaries = slots.ToHashSet();
 		var transfers = GetPackedHunkTransfers(layout).OrderBy(fixup => fixup.Offset).ToArray();
 		var callers = _labels.MethodEndLabelNames
