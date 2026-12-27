@@ -7,6 +7,58 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kAssembler
 {
+	private HunkFunctionTableLayout? FoldPackedStoreMasks(HunkFunctionTableLayout packed)
+	{
+		var entries = GetInstructionRewriteDestinations();
+		entries.UnionWith(_labels.Where(label => !IsIlLabel(label.Key)).Select(label => label.Value));
+		var operands = _addresses.Select(address => address.Offset)
+			.Concat(_pcRelative.Select(fixup => fixup.DisplacementOffset)).ToHashSet();
+		var code = GetExecutableInstructionStream();
+		var cuts = new List<(int Offset, int Count)>();
+		for (var i = 0; i + 2 < code.Count; i++)
+		{
+			var mask = code[i];
+			var start = mask.Offset;
+			if (!mask.IsDecoded || mask.Length != 6 || (mask.Opcode & 0xFFF8) != 0x0280 ||
+				start <= packed.Slot || entries.Contains(start) || entries.Contains(start + 2) ||
+				entries.Contains(start + 4) || operands.Contains(start + 2) || operands.Contains(start + 4) ||
+				TryGetInstructionEffects(start, out _))
+				continue;
+
+			// A byte/word store through An observes only the retained bits
+			// and replaces NZVC. Both ANDI and MOVE leave X unchanged.
+			var reg = mask.Opcode & 7;
+			var store = code[i + 1];
+			var width = _buffer.ReadLong(start + 2) switch { 255 => 0x1000, 65535 => 0x3000, _ => 0 };
+			if (width == 0 || !store.IsDecoded || store.Offset != start + 6 ||
+				(store.Opcode & 0xF03F) != (width | reg) || ((store.Opcode >> 6) & 7) is not (2 or 5) ||
+				TryGetInstructionEffects(store.Offset, out _))
+				continue;
+
+			// Follow only address-register copies until a complete write to
+			// Dn. Indexed addressing could read Dn, so exclude it throughout.
+			var next = store.Offset + store.Length;
+			for (var j = i + 2; j < code.Count; j++)
+			{
+				var write = code[j];
+				if (!write.IsDecoded || write.Offset != next || next >= packed.Method ||
+					TryGetInstructionEffects(next, out _)) break;
+				var op = write.Opcode;
+				if ((op & 0xF1F8) == 0x2048)
+				{
+					next += write.Length;
+					continue;
+				}
+				if (((op >> 9) & 7) == reg && ((op & 0xF100) == 0x7000 ||
+					((op & 0xF1C0) == 0x2000 && (op & 63) != reg && ((op >> 3) & 7) <= 5)))
+					cuts.Add((start, 6));
+				break;
+			}
+		}
+		return cuts.Count == 0 ? null : RemovePackedInstructions(packed, cuts, 6,
+			nameof(M68kCodeSizeOptions.PlaceHunkCallTargets));
+	}
+
 	private HunkFunctionTableLayout? FoldPackedRegisterMasks(HunkFunctionTableLayout packed)
 	{
 		const int instructionBytes = 6;
