@@ -76,6 +76,22 @@ public sealed class HunkCallTargetPlacementTests
 			[(ushort)neg, (ushort)and, 0, (ushort)mask], entry));
 	}
 
+	[Theory]
+	[InlineData(0xB5FC, 0, false, 0xB4FC)]
+	[InlineData(0xB5FC, -32768, false, 0xB4FC)]
+	[InlineData(0xB5FC, 32767, false, 0xB4FC)]
+	[InlineData(0xB5FC, 32768, false, 0xB5FC)]
+	[InlineData(0xB5FC, -32769, false, 0xB5FC)]
+	[InlineData(0xB5FC, 0, true, 0xB5FC)]
+	[InlineData(0x227C, -1, false, 0x327C)]
+	[InlineData(0x227C, 65535, false, 0x227C)]
+	[InlineData(0x223C, 0, false, 0x223C)] // MOVE.L to D1
+	public void NarrowsOnlySignExtendedAddressImmediates(int op, int value, bool entry, int expected)
+	{
+		Assert.Equal(expected, LinkSequence([0x4E71, 0x4E71, (ushort)op],
+			[unchecked((ushort)(value >> 16)), unchecked((ushort)value)], entry));
+	}
+
 	private static int LinkSequence(int first, int middle, int last, bool entry) =>
 		LinkSequence([(ushort)first, (ushort)middle], [(ushort)last], entry);
 
