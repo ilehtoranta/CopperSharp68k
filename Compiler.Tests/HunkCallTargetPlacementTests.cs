@@ -145,9 +145,10 @@ public sealed class HunkCallTargetPlacementTests
 	}
 
 	[Theory]
-	[InlineData(false)]
-	[InlineData(true)]
-	public void MovesTheTargetOfASingleLongHunkCall(bool forward)
+	[InlineData(false, false)]
+	[InlineData(true, false)]
+	[InlineData(true, true)]
+	public void MovesTheTargetOfASingleLongHunkCall(bool forward, bool exchange)
 	{
 		const string target = "method:target";
 		const string caller = "caller";
@@ -178,6 +179,13 @@ public sealed class HunkCallTargetPlacementTests
 		if (forward)
 		{
 			FenceAt(0x11000, "method:landing");
+			if (exchange)
+			{
+				a.Mark("method:swap");
+				Pad(0x11006);
+				a.EmitWord(0x4E75);
+				a.Mark("method:swap:end");
+			}
 			EmitTargetAt(0x19000);
 			Pad(0x1A000);
 			EmitLeaf(copy);
@@ -222,11 +230,13 @@ public sealed class HunkCallTargetPlacementTests
 		void EmitTargetAt(int offset)
 		{
 			FenceAt(offset, "method:before-target");
+			// A second entry in a closed range cannot move independently.
+			if (exchange) a.Mark("method:range");
 			a.Mark(target);
 			if (forward) a.EmitBsr(copy);
 			a.EmitWord(0x7001);
 			a.EmitWord(0x4E75);
-			a.Mark(target + ":end");
+			a.Mark(exchange ? "method:range:end" : target + ":end");
 		}
 
 		void FenceAt(int end, string label)

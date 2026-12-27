@@ -8,7 +8,8 @@ namespace CopperSharp.Compiler.Backend;
 internal sealed partial class M68kAssembler
 {
 	private HunkFunctionTableLayout? TryExchangePackedTransfer(HunkFunctionTableLayout layout, bool moveTarget,
-		int sizeLimit, bool includeShortRelocations, int span)
+		int sizeLimit, bool includeShortRelocations, int span,
+		IReadOnlyDictionary<string, string>? originals = null)
 	{
 		const int tolerance = 128;
 		var slots = GetPackedCodeBoundaries(layout);
@@ -34,6 +35,14 @@ internal sealed partial class M68kAssembler
 		var crossing = _branches.Select(branch => (Source: branch.OpcodeOffset, Target: _labels[branch.Target]))
 			.Where(edge => RangeIndex(edge.Source) != RangeIndex(edge.Target))
 			.OrderByDescending(edge => Math.Abs(edge.Target - edge.Source)).ToArray();
+		// A move can take a word call out of reach of its leaf copy while
+		// bringing the original into reach. Keep byte branches unchanged.
+		var alternatives = new Dictionary<int, string>();
+		if (originals is not null)
+			foreach (var branch in _branches)
+				if (_buffer.ReadWord(branch.OpcodeOffset) is 0x6100 or 0x6000 &&
+					originals.TryGetValue(branch.Target, out var original))
+					alternatives[branch.OpcodeOffset] = original;
 		var byteBranches = crossing.Where(edge =>
 		{
 			var opcode = _buffer.ReadWord(edge.Source);
@@ -47,6 +56,8 @@ internal sealed partial class M68kAssembler
 			var reach = 32768 + 2 * calls.Count();
 			bool Inside(int offset) => offset >= start && offset < end;
 			var incident = crossing.Where(edge => Inside(edge.Source) || Inside(edge.Target)).ToArray();
+
+			if (originals is not null && !incident.Any(edge => alternatives.ContainsKey(edge.Source))) continue;
 
 			// A straight move shifts every intervening word branch. Exchanging
 			// similar-sized ranges limits the shift to their size difference.
@@ -74,8 +85,17 @@ internal sealed partial class M68kAssembler
 					var shift = lateEnd - late;
 					var exchange = new HunkMethodMove(early + shift, earlyEnd + shift, lateEnd);
 					int Place(int offset) => layout.Place(exchange.Place(move.Place(offset)));
-					bool Unreachable((int Source, int Target) edge) =>
-						Math.Abs(Place(edge.Target) - Place(edge.Source) - 2) > reach;
+					Dictionary<int, string>? redirects = null;
+					bool Unreachable((int Source, int Target) edge)
+					{
+						var origin = Place(edge.Source) + 2;
+						if (Math.Abs(Place(edge.Target) - origin) <= reach) return false;
+						if (!Inside(edge.Source) || !alternatives.TryGetValue(edge.Source, out var label) ||
+							Math.Abs(Place(_labels[label]) - origin) > reach) return true;
+						redirects ??= [];
+						redirects[edge.Source] = label;
+						return false;
+					}
 					if (incident.Any(Unreachable)) continue;
 					var shortened = calls.Where(call => Place(_labels[call.Target]) - Place(call.Offset)
 						is >= short.MinValue and <= short.MaxValue).ToArray();
@@ -85,7 +105,8 @@ internal sealed partial class M68kAssembler
 						!FitsByte(Place(branch.Target) - Place(branch.Source) - 2))
 						.ToDictionary(branch => branch.Source, _ => false);
 					if (TryRewritePackedHunkLayout(layout, widths, exchange, null, sizeLimit, shortened,
-						callerMove: move, allowShortRelocationSavings: includeShortRelocations) is { } placed)
+						callerMove: move, allowShortRelocationSavings: includeShortRelocations,
+						retargetedBranches: redirects) is { } placed)
 						return placed;
 				}
 			}
