@@ -152,7 +152,7 @@ public sealed class M68kTraversalTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(24, 2488, 26, 654, 24, 262, 24, 262, nameof(TraversalFixture.SumOr))]
+    [CpuBudget(24, 2488, 26, 653, 24, 262, 24, 262, nameof(TraversalFixture.SumOr))]
     [CpuBudget(30, 2512, 38, 596, 30, 264, 30, 264, nameof(TraversalFixture.SumXor))]
     [CpuBudget(30, 2512, 38, 596, 30, 264, 30, 264, nameof(TraversalFixture.OrXor))]
     [CpuBudget(26, 2236, 26, 653, 26, 263, 26, 263, nameof(TraversalFixture.SumByte))]

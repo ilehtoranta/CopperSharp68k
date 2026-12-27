@@ -24,52 +24,68 @@ public sealed partial class CompilerExecutionTests
 		Assert.True(compact.Image.Length < baseline.Image.Length);
 		var helper = FindSharedUnwindHelper(compact.Code);
 		Assert.True(helper >= 0);
-		foreach (var mask in new ushort[] { 0, 1, (1 << 1) | (1 << 10),
-			(1 << 0) | (1 << 6) | (1 << 9),
-			(1 << 0) | (1 << 2) | (1 << 5) | (1 << 6) | (1 << 9) | (1 << 10), 0x7ff })
-		foreach (var model in new[] { M68kCpuModel.M68000, M68kCpuModel.M68020, M68kCpuModel.M68040 })
+		int helperBytes = compact.Code.AsSpan(helper).IndexOf(new byte[] { 0x4E, 0x75 }) + 2;
+		// One limit for each possible number of saved registers. The first
+		// three use the reversed scalar layout, the remaining masks use MOVEM.
 		foreach (uint load in new uint[] { 0x10000, 0x20000 })
-		foreach (var frameBytes in new[] { 0, 16, 65536 })
-		foreach (var initialX in new[] { false, true })
 		{
-			const uint descriptor = 0x50000, context = 0x51000, frame = 0x52000;
 			var bus = LoadApplicationSizeHunk(compact.Image, load, 0x40000);
-			var count = System.Numerics.BitOperations.PopCount((uint)mask);
-			bus.WriteLong(descriptor, (uint)frameBytes);
-			bus.WriteLong(descriptor + 4, (uint)(count * 4));
-			bus.WriteLong(descriptor + 8, mask);
-			var expected = new uint[11];
-			var rank = 0;
-			for (var index = 0; index < expected.Length; index++)
+			foreach (var (model, bytes, cycles) in new[]
 			{
-				expected[index] = 0x1100_0000u + (uint)index;
-				if ((mask & (1 << index)) != 0)
+				(M68kCpuModel.M68000, 52, new[] { 610, 636, 662, 670, 696, 722, 748, 774, 800, 826, 852, 878 }),
+				(M68kCpuModel.M68020, 52, new[] { 197, 201, 205, 207, 211, 215, 219, 223, 227, 231, 235, 239 }),
+				(M68kCpuModel.M68040, 52, new[] { 57, 59, 61, 60, 62, 64, 66, 68, 70, 72, 74, 76 }),
+				(M68kCpuModel.M68060, 52, new[] { 57, 59, 61, 60, 62, 64, 66, 68, 70, 72, 74, 76 })
+			})
+			foreach (var mask in new ushort[] { 0, 1, (1 << 1) | (1 << 10),
+				(1 << 0) | (1 << 6) | (1 << 9), 0x0F, 0x1F,
+				(1 << 0) | (1 << 2) | (1 << 5) | (1 << 6) | (1 << 9) | (1 << 10),
+				0x7F, 0xFF, 0x1FF, 0x3FF, 0x7FF })
+			foreach (var frameBytes in new[] { 0, 16, 65536 })
+			foreach (var initialX in new[] { false, true })
+			{
+				const uint descriptor = 0x50000, context = 0x51000, frame = 0x52000;
+				bus.Memory.AsSpan((int)frame + frameBytes, 44).Clear();
+				var count = System.Numerics.BitOperations.PopCount((uint)mask);
+				bus.WriteLong(descriptor, (uint)frameBytes);
+				bus.WriteLong(descriptor + 4, (uint)(count * 4));
+				bus.WriteLong(descriptor + 8, mask);
+				var expected = new uint[11];
+				var rank = 0;
+				for (var index = 0; index < expected.Length; index++)
 				{
-					expected[index] = 0x2200_0000u + (uint)index;
-					var savedIndex = count < 3 ? count - 1 - rank : rank;
-					bus.WriteLong(frame + (uint)frameBytes + (uint)(savedIndex * 4), expected[index]);
-					rank++;
+					expected[index] = 0x1100_0000u + (uint)index;
+					if ((mask & (1 << index)) != 0)
+					{
+						expected[index] = 0x2200_0000u + (uint)index;
+						var savedIndex = count < 3 ? count - 1 - rank : rank;
+						bus.WriteLong(frame + (uint)frameBytes + (uint)(savedIndex * 4), expected[index]);
+						rank++;
+					}
+					bus.WriteLong(context + 24 + (uint)(index * 4), 0x1100_0000u + (uint)index);
 				}
-				bus.WriteLong(context + 24 + (uint)(index * 4), 0x1100_0000u + (uint)index);
+				Execute(bus, model, load + (uint)helper, maxInstructions: 1_000,
+					initialize: state => {
+						state.A[0] = descriptor;
+						state.A[1] = frame;
+						state.D[1] = context;
+						for (var index = 0; index < 6; index++) state.D[index + 2] = 0x3300_0000u + (uint)index;
+						for (var index = 0; index < 4; index++) state.A[index + 2] = 0x4400_0000u + (uint)index;
+						state.A[6] = context; // The dispatcher keeps the active context here.
+						state.StatusRegister = (ushort)((state.StatusRegister & ~0x0010) |
+							(initialX ? 0x0010 : 0));
+					}, afterReturn: state => {
+						for (var index = 0; index < 6; index++) Assert.Equal(expected[index], state.D[index + 2]);
+						for (var index = 0; index < 5; index++) Assert.Equal(expected[index + 6], state.A[index + 2]);
+						for (var index = 0; index < 11; index++)
+							Assert.Equal(expected[index], bus.ReadLong(context + 24 + (uint)(index * 4)));
+						Assert.Equal(context, state.D[1]);
+						Assert.InRange(helperBytes, 2, bytes);
+						Assert.InRange(state.Cycles, 1L, cycles[count]);
+						Assert.Equal(StackPointer + 4, state.A[7]);
+						Assert.Equal(initialX ? 0x0010 : 0, state.StatusRegister & 0x0010);
+					});
 			}
-			Execute(bus, model, load + (uint)helper, maxInstructions: 1_000,
-				initialize: state => {
-					state.A[0] = descriptor;
-					state.A[1] = frame;
-					state.D[1] = context;
-					for (var index = 0; index < 6; index++) state.D[index + 2] = 0x3300_0000u + (uint)index;
-					for (var index = 0; index < 5; index++) state.A[index + 2] = 0x4400_0000u + (uint)index;
-					state.StatusRegister = (ushort)((state.StatusRegister & ~0x0010) |
-						(initialX ? 0x0010 : 0));
-				}, afterReturn: state => {
-					for (var index = 0; index < 6; index++) Assert.Equal(expected[index], state.D[index + 2]);
-					for (var index = 0; index < 5; index++) Assert.Equal(expected[index + 6], state.A[index + 2]);
-					for (var index = 0; index < 11; index++)
-						Assert.Equal(expected[index], bus.ReadLong(context + 24 + (uint)(index * 4)));
-					Assert.Equal(context, state.D[1]);
-					Assert.Equal(StackPointer + 4, state.A[7]);
-					Assert.Equal(initialX ? 0x0010 : 0, state.StatusRegister & 0x0010);
-				});
 		}
 	}
 
@@ -96,7 +112,7 @@ public sealed partial class CompilerExecutionTests
 			var helper = FindSharedUnwindHelper(result.Code);
 			if (!enabled) Assert.Equal(-1, helper);
 			else if (managedPool) Assert.True(helper >= 0);
-			foreach (var model in new[] { M68kCpuModel.M68000, M68kCpuModel.M68020, M68kCpuModel.M68040 })
+			foreach (var model in new[] { M68kCpuModel.M68000, M68kCpuModel.M68020, M68kCpuModel.M68040, M68kCpuModel.M68060 })
 			foreach (uint load in new uint[] { 0x10000, 0x20000 })
 			{
 				var helperCalls = 0;
@@ -133,10 +149,9 @@ public sealed partial class CompilerExecutionTests
 	private static int FindSharedUnwindHelper(byte[] code)
 	{
 		ReadOnlySpan<byte> signature = [
-			0x20, 0x28, 0x00, 0x08, // MOVE.L 8(A0),D0 mask
-			0x26, 0x10,             // MOVE.L (A0),D3
-			0xD3, 0xC3,             // ADDA.L D3,A1
-			0x26, 0x28, 0x00, 0x04, // MOVE.L 4(A0),D3
+			0x30, 0x28, 0x00, 0x0A, // MOVE.W 10(A0),D0
+			0xD3, 0xD0,             // ADDA.L (A0),A1
+			0x36, 0x28, 0x00, 0x06, // MOVE.W 6(A0),D3
 			0x74, 0x04,             // MOVEQ #4,D2
 			0x0C, 0x43, 0x00, 0x0C  // CMPI.W #12,D3
 		];

@@ -209,6 +209,41 @@ internal sealed partial class M68kPeepholeOptimizer
         return false;
     }
 
+    // Schedule a register copy before a load so the load supplies the
+    // exact N/Z/V/C result needed by TST. All three instructions preserve X.
+    private bool TryScheduleTestedLoad(IReadOnlyList<M68kEmittedInstruction> code, int i)
+    {
+        var load = code[i];
+        if (i + 2 >= code.Count || load.Length != 2 || (load.Opcode & 7) == 7) return false;
+        int testBase = (load.Opcode & 0xF1F8) switch
+        {
+            0x1010 => 0x4A00, // MOVE.B (An),Dn
+            0x3010 => 0x4A40,
+            0x2010 => 0x4A80,
+            _ => 0
+        };
+        if (testBase == 0) return false;
+
+        var copy = code[i + 1];
+        var test = code[i + 2];
+        int result = load.Opcode >> 9 & 7;
+        if (test.Opcode != (testBase | result) || test.Length != 2 || copy.Length != 2 ||
+            (copy.Opcode >> 9 & 7) == result) return false;
+        // A data source must not read the register just loaded. Only
+        // register sources and MOVEQ are independent of the memory read.
+        if ((copy.Opcode & 0xF100) != 0x7000 &&
+            (copy.Opcode & 0xF1F8) != 0x2008 &&
+            ((copy.Opcode & 0xF1F8) != 0x2000 || (copy.Opcode & 7) == result)) return false;
+        int end = test.Offset + 2;
+        if (!CanFoldOperands(load, copy) || !CanFoldOperands(copy, test) ||
+            _assembler.HasRequestedAlignmentInRange(load.Offset + 1, end) || RisksLoopPadding(end, 2)) return false;
+
+        _buffer.WriteWord(load.Offset, copy.Opcode);
+        _buffer.WriteWord(copy.Offset, load.Opcode);
+        _buffer.RemoveBytes(test.Offset, 2);
+        return true;
+    }
+
     // Run after loop recognition, keeping each memory access at its original width.
     private bool TryFoldAllocatedOperands(M68kInstructionDataflow flow)
     {
@@ -253,6 +288,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryFoldLoopStep(code, i, flow) ||
                 TryShareGuardedStep(code, i, flow) ||
                 TryFuseGuardedSubtract(code, i, flow) ||
+                TryScheduleTestedLoad(code, i) ||
                 TryTestBoundary(code, i, flow) ||
                 TryFoldSignBit(code, i, flow) ||
                 TryHoistBranchOperation(code, i, flow) ||
@@ -307,6 +343,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryCopyMaskedValue(code, i, flow) ||
                 TryMaskInPlace(code, i, flow) ||
                 TryUseWordQuotient(code, i, flow) ||
+                TryPackWordPair(code, i, flow) ||
                 TryDropSplitSwap(code, i, flow) ||
                 TryNarrowMaskResult(code, i, flow) ||
                 TryRemoveZeroSkip(code, i, flow) ||
@@ -333,6 +370,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryReturnGuardedResult(code, i, flow) ||
                 TryAssignSquareAccumulator(code, i, flow) ||
                 TryAssignPrefixResult(code, i, flow) ||
+                TryFoldAddressResult(code, i, flow) ||
                 TryAssignAddressAccumulator(code, i, flow) ||
                 TryAssignAddressAccumulator(code, i, flow, moveTemporary: true) ||
                 TryAssignSeedRegisters(code, i, flow) ||
@@ -448,7 +486,31 @@ internal sealed partial class M68kPeepholeOptimizer
         // First let literal masks become bit operations and narrow copies.
         for (int i = 0; i + 2 < code.Count; i++)
             if (TryFoldReadWithLiteral(code, i, flow)) return true;
+        if (_cpu == M68kCpuTarget.M68020)
+            for (int i = 0; i + 1 < code.Count; i++)
+                if (TryKeepAlignedAbsoluteRead(code, i, flow)) return true;
         return false;
+    }
+
+    // When the short form would introduce a NOP before a 68020 loop,
+    // a six-byte absolute read can replace MOVEA.W and the indirect
+    // read in place. It saves one or two cycles without moving the loop.
+    private bool TryKeepAlignedAbsoluteRead(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var address = code[i];
+        var read = code[i + 1];
+        int end = read.Offset + 2;
+        if ((address.Opcode & 0xF1FF) != 0x307C || !CanFoldShortAddressLoad(code, i, flow, afterLoops: true) ||
+            !RisksLoopPadding(end, 2) || _assembler.HasRequestedAlignmentInRange(address.Offset + 1, end) ||
+            !LeadsToAlignedLoop(code, i + 2, end, flow, requirePadding: false)) return false;
+
+        // Both MOVEA.W and the short absolute mode sign-extend the literal.
+        MoveLabelsToOffset(read.Offset, end, address.Offset);
+        _buffer.WriteWord(address.Offset, (read.Opcode & 0xFFC0) | 0x39);
+        _buffer.WriteWord(address.Offset + 2, (address.ExtensionWord & 0x8000) == 0 ? 0 : 0xFFFF);
+        _buffer.WriteWord(read.Offset, address.ExtensionWord);
+        return true;
     }
 
     // A short absolute read saves two modeled 68020 cycles, exactly
@@ -540,7 +602,11 @@ internal sealed partial class M68kPeepholeOptimizer
     }
 
     private bool ConsumesLoopPadding(IReadOnlyList<M68kEmittedInstruction> code, int first,
-        int previous, M68kInstructionDataflow flow)
+        int previous, M68kInstructionDataflow flow) =>
+        LeadsToAlignedLoop(code, first, previous, flow, requirePadding: true);
+
+    private bool LeadsToAlignedLoop(IReadOnlyList<M68kEmittedInstruction> code, int first,
+        int previous, M68kInstructionDataflow flow, bool requirePadding)
     {
         for (int n = first; n < code.Count && n <= first + 18; n++)
         {
@@ -548,7 +614,7 @@ internal sealed partial class M68kPeepholeOptimizer
             if (op.Offset != previous) return false;
             if (_assembler.HasRequestedAlignmentInRange(op.Offset, op.Offset + 1))
             {
-                if ((op.Offset & 2) == 0 && !_assembler.HasAlignmentPaddingAt(op.Offset)) return false;
+                if (requirePadding && (op.Offset & 2) == 0 && !_assembler.HasAlignmentPaddingAt(op.Offset)) return false;
                 for (int p = n; p < code.Count && p < n + 48; p++)
                 {
                     if (code[p].Kind == M68kInstructionKind.Dbcc && code[p].TargetOffset == op.Offset &&

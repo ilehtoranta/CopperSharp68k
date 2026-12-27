@@ -25,7 +25,7 @@ public sealed class M68kPrefixTests(ITestOutputHelper output)
     [CpuBudget(26, 2252, 28, 658, 26, 198, 26, 198, nameof(PrefixFixture.FixedDelta), -2, 4, "seed")]
     [CpuBudget(34, 2276, 36, 726, 34, 264, 34, 264, nameof(PrefixFixture.DecodeByte), 1, 1, "seed")]
     [CpuBudget(34, 2276, 36, 726, 34, 264, 34, 264, nameof(PrefixFixture.DecodeWord), 2, 2, "seed")]
-    [CpuBudget(32, 2020, 36, 664, 32, 200, 32, 200, nameof(PrefixFixture.DecodeSigned), -2, 2, "seed")]
+    [CpuBudget(32, 2020, 36, 663, 32, 200, 32, 200, nameof(PrefixFixture.DecodeSigned), -2, 2, "seed")]
     [CpuBudget(26, 2384, 26, 657, 26, 198, 26, 198, nameof(PrefixFixture.InPlace), 4, 4, "inplace")]
     [CpuBudget(30, 2260, 32, 723, 30, 263, 30, 263, nameof(PrefixFixture.DecodeInPlace), 1, 1, "inplace")]
     [CpuBudget(32, 2276, 32, 661, 32, 200, 32, 200, nameof(PrefixFixture.RunningSub), -2, 4, "sub")]

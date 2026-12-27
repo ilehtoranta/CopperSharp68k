@@ -190,7 +190,15 @@ internal sealed partial class M68kCodeGenerator
 			var members = group.ToArray();
 			var count = members[0].CalleeSavedRegisters.Length;
 			var variableFrame = count != 0 && members.Any(member => member.FrameBytes != members[0].FrameBytes);
-			oldThunkBytesLowerBound += 4 + (count < 3 ? 8 * count : 12) + (variableFrame ? 10 : 0);
+			// No saves need only RTS. A zero frame permits an indirect load.
+			int displacement = variableFrame || members[0].FrameBytes == 0 ? 0 : 2;
+			oldThunkBytesLowerBound += count switch
+			{
+				0 => 2,
+				1 => 10 + displacement,
+				_ => 14 + displacement
+			};
+			if (variableFrame) oldThunkBytesLowerBound += 8;
 		}
 		return oldThunkBytesLowerBound > 80;
 	}
@@ -256,7 +264,7 @@ internal sealed partial class M68kCodeGenerator
 
 		// Save order remains exact. Different frame sizes can share a restore by
 		// reading FrameBytes from the existing descriptor in the exception context.
-		// The extra ten bytes are amortized by at least two nonempty routines.
+		// The shared routine adds eight bytes for the descriptor load and address adjustment.
 		var restoreGroups = layouts.GroupBy(layout => string.Join(",", layout.CalleeSavedRegisters))
 			.SelectMany(group => _request.CodeSizeOptimizations!.ShareApplicationUnwindRestores || group.First().CalleeSavedRegisters.IsEmpty
 				? new[] { group.ToArray() }
@@ -273,70 +281,10 @@ internal sealed partial class M68kCodeGenerator
 					_assembler.Mark(RuntimeMethodUnwindRestoreLabel(member.Method));
 			}
 			if (_useSharedApplicationUnwindHelper) continue;
-			_assembler.EmitWord(0x2041); // MOVEA.L D1,A0 exception context
-			if (variableFrame)
-			{
-				_assembler.EmitWord(0x2068); // MOVEA.L descriptor(A0),A0
-				_assembler.EmitWord(checked((ushort)ExceptionContextDescriptorOffset));
-				_assembler.EmitWord(0x2010); // MOVE.L (A0),D0 frame bytes
-				_assembler.EmitWord(0xD3C0); // ADDA.L D0,A1 saved-register base
-				_assembler.EmitWord(0x2041); // MOVEA.L D1,A0 exception context
-				layout = layout with { FrameBytes = 0 };
-			}
-			if (!TryEmitCompactApplicationUnwindRestore(layout))
-			{
-				for (var index = 0; index < layout.CalleeSavedRegisters.Length; index++)
-				{
-					var register = layout.CalleeSavedRegisters[index];
-					var savedIndex = layout.CalleeSavedRegisters.Length < 3
-						? layout.CalleeSavedRegisters.Length - 1 - index : index;
-					EmitLoadUnwindRegister(register, checked((short)(layout.FrameBytes + savedIndex * 4)));
-					EmitStoreUnwindRegisterSnapshot(register);
-				}
-			}
-			_assembler.EmitWord(0x4E75); // RTS
+			EmitUnwindRestore(_assembler, _request.Cpu, layout.CalleeSavedRegisters,
+				variableFrame ? null : layout.FrameBytes);
 		}
 		_assembler.RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.ShareApplicationRuntimeMetadata),
 			originalBytes - (_assembler.Offset - start) - _sharedApplicationUnwindHelperBytes);
-	}
-
-	private bool TryEmitCompactApplicationUnwindRestore(UnwindMethodLayout layout)
-	{
-		var registers = layout.CalleeSavedRegisters;
-		// Three or more saves use ascending MOVEM stack order. A0/A1 own the
-		// context/frame pointers and must not be restored by this routine.
-		if (registers.Length < 3 || layout.FrameBytes is < 0 or > short.MaxValue ||
-			!registers.SequenceEqual(registers.Order()) ||
-			registers.Distinct().Count() != registers.Length || registers.Any(register =>
-				register is < M68kRegister.D2 or > M68kRegister.A6 ||
-				register is M68kRegister.A0 or M68kRegister.A1)) return false;
-		_assembler.EmitWord(0x4CE9); // MOVEM.L d16(A1),registers
-		_assembler.EmitWord(Mask(0, registers.Length));
-		_assembler.EmitWord(checked((ushort)layout.FrameBytes));
-		for (var first = 0; first < registers.Length;)
-		{
-			var end = first + 1;
-			while (end < registers.Length && SnapshotIndex(registers[end]) == SnapshotIndex(registers[end - 1]) + 1) end++;
-			if (end == first + 1) EmitStoreUnwindRegisterSnapshot(registers[first]);
-			else
-			{
-				_assembler.EmitWord(0x48E8); // MOVEM.L registers,d16(A0)
-				_assembler.EmitWord(Mask(first, end));
-				_assembler.EmitWord(checked((ushort)(ExceptionContextBytes + SnapshotIndex(registers[first]) * 4)));
-			}
-			first = end;
-		}
-		// Exception dispatch overwrites NZVC by loading descriptor.FrameBytes
-		// immediately after this private call. Neither form changes X.
-		return true;
-
-		ushort Mask(int first, int end)
-		{
-			var mask = 0;
-			for (var index = first; index < end; index++) mask |= 1 << (int)registers[index];
-			return checked((ushort)mask);
-		}
-		static int SnapshotIndex(M68kRegister register) => register <= M68kRegister.D7
-			? (int)register - (int)M68kRegister.D2 : 6 + (int)register - (int)M68kRegister.A2;
 	}
 }

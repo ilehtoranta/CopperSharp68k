@@ -113,12 +113,33 @@ internal sealed partial class M68kPeepholeOptimizer
     private bool TryTestBoundary(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow)
     {
-        var cmp = code[i];
-        if ((cmp.Opcode & 0xFF38) != 0x0C00 || (cmp.Opcode & 0xC0) == 0xC0 ||
-            !PlainOperand(cmp)) return false;
+        var first = code[i];
+        bool quick = (first.Opcode & 0xF100) == 0x7000;
+        if (!quick && (first.Opcode & 0xFF38) != 0x0C00 || !PlainOperand(first)) return false;
+        var cmp = first;
+        int reg;
+        if (quick)
+        {
+            // MOVEQ +/-1 followed by CMP can survive as two register
+            // instructions, particularly at a loop entry. Only the first
+            // instruction may have an independent incoming edge.
+            if (i + 2 >= code.Count || (first.Opcode & 255) is not (1 or 255)) return false;
+            cmp = code[++i];
+            int temp = first.Opcode >> 9 & 7;
+            reg = cmp.Opcode >> 9 & 7;
+            if ((cmp.Opcode & 0xF13F) != (0xB000 | temp) || reg == temp ||
+                !CanFoldOperands(first, cmp) || !flow.TryGetFacts(cmp.Offset, out var output) ||
+                (output.LiveDataAfter & (1 << temp)) != 0) return false;
+        }
+        else
+        {
+            reg = cmp.Opcode & 7;
+        }
         int size = cmp.Opcode >> 6 & 3;
+        if (size == 3) return false;
         uint max = WidthMask(1 << size), sign = (max >> 1) + 1;
-        uint value = (size == 2 ? cmp.ExtensionLong : cmp.ExtensionWord) & max;
+        uint value = quick ? unchecked((uint)(sbyte)first.Opcode) & max :
+            (size == 2 ? cmp.ExtensionLong : cmp.ExtensionWord) & max;
         var use = code[i + 1];
         int condition = use.Opcode >> 8 & 15;
         int mapped = condition switch
@@ -130,13 +151,15 @@ internal sealed partial class M68kPeepholeOptimizer
             2 or 3 when value == sign - 1 => 13 - condition,
             _ => -1
         };
-        if (mapped < 0 || RisksLoopPadding(use.Offset, cmp.Length - 2) ||
-            _assembler.HasRequestedAlignmentInRange(cmp.Offset + 1, use.Offset + use.Length) ||
+        int saved = use.Offset - first.Offset - 2;
+        if (mapped < 0 || RisksLoopPadding(use.Offset, saved) ||
+            _assembler.HasRequestedAlignmentInRange(first.Offset + 1, use.Offset + use.Length) ||
             !TryChangeCondition(cmp, use, flow, mapped, M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend,
                 out int replacement)) return false;
         _buffer.WriteWord(use.Offset, replacement);
-        _buffer.WriteWord(cmp.Offset, 0x4A00 | (cmp.Opcode & 0xC7));
-        _buffer.RemoveBytes(cmp.Offset + 2, cmp.Length - 2);
+        _buffer.WriteWord(first.Offset, 0x4A00 | size << 6 | reg);
+        if (quick) MoveLabelsToOffset(cmp.Offset, use.Offset, first.Offset);
+        _buffer.RemoveBytes(first.Offset + 2, saved);
         return true;
     }
 

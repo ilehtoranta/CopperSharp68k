@@ -1,0 +1,349 @@
+/*
+- Copyright (C) 2026 Ilkka Lehtoranta
+- SPDX-License-Identifier: MIT
+ */
+
+using System.Runtime.CompilerServices;
+using Copper68k;
+using CopperSharp.Compiler.Backend;
+using CopperSharp.Runtime;
+using Xunit.Abstractions;
+
+namespace CopperSharp.Compiler.Tests;
+
+public sealed class M68kExceptionCostTests(ITestOutputHelper output)
+{
+    [Theory]
+    [CpuBudget(74, 136, 74, 31, 74, 11, 74, 11, nameof(CompilerFixtures.AddressNullBranchInTryEntry))]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, nameof(CompilerFixtures.FinallyEntry))]
+    [CpuBudget(330, 774, 330, 182, 330, 62, 330, 62, nameof(CompilerFixtures.TryCatchEntry))]
+    [CpuBudget(404, 1110, 404, 262, 404, 96, 404, 96, nameof(CompilerFixtures.TypedCatchEntry))]
+    [CpuBudget(2856, 2590, 2964, 584, 2824, 212, 2824, 212, nameof(CompilerFixtures.CustomExceptionCatchEntry))]
+    [CpuBudget(402, 944, 402, 219, 402, 71, 402, 71, nameof(CompilerFixtures.CrossMethodCatchEntry))]
+    [CpuBudget(404, 1006, 404, 238, 404, 84, 404, 84, nameof(CompilerFixtures.NestedCatchEntry))]
+    [CpuBudget(416, 1496, 416, 356, 416, 116, 416, 116, nameof(CompilerFixtures.RethrowEntry))]
+    [CpuBudget(454, 1266, 452, 299, 452, 88, 452, 88, nameof(CompilerFixtures.ExceptionalFinallyEntry))]
+    [CpuBudget(602, 1720, 600, 392, 600, 123, 600, 123, nameof(CompilerFixtures.CrossMethodFinallyCatchEntry))]
+    [CpuBudget(444, 692, 380, 161, 380, 50, 380, 50, nameof(CompilerFixtures.DivideByZeroCatchEntry))]
+    [CpuBudget(422, 692, 380, 161, 380, 50, 380, 50, nameof(CompilerFixtures.UnsignedDivideByZeroCatchEntry))]
+    [CpuBudget(362, 710, 360, 165, 360, 51, 360, 51, nameof(CompilerFixtures.NullDereferenceCatchEntry))]
+    [CpuBudget(622, 1538, 552, 314, 552, 91, 552, 91, nameof(CompilerFixtures.CalleeSaveExceptionUnwindEntry))]
+    [CpuBudget(422, 856, 422, 196, 422, 61, 422, 61, nameof(CompilerFixtures.A5PromotionThroughFramelessEntry))]
+    public void Dispatch(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name) =>
+        Execute(target, model, bytes, cycles, typeof(CompilerFixtures), name);
+
+    [Theory]
+    [CpuBudget(12, 44, 12, 9, 12, 6, 12, 6, nameof(M68kFinallyFixtures.LocalValues), false)]
+    [CpuBudget(286, 308, 286, 66, 286, 26, 286, 26, nameof(M68kFinallyFixtures.SeparateTargets), true)]
+    [CpuBudget(286, 368, 286, 80, 286, 29, 286, 29, nameof(M68kFinallyFixtures.Fallthrough), true)]
+    [CpuBudget(550, 1512, 548, 352, 548, 109, 548, 109, nameof(M68kFinallyFixtures.CheckedLeave), true)]
+    [CpuBudget(64, 214, 64, 46, 64, 17, 64, 17, nameof(M68kFinallyFixtures.Cleanup), false)]
+    [CpuBudget(442, 980, 442, 227, 442, 77, 442, 77, nameof(M68kFinallyFixtures.ThrowFromCleanup), false)]
+    public void FinallyContinuation(
+        M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name, bool needsHelper) =>
+        Execute(target, model, bytes, cycles, typeof(M68kFinallyFixtures), name, needsHelper);
+
+    private void Execute(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        Type fixtures, string name, bool? needsHelper = null)
+    {
+        bool custom = name == nameof(CompilerFixtures.CustomExceptionCatchEntry);
+        var image = M68kCompiler.Compile(new()
+        {
+            AssemblyPath = fixtures.Assembly.Location,
+            EntryPoint = fixtures.FullName + "::" + name, IncludedExportNames = [],
+            Cpu = target, OutputFormat = M68kOutputFormat.Hunk,
+            ManagedAssemblyPaths = [typeof(M68kRuntime).Assembly.Location, typeof(Integer32Arithmetic).Assembly.Location],
+            RuntimeProfile = M68kRuntimeProfile.Application,
+            MemoryManagement = custom ? M68kMemoryManagement.ManagedPoolMarkSweepGc : M68kMemoryManagement.None,
+            Heap = new M68kHeapOptions { StartAddress = 0x4000, Size = 0x2000 },
+            ExceptionMode = M68kExceptionMode.Full
+        });
+        if (needsHelper is bool expected)
+            Assert.Equal(expected, image.Map.Contains("__c68k_exception_endfinally", StringComparison.Ordinal));
+
+        int savedBytes = name switch
+        {
+            nameof(CompilerFixtures.CalleeSaveExceptionUnwindEntry) => target == M68kCpuTarget.M68000 ? 20 : 4,
+            nameof(CompilerFixtures.CustomExceptionCatchEntry) => target == M68kCpuTarget.M68000 ? 164 : 156,
+            _ => 0
+        };
+        M68kBudgetChecks.AssertAllocation(image, savedBytes);
+
+        const uint address = 0x10000, stack = 0x200000, done = 0x1000;
+        var bus = new TestBus(0x210000);
+        image.Code.CopyTo(bus.Memory.AsSpan((int)address));
+        foreach (var relocation in image.Relocations)
+        {
+            uint at = address + (uint)relocation.Offset;
+            bus.WriteLong(at, bus.ReadLong(at) + address);
+        }
+
+        using var cpu = M68kCoreFactory.Default.Create(model, bus);
+        bus.WriteLong(stack, done);
+        cpu.Reset(address + image.EntryPoint, stack);
+        for (int i = 2; i < 8; i++) cpu.State.D[i] = 0xD0000000u + (uint)i;
+        for (int i = 2; i < 7; i++) cpu.State.A[i] = 0xA00000u + (uint)i;
+        for (int n = 0; n < 10000 && cpu.State.ProgramCounter != done; n++) cpu.ExecuteInstruction();
+        output.WriteLine($"BENCH {target} {name} {image.Code.Length} {cpu.State.Cycles}");
+        Assert.Equal(done, cpu.State.ProgramCounter);
+        Assert.Equal(stack + 4, cpu.State.A[7]);
+        Assert.Equal(name == nameof(CompilerFixtures.FinallyEntry) ? 3u : 42u, cpu.State.D[0]);
+        for (int i = 2; i < 8; i++) Assert.Equal(0xD0000000u + (uint)i, cpu.State.D[i]);
+        for (int i = 2; i < 7; i++) Assert.Equal(0xA00000u + (uint)i, cpu.State.A[i]);
+        Assert.InRange(image.Code.Length, 1, bytes);
+        Assert.InRange((long)cpu.State.Cycles, 1, cycles);
+    }
+
+    [Theory]
+    [CpuBudget(2, 16, 2, 4, 2, 1, 2, 1, 0x000, 0, false)]
+    [CpuBudget(8, 44, 8, 10, 8, 3, 8, 3, 0x001, 0, false)]
+    [CpuBudget(12, 68, 14, 16, 12, 4, 12, 4, 0x003, 0, false)]
+    [CpuBudget(16, 76, 18, 16, 16, 4, 16, 4, 0x060, 16, false)]
+    [CpuBudget(12, 88, 20, 22, 12, 3, 12, 3, 0x007, 0, false)]
+    [CpuBudget(20, 104, 26, 22, 20, 5, 20, 5, 0x015, 16, false)]
+    [CpuBudget(12, 104, 16, 27, 12, 3, 12, 3, 0x00F, 0, false)]
+    [CpuBudget(14, 124, 28, 32, 14, 3, 14, 3, 0x01F, 16, false)]
+    [CpuBudget(12, 136, 12, 36, 12, 3, 12, 3, 0x03F, 0, false)]
+    [CpuBudget(14, 140, 32, 36, 14, 3, 14, 3, 0x03F, 16, false)]
+    [CpuBudget(14, 156, 14, 41, 14, 3, 14, 3, 0x07F, 16, false)]
+    [CpuBudget(34, 180, 52, 41, 34, 9, 34, 9, 0x555, 16, false)]
+    [CpuBudget(14, 220, 14, 55, 14, 4, 14, 4, 0x7FF, 0, false)]
+    [CpuBudget(16, 224, 16, 56, 16, 4, 16, 4, 0x7FF, 32720, false)]
+    [CpuBudget(18, 98, 20, 22, 18, 6, 18, 6, 0x003, 65_536, true)]
+    [CpuBudget(36, 234, 46, 57, 36, 9, 36, 9, 0x5B7, 65_536, true)]
+    [CpuBudget(20, 250, 20, 61, 20, 6, 20, 6, 0x7FF, 65_536, true)]
+    [CpuBudget(12, 52, 12, 11, 12, 4, 12, 4, 0x400, 16, false)]
+    [CpuBudget(20, 84, 20, 17, 20, 6, 20, 6, 0x401, 16, false)]
+    [CpuBudget(16, 76, 18, 18, 16, 5, 16, 5, 0x003, 32_764, false)]
+    [CpuBudget(14, 140, 16, 38, 14, 3, 14, 3, 0x03F, 32_764, false)]
+    [CpuBudget(20, 236, 20, 58, 20, 5, 20, 5, 0x7FF, 65_536, false)]
+    [CpuBudget(24, 130, 26, 28, 24, 7, 24, 7, 0x015, 0, true)]
+    [CpuBudget(18, 84, 20, 19, 18, 5, 18, 5, 0x003, 65_536, false)]
+    [CpuBudget(14, 76, 18, 16, 16, 4, 16, 4, 0x003, 4, false)]
+    [CpuBudget(14, 76, 18, 16, 16, 4, 16, 4, 0x060, 8, false)]
+    [CpuBudget(18, 84, 20, 17, 20, 6, 20, 6, 0x401, 4, false)]
+    [CpuBudget(18, 80, 18, 16, 18, 5, 18, 5, 0x005, 12, false)]
+    public void RestoreRegisters(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        int mask, int frameBytes, bool variable)
+    {
+        const uint address = 0x10000, stack = 0x200000, done = 0x1000;
+        const uint descriptor = 0x50000, context = 0x51000, frame = 0x52000;
+        var saved = Enumerable.Range(0, 11).Where(i => (mask & (1 << i)) != 0).ToArray();
+        var a = new M68kAssembler();
+        M68kCodeGenerator.EmitUnwindRestore(a, target,
+            [.. saved.Select(i => (M68kRegister)(i < 6 ? i + 2 : i + 4))], variable ? null : frameBytes);
+        var code = a.Link(address, new Dictionary<string, uint>()).Bytes;
+        Assert.InRange(code.Length, 1, bytes);
+        M68kBudgetChecks.AssertStackFree(a);
+        var bus = new TestBus(0x210000);
+        code.CopyTo(bus.Memory, (int)address);
+        bus.WriteLong(descriptor, (uint)frameBytes);
+        bus.WriteLong(context + 16, descriptor);
+
+        using var cpu = M68kCoreFactory.Default.Create(model, bus);
+        foreach (int extend in new[] { 0, 16 })
+        {
+            bus.WriteLong(stack, done);
+            cpu.Reset(address, stack);
+            cpu.State.A[1] = frame;
+            cpu.State.D[1] = 0xD100_0000u;
+            cpu.State.StatusRegister = (ushort)(0x2700 | extend);
+            for (int i = 0; i < 11; i++)
+            {
+                if (i < 6) cpu.State.D[i + 2] = 0x3300_0000u + (uint)i;
+                else cpu.State.A[i - 4] = 0x3300_0000u + (uint)i;
+                bus.WriteLong(context + 24 + (uint)i * 4, 0x1100_0000u + (uint)i);
+            }
+            cpu.State.A[6] = context;
+            for (int i = 0; i < saved.Length; i++)
+            {
+                int slot = saved.Length < 3 ? saved.Length - 1 - i : i;
+                bus.WriteLong(frame + (uint)(frameBytes + slot * 4), 0x2200_0000u + (uint)saved[i]);
+            }
+            long start = cpu.State.Cycles;
+            for (int n = 0; n < 32 && cpu.State.ProgramCounter != done; n++) cpu.ExecuteInstruction();
+            Assert.Equal(done, cpu.State.ProgramCounter);
+            Assert.Equal(stack + 4, cpu.State.A[7]);
+            Assert.Equal(0xD100_0000u, cpu.State.D[1]);
+            Assert.Equal(extend, cpu.State.StatusRegister & 16);
+            for (int i = 0; i < 11; i++)
+            {
+                bool restored = (mask & (1 << i)) != 0;
+                Assert.Equal((restored ? 0x2200_0000u : 0x1100_0000u) + (uint)i,
+                    bus.ReadLong(context + 24 + (uint)i * 4));
+                uint initial = i == 10 ? context : 0x3300_0000u + (uint)i;
+                Assert.Equal(restored ? 0x2200_0000u + (uint)i : initial,
+                    i < 6 ? cpu.State.D[i + 2] : cpu.State.A[i - 4]);
+            }
+            Assert.InRange(cpu.State.Cycles - start, 1, cycles);
+        }
+    }
+
+    [Theory]
+    [CpuBudget(10, 30, 10, 8, 10, 3, 10, 3, 0, false, false, 0, 0, 0, 0)]
+    [CpuBudget(14, 52, 14, 12, 14, 5, 14, 5, 1, false, false, 50, 11, 5, 5)]
+    [CpuBudget(36, 144, 36, 38, 36, 18, 36, 18, 2, true, true, 80, 20, 11, 11)]
+    [CpuBudget(36, 4_394, 36, 1_413, 36, 518, 36, 518, 127, true, true, 80, 20, 11, 11)]
+    [CpuBudget(28, 5_174, 28, 1_418, 28, 518, 28, 518, 128, true, false, 64, 14, 7, 7)]
+    [CpuBudget(26, 5_210, 24, 1_429, 26, 521, 26, 521, 129, false, false, 60, 14, 6, 6)]
+    [CpuBudget(26, 2_616_370, 24, 719_498, 26, 261_637, 26, 261_637, 65408, false, false, 60, 14, 6, 6)]
+    [CpuBudget(26, 2_616_406, 24, 719_509, 26, 261_641, 26, 261_641, 65409, false, false, 56, 14, 6, 6)]
+    [CpuBudget(26, 2_621_446, 24, 720_895, 26, 262_145, 26, 262_145, 65535, false, false, 56, 14, 6, 6)]
+    [CpuBudget(36, 2_228_300, 34, 720_913, 36, 262_154, 36, 262_154, 65536, true, true, 80, 21, 11, 11)]
+    [CpuBudget(24, 3_145_816, 24, 720_917, 24, 327_689, 24, 327_689, 65537, false, false, 56, 14, 5, 5)]
+    public void UnwindRows(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        int count, bool relative, bool narrow, int first00, int first20, int first40, int first60)
+    {
+        int firstLimit = target switch
+        {
+            M68kCpuTarget.M68000 => first00,
+            M68kCpuTarget.M68020 => first20,
+            M68kCpuTarget.M68040 => first40,
+            M68kCpuTarget.M68060 => first60,
+            _ => throw new ArgumentOutOfRangeException(nameof(target))
+        };
+        CheckUnwindRows(target, model, bytes, cycles, count, relative, narrow, firstLimit, sequential: false);
+        if (!relative && !narrow)
+            CheckUnwindRows(target, model, bytes, cycles, count, relative, narrow, firstLimit, sequential: true);
+    }
+
+    private void CheckUnwindRows(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        int count, bool relative, bool narrow, int firstLimit, bool sequential)
+    {
+        const uint address = 0x10000, table = 0x20000, stack = 0x200000, done = 0x1000;
+        int stride = narrow ? 10 : 20;
+        var a = new M68kAssembler();
+        M68kCodeGenerator.EmitUnwindSiteSearch(a, target, count, stride, relative, narrow, "miss", sequential);
+        a.EmitWord(0x7001); // MOVEQ #1,D0
+        a.EmitWord(0x4E75);
+        a.Mark("miss");
+        a.EmitWord(0x7000); // MOVEQ #0,D0
+        a.EmitWord(0x4E75);
+        a.OptimizeForCpu(target);
+        var code = a.Link(address, new Dictionary<string, uint>()).Bytes;
+        M68kBudgetChecks.AssertStackFree(a);
+        var bus = new TestBus(0x210000);
+        code.CopyTo(bus.Memory, (int)address);
+        bus.WriteLong(table, (uint)count);
+        uint Row(int index) => table + 4 + (uint)(index * stride);
+        void Key(int index, uint key)
+        {
+            if (narrow) bus.WriteWord(Row(index), unchecked((ushort)key));
+            else bus.WriteLong(Row(index), key);
+        }
+
+        // Two equal keys must resolve to the first row. The next key must
+        // never match, even if a word counter wraps.
+        const uint key = 0xFFFF8012;
+        uint pc = relative ? unchecked(table + key) : key;
+        Key(count, key);
+        long peak = 0, first = 0;
+        void Check(uint resume, int expected)
+        {
+            using var cpu = M68kCoreFactory.Default.Create(model, bus);
+            bus.WriteLong(stack, done);
+            cpu.Reset(address, stack);
+            cpu.State.A[1] = table;
+            cpu.State.D[1] = resume;
+            for (int n = 0; n < count * 8 + 32 && cpu.State.ProgramCounter != done; n++)
+                cpu.ExecuteInstruction();
+            Assert.Equal(done, cpu.State.ProgramCounter);
+            Assert.Equal(stack + 4, cpu.State.A[7]);
+            Assert.Equal(expected >= 0 ? 1u : 0u, cpu.State.D[0]);
+            if (expected >= 0) Assert.Equal(Row(expected) + (sequential ? 4u : 0u), cpu.State.A[1]);
+            peak = Math.Max(peak, (long)cpu.State.Cycles);
+            if (expected == 0) first = (long)cpu.State.Cycles;
+        }
+
+        Check(pc, -1);
+        if (count != 0)
+        {
+            Key(count - 1, key);
+            Check(pc, count - 1);
+            Key(0, key);
+            Check(pc, 0);
+            if (narrow) Check(pc + 0x10000, -1);
+        }
+        output.WriteLine($"ROWS {target} {count} {sequential} {code.Length} {peak} {Convert.ToHexString(code)} {first}");
+        Assert.InRange(code.Length, 1, bytes);
+        Assert.InRange(peak, 1, cycles);
+        Assert.InRange(first, count == 0 ? 0 : 1, firstLimit);
+    }
+}
+
+public static class M68kFinallyFixtures
+{
+    private static int _marker;
+
+    public static int LocalValues() => Local(37);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Local(int input)
+    {
+        int value = input;
+        try { value = unchecked(value + 4); }
+        finally { value ^= 3; }
+        return value;
+    }
+
+    public static int SeparateTargets() => Choose(0) + 25;
+    public static int Fallthrough() => Choose(1) + 17;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Choose(int input)
+    {
+        int value = 12;
+        try
+        {
+            if (input == 0) goto Done;
+            value += 5;
+        }
+        finally { value += 5; }
+        value += 3;
+    Done:
+        return value;
+    }
+
+    public static int CheckedLeave()
+    {
+        _marker = 0;
+        try { return Increment(int.MaxValue); }
+        catch (OverflowException) { return _marker; }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Increment(int value)
+    {
+        int result;
+        try { result = checked(value + 1); }
+        finally { _marker = 42; }
+        return result;
+    }
+
+    public static int ThrowFromCleanup()
+    {
+        try { return Finish(int.MaxValue); }
+        catch (OverflowException) { return 42; }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Finish(int value)
+    {
+        int result;
+        try { result = 21; }
+        finally { result = checked(value + 1); }
+        return result;
+    }
+
+    public static int Cleanup()
+    {
+        _marker = 0;
+        int result;
+        try { result = 21; }
+        finally { Mark(); }
+        return result + _marker;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Mark() => _marker = 21;
+}

@@ -21,7 +21,7 @@ public sealed class M68kBitsTests(ITestOutputHelper output)
     [CpuBudget(32, 138, 32, 33, 32, 14, 32, 14, nameof(BitsFixture.Unpack))]
     [CpuBudget(18, 98, 18, 21, 18, 6, 18, 6, nameof(BitsFixture.Discard))]
     [CpuBudget(44, 196, 36, 50, 36, 13, 36, 13, nameof(BitsFixture.Consume))]
-    [CpuBudget(50, 182, 48, 45, 48, 2000, 48, 2000, nameof(BitsFixture.Padded))]
+    [CpuBudget(44, 166, 42, 40, 42, 16, 42, 16, nameof(BitsFixture.Padded))]
     [CpuBudget(38, 286, 30, 78, 30, 17, 30, 17, nameof(BitsFixture.Both))]
     public void Compiled(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {

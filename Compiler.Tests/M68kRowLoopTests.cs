@@ -15,7 +15,7 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
 {
     [Theory]
     [CpuBudget(28, 1736, 32, 622, 28, 164, 28, 164, nameof(RowLoopFixture.Rows), 1)]
-    [CpuBudget(30, 1736, 34, 630, 30, 164, 30, 164, nameof(RowLoopFixture.Words), 2)]
+    [CpuBudget(30, 1736, 34, 629, 30, 164, 30, 164, nameof(RowLoopFixture.Words), 2)]
     [CpuBudget(26, 1788, 28, 610, 26, 156, 26, 156, nameof(RowLoopFixture.RowSum), 4)]
     [CpuBudget(26, 1660, 28, 490, 26, 156, 26, 156, nameof(RowLoopFixture.Fill), 4)]
     [CpuBudget(28, 1736, 32, 622, 28, 164, 28, 164, nameof(RowLoopFixture.Scan), 1)]

@@ -248,6 +248,8 @@ internal sealed partial class M68kCodeGenerator
 		var exports = _exports;
 		var reachableMethods = DiscoverReachableMethods(entry, exports);
 		var methods = PruneAlwaysInlinedMethods(reachableMethods, entry, exports);
+		if (_request.ExceptionMode == M68kExceptionMode.Full && methods.Any(static m => m.ExceptionRegions.Count != 0))
+			methods = methods.Select(TryFlattenLocalFinally).ToArray();
 		if (_usesFinalizers && _managedPoolRuntime is { } finalizerRuntime)
 		{
 			foreach (var field in finalizerRuntime.FinalizerFields)
@@ -5189,7 +5191,7 @@ internal sealed partial class M68kCodeGenerator
 
 		if (op == OpCodes.Endfinally)
 		{
-			_assembler.EmitJmp(RuntimeExceptionEndFinallyLabel, external: false);
+			EmitEndFinally(method);
 			return;
 		}
 
@@ -10424,51 +10426,131 @@ internal sealed partial class M68kCodeGenerator
 			}
 
 			_assembler.Mark(RuntimeMethodUnwindRestoreLabel(layout.Method));
-			_assembler.EmitWord(0x2041); // MOVEA.L D1,A0 exception context
-			for (var index = 0; index < layout.CalleeSavedRegisters.Length; index++)
+			EmitUnwindRestore(_assembler, _request.Cpu, layout.CalleeSavedRegisters, layout.FrameBytes);
+		}
+	}
+
+	// A6 already points to the exception context and A1 to the frame.
+	// Keep D1 and X intact. A shared routine with varying frame sizes
+	// reads its saved-register base from the current descriptor.
+	internal static void EmitUnwindRestore(M68kAssembler assembler, M68kCpuTarget cpu,
+		ImmutableArray<M68kRegister> registers, int? frameBytes)
+	{
+		int count = registers.Length;
+		if (count == 0)
+		{
+			assembler.EmitWord(0x4E75); // RTS
+			return;
+		}
+
+		if (!frameBytes.HasValue)
+		{
+			assembler.EmitWord(0x206E); // MOVEA.L descriptor(A6),A0
+			assembler.EmitWord(checked((ushort)ExceptionContextDescriptorOffset));
+			assembler.EmitWord(0xD3D0); // ADDA.L (A0),A1 saved-register base
+		}
+
+		// Copy the base before restoring A6 itself. Otherwise store
+		// directly into the snapshot through the existing context pointer.
+		int snapshotBase = 6;
+		if (registers.Contains(M68kRegister.A6))
+		{
+			assembler.EmitWord(0x204E); // MOVEA.L A6,A0
+			snapshotBase = 0;
+		}
+
+		// Scalar saves push in reverse order. Three or more saves are in
+		// ascending MOVEM order. The 68020 needs a longer run to amortize
+		// MOVEM, especially when its effective address has a displacement.
+		int frame = frameBytes.GetValueOrDefault();
+		bool cpu20 = cpu == M68kCpuTarget.M68020;
+		int minLoads = cpu20 ? (frame == 0 ? 6 : 7) : 3;
+		bool ordered = true;
+		for (int i = 1; i < count; i++)
+			ordered &= registers[i] > registers[i - 1];
+
+		// A scalar run can cross the signed displacement limit even if
+		// the initial offset fits. Rebase once before the first read.
+		// With two scalar saves on the 68000, ADDQ and indirect reads
+		// save a displacement word at the same cycle cost.
+		if (cpu == M68kCpuTarget.M68000 && count == 2 && frame is > 0 and <= 8)
+		{
+			assembler.EmitWord((ushort)(0x5089 | ((frame & 7) << 9))); // ADDQ.L #frame,A1
+			frame = 0;
+		}
+		else if (frame > short.MaxValue || (!(ordered && count >= minLoads) &&
+			frame > short.MaxValue - 4 * (count - 1)))
+		{
+			if (frame <= short.MaxValue)
 			{
-				var register = layout.CalleeSavedRegisters[index];
-				var savedIndex = layout.CalleeSavedRegisters.Length < 3
-					? layout.CalleeSavedRegisters.Length - 1 - index
-					: index;
-				EmitLoadUnwindRegister(
-					register,
-					checked((short)(layout.FrameBytes + (savedIndex * 4))));
-				EmitStoreUnwindRegisterSnapshot(register);
+				assembler.EmitWord(0x43E9); // LEA d16(A1),A1
+				assembler.EmitWord((ushort)frame);
 			}
-			_assembler.EmitWord(0x4E75); // RTS
+			else
+			{
+				assembler.EmitWord(0xD3FC); // ADDA.L #frame,A1
+				assembler.EmitLong(checked((uint)frame));
+			}
+			frame = 0;
+			minLoads = cpu20 ? 6 : 3;
 		}
-	}
-
-	private void EmitStoreUnwindRegisterSnapshot(M68kRegister register)
-	{
-		var snapshotIndex = register <= M68kRegister.D7
-			? (int)register - (int)M68kRegister.D2
-			: 6 + (int)register - (int)M68kRegister.A2;
-		if (register <= M68kRegister.D7)
+		if (ordered && count >= minLoads)
 		{
-			_assembler.EmitWord((ushort)(0x2140 | (int)register)); // MOVE.L Dn,d16(A0)
+			assembler.EmitWord(frame == 0 ? (ushort)0x4CD1 : (ushort)0x4CE9); // MOVEM.L [d16](A1),regs
+			assembler.EmitWord(Mask(0, count));
+			if (frame != 0) assembler.EmitWord((ushort)frame);
 		}
 		else
 		{
-			_assembler.EmitWord((ushort)(
-				0x2148 | ((int)register - (int)M68kRegister.A0))); // MOVE.L An,d16(A0)
+			for (int i = 0; i < count; i++)
+			{
+				int index = count < 3 ? count - 1 - i : i;
+				int reg = (int)registers[index];
+				int load = (reg < 8 ? 0x2000 : 0x2040) | ((reg & 7) << 9);
+				if (frame == 0)
+				{
+					assembler.EmitWord((ushort)(load | (i + 1 == count ? 0x11 : 0x19))); // (A1) or (A1)+
+				}
+				else
+				{
+					assembler.EmitWord((ushort)(load | 0x29)); // MOVE.L d16(A1),reg
+					short offset = checked((short)(frame + i * 4));
+					assembler.EmitWord(unchecked((ushort)offset));
+				}
+			}
 		}
-		_assembler.EmitWord(checked((ushort)(ExceptionContextBytes + (snapshotIndex * 4))));
-	}
 
-	private void EmitLoadUnwindRegister(M68kRegister register, short displacement)
-	{
-		if (register <= M68kRegister.D7)
+		// Only consecutive context slots may share a store. D7 and A2 are
+		// neighbours in the snapshot even though A0 and A1 are not saved.
+		int minStores = cpu20 ? 4 : 2;
+		for (int first = 0; first < count;)
 		{
-			_assembler.EmitWord((ushort)(0x2029 | ((int)register << 9))); // MOVE.L d16(A1),Dn
+			int slot = SnapshotIndex(registers[first]);
+			int end = first + 1;
+			while (end < count && SnapshotIndex(registers[end]) == slot + end - first) end++;
+			if (end - first >= minStores)
+			{
+				assembler.EmitWord((ushort)(0x48E8 | snapshotBase)); // MOVEM.L regs,d16(An)
+				assembler.EmitWord(Mask(first, end));
+			}
+			else
+			{
+				assembler.EmitWord((ushort)(0x2140 | snapshotBase << 9 | (int)registers[first])); // MOVE.L reg,d16(An)
+				end = first + 1;
+			}
+			assembler.EmitWord(checked((ushort)(ExceptionContextBytes + slot * 4)));
+			first = end;
 		}
-		else
+		assembler.EmitWord(0x4E75); // RTS
+
+		ushort Mask(int first, int end)
 		{
-			_assembler.EmitWord((ushort)(
-				0x2069 | (((int)register - (int)M68kRegister.A0) << 9))); // MOVEA.L d16(A1),An
+			int mask = 0;
+			for (int i = first; i < end; i++) mask |= 1 << (int)registers[i];
+			return checked((ushort)mask);
 		}
-		_assembler.EmitWord(unchecked((ushort)displacement));
+		static int SnapshotIndex(M68kRegister register) => register <= M68kRegister.D7
+			? (int)register - (int)M68kRegister.D2 : 6 + (int)register - (int)M68kRegister.A2;
 	}
 
 	private void EmitData(IReadOnlyList<CilMethod> methods)
@@ -11166,13 +11248,13 @@ internal sealed partial class M68kCodeGenerator
 	private void EmitWritableData(bool deferZeroInitializedStorage)
 	{
 		_assembler.AlignWord();
-		if (deferZeroInitializedStorage)
-		{
-			while ((_assembler.Offset & 3) != 0)
-			{
-				_assembler.EmitByte(0);
-			}
-		}
+		// With only BSS, align once at link time. A branch shortened by two
+		// bytes after data emission could otherwise require a second pad.
+		bool alignAtLink = _request.OutputFormat == M68kOutputFormat.Hunk &&
+			_typeInitializers.Count == 0 && _usedPlatformBases.Count == 0 &&
+			!_assembler.CompactApplicationStatics;
+		if (deferZeroInitializedStorage && !alignAtLink && (_assembler.Offset & 3) != 0)
+			_assembler.EmitWord(0);
 		_assembler.MarkWritableDataStart();
 		_assembler.ValidateStaticAddressInstructionBoundaries();
 		var nearPlatformSlots = new HashSet<string>(StringComparer.Ordinal);
@@ -11238,10 +11320,7 @@ internal sealed partial class M68kCodeGenerator
 
 		if (deferZeroInitializedStorage)
 		{
-			while ((_assembler.Offset & 3) != 0)
-			{
-				_assembler.EmitByte(0);
-			}
+			// All initialized writable slots above occupy whole longwords.
 			_assembler.MarkBssStart();
 			foreach (var platformBase in _usedPlatformBases.Values
 				.Where(item =>

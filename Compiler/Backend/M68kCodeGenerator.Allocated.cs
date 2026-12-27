@@ -1508,11 +1508,11 @@ internal sealed partial class M68kCodeGenerator
 		}
 		if (stateLabel is null)
 		{
-			EmitEhFrameImmediate(0, RuntimeFrameStateOffset);
+			EmitImmediateToFrame(0, RuntimeFrameStateOffset);
 		}
 		else
 		{
-			EmitEhFrameAddress(stateLabel, RuntimeFrameStateOffset);
+			EmitAddressImmediateToFrame(stateLabel, RuntimeFrameStateOffset);
 		}
 		emittedExceptionStateLabel = stateLabel;
 	}
@@ -1810,9 +1810,7 @@ internal sealed partial class M68kCodeGenerator
 				}
 				else if (instruction.SourceInstruction?.OpCode == OpCodes.Endfinally)
 				{
-					_assembler.EmitJmp(
-						RuntimeExceptionEndFinallyLabel,
-						external: false);
+					EmitEndFinally(method);
 				}
 				else if (block.IsExceptionEntry &&
 					instruction.SourceInstruction is null &&
@@ -5544,13 +5542,7 @@ internal sealed partial class M68kCodeGenerator
 		M68kAllocatedFunction allocated,
 		int savedBytes)
 	{
-		// Normal finally handlers publish the active exception as a GC root,
-		// even when no exception was raised. This compiler-owned slot is not
-		// a CIL local and must never retain data from an earlier stack frame.
-		if (allocated.Frame.ActiveExceptionOffset is { } exceptionOffset)
-		{
-			EmitAllocatedFrameClear(AllocatedFrameOffset(allocated, exceptionOffset));
-		}
+		int[] clearDisplacements = [];
 		// CoreLib often skips local initialization. Its temporary span owners
 		// still appear in frame root maps before every temporary is assigned.
 		// Clear reference words independently of the CIL initlocals flag.
@@ -5576,7 +5568,7 @@ internal sealed partial class M68kCodeGenerator
 					_assembler.RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.EliminateRedundantInitialization), 0);
 				overwrittenLocals = overwrittenLocals.Concat(additional).ToHashSet();
 			}
-			var clearDisplacements = allocated.Function.LocalHomes.Values
+			clearDisplacements = allocated.Function.LocalHomes.Values
 				.Where(home => method.InitializeLocals && home.Initialize ||
 					initializeGcReferences && home.HasGcReferences)
 				.OrderBy(static home => home.Index)
@@ -5589,6 +5581,26 @@ internal sealed partial class M68kCodeGenerator
 						allocated,
 						checked(allocated.Frame.LocalOffsets[home.Index] + (index * 4)))))
 				.ToArray();
+		}
+
+		// A collector can see this root before any handler runs. Without
+		// collection a catch always gets an object from the dispatcher,
+		// and a direct normal finally never reads the exception slot.
+		if (allocated.Frame.ActiveExceptionOffset is { } exceptionOffset &&
+			(initializeGcReferences || method.ExceptionRegions.Count == 0 ||
+			 !method.ExceptionRegions.All(static r => r.IsCatch) && !TryDirectFinallyTarget(method, out _)))
+		{
+			int displacement = AllocatedFrameOffset(allocated, exceptionOffset);
+			// Reuse a zero already selected for two or more scalar stores. Never
+			// cross the eight-slot threshold that enables counted clear runs.
+			if (_request.Cpu == M68kCpuTarget.M68000 && _request.ClrPolicy != M68kClrPolicy.Always &&
+				clearDisplacements.Length is >= 2 and <= 6)
+				clearDisplacements = [displacement, .. clearDisplacements];
+			else
+				EmitAllocatedFrameClear(displacement);
+		}
+		if (clearDisplacements.Length != 0)
+		{
 			var isContiguousLargeClear = clearDisplacements.Length >= 8 &&
 				clearDisplacements.Select((displacement, index) =>
 					displacement == clearDisplacements[0] + (index * 4)).All(static value => value);
@@ -6921,6 +6933,21 @@ internal sealed partial class M68kCodeGenerator
 		}
 		if (definition.IsImport)
 		{
+			// Keep every input and the memory barrier. The allocator's
+			// clobber mask covers register arguments and a scalar result,
+			// so a loop can prove that its counter survives this call.
+			if (definition.ImportAbi is not null && !instruction.Clobbers.IsEmpty &&
+				!Is64BitScalar(definition.Signature.ReturnType) &&
+				_request.RuntimeProfile == M68kRuntimeProfile.Freestanding &&
+				!_usesExceptionRuntime &&
+				_memoryManagement is M68kMemoryManagement.None or M68kMemoryManagement.ExternalAllocator)
+			{
+				var mask = instruction.Clobbers.Bits;
+				_assembler.SetInstructionEffects(_assembler.Offset, new M68kInstructionEffects(
+					0xFF, (ushort)(mask & 0xFF), 0xFF, (ushort)(mask >> 8),
+					M68kConditionCodeSet.None, M68kConditionCodeSet.All,
+					M68kMemorySet.All, M68kMemorySet.All, 0, true, false));
+			}
 			_assembler.EmitJsr(definition.ImportName!, external: true);
 			return;
 		}

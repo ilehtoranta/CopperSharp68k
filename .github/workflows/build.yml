@@ -54,7 +54,7 @@ jobs:
           dotnet test CopperSharp68k.slnx
           --configuration Release
           --no-build
-          --filter "Category!=Emulator&FullyQualifiedName!~CompilerExecutionTests&FullyQualifiedName!~CopperSharp.Compiler.Tests.M68k"
+          --filter "Category!=Emulator&FullyQualifiedName!~CompilerExecutionTests&FullyQualifiedName!~CopperSharp.Compiler.Tests.M68k&FullyQualifiedName!~CodeSizeExecutionTests."
           --logger "trx;LogFileName=tests.trx"
           --results-directory TestResults
 
@@ -133,7 +133,7 @@ jobs:
       - name: Test 68k targets
         run: >-
           dotnet test Compiler.Tests/bin/Release/net10.0/CopperSharp.Compiler.Tests.dll
-          --filter "Category!=Emulator&FullyQualifiedName!~CompilerExecutionTests&FullyQualifiedName~CopperSharp.Compiler.Tests.M68k"
+          --filter "Category!=Emulator&FullyQualifiedName!~CompilerExecutionTests&(FullyQualifiedName~CopperSharp.Compiler.Tests.M68k|FullyQualifiedName~CodeSizeExecutionTests.)"
           --logger "trx;LogFileName=m68k-tests.trx"
           --results-directory TestResults
 

@@ -28,10 +28,10 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(52, 240, 52, 52, 52, 18, 52, 18, nameof(LocalClearFixture.Third))]
     [CpuBudget(48, 218, 48, 48, 48, 15, 48, 15, nameof(LocalClearFixture.LastGap))]
     [CpuBudget(44, 194, 44, 44, 44, 14, 44, 14, nameof(LocalClearFixture.MiddleField))]
-    [CpuBudget(42, 170, 42, 42, 42, 18, 42, 18, nameof(LocalClearFixture.HighHalf))]
-    [CpuBudget(52, 216, 50, 52, 50, 21, 50, 21, nameof(LocalClearFixture.LowHalf))]
-    [CpuBudget(54, 198, 52, 49, 52, 22, 52, 22, nameof(LocalClearFixture.Joined))]
-    [CpuBudget(50, 198, 50, 48, 50, 20, 50, 20, nameof(LocalClearFixture.DifferentWords))]
+    [CpuBudget(36, 154, 36, 37, 36, 15, 36, 15, nameof(LocalClearFixture.HighHalf))]
+    [CpuBudget(46, 200, 44, 47, 44, 18, 44, 18, nameof(LocalClearFixture.LowHalf))]
+    [CpuBudget(48, 182, 46, 44, 46, 19, 46, 19, nameof(LocalClearFixture.Joined))]
+    [CpuBudget(44, 182, 44, 43, 44, 17, 44, 17, nameof(LocalClearFixture.DifferentWords))]
     [CpuBudget(42, 228, 42, 46, 42, 17, 42, 17, nameof(LocalClearFixture.AlwaysRead))]
     [CpuBudget(76, 430, 76, 88, 76, 32, 76, 32, nameof(LocalClearFixture.CopyBefore))]
     [CpuBudget(42, 228, 42, 46, 42, 17, 42, 17, nameof(LocalClearFixture.NativeWhole))]
@@ -45,7 +45,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(64, 312, 62, 64, 62, 26, 62, 26, nameof(LocalClearFixture.NativeMaybe))]
     [CpuBudget(52, 240, 52, 52, 52, 18, 52, 18, nameof(LocalClearFixture.NativeThird))]
     [CpuBudget(48, 218, 48, 48, 48, 15, 48, 15, nameof(LocalClearFixture.NativeLastGap))]
-    [CpuBudget(54, 198, 52, 49, 52, 22, 52, 22, nameof(LocalClearFixture.NativeJoined))]
+    [CpuBudget(48, 182, 46, 44, 46, 19, 46, 19, nameof(LocalClearFixture.NativeJoined))]
     [CpuBudget(76, 430, 76, 88, 76, 32, 76, 32, nameof(LocalClearFixture.NativeCopyBefore))]
     public void CompiledLocalClears(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {

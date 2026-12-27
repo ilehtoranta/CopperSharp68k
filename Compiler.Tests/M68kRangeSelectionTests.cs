@@ -145,12 +145,12 @@ public sealed class M68kRangeSelectionTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(696, 1838, 700, 552, 696, 207, 696, 207, nameof(RangeFixture.ArrayLoop))]
-    [CpuBudget(672, 138, 672, 29, 672, 13, 672, 13, nameof(RangeFixture.ByteArraySize))]
-    [CpuBudget(682, 158, 682, 34, 686, 12, 686, 12, nameof(RangeFixture.WordArraySize))]
-    [CpuBudget(676, 146, 676, 31, 678, 12, 678, 12, nameof(RangeFixture.LongArraySize))]
-    [CpuBudget(672, 138, 672, 29, 672, 13, 672, 13, nameof(RangeFixture.ZeroArraySize))]
-    [CpuBudget(806, 240, 806, 54, 806, 21, 806, 21, nameof(RangeFixture.RuntimeArraySize))]
+    [CpuBudget(518, 1838, 522, 552, 518, 207, 518, 207, nameof(RangeFixture.ArrayLoop))]
+    [CpuBudget(494, 138, 494, 29, 494, 13, 494, 13, nameof(RangeFixture.ByteArraySize))]
+    [CpuBudget(504, 158, 504, 34, 508, 12, 508, 12, nameof(RangeFixture.WordArraySize))]
+    [CpuBudget(498, 146, 498, 31, 500, 12, 500, 12, nameof(RangeFixture.LongArraySize))]
+    [CpuBudget(494, 138, 494, 29, 494, 13, 494, 13, nameof(RangeFixture.ZeroArraySize))]
+    [CpuBudget(634, 240, 634, 54, 634, 21, 634, 21, nameof(RangeFixture.RuntimeArraySize))]
     [CpuBudget(10, 86, 10, 30, 10, 3, 10, 3, nameof(RangeFixture.Product))]
     [CpuBudget(30, 242, 34, 64, 36, 12, 36, 12, nameof(RangeFixture.Signed))]
     [CpuBudget(30, 232, 30, 42, 32, 8, 32, 8, nameof(RangeFixture.Unsigned))]

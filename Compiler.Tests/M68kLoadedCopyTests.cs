@@ -2363,8 +2363,302 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
                 before[1] = 0x49; // LSR.W #5,D1
             var linked = a.Link(0x10000, new Dictionary<string, uint>());
             if (shape == "shiftEntry") Assert.Equal(2, linked.Labels["external_entry"]);
-            Assert.Equal(before, linked.Bytes);
+            if (target == M68kCpuTarget.M68020 && shape is "shiftLive" or "multiBit")
+            {
+                // Both cases forbid a bit test. BFEXTU supplies the value and
+                // tests the whole field, including the second bit of mask 3.
+                byte field = shape == "multiBit" ? (byte)0x42 : (byte)0x81;
+                Assert.Equal(new byte[] { 0xE9, 0xC1, 0x16, field, 0x4E, 0x75 }, linked.Bytes);
+                var bus = new TraceBus();
+                foreach (uint value in new uint[] { 0, 0x1F, 0x20, 0x40, 0x60, 0xFFFFFF80, uint.MaxValue })
+                {
+                    // MOVE.L D0,D1 supplies each test value to both sequences.
+                    var old = Execute([0x22, 0, .. before], M68kCpuModel.M68020, 128, 31, value, bus);
+                    var result = Execute([0x22, 0, .. linked.Bytes], M68kCpuModel.M68020, 128, 31, value, bus);
+                    Assert.Equal(old.Registers, result.Registers);
+                    Assert.Equal(old.Flags & 4, result.Flags & 4);
+                    Assert.True(result.Cycles <= old.Cycles);
+                }
+            }
+            else Assert.Equal(before, linked.Bytes);
         }
+    }
+
+    [Theory]
+    [CpuBudget(12, 44, 12, 13, 12, 5, 12, 5, "PackSwap")]
+    [CpuBudget(14, 48, 14, 14, 14, 6, 14, 6, "PackFlags")]
+    [CpuBudget(8, 32, 8, 9, 8, 3, 8, 3, "PackCount")]
+    [CpuBudget(12, 44, 12, 13, 12, 5, 12, 5, "PackShift")]
+    [CpuBudget(10, 40, 10, 13, 10, 5, 10, 5, "PackPost")]
+    [CpuBudget(10, 42, 10, 14, 10, 5, 10, 5, "PackPre")]
+    [CpuBudget(12, 44, 12, 13, 12, 5, 12, 5, "PackAdd")]
+    [CpuBudget(12, 44, 12, 13, 12, 5, 12, 5, "PackXor")]
+    [CpuBudget(10, 36, 10, 11, 10, 5, 10, 5, "PackReg")]
+    [CpuBudget(10, 36, 10, 10, 10, 4, 10, 4, "PackCountFlags")]
+    [CpuBudget(14, 48, 14, 14, 14, 6, 14, 6, "PackShiftFlags")]
+    public void PackWordPair(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        void Words(params ushort[] words)
+        {
+            foreach (ushort word in words) a.EmitWord(word);
+        }
+
+        bool counted = shape is "PackCount" or "PackCountFlags";
+        bool shifted = shape is "PackShift" or "PackShiftFlags";
+        if (!counted) Words(0x7000, 0x3010); // MOVEQ #0,D0 / MOVE.W (A0),D0
+        Words(0x2200);
+        if (counted) Words(0x7010, shape == "PackCountFlags" ? (ushort)0xE1A1 : (ushort)0xE1A9);
+        else if (shifted) Words(0xE189, 0xE189);
+        else Words(0x4841, 0x4241);
+        switch (shape)
+        {
+            case "PackPost": Words(0x3018); break;
+            case "PackPre": Words(0x3020); break;
+            case "PackReg": Words(0x3002); break;
+            default: Words(0x3028, 6); break;
+        }
+        Words(shape switch { "PackAdd" => (ushort)0xD081, "PackXor" => (ushort)0xB380, _ => (ushort)0x8081 });
+        bool flags = shape is "PackFlags" or "PackCountFlags" or "PackShiftFlags";
+        var live = flags ? M68kConditionCodeSet.All : M68kConditionCodeSet.None;
+        if (counted || shifted) live &= ~M68kConditionCodeSet.Extend;
+        int mask = flags ? 31 : 0;
+        if (counted || shifted) mask &= ~16;
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, true, live, mask);
+    }
+
+    [Theory]
+    [InlineData("unknownHigh")]
+    [InlineData("tempLive")]
+    [InlineData("addExtend")]
+    [InlineData("shiftExtend")]
+    [InlineData("entry")]
+    [InlineData("indexed")]
+    [InlineData("tempAsLow")]
+    public void PackWordPairGuards(string shape)
+    {
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var a = new M68kAssembler();
+            void Words(params ushort[] words)
+            {
+                foreach (ushort word in words) a.EmitWord(word);
+            }
+            if (shape != "unknownHigh") Words(0x7000, 0x3010);
+            Words(0x2200);
+            if (shape == "shiftExtend") Words(0x7010, 0xE1A9);
+            else Words(0x4841, 0x4241);
+            if (shape == "entry") a.Mark("external_entry");
+            if (shape == "indexed") Words(0x3030, 0x1000); // MOVE.W (A0,D1.W),D0
+            else if (shape == "tempAsLow") Words(0x3001);
+            else Words(0x3028, 6);
+            a.EmitWord(shape == "addExtend" ? (ushort)0xD081 : (ushort)0x8081);
+            var model = Enum.Parse<M68kCpuModel>(target.ToString());
+            CheckRegisterSequence(a, target, model, 20, 200, shape, shape != "tempLive",
+                M68kConditionCodeSet.All, 31, keepLiteral: true);
+        }
+    }
+
+    [Theory]
+    [CpuBudget(6, 26, 6, 7, 6, 3, 6, 3, "SignedOne")]
+    [CpuBudget(6, 26, 6, 7, 6, 3, 6, 3, "SignedMinusOne")]
+    [CpuBudget(6, 26, 6, 7, 6, 3, 6, 3, "UnsignedOne")]
+    [CpuBudget(6, 26, 6, 7, 6, 3, 6, 3, "WordOne")]
+    [CpuBudget(6, 26, 6, 7, 6, 3, 6, 3, "ByteMinusOne")]
+    [CpuBudget(8, 32, 8, 8, 8, 4, 8, 4, "BoundBranch")]
+    public void QuickBoundary(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        bool negative = shape is "SignedMinusOne" or "ByteMinusOne";
+        a.EmitWord(negative ? (ushort)0x72FF : (ushort)0x7201);
+        a.EmitWord(shape switch { "WordOne" => (ushort)0xB041, "ByteMinusOne" => (ushort)0xB001, _ => (ushort)0xB081 });
+        if (shape == "BoundBranch")
+        {
+            a.EmitBranch(M68kCondition.LessThan, "method:bound:BB1");
+            a.EmitWord(0x2400);
+            a.Mark("method:bound:BB1");
+        }
+        else
+        {
+            int cond = negative ? 14 : shape == "UnsignedOne" ? 5 : 12;
+            a.EmitWord((ushort)(0x50C2 | cond << 8)); // Scc D2
+        }
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, true, M68kConditionCodeSet.Extend, 16);
+    }
+
+    [Theory]
+    [CpuBudget(8, 32, 8, 8, 8, 4, 8, 4, "live")]
+    [CpuBudget(8, 30, 8, 8, 8, 4, 8, 4, "flags")]
+    [CpuBudget(8, 32, 8, 8, 8, 4, 8, 4, "entry")]
+    [CpuBudget(8, 30, 8, 8, 8, 4, 8, 4, "useEntry")]
+    public void QuickBoundaryGuards(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        a.EmitWord(0x7201);
+        if (shape == "entry") a.Mark("external_compare");
+        // A word comparison isolates this rewrite from the separate
+        // long CMPI selection on the 68040 and 68060.
+        a.EmitWord(shape is "flags" or "useEntry" ? (ushort)0xB041 : (ushort)0xB081);
+        if (shape == "useEntry") a.Mark("external_use");
+        a.EmitWord(0x5DC2);
+        var live = shape == "flags" ? M68kConditionCodeSet.All : M68kConditionCodeSet.Extend;
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, shape != "live",
+            live, shape == "flags" ? 31 : 16, keepLiteral: true);
+    }
+
+    [Theory]
+    [CpuBudget(12, 88, 12, 20, 12, 12, 12, 12, "Fixed")]
+    [CpuBudget(18, 98, 18, 21, 18, 15, 18, 15, "Replaced")]
+    [CpuBudget(16, 38, 16, 10, 16, 5, 16, 5, "Zero")]
+    [CpuBudget(16, 38, 16, 10, 16, 5, 16, 5, "Negative")]
+    [CpuBudget(14, 112, 14, 23, 14, 15, 14, 15, "BodyEntry")]
+    [CpuBudget(16, 152, 16, 34, 16, 20, 16, 20, "External")]
+    [CpuBudget(16, 3328, 16, 896, 16, 512, 16, 512, "LiveFlags")]
+    public void PositiveCountdown(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        const string head = "method:counter:BB1", exit = "method:counter:BB3";
+        var a = new M68kAssembler();
+        a.EmitWord(shape switch // MOVEQ #seed,D4
+        {
+            "LiveFlags" => (ushort)0x787F,
+            "Zero" => (ushort)0x7800,
+            "Negative" => (ushort)0x78FF,
+            _ => (ushort)0x7803
+        });
+        a.Mark(head);
+        if (shape == "External") a.Mark("external_test");
+        a.EmitWord(0x4A84); // TST.L D4
+        a.EmitBranch(M68kCondition.LessOrEqual, exit);
+        a.Mark("method:counter:BB2");
+        if (shape == "BodyEntry") a.Mark("external_body");
+        if (shape == "LiveFlags") a.EmitWord(0x55C2); // SCS D2
+        a.EmitWord(0xD684); // ADD.L D4,D3
+        if (shape == "Replaced")
+        {
+            // INT_MIN - 1 wraps to INT_MAX. The next comparison must
+            // use the signed result, even if SUBQ reported overflow.
+            a.EmitWord(0x2800); // MOVE.L D0,D4
+            a.EmitWord(0x7000); // MOVEQ #0,D0
+        }
+        a.EmitWord(0x5384); // SUBQ.L #1,D4
+        a.EmitBranch(M68kCondition.True, head);
+        a.Mark(exit);
+        if (shape == "LiveFlags") a.EmitWord(0x59C1); // SVS D1
+        a.EmitWord(0x2003); // MOVE.L D3,D0
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.All, 31, keepLiteral: shape is "Zero" or "Negative" or "External");
+        if (shape is "BodyEntry" or "Replaced")
+            Assert.Contains("53844A846E", Convert.ToHexString(code), StringComparison.Ordinal); // SUBQ / TST / BGT
+        if (shape is "Fixed" or "LiveFlags")
+            Assert.Contains(target == M68kCpuTarget.M68000 ? "534466" : "538466",
+                Convert.ToHexString(code), StringComparison.Ordinal); // SUBQ.W/L / BNE
+    }
+
+    [Theory]
+    [CpuBudget(20, 212, 20, 50, 20, 22, 20, 22, "PreservedCall")]
+    [CpuBudget(24, 176, 24, 40, 24, 20, 24, 20, "ClobberedCall")]
+    [CpuBudget(24, 176, 24, 40, 24, 20, 24, 20, "OpaqueCall")]
+    public void CountdownAcrossCall(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        const string entry = "method:caller:BB0", head = "method:caller:BB1", exit = "method:caller:BB3";
+        bool preserved = shape == "PreservedCall";
+        var a = new M68kAssembler();
+        a.EmitBranch(M68kCondition.True, entry);
+        a.Mark("helper");
+        if (!preserved) a.EmitWord(0x2800); // MOVE.L D0,D4, including INT_MIN
+        a.EmitWord(0x7000); // MOVEQ #0,D0
+        a.EmitWord(0x4E75);
+        a.Mark(entry);
+        a.EmitWord(0x7803); // MOVEQ #3,D4
+        a.Mark(head);
+        a.EmitWord(0x4A84); // TST.L D4
+        a.EmitBranch(M68kCondition.LessOrEqual, exit);
+        a.Mark("method:caller:BB2");
+        a.EmitWord(0xD684); // ADD.L D4,D3
+        if (shape != "OpaqueCall")
+        {
+            a.SetInstructionEffects(a.Offset, new M68kInstructionEffects(
+                0xFF, preserved ? (ushort)1 : (ushort)17, 0xFF, 0,
+                M68kConditionCodeSet.None, M68kConditionCodeSet.All,
+                M68kMemorySet.All, M68kMemorySet.All, 0, true, false));
+        }
+        a.EmitBsr("helper");
+        a.EmitWord(0x5384); // SUBQ.L #1,D4
+        a.EmitBranch(M68kCondition.True, head);
+        a.Mark(exit);
+        a.EmitWord(0x2003); // MOVE.L D3,D0
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31);
+        var decrement = target == M68kCpuTarget.M68000 ? "534466" : "538466";
+        Assert.Contains(preserved ? decrement : "53844A846E", Convert.ToHexString(code), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [CpuBudget(6, 32, 6, 8, 6, 3, 6, 3, "FlagAddress")]
+    [CpuBudget(6, 32, 6, 8, 6, 3, 6, 3, "FlagData")]
+    [CpuBudget(6, 32, 6, 8, 6, 3, 6, 3, "FlagQuick")]
+    [CpuBudget(6, 28, 6, 8, 6, 3, 6, 3, "FlagByte")]
+    [CpuBudget(6, 28, 6, 8, 6, 3, 6, 3, "FlagWord")]
+    [CpuBudget(8, 32, 8, 9, 8, 4, 8, 4, "FlagDependency")]
+    [CpuBudget(8, 36, 8, 9, 8, 4, 8, 4, "FlagWidth")]
+    [CpuBudget(8, 36, 8, 9, 8, 4, 8, 4, "FlagCopyEntry")]
+    [CpuBudget(8, 36, 8, 9, 8, 4, 8, 4, "FlagTestEntry")]
+    [CpuBudget(6, 32, 6, 8, 6, 3, 6, 3, "FlagLoadEntry")]
+    public void ScheduleTestedLoad(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        bool narrow = shape is "FlagByte" or "FlagDependency";
+        bool word = shape == "FlagWord";
+        if (shape == "FlagLoadEntry") a.Mark("external_load");
+        a.EmitWord(narrow ? (ushort)0x1210 : word ? (ushort)0x3210 : (ushort)0x2210); // MOVE (A0),D1
+        if (shape == "FlagCopyEntry") a.Mark("external_copy");
+        a.EmitWord(shape switch
+        {
+            "FlagDependency" => (ushort)0x2001, // MOVE.L D1,D0
+            "FlagData" => (ushort)0x2002,
+            "FlagQuick" => (ushort)0x70FF,
+            _ => (ushort)0x2009 // MOVE.L A1,D0
+        });
+        if (shape == "FlagTestEntry") a.Mark("external_test");
+        a.EmitWord(narrow ? (ushort)0x4A01 : word || shape == "FlagWidth" ? (ushort)0x4A41 : (ushort)0x4A81);
+        bool guard = shape is "FlagDependency" or "FlagWidth" or "FlagTestEntry" or "FlagCopyEntry";
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31, keepLiteral: guard);
+    }
+
+    [Theory]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "AddResult")]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "SubResult")]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "CarryResult")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "PreserveX")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "LiveSource")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "LiveAddress")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "OtherEntry")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "ResultEntry")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "NarrowSource")]
+    public void AddressResult(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        a.EmitWord(0x2241); // MOVEA.L D1,A1
+        if (shape == "OtherEntry") a.Mark("external_operation");
+        a.EmitWord(shape switch
+        {
+            "AddResult" or "CarryResult" => (ushort)0xD3C0, // ADDA.L D0,A1
+            "NarrowSource" => (ushort)0x92C0, // SUBA.W D0,A1
+            _ => (ushort)0x93C0 // SUBA.L D0,A1
+        });
+        if (shape == "ResultEntry") a.Mark("external_result");
+        a.EmitWord(0x2009); // MOVE.L A1,D0
+        bool guard = shape is not ("AddResult" or "SubResult" or "CarryResult");
+        int mask = shape switch { "PreserveX" => 31, "AddResult" => 12, _ => 15 };
+        var live = shape switch
+        {
+            "PreserveX" => M68kConditionCodeSet.All,
+            "AddResult" => M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero,
+            _ => M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend
+        };
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape,
+            shape is not ("LiveSource" or "AddResult"), live, mask,
+            deadBase: shape != "LiveAddress", keepLiteral: guard);
     }
 
     private byte[] CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,

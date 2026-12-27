@@ -368,11 +368,11 @@ internal sealed partial class M68kCodeGenerator
 			{
 				if (stateLabel is null)
 				{
-					EmitEhFrameImmediate(0, RuntimeFrameStateOffset);
+					EmitImmediateToFrame(0, RuntimeFrameStateOffset);
 				}
 				else
 				{
-					EmitEhFrameAddress(stateLabel, RuntimeFrameStateOffset);
+					EmitAddressImmediateToFrame(stateLabel, RuntimeFrameStateOffset);
 				}
 
 				emittedExceptionStateLabel = stateLabel;
@@ -400,11 +400,11 @@ internal sealed partial class M68kCodeGenerator
 			{
 				if (stateLabel is null)
 				{
-					EmitEhFrameImmediate(0, RuntimeFrameStateOffset);
+					EmitImmediateToFrame(0, RuntimeFrameStateOffset);
 				}
 				else
 				{
-					EmitEhFrameAddress(stateLabel, RuntimeFrameStateOffset);
+					EmitAddressImmediateToFrame(stateLabel, RuntimeFrameStateOffset);
 				}
 
 				emittedExceptionStateLabel = stateLabel;
@@ -640,6 +640,115 @@ internal sealed partial class M68kCodeGenerator
 		return state.Label;
 	}
 
+	// A straight-line scalar method with a non-throwing try can execute
+	// its finally body in sequence. Do this before building the CFG so
+	// ordinary propagation sees the same locals across both boundaries.
+	// Keep the original offsets for diagnostics and source mapping.
+	private static CilMethod TryFlattenLocalFinally(CilMethod method)
+	{
+		static bool Integer(CilType type) => type.Size == 4 &&
+			type.Kind is CilTypeKind.SignedInteger or CilTypeKind.UnsignedInteger;
+
+		if (method.ExceptionRegions.Count != 1 || !method.ExceptionRegions[0].IsFinally ||
+			method.Signature.Header.IsInstance || !Integer(method.Signature.ReturnType) ||
+			method.Locals.Length > 1 || method.ParameterCount > 1 ||
+			!method.Locals.All(Integer) || !method.Signature.ParameterTypes.All(Integer)) return method;
+		var region = method.ExceptionRegions[0];
+		if (region.TryEnd != region.HandlerOffset) return method;
+		int leave = -1, end = -1, depth = 0;
+		var code = method.Instructions;
+		for (int i = 0; i < code.Count; i++)
+		{
+			var instruction = code[i];
+			var op = instruction.OpCode;
+			if (instruction.IsVolatile || instruction.ConstrainedTypeToken is not null ||
+				instruction.Offset == region.TryOffset && depth != 0) return method;
+			if (op == OpCodes.Leave || op == OpCodes.Leave_S)
+			{
+				if (leave >= 0 || depth != 0 || instruction.Offset < region.TryOffset ||
+					instruction.NextOffset != region.HandlerOffset ||
+					instruction.Operand is not int target || target != region.HandlerEnd) return method;
+				leave = i;
+			}
+			else if (op == OpCodes.Endfinally)
+			{
+				if (end >= 0 || leave < 0 || depth != 0 ||
+					instruction.NextOffset != region.HandlerEnd) return method;
+				end = i;
+			}
+			else if (op == OpCodes.Ret)
+			{
+				if (i != code.Count - 1 || depth != 1 || end < 0) return method;
+			}
+			else if (TryGetConstant(instruction, out _) || TryGetLoadLocalIndex(instruction, out _) ||
+				TryGetArgumentIndex(instruction, out _))
+			{
+				// Bound live operands to avoid new pressure across a former edge.
+				if (++depth > 2) return method;
+			}
+			else if (TryGetStoreLocalIndex(instruction, out _))
+			{
+				if (--depth < 0) return method;
+			}
+			else if (op == OpCodes.Add || op == OpCodes.Sub || op == OpCodes.And ||
+				op == OpCodes.Or || op == OpCodes.Xor)
+			{
+				if (depth != 2) return method;
+				depth--;
+			}
+			else if (op != OpCodes.Nop) return method;
+		}
+		if (end < 0 || code[^1].OpCode != OpCodes.Ret) return method;
+		var flat = code.ToArray();
+		flat[leave] = flat[leave] with { OpCode = OpCodes.Nop, Operand = null };
+		flat[end] = flat[end] with { OpCode = OpCodes.Nop };
+		return method with { Instructions = flat, ExceptionRegions = [] };
+	}
+
+	private bool _hasDirectNormalLeave;
+
+	// A single finally can branch to a known continuation when the
+	// protected body can only manipulate local values and leave normally.
+	// Keep the runtime action for checked arithmetic, calls, memory
+	// accesses, nested handlers and different continuation targets.
+	private static bool TryDirectFinallyTarget(CilMethod method, out int target)
+	{
+		target = -1;
+		if (method.ExceptionRegions.Count != 1) return false;
+		var region = method.ExceptionRegions[0];
+		if (!region.IsFinally) return false;
+		foreach (var instruction in method.Instructions)
+		{
+			if (instruction.Offset < region.TryOffset || instruction.Offset >= region.TryEnd) continue;
+			var op = instruction.OpCode;
+			if (op == OpCodes.Leave || op == OpCodes.Leave_S)
+			{
+				if (instruction.Operand is not int destination || destination < region.HandlerEnd ||
+					target >= 0 && target != destination) return false;
+				target = destination;
+				continue;
+			}
+			if (op == OpCodes.Nop || op == OpCodes.Pop || op == OpCodes.Dup ||
+				op == OpCodes.Add || op == OpCodes.Sub || op == OpCodes.And ||
+				op == OpCodes.Or || op == OpCodes.Xor || op == OpCodes.Neg || op == OpCodes.Not ||
+				TryGetConstant(instruction, out _) || TryGetArgumentIndex(instruction, out _) ||
+				TryGetLoadLocalIndex(instruction, out _) || TryGetStoreLocalIndex(instruction, out _)) continue;
+			return false;
+		}
+		return target >= 0;
+	}
+
+	private void EmitEndFinally(CilMethod method)
+	{
+		if (TryDirectFinallyTarget(method, out var target))
+		{
+			_hasDirectNormalLeave = true;
+			_assembler.EmitJmp(ControlFlowTargetLabel(method, target), external: false);
+			return;
+		}
+		_assembler.EmitJmp(RuntimeExceptionEndFinallyLabel, external: false);
+	}
+
 	private bool TryEmitNormalLeave(CilMethod method, int leaveOffset, int targetOffset)
 	{
 		var finallyRegions = GetActiveExceptionGroups(method, leaveOffset)
@@ -652,6 +761,12 @@ internal sealed partial class M68kCodeGenerator
 		if (finallyRegions.IsDefaultOrEmpty)
 		{
 			return false;
+		}
+
+		if (TryDirectFinallyTarget(method, out var target) && target == targetOffset)
+		{
+			_assembler.EmitJmp(ControlFlowTargetLabel(method, finallyRegions[0].HandlerOffset), external: false);
+			return true;
 		}
 
 		var token = MetadataTokens.GetToken(method.Handle);
@@ -670,9 +785,9 @@ internal sealed partial class M68kCodeGenerator
 		if (method.ExceptionRegions.Any(region =>
 			region.HandlerOffset <= leaveOffset && leaveOffset < region.HandlerEnd))
 		{
-			EmitEhFrameImmediate(0, RuntimeFrameActiveExceptionOffset);
+			EmitImmediateToFrame(0, RuntimeFrameActiveExceptionOffset);
 		}
-		EmitEhFrameAddress(
+		EmitAddressImmediateToFrame(
 			NormalLeaveNextActionLabel(chain, 1),
 			RuntimeFramePendingActionOffset);
 		_assembler.EmitJmp(
@@ -693,12 +808,28 @@ internal sealed partial class M68kCodeGenerator
 			return;
 		}
 
-		EmitExceptionRaiseRuntime();
-		if (RequiresExceptionEndFinallyRuntime())
+		// Keep normal continuations and frame metadata even when the fault
+		// handler is unreachable.
+		bool endFinally = RequiresExceptionEndFinallyRuntime();
+		bool onlyNormalLeave = (endFinally || _hasDirectNormalLeave) && _unwindSites.Count == 0 && _exceptionStates.Count == 0 &&
+			!M68kCompiler.IsManagedRuntime(_request) && !UsesAmigaUnhandledExceptionRequester &&
+			_applicationExceptionFaultReasons.Count == 0 && !_assembler.ReferencesTarget(RuntimeExceptionRaiseLabel);
+		// A uniform static frame with no saves can advance directly. Keep
+		// every descriptor in the format expected by the collector.
+		int? fixedFrame = null;
+		if (_unwindMethodLayouts.Count > 0 && !UsesExtendedUnwindMetadata)
+		{
+			int bytes = _unwindMethodLayouts.Values.First().FrameBytes;
+			if (bytes is >= 0 and <= short.MaxValue && _unwindMethodLayouts.Values.All(layout =>
+				layout.CalleeSavedRegisters.IsEmpty && layout.FrameBytes == bytes))
+				fixedFrame = bytes;
+		}
+		if (!onlyNormalLeave) EmitExceptionRaiseRuntime(fixedFrame);
+		if (endFinally)
 		{
 			EmitExceptionEndFinallyRuntime();
 		}
-		EmitExceptionStateActions();
+		EmitExceptionStateActions(fixedFrame is null);
 		if (_assembler.ReferencesTarget(RuntimeExceptionTypeMatchLabel))
 		{
 			EmitExceptionTypeMatchRuntime();
@@ -710,7 +841,7 @@ internal sealed partial class M68kCodeGenerator
 	private bool RequiresExceptionEndFinallyRuntime() =>
 		_assembler.ReferencesTarget(RuntimeExceptionEndFinallyLabel);
 
-	private void EmitExceptionRaiseRuntime()
+	private void EmitExceptionRaiseRuntime(int? fixedFrame)
 	{
 		var reasonMappings = ExceptionReasonMappings
 			.Where(mapping =>
@@ -748,18 +879,30 @@ internal sealed partial class M68kCodeGenerator
 			_assembler.AlignWord();
 			_assembler.Mark(RuntimeExceptionRaiseLabel);
 			EmitMoveRegister(M68kRegister.A0, M68kRegister.D1);
-			_assembler.EmitWord(0x4A81); // TST.L D1
 			_assembler.EmitBranch(M68kCondition.NotEqual, haveException);
-			foreach (var mapping in reasonMappings)
+			// Only the matching object survives dispatch, so D0 can track the
+			// difference from the preceding reason without another live register.
+			int subtracted = 0;
+			for (int index = 0; index < reasonMappings.Length; index++)
 			{
-				EmitCompareImmediateLong(M68kRegister.D0, mapping.Reason);
-				_assembler.EmitBranch(M68kCondition.Equal, faultLabels[mapping.TypeName]);
+				var mapping = reasonMappings[index];
+				int delta = mapping.Reason - subtracted;
+				if (delta == 0)
+					_assembler.EmitWord(0x4A80); // TST.L D0
+				else if (delta is >= 1 and <= 8)
+				{
+					_assembler.EmitWord((ushort)(0x5180 | ((delta & 7) << 9))); // SUBQ.L #delta,D0
+					subtracted = mapping.Reason;
+				}
+				else
+					EmitCompareImmediateLong(M68kRegister.D0, delta);
+				if (index == reasonMappings.Length - 1)
+					_assembler.EmitBranch(M68kCondition.NotEqual, systemFault);
+				else
+					_assembler.EmitBranch(M68kCondition.Equal, faultLabels[mapping.TypeName]);
 			}
-			if (reasonMappings.Length != 0)
-			{
-				_assembler.EmitBranch(M68kCondition.True, systemFault);
-			}
-			foreach (var (typeName, label) in faultLabels)
+			var fallThrough = reasonMappings.LastOrDefault().TypeName;
+			foreach (var (typeName, label) in faultLabels.OrderByDescending(p => p.Key == fallThrough))
 			{
 				_assembler.Mark(label);
 				EmitRuntimeObjectAddress(M68kRegister.A0, typeName);
@@ -771,47 +914,87 @@ internal sealed partial class M68kCodeGenerator
 		}
 
 		_assembler.Mark(haveException);
-		EmitCreateExceptionCursor(fromResumeAddress: true);
-		_assembler.EmitBranch(M68kCondition.True, RuntimeExceptionDispatchLabel);
+		EmitCreateExceptionCursor();
 
-		if (hasStateActions)
+		// Only exceptional finally actions can resume a cursor. Registering suffixes
+		// below can expose a parent group, so check the entire chain.
+		if (hasStateActions &&
+			(_request.CodeSizeOptimizations?.CompactApplicationExceptionRuntime == false ||
+			 _assembler.ReferencesTarget(RuntimeExceptionResumeLabel) ||
+			 _exceptionStates.Values.Any(static state => state.Groups.Any(static group =>
+				 group.Regions.Any(static entry => entry.Region.IsFinally)))))
 		{
+			_assembler.EmitBranch(M68kCondition.True, RuntimeExceptionDispatchLabel);
 			_assembler.AlignWord();
 			_assembler.Mark(RuntimeExceptionResumeLabel);
-			EmitCreateExceptionCursor(fromResumeAddress: false);
-			EmitLoadExceptionContextRegister(M68kRegister.D0, ExceptionContextStateOffset);
-			_assembler.EmitWord(0x4A80); // TST.L D0
+			EmitCreateExceptionCursor();
+			EmitStoreExceptionContextRegister(M68kRegister.A1, ExceptionContextFrameBaseOffset);
+			if (fixedFrame is null)
+				EmitStoreExceptionContextRegister(M68kRegister.D0, ExceptionContextDescriptorOffset);
+			_assembler.EmitWord(0x4A81); // TST.L D1 resume state
 			_assembler.EmitBranch(M68kCondition.Equal, RuntimeExceptionUnwindFrameLabel);
-			EmitLoadExceptionContextRegister(M68kRegister.A1, ExceptionContextStateOffset);
+			EmitMoveRegister(M68kRegister.D1, M68kRegister.A1);
 			_assembler.EmitBranch(M68kCondition.True, RuntimeExceptionJumpStateLabel);
 
 		}
 
 		_assembler.Mark(RuntimeExceptionDispatchLabel);
-		EmitLoadExceptionContextRegister(M68kRegister.A1, ExceptionContextCursorOffset);
-		_assembler.EmitWord(0x2211); // MOVE.L (A1),D1 resume PC
-		_assembler.EmitBsr(RuntimeFindUnwindSiteLabel);
-		_assembler.EmitWord(0x4A80); // TST.L D0
-		_assembler.EmitBranch(M68kCondition.Equal, RuntimeExceptionUnhandledLabel);
-		EmitStoreExceptionContextRegister(M68kRegister.A1, ExceptionContextSiteOffset);
-		_assembler.EmitWord(_narrowApplicationExceptionSites ? (ushort)0x3069 : (ushort)0x2069); // MOVEA.W/L descriptor,A0
-		_assembler.EmitWord(checked((ushort)UnwindSiteFieldBytes));
-		if (_compactApplicationExceptionSites) _assembler.EmitWord(0xD1C9); // ADDA.L A1,A0
-		EmitStoreExceptionContextRegister(M68kRegister.A0, ExceptionContextDescriptorOffset);
+		// The row search consumes D0, D1 and A1. For a fixed frame the
+		// cursor can either advance with the PC read or survive in A0.
+		// A cleanup call still needs the cursor in the exception context.
+		bool popPc = !UsesExtendedUnwindMetadata && _unwindSites.Count != 0 &&
+			_unwindSites.All(static site => site.StackAdjustment == 4);
+		if (popPc)
+		{
+			_assembler.EmitWord(0x2219); // MOVE.L (A1)+,D1 resume PC
+			EmitStoreExceptionContextRegister(M68kRegister.A1, ExceptionContextFrameBaseOffset);
+		}
+		else
+		{
+			if (UsesExtendedUnwindMetadata)
+				EmitStoreExceptionContextRegister(M68kRegister.A1, ExceptionContextCursorOffset);
+			else
+				_assembler.EmitWord(0x2049); // MOVEA.L A1,A0
+			_assembler.EmitWord(0x2211); // MOVE.L (A1),D1 resume PC
+		}
+		// In an absolute row the PC, descriptor and state are consecutive
+		// longwords. Keep A1 at the row base for relative links and callbacks.
+		bool sequential = fixedFrame is null && !_compactApplicationExceptionSites && !UsesExtendedUnwindMetadata;
+		EmitFindUnwindSite(sequential);
+		if (!popPc && !UsesExtendedUnwindMetadata)
+		{
+			// ADDA.W sign extends a narrow stack adjustment.
+			_assembler.EmitWord(_narrowApplicationExceptionSites ? (ushort)0xD0E9 : (ushort)0xD1E9);
+			_assembler.EmitWord(checked((ushort)(UnwindStackAdjustmentOffset - (sequential ? 4 : 0))));
+			EmitStoreExceptionContextRegister(M68kRegister.A0, ExceptionContextFrameBaseOffset);
+		}
+		if (fixedFrame is null && !_compactApplicationExceptionSites)
+		{
+			// An absolute descriptor can go straight from the matching row to
+			// the exception context. Its consumers reload it after any callback.
+			// MOVE.L (A1)+,16(A6) or MOVE.L 4(A1),16(A6)
+			_assembler.EmitWord(sequential ? (ushort)0x2D59 : (ushort)0x2D69);
+			if (!sequential) _assembler.EmitWord(checked((ushort)UnwindSiteFieldBytes));
+			_assembler.EmitWord(checked((ushort)ExceptionContextDescriptorOffset));
+		}
+		else if (fixedFrame is null)
+		{
+			_assembler.EmitWord(_narrowApplicationExceptionSites ? (ushort)0x3069 : (ushort)0x2069); // MOVEA.W/L descriptor,A0
+			_assembler.EmitWord(checked((ushort)UnwindSiteFieldBytes));
+			_assembler.EmitWord(0xD1C9); // ADDA.L A1,A0
+			EmitStoreExceptionContextRegister(M68kRegister.A0, ExceptionContextDescriptorOffset);
+		}
 		if (UsesExtendedUnwindMetadata)
 		{
 			var noCleanup = UniqueLabel("exception-no-cleanup");
 			_assembler.EmitWord(_narrowApplicationExceptionSites ? (ushort)0x3069 : (ushort)0x2069); // MOVEA.W/L cleanup,A0
 			_assembler.EmitWord(checked((ushort)UnwindCleanupOffset));
 			EmitMoveRegister(M68kRegister.A0, M68kRegister.D0);
-			_assembler.EmitWord(0x4A80); // TST.L D0
 			_assembler.EmitBranch(M68kCondition.Equal, noCleanup);
 			if (_compactApplicationExceptionSites) _assembler.EmitWord(0xD1C9); // ADDA.L A1,A0
 			_assembler.EmitWord(0x4E90); // JSR (A0)
 			_assembler.Mark(noCleanup);
-		}
-		if (UsesExtendedUnwindMetadata)
-		{
+
 			var staticFrameBase = UniqueLabel("exception-static-frame-base");
 			var haveFrameBase = UniqueLabel("exception-have-frame-base");
 			EmitLoadExceptionContextRegister(M68kRegister.A0, ExceptionContextDescriptorOffset);
@@ -828,77 +1011,98 @@ internal sealed partial class M68kCodeGenerator
 			EmitLoadExceptionContextRegister(M68kRegister.D0, ExceptionContextCursorOffset);
 			EmitAddUnwindStackAdjustment();
 			_assembler.Mark(haveFrameBase);
+			EmitStoreExceptionContextRegister(M68kRegister.D0, ExceptionContextFrameBaseOffset);
 		}
-		else
+		// A single common action needs no pointer fetch or indirect jump.
+		if (_unwindSites.Count > 0 && _unwindSites[0].ExceptionStateLabel is { } commonState &&
+			_unwindSites.All(site => site.ExceptionStateLabel == commonState))
 		{
-			EmitLoadExceptionContextRegister(M68kRegister.D0, ExceptionContextCursorOffset);
-			EmitAddUnwindStackAdjustment();
+			_assembler.EmitJmp(commonState, external: false);
 		}
-		EmitStoreExceptionContextRegister(M68kRegister.D0, ExceptionContextFrameBaseOffset);
-		if (hasStateActions)
+		else if (hasStateActions && !_omitApplicationUnwindState &&
+			_unwindSites.Any(static site => site.ExceptionStateLabel is not null))
 		{
-			if (_omitApplicationUnwindState)
-			{
-				_assembler.EmitWord(0x327C); // MOVEA.W #0,A1: every site's state is null
-				_assembler.EmitWord(0);
-			}
-			else if (_compactApplicationExceptionSites)
+			// MOVEA preserves Z from the load or relative pointer addition.
+			if (_compactApplicationExceptionSites)
 			{
 				var nullState = UniqueLabel("exception-null-relative-state");
 				_assembler.EmitWord(_narrowApplicationExceptionSites ? (ushort)0x3029 : (ushort)0x2029); // MOVE.W/L relative state,D0
 				_assembler.EmitWord(checked((ushort)(2 * UnwindSiteFieldBytes)));
-				if (_narrowApplicationExceptionSites) _assembler.EmitWord(0x48C0); // EXT.L D0; zero remains null
+				if (_narrowApplicationExceptionSites) _assembler.EmitWord(0x48C0); // EXT.L D0
 				_assembler.EmitBranch(M68kCondition.Equal, nullState);
 				_assembler.EmitWord(0xD089); // ADD.L A1,D0
 				_assembler.Mark(nullState);
-				_assembler.EmitWord(0x2240); // MOVEA.L D0,A1
+			}
+			else if (sequential)
+			{
+				_assembler.EmitWord(0x2011); // MOVE.L (A1),D0 state
 			}
 			else
 			{
-				_assembler.EmitWord(0x2269); // MOVEA.L 8(A1),A1 state
+				_assembler.EmitWord(0x2029); // MOVE.L 8(A1),D0 state
 				_assembler.EmitWord(0x0008);
 			}
-			EmitStoreExceptionContextRegister(M68kRegister.A1, ExceptionContextStateOffset);
-			EmitMoveRegister(M68kRegister.A1, M68kRegister.D0);
-			_assembler.EmitWord(0x4A80); // TST.L D0
+			_assembler.EmitWord(0x2240); // MOVEA.L D0,A1
 			_assembler.EmitBranch(M68kCondition.NotEqual, RuntimeExceptionJumpStateLabel);
-
 		}
 
 		_assembler.Mark(RuntimeExceptionUnwindFrameLabel);
-		EmitLoadExceptionContextRegister(M68kRegister.A0, ExceptionContextDescriptorOffset);
-		EmitLoadExceptionContextRegister(M68kRegister.A1, ExceptionContextFrameBaseOffset);
-		if (_useSharedApplicationUnwindHelper)
+		// Every possible descriptor belongs to this program. With no saved
+		// registers, even a direct restore would just return to this point.
+		bool restore = _unwindMethodLayouts.Values.Any(static layout => !layout.CalleeSavedRegisters.IsEmpty);
+		if (restore)
 		{
-			_assembler.EmitWord(0x220E); // MOVE.L A6,D1 context pointer
-			_assembler.EmitBsr(RuntimeSharedApplicationUnwindHelperLabel);
+			EmitLoadExceptionContextRegister(M68kRegister.A0, ExceptionContextDescriptorOffset);
+			EmitLoadExceptionContextRegister(M68kRegister.A1, ExceptionContextFrameBaseOffset);
+			// A private routine leaves the context register alone unless
+			// that register was itself saved in the frame.
+			bool restoresA6 = _useSharedApplicationUnwindHelper ||
+				_unwindMethodLayouts.Values.Any(static layout => layout.CalleeSavedRegisters.Contains(M68kRegister.A6));
+			if (restoresA6) _assembler.EmitWord(0x220E); // MOVE.L A6,D1
+			if (_useSharedApplicationUnwindHelper)
+			{
+				_assembler.EmitBsr(RuntimeSharedApplicationUnwindHelperLabel);
+			}
+			else
+			{
+				_assembler.EmitWord(UsesRelativeApplicationUnwindRestores ? (ushort)0xD1E8 : (ushort)0x2068);
+				// ADDA.L 8(A0),A0 for relative descriptors, MOVEA.L for absolute.
+				_assembler.EmitWord(0x0008);
+				_assembler.EmitWord(0x4E90); // JSR (A0)
+			}
+			if (restoresA6) _assembler.EmitWord(0x2C41); // MOVEA.L D1,A6
+		}
+		EmitLoadExceptionContextRegister(M68kRegister.A1, ExceptionContextFrameBaseOffset);
+		if (fixedFrame is int bytes)
+		{
+			if (bytes is > 0 and <= 8)
+				_assembler.EmitWord((ushort)(0x5089 | ((bytes & 7) << 9))); // ADDQ.L #bytes,A1
+			else if (bytes != 0)
+			{
+				_assembler.EmitWord(0x43E9); // LEA frame(A1),A1
+				_assembler.EmitWord(checked((ushort)bytes));
+			}
 		}
 		else
 		{
-			_assembler.EmitWord(UsesRelativeApplicationUnwindRestores ? (ushort)0xD1E8 : (ushort)0x2068);
-			// ADDA.L 8(A0),A0 for private relative descriptors; otherwise MOVEA.L.
-			_assembler.EmitWord(0x0008);
-			_assembler.EmitWord(0x220E); // MOVE.L A6,D1 context pointer
-			_assembler.EmitWord(0x4E90); // JSR (A0)
+			bool frame = _unwindMethodLayouts.Values.Any(static layout => layout.FrameBytes != 0);
+			if (restore || frame)
+				EmitLoadExceptionContextRegister(M68kRegister.A0, ExceptionContextDescriptorOffset);
+			if (frame) _assembler.EmitWord(0xD3D0); // ADDA.L (A0),A1 frame bytes
+			if (restore)
+			{
+				_assembler.EmitWord(0xD3E8); // ADDA.L 4(A0),A1 saved bytes
+				_assembler.EmitWord(0x0004);
+			}
 		}
-		_assembler.EmitWord(0x2C41); // MOVEA.L D1,A6
-		EmitLoadExceptionContextRegister(M68kRegister.A1, ExceptionContextFrameBaseOffset);
-		EmitLoadExceptionContextRegister(M68kRegister.A0, ExceptionContextDescriptorOffset);
-		_assembler.EmitWord(0x2010); // MOVE.L (A0),D0 frame bytes
-		_assembler.EmitWord(0xD3C0); // ADDA.L D0,A1
-		_assembler.EmitWord(0x2028); // MOVE.L 4(A0),D0 saved bytes
-		_assembler.EmitWord(0x0004);
-		_assembler.EmitWord(0xD3C0); // ADDA.L D0,A1
-		EmitStoreExceptionContextRegister(M68kRegister.A1, ExceptionContextCursorOffset);
 		_assembler.EmitBranch(M68kCondition.True, RuntimeExceptionDispatchLabel);
 
-		if (hasStateActions)
+		if (_assembler.ReferencesTarget(RuntimeExceptionJumpStateLabel))
 		{
 			_assembler.Mark(RuntimeExceptionJumpStateLabel);
 			_assembler.EmitWord(0x4ED1); // JMP (A1)
 		}
 
-		EmitFindUnwindSiteRuntime();
 		if (_useSharedApplicationUnwindHelper) EmitSharedApplicationUnwindHelper();
 
 		_assembler.Mark(RuntimeExceptionUnhandledLabel);
@@ -925,8 +1129,8 @@ internal sealed partial class M68kCodeGenerator
 
 	private void EmitSharedApplicationUnwindHelper()
 	{
-		// A0 is the private descriptor, A1 is the frame base and D1 is the
-		// exception-context pointer. All callee-saved registers have already been
+		// A0 is the private descriptor, A1 is the frame base and A6 holds
+		// the exception context. All callee-saved registers have already been
 		// captured at context+24. Change only the slots saved by this frame, then
 		// restore the complete physical set from the updated snapshot. This keeps
 		// every register correct before a finally/cleanup callback can run.
@@ -936,40 +1140,36 @@ internal sealed partial class M68kCodeGenerator
 		var skip = UniqueLabel("shared_unwind_skip");
 		_assembler.AlignWord();
 		_assembler.Mark(RuntimeSharedApplicationUnwindHelperLabel);
-		_assembler.EmitWord(0x2028); // MOVE.L 8(A0),D0 register mask
-		_assembler.EmitWord(0x0008);
-		_assembler.EmitWord(0x2610); // MOVE.L (A0),D3 frame bytes
-		_assembler.EmitWord(0xD3C3); // ADDA.L D3,A1 saved-register base
-		_assembler.EmitWord(0x2628); // MOVE.L 4(A0),D3 saved bytes
-		_assembler.EmitWord(0x0004);
+		// Eleven mask bits and at most 44 saved bytes. Frame sizes stay full width.
+		_assembler.EmitWord(0x3028); // MOVE.W 10(A0),D0 register mask
+		_assembler.EmitWord(0x000A);
+		_assembler.EmitWord(0xD3D0); // ADDA.L (A0),A1 saved-register base
+		_assembler.EmitWord(0x3628); // MOVE.W 6(A0),D3 saved bytes
+		_assembler.EmitWord(0x0006);
 		_assembler.EmitWord(0x7404); // MOVEQ #4,D2 forward source stride
 		_assembler.EmitWord(0x0C43); // CMPI.W #12,D3
 		_assembler.EmitWord(0x000C);
 		_assembler.EmitBranch(M68kCondition.GreaterOrEqual, forward);
 		// One/two scalar saves use reversed frame slots. Start at the final slot
 		// and traverse backwards while scanning mask bits in register order.
-		_assembler.EmitWord(0xD3C3); // ADDA.L D3,A1
+		_assembler.EmitWord(0xD2C3); // ADDA.W D3,A1
 		_assembler.EmitWord(0x5989); // SUBQ.L #4,A1
 		_assembler.EmitWord(0x74FC); // MOVEQ #-4,D2 reverse source stride
 		_assembler.Mark(forward);
-		_assembler.EmitWord(0x2041); // MOVEA.L D1,A0 context
-		_assembler.EmitWord(0x41E8); // LEA 24(A0),A0 first snapshot slot
+		_assembler.EmitWord(0x41EE); // LEA 24(A6),A0 first snapshot slot
 		_assembler.EmitWord(checked((ushort)ExceptionContextBytes));
 		_assembler.EmitWord(0x760A); // MOVEQ #10,D3, eleven registers
 		_assembler.Mark(loop);
-		_assembler.EmitWord(0x0800); // BTST #0,D0
-		_assembler.EmitWord(0x0000);
-		_assembler.EmitBranch(M68kCondition.Equal, skip);
+		_assembler.EmitWord(0xE258); // ROR.W #1,D0 puts the next mask bit in C and preserves X
+		_assembler.EmitBranch(M68kCondition.CarryClear, skip);
 		_assembler.EmitWord(0x2091); // MOVE.L (A1),(A0)
 		_assembler.EmitWord(0xD3C2); // ADDA.L D2,A1
 		_assembler.Mark(skip);
 		_assembler.EmitWord(0x5888); // ADDQ.L #4,A0, next snapshot slot
-		_assembler.EmitWord(0xE258); // ROR.W #1,D0; preserves X
-		_assembler.EmitDbra(3, loop); // DBRA D3; preserves CCR
-		_assembler.EmitWord(0x41E8); // LEA -44(A0),A0
-		_assembler.EmitWord(unchecked((ushort)-44));
-		_assembler.EmitWord(0x4CD0); // MOVEM.L (A0),D2-D7/A2-A6
+		_assembler.EmitDbra(3, loop);
+		_assembler.EmitWord(0x4CE8); // MOVEM.L -44(A0),D2-D7/A2-A6
 		_assembler.EmitWord(0x7CFC);
+		_assembler.EmitWord(unchecked((ushort)-44));
 		_assembler.EmitWord(0x4E75); // RTS
 		_sharedApplicationUnwindHelperBytes = _assembler.Offset - start;
 	}
@@ -978,7 +1178,7 @@ internal sealed partial class M68kCodeGenerator
 	private readonly HashSet<int> _genericExceptionRaiseReasons = new();
 	private static string ApplicationExceptionFaultLabel(int reason) => $"__c68k_exception_fault_{reason}";
 
-	private void EmitCreateExceptionCursor(bool fromResumeAddress)
+	private void EmitCreateExceptionCursor()
 	{
 		ReadOnlySpan<M68kRegister> preserved = stackalloc[]
 		{
@@ -1000,57 +1200,102 @@ internal sealed partial class M68kCodeGenerator
 		EmitStoreExceptionContextRegister(M68kRegister.A0, ExceptionContextExceptionOffset);
 		_assembler.EmitWord(0x43EE); // LEA saved-context-end(A6),A1
 		_assembler.EmitWord(checked((ushort)(ExceptionContextBytes + (preserved.Length * 4))));
-		if (fromResumeAddress)
-		{
-			EmitStoreExceptionContextRegister(M68kRegister.A1, ExceptionContextCursorOffset);
-			return;
-		}
-		EmitStoreExceptionContextRegister(M68kRegister.A1, ExceptionContextFrameBaseOffset);
-		EmitStoreExceptionContextRegister(M68kRegister.D0, ExceptionContextDescriptorOffset);
-		EmitStoreExceptionContextRegister(M68kRegister.D1, ExceptionContextStateOffset);
 	}
 
-	private void EmitFindUnwindSiteRuntime()
+	private void EmitFindUnwindSite(bool sequential)
 	{
-		var loop = UniqueLabel("unwind_find_loop");
-		var found = UniqueLabel("unwind_find_found");
-		var missing = UniqueLabel("unwind_find_missing");
-		_assembler.AlignWord();
+		// A miss can go straight to the unhandled path.
 		_assembler.Mark(RuntimeFindUnwindSiteLabel);
-		EmitAddressImmediateToRegister(M68kRegister.A1, MethodTableLabel);
-		if (_compactApplicationExceptionSites)
+		// All managed methods and their unwind sites precede runtime emission.
+		if (_unwindSites.Count != 0) EmitAddressImmediateToRegister(M68kRegister.A1, MethodTableLabel);
+		EmitUnwindSiteSearch(_assembler, _request.Cpu, _unwindSites.Count, UnwindSiteEntryBytes,
+			_compactApplicationExceptionSites, _narrowApplicationExceptionSites, RuntimeExceptionUnhandledLabel, sequential);
+	}
+
+	// A1 addresses the count followed by fixed-size rows. D1 holds the absolute
+	// resume PC. A1 points to the first matching row on a hit. For sequential
+	// absolute reads it points to the descriptor immediately after the PC.
+	internal static void EmitUnwindSiteSearch(M68kAssembler assembler, M68kCpuTarget cpu, int count,
+		int entryBytes, bool relative, bool narrow, string missing, bool sequential)
+	{
+		if (sequential && (narrow || relative))
 		{
-			_assembler.EmitWord(0x2009); // MOVE.L A1,D0 table base
-			_assembler.EmitWord(0x9280); // SUB.L D0,D1 resume PC relative to table
+			throw new ArgumentException("Sequential reads require absolute longword entries.", nameof(sequential));
 		}
-		if (_narrowApplicationExceptionSites)
+		if (count == 0)
+		{
+			assembler.EmitBranch(M68kCondition.True, missing);
+			return;
+		}
+		if (relative)
+		{
+			assembler.EmitWord(0x9289); // SUB.L A1,D1 resume PC relative to table
+		}
+		if (narrow)
 		{
 			// Do not let an unrelated PC with identical low bits match a narrow key.
-			_assembler.EmitWord(0x3001); // MOVE.W D1,D0
-			_assembler.EmitWord(0x48C0); // EXT.L D0
-			_assembler.EmitWord(0xB280); // CMP.L D0,D1
-			_assembler.EmitBranch(M68kCondition.NotEqual, missing);
+			assembler.EmitWord(0x3001); // MOVE.W D1,D0
+			assembler.EmitWord(0x48C0); // EXT.L D0
+			assembler.EmitWord(0xB280); // CMP.L D0,D1
+			assembler.EmitBranch(M68kCondition.NotEqual, missing);
 		}
-		_assembler.EmitWord(0x2019); // MOVE.L (A1)+,D0 count
-		_assembler.Mark(loop);
-		_assembler.EmitWord(0x4A80); // TST.L D0
-		_assembler.EmitBranch(M68kCondition.Equal, missing);
-		_assembler.EmitWord(_narrowApplicationExceptionSites ? (ushort)0xB251 : (ushort)0xB291); // CMP.W/L (A1),D1
-		_assembler.EmitBranch(M68kCondition.Equal, found);
-		_assembler.EmitWord(0x43E9); // LEA next-entry(A1),A1
-		_assembler.EmitWord(checked((ushort)UnwindSiteEntryBytes));
-		_assembler.EmitWord(0x5380); // SUBQ.L #1,D0
-		_assembler.EmitBranch(M68kCondition.True, loop);
-		_assembler.Mark(found);
-		_assembler.EmitWord(0x7001); // MOVEQ #1,D0
-		_assembler.EmitWord(0x4E75); // RTS
-		_assembler.Mark(missing);
-		_assembler.EmitWord(0x7000); // MOVEQ #0,D0
-		_assembler.EmitWord(0x4E75); // RTS
+
+		// SUBQ/BNE is faster per row on the 68020. A byte decrement lets
+		// MOVEQ encode 128 without sign extension affecting termination.
+		bool useDbra = cpu != M68kCpuTarget.M68020 && count <= 65536;
+		bool byteCounter = !useDbra && count <= 128;
+		// DBRA only sees the low word. On the 68000, MOVEQ for a negative
+		// last index saves the table read at the top end of its range too.
+		bool quick = count <= 128 || (cpu == M68kCpuTarget.M68000 && count is >= 65409 and <= 65536);
+		// CMP.W/L (A1),D1 or CMP.L (A1)+,D1. Include the bytes consumed by
+		// the compare when advancing to the next row after a miss.
+		ushort compare = narrow ? (ushort)0xB251 : sequential ? (ushort)0xB299 : (ushort)0xB291;
+		if (quick)
+		{
+			assembler.EmitWord(0x5889); // ADDQ.L #4,A1 past the count
+			if (count == 1)
+			{
+				assembler.EmitWord(compare); // CMP.W/L (A1),D1
+				assembler.EmitBranch(M68kCondition.NotEqual, missing);
+				return;
+			}
+			int initial = useDbra ? count - 1 : count;
+			assembler.EmitWord((ushort)(0x7000 | (initial & 255))); // MOVEQ #initial,D0
+		}
+		else
+		{
+			assembler.EmitWord(0x2019); // MOVE.L (A1)+,D0 count
+			if (useDbra) assembler.EmitWord(0x5340); // SUBQ.W #1,D0
+		}
+		var loop = $"generated:unwind_find_loop:{assembler.Offset}";
+		var found = $"generated:unwind_find_found:{assembler.Offset}";
+		assembler.Mark(loop);
+		assembler.EmitWord(compare); // CMP.W/L (A1),D1
+		assembler.EmitBranch(M68kCondition.Equal, found);
+		assembler.EmitWord(0x43E9); // LEA next-entry(A1),A1
+		assembler.EmitWord(checked((ushort)(entryBytes - (sequential ? 4 : 0))));
+		if (useDbra)
+		{
+			assembler.EmitDbra(0, loop);
+		}
+		else
+		{
+			assembler.EmitWord(byteCounter ? (ushort)0x5300 : (ushort)0x5380); // SUBQ.B/L #1,D0
+			assembler.EmitBranch(M68kCondition.NotEqual, loop);
+		}
+		assembler.EmitBranch(M68kCondition.True, missing);
+		assembler.Mark(found);
 	}
 
 	private void EmitAddUnwindStackAdjustment()
 	{
+		// A uniform return PC plus at most one stack argument fits ADDQ.
+		if (_unwindSites.Count > 0 && _unwindSites[0].StackAdjustment is >= 1 and <= 8 and var adjustment &&
+			_unwindSites.All(site => site.StackAdjustment == adjustment))
+		{
+			_assembler.EmitWord((ushort)(0x5080 | ((adjustment & 7) << 9))); // ADDQ.L #adjustment,D0
+			return;
+		}
 		if (_narrowApplicationExceptionSites)
 		{
 			_assembler.EmitWord(0x3069); // MOVEA.W adjustment(A1),A0, sign extended
@@ -1066,6 +1311,11 @@ internal sealed partial class M68kCodeGenerator
 
 	private void EmitStoreExceptionContextRegister(M68kRegister register, short displacement)
 	{
+		if (displacement == 0 && register == M68kRegister.A0)
+		{
+			_assembler.EmitWord(0x2C88); // MOVE.L A0,(A6)
+			return;
+		}
 		if (register <= M68kRegister.D7)
 		{
 			_assembler.EmitWord((ushort)(0x2D40 | (int)register));
@@ -1080,6 +1330,11 @@ internal sealed partial class M68kCodeGenerator
 
 	private void EmitLoadExceptionContextRegister(M68kRegister register, short displacement)
 	{
+		if (displacement == 0 && register == M68kRegister.A0)
+		{
+			_assembler.EmitWord(0x2056); // MOVEA.L (A6),A0
+			return;
+		}
 		if (register <= M68kRegister.D7)
 		{
 			_assembler.EmitWord((ushort)(0x202E | ((int)register << 9)));
@@ -1094,80 +1349,40 @@ internal sealed partial class M68kCodeGenerator
 
 	private void EmitRestoreExceptionCursorRegisters()
 	{
-		// A6 owns the exception-context address. Restoring A6 in the same MOVEM
-		// that uses it as the effective-address register is not portable on 68000,
-		// so use A1 as the base and load A6 separately.
-		_assembler.EmitWord(0x224E); // MOVEA.L A6,A1
-		_assembler.EmitWord(0x4CE9); // MOVEM.L d16(A1),D2-D7/A2-A5
-		_assembler.EmitWord(0x3CFC);
+		// Displacement addressing leaves the base unchanged during the reads.
+		// A6 is the last register restored from the snapshot.
+		_assembler.EmitWord(0x4CEE); // MOVEM.L d16(A6),D2-D7/A2-A6
+		_assembler.EmitWord(0x7CFC);
 		_assembler.EmitWord(ExceptionContextBytes);
-		_assembler.EmitWord(0x2C69); // MOVEA.L d16(A1),A6
-		_assembler.EmitWord(ExceptionContextBytes + 40);
 	}
 
-	private void EmitStoreExceptionFrameContextRegister(
-		M68kRegister register,
-		short displacement,
-		bool frameBaseAlreadyLoaded = false)
+	private void EmitHandlerFrame()
 	{
-		if (!frameBaseAlreadyLoaded)
+		EmitLoadExceptionContextRegister(M68kRegister.A0, ExceptionContextExceptionOffset);
+		EmitLoadExceptionContextRegister(M68kRegister.A1, ExceptionContextFrameBaseOffset);
+		_assembler.EmitWord(0x2288); // MOVE.L A0,(A1) active exception at the frame base
+	}
+
+	private void EmitStorePendingActionFromD0()
+	{
+		_assembler.EmitWord(0x2340); // MOVE.L D0,4(A1)
+		_assembler.EmitWord(checked((ushort)RuntimeFramePendingActionOffset));
+	}
+
+	private void EmitCatchFrame(bool needsPendingAction)
+	{
+		EmitHandlerFrame();
+		if (!needsPendingAction) return;
+		if (UseClr)
 		{
-			EmitLoadExceptionContextRegister(M68kRegister.A1, ExceptionContextFrameBaseOffset);
-		}
-		if (register <= M68kRegister.D7)
-		{
-			_assembler.EmitWord((ushort)(0x2340 | (int)register));
+			_assembler.EmitWord(0x42A9); // CLR.L 4(A1)
+			_assembler.EmitWord(checked((ushort)RuntimeFramePendingActionOffset));
 		}
 		else
 		{
-			_assembler.EmitWord((ushort)(
-				0x2348 | ((int)register - (int)M68kRegister.A0)));
+			EmitImmediateToRegister(M68kRegister.D0, 0);
+			EmitStorePendingActionFromD0();
 		}
-		_assembler.EmitWord(unchecked((ushort)displacement));
-	}
-
-	private void EmitStoreExceptionFrameContextAddress(
-		string label,
-		short displacement,
-		bool frameBaseAlreadyLoaded = false)
-	{
-		if (!frameBaseAlreadyLoaded)
-		{
-			EmitLoadExceptionContextRegister(M68kRegister.A1, ExceptionContextFrameBaseOffset);
-		}
-		_assembler.EmitWord(0x237C); // MOVE.L #label,d16(A1)
-		_assembler.EmitAddress(label);
-		_assembler.EmitWord(unchecked((ushort)displacement));
-	}
-
-	private void EmitClearExceptionFrameContextSlot(
-		short displacement,
-		bool frameBaseAlreadyLoaded = false)
-	{
-		if (!frameBaseAlreadyLoaded)
-		{
-			EmitLoadExceptionContextRegister(
-				M68kRegister.A1,
-				ExceptionContextFrameBaseOffset);
-		}
-		_assembler.EmitWord(0x42A9); // CLR.L d16(A1)
-		_assembler.EmitWord(unchecked((ushort)displacement));
-	}
-
-	private void EmitEnterExceptionHandler(
-		string target,
-		bool pushException,
-		string restoreAndJump)
-	{
-		EmitLoadExceptionContextRegister(M68kRegister.D0, ExceptionContextFrameBaseOffset);
-		EmitAddressImmediateToRegister(M68kRegister.D1, target);
-		_assembler.EmitWord(0x2E40); // MOVEA.L D0,A7
-		if (pushException)
-		{
-			EmitLoadExceptionContextRegister(M68kRegister.A0, ExceptionContextExceptionOffset);
-			EmitPushRegister(M68kRegister.A0);
-		}
-		_assembler.EmitJmp(restoreAndJump, external: false);
 	}
 
 	private void EmitAmigaUnhandledExceptionRequester()
@@ -1214,7 +1429,6 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.EmitWord(0x4EAE); // JSR -414(A6)
 		_assembler.EmitWord(unchecked((ushort)-414));
 		_assembler.EmitWord(0x201F); // MOVE.L (A7)+,D0
-		_assembler.EmitWord(0x4A80); // TST.L D0
 		_assembler.EmitBranch(M68kCondition.Equal, crash);
 
 		if (M68kCompiler.IsManagedRuntime(_request))
@@ -1289,30 +1503,30 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.EmitByte(0);
 	}
 
-	private void EmitExceptionTypeMatchRuntime()
+	private void EmitExceptionTypeMatchRuntime(string? nextCatch = null)
 	{
 		var loop = UniqueLabel("eh_type_match_loop");
 		var match = UniqueLabel("eh_type_match_yes");
-		var noMatch = UniqueLabel("eh_type_match_no");
+		var noMatch = nextCatch ?? UniqueLabel("eh_type_match_no");
 
 		_assembler.AlignWord();
 		_assembler.Mark(RuntimeExceptionTypeMatchLabel);
 		_assembler.EmitWord(0x2050); // MOVEA.L (A0),A0
 		_assembler.Mark(loop);
-		EmitMoveRegister(M68kRegister.A0, M68kRegister.D0);
-		_assembler.EmitWord(0xB089); // CMP.L A1,D0
+		_assembler.EmitWord(0xB1C9); // CMPA.L A1,A0
 		_assembler.EmitBranch(M68kCondition.Equal, match);
 		EmitMoveRegister(M68kRegister.A0, M68kRegister.D0);
-		_assembler.EmitWord(0x4A80); // TST.L D0
 		_assembler.EmitBranch(M68kCondition.Equal, noMatch);
 		_assembler.EmitWord(0x2068); // MOVEA.L 8(A0),A0
 		_assembler.EmitWord(0x0008);
 		_assembler.EmitBranch(M68kCondition.True, loop);
 		_assembler.Mark(match);
+		if (nextCatch is not null) return;
+
+		// The private helper returns Z alongside D0. The null-parent MOVE.L
+		// already returned zero, and RTS preserves both results.
 		_assembler.EmitWord(0x7001); // MOVEQ #1,D0
-		_assembler.EmitWord(0x4E75); // RTS
 		_assembler.Mark(noMatch);
-		_assembler.EmitWord(0x7000); // MOVEQ #0,D0
 		_assembler.EmitWord(0x4E75); // RTS
 	}
 
@@ -1322,25 +1536,32 @@ internal sealed partial class M68kCodeGenerator
 
 		_assembler.AlignWord();
 		_assembler.Mark(RuntimeExceptionEndFinallyLabel);
-		EmitLoadEhFrameRegister(
+		EmitLoadRegisterFromStack(
 			M68kRegister.A1,
 			RuntimeFramePendingActionOffset);
 		EmitMoveRegister(M68kRegister.A1, M68kRegister.D0);
-		_assembler.EmitWord(0x4A80); // TST.L D0
 		_assembler.EmitBranch(M68kCondition.NotEqual, valid);
 		_assembler.EmitWord(0x4AFC); // ILLEGAL
 		_assembler.Mark(valid);
-		EmitLoadEhFrameRegister(
+		EmitLoadRegisterFromStack(
 			M68kRegister.A0,
 			RuntimeFrameActiveExceptionOffset);
 		_assembler.EmitWord(0x4ED1); // JMP (A1)
-
 	}
 
-	private void EmitExceptionStateActions()
+	private void EmitExceptionStateActions(bool needsDescriptor)
 	{
 		var restoreAndJump = UniqueLabel("eh_restore_and_jump");
-		var usesRestoreAndJump = false;
+		bool hasCatch = false, hasFinally = false;
+		// With no finally, neither ENDFINALLY nor the shared entry path
+		// needs the pending action or the Z flag from clearing that slot.
+		bool needsPendingAction = RequiresExceptionEndFinallyRuntime() ||
+			_exceptionStates.Values.Any(static state => state.Groups.Any(static group =>
+				group.Regions.Any(static entry => entry.Region.IsFinally)));
+		// Include any suffixes the state walk below might discover.
+		bool singleTypeTest = _exceptionStates.Values.SelectMany(static state => state.Groups)
+			.Sum(static group => group.Regions.Count(static entry =>
+				entry.Region.IsCatch && !entry.Region.CatchType.IsNil)) == 1;
 		var shareActions = UsesApplicationSizeOptimizations &&
 			_request.CodeSizeOptimizations!.CompactApplicationExceptionRuntime;
 		var sharedFinally = shareActions && _exceptionStates.Values.Count(state =>
@@ -1382,125 +1603,82 @@ internal sealed partial class M68kCodeGenerator
 						M68kRegister.A1,
 						entry.Region.CatchType,
 						state.Method);
-					_assembler.EmitBsr(RuntimeExceptionTypeMatchLabel);
-					_assembler.EmitWord(0x4A80); // TST.L D0
-					_assembler.EmitBranch(M68kCondition.Equal, nextCatch);
+					if (singleTypeTest)
+					{
+						EmitExceptionTypeMatchRuntime(nextCatch);
+					}
+					else
+					{
+						_assembler.EmitBsr(RuntimeExceptionTypeMatchLabel);
+						_assembler.EmitBranch(M68kCondition.Equal, nextCatch);
+					}
 				}
 
-				if (sharedCatch is not null)
-				{
-					EmitAddressImmediateToRegister(M68kRegister.D1,
-						ControlFlowTargetLabel(state.Method, entry.Region.HandlerOffset));
-					_assembler.EmitJmp(sharedCatch, external: false);
-					usesRestoreAndJump = true;
-					if (!entry.Region.CatchType.IsNil) _assembler.Mark(nextCatch);
-					continue;
-				}
-
-				EmitLoadExceptionContextRegister(
-					M68kRegister.A0,
-					ExceptionContextExceptionOffset);
-				EmitStoreExceptionFrameContextRegister(
-					M68kRegister.A0,
-					RuntimeFrameActiveExceptionOffset);
-				if (UseClr)
-				{
-					EmitClearExceptionFrameContextSlot(
-						RuntimeFramePendingActionOffset,
-						frameBaseAlreadyLoaded: true);
-				}
-				else
-				{
-					// D0 is scratch here and is reloaded by
-					// EmitEnterExceptionHandler before the catch body starts.
-					_assembler.EmitWord(0x7000); // MOVEQ #0,D0
-					EmitStoreExceptionFrameContextRegister(
-						M68kRegister.D0,
-						RuntimeFramePendingActionOffset,
-						frameBaseAlreadyLoaded: true);
-				}
-				EmitEnterExceptionHandler(
-					ControlFlowTargetLabel(state.Method, entry.Region.HandlerOffset),
-					pushException: true,
-					restoreAndJump);
-				usesRestoreAndJump = true;
-				if (!entry.Region.CatchType.IsNil)
-				{
-					_assembler.Mark(nextCatch);
-				}
+				hasCatch = true;
+				EmitAddressImmediateToRegister(M68kRegister.D1,
+					ControlFlowTargetLabel(state.Method, entry.Region.HandlerOffset));
+				if (sharedCatch is null) EmitCatchFrame(needsPendingAction);
+				_assembler.EmitJmp(sharedCatch ?? restoreAndJump, external: false);
+				if (!entry.Region.CatchType.IsNil) _assembler.Mark(nextCatch);
 			}
-				var finallyRegion = group.Regions
+
+			var finallyRegion = group.Regions
 				.Select(static entry => entry.Region)
 				.FirstOrDefault(static region => region.IsFinally);
 			if (finallyRegion is not null)
 			{
+				hasFinally = true;
 				var resume = RegisterExceptionResumeAction(state.Method, suffix);
-				if (sharedFinally is not null)
+				EmitAddressImmediateToRegister(M68kRegister.D1,
+					ControlFlowTargetLabel(state.Method, finallyRegion.HandlerOffset));
+				if (sharedFinally is null)
+				{
+					EmitHandlerFrame();
+					_assembler.EmitWord(0x237C); // MOVE.L #resume,4(A1)
+					_assembler.EmitAddress(resume);
+					_assembler.EmitWord(checked((ushort)RuntimeFramePendingActionOffset));
+				}
+				else
 				{
 					EmitAddressImmediateToRegister(M68kRegister.D0, resume);
-					EmitAddressImmediateToRegister(M68kRegister.D1,
-						ControlFlowTargetLabel(state.Method, finallyRegion.HandlerOffset));
-					_assembler.EmitJmp(sharedFinally, external: false);
-					usesRestoreAndJump = true;
-					continue;
 				}
-				EmitLoadExceptionContextRegister(
-					M68kRegister.A0,
-					ExceptionContextExceptionOffset);
-				EmitStoreExceptionFrameContextRegister(
-					M68kRegister.A0,
-					RuntimeFrameActiveExceptionOffset);
-				EmitStoreExceptionFrameContextAddress(
-					resume,
-					RuntimeFramePendingActionOffset,
-					frameBaseAlreadyLoaded: true);
-				EmitEnterExceptionHandler(
-					ControlFlowTargetLabel(state.Method, finallyRegion.HandlerOffset),
-					pushException: false,
-					restoreAndJump);
-				usesRestoreAndJump = true;
+				_assembler.EmitJmp(sharedFinally ?? restoreAndJump, external: false);
 				continue;
 			}
 
-			_assembler.EmitJmp(
-				suffix ?? RuntimeExceptionUnwindFrameLabel,
-				external: false);
+			_assembler.EmitJmp(suffix ?? RuntimeExceptionUnwindFrameLabel, external: false);
 		}
 
 		if (sharedFinally is not null)
 		{
 			_assembler.AlignWord();
 			_assembler.Mark(sharedFinally);
-			EmitLoadExceptionContextRegister(M68kRegister.A0, ExceptionContextExceptionOffset);
-			EmitStoreExceptionFrameContextRegister(M68kRegister.A0, RuntimeFrameActiveExceptionOffset);
-			EmitStoreExceptionFrameContextRegister(M68kRegister.D0, RuntimeFramePendingActionOffset,
-				frameBaseAlreadyLoaded: true);
-			_assembler.EmitWord(0x2E49); // MOVEA.L A1,A7 frame base
-			_assembler.EmitJmp(restoreAndJump, external: false);
+			EmitHandlerFrame();
+			EmitStorePendingActionFromD0();
+			if (sharedCatch is not null) _assembler.EmitJmp(restoreAndJump, external: false);
 		}
 		if (sharedCatch is not null)
 		{
 			_assembler.AlignWord();
 			_assembler.Mark(sharedCatch);
-			EmitLoadExceptionContextRegister(M68kRegister.A0, ExceptionContextExceptionOffset);
-			EmitStoreExceptionFrameContextRegister(M68kRegister.A0, RuntimeFrameActiveExceptionOffset);
-			if (UseClr)
-				EmitClearExceptionFrameContextSlot(RuntimeFramePendingActionOffset, frameBaseAlreadyLoaded: true);
-			else
-			{
-				_assembler.EmitWord(0x7000); // MOVEQ #0,D0
-				EmitStoreExceptionFrameContextRegister(M68kRegister.D0, RuntimeFramePendingActionOffset,
-					frameBaseAlreadyLoaded: true);
-			}
-			_assembler.EmitWord(0x2E49); // MOVEA.L A1,A7 frame base
-			EmitPushRegister(M68kRegister.A0);
-			_assembler.EmitJmp(restoreAndJump, external: false);
+			EmitCatchFrame(needsPendingAction);
 		}
-		if (usesRestoreAndJump)
+		if (hasCatch || hasFinally)
 		{
 			_assembler.AlignWord();
 			_assembler.Mark(restoreAndJump);
+			// A resumed frame has no return PC below it. A push at frameBase-4
+			// would overwrite the saved A6, so restore first. MOVEA and MOVEM
+			// preserve Z from the pending action store (zero only for a catch).
+			_assembler.EmitWord(0x2E49); // MOVEA.L A1,A7 frame base
 			EmitRestoreExceptionCursorRegisters();
+			if (hasCatch)
+			{
+				var enterFinally = hasFinally ? UniqueLabel("eh_enter_without_object") : null;
+				if (enterFinally is not null) _assembler.EmitBranch(M68kCondition.NotEqual, enterFinally);
+				EmitPushRegister(M68kRegister.A0);
+				if (enterFinally is not null) _assembler.Mark(enterFinally);
+			}
 			_assembler.EmitWord(0x2241); // MOVEA.L D1,A1
 			_assembler.EmitWord(0x4ED1); // JMP (A1)
 		}
@@ -1509,9 +1687,8 @@ internal sealed partial class M68kCodeGenerator
 		{
 			_assembler.AlignWord();
 			_assembler.Mark(action.Label);
-			EmitAddressImmediateToRegister(
-				M68kRegister.D0,
-				RuntimeMethodDescriptorLabel(action.Method));
+			if (needsDescriptor)
+				EmitAddressImmediateToRegister(M68kRegister.D0, RuntimeMethodDescriptorLabel(action.Method));
 			if (action.StateLabel is null)
 			{
 				EmitImmediateToRegister(M68kRegister.D1, 0);
@@ -1546,7 +1723,7 @@ internal sealed partial class M68kCodeGenerator
 			{
 				_assembler.AlignWord();
 				_assembler.Mark(NormalLeaveNextActionLabel(chain, index));
-				EmitEhFrameAddress(
+				EmitAddressImmediateToFrame(
 					NormalLeaveNextActionLabel(chain, index + 1),
 					RuntimeFramePendingActionOffset);
 				_assembler.EmitJmp(
@@ -1562,11 +1739,11 @@ internal sealed partial class M68kCodeGenerator
 	{
 		if (label is null)
 		{
-			EmitEhFrameImmediate(0, RuntimeFrameStateOffset);
+			EmitImmediateToFrame(0, RuntimeFrameStateOffset);
 		}
 		else
 		{
-			EmitEhFrameAddress(label, RuntimeFrameStateOffset);
+			EmitAddressImmediateToFrame(label, RuntimeFrameStateOffset);
 		}
 	}
 
@@ -1574,40 +1751,6 @@ internal sealed partial class M68kCodeGenerator
 	{
 		_assembler.EmitWord(0x2E6D); // MOVEA.L d16(A5),A7
 		_assembler.EmitWord(unchecked((ushort)RuntimeFrameBaseOffset));
-	}
-
-	private void EmitEhFrameImmediate(int value, short displacement)
-	{
-		if (value == 0)
-		{
-			_assembler.EmitWord(0x42AF); // CLR.L d16(A7)
-			_assembler.EmitWord(unchecked((ushort)displacement));
-			return;
-		}
-		_assembler.EmitWord(0x2F7C); // MOVE.L #value,d16(A7)
-		_assembler.EmitLong(unchecked((uint)value));
-		_assembler.EmitWord(unchecked((ushort)displacement));
-	}
-
-	private void EmitEhFrameAddress(string label, short displacement)
-	{
-		_assembler.EmitWord(0x2F7C); // MOVE.L #label,d16(A7)
-		_assembler.EmitAddress(label);
-		_assembler.EmitWord(unchecked((ushort)displacement));
-	}
-
-	private void EmitLoadEhFrameRegister(M68kRegister register, short displacement)
-	{
-		if (register <= M68kRegister.D7)
-		{
-			_assembler.EmitWord((ushort)(0x202F | ((int)register << 9)));
-		}
-		else
-		{
-			_assembler.EmitWord((ushort)(
-				0x206F | (((int)register - (int)M68kRegister.A0) << 9)));
-		}
-		_assembler.EmitWord(unchecked((ushort)displacement));
 	}
 
 	private void EmitRuntimeFrameImmediate(int value, short displacement)
@@ -1715,8 +1858,7 @@ internal sealed partial class M68kCodeGenerator
 				? 1
 				: mapping.Reason;
 			var next = UniqueLabel("eh_reason_next");
-			EmitMoveRegister(M68kRegister.A0, M68kRegister.D0);
-			_assembler.EmitWord(0xB0BC); // CMP.L #object,D0
+			_assembler.EmitWord(0xB1FC); // CMPA.L #object,A0
 			_assembler.EmitAddress(RuntimeExceptionObjectLabel(mapping.TypeName));
 			_assembler.EmitBranch(M68kCondition.NotEqual, next);
 			EmitImmediateToRegister(M68kRegister.D0, reason);
@@ -1984,10 +2126,8 @@ internal sealed partial class M68kCodeGenerator
 
 	private const short ExceptionContextExceptionOffset = 0;
 	private const short ExceptionContextCursorOffset = 4;
-	private const short ExceptionContextSiteOffset = 8;
 	private const short ExceptionContextFrameBaseOffset = 12;
 	private const short ExceptionContextDescriptorOffset = 16;
-	private const short ExceptionContextStateOffset = 20;
 	private const int ExceptionContextBytes = 24;
 	private const string RuntimeInitialStackLabel = "runtime:amiga-initial-stack";
 	private const string RuntimeIntuitionNameLabel = "runtime:amiga-intuition-name";

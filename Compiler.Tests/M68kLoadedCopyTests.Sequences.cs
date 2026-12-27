@@ -302,6 +302,62 @@ public sealed partial class M68kLoadedCopyTests
         => CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch);
 
     [Theory]
+    [InlineData("cursor")]
+    [InlineData("source")]
+    [InlineData("result")]
+    [InlineData("pair")]
+    public void GuardedLoopCursor(string shape)
+    {
+        const string exit = "method:min:BB3", loop = "method:min:BB1", next = "method:min:BB2";
+        var a = new M68kAssembler();
+        // D4 holds the source pointer, D2 the length and D3 the minimum.
+        EmitSequence(a, "2838200024382004263C00010000");
+        EmitSequence(a, "327CFFFF2A025345"); // A1 = -1 for an empty input, D5 = length - 1
+        a.EmitBranch(M68kCondition.CarrySet, exit);
+        EmitSequence(a, "204470002242"); // Set up the cursor, sample and default position.
+        a.Mark(loop);
+        a.RequestLongAlignment(loop);
+        EmitSequence(a, "3018B083");
+        a.EmitBranch(M68kCondition.GreaterOrEqual, next);
+        EmitSequence(a, "26002245");
+        a.Mark(next);
+        a.EmitDbra(5, loop);
+        EmitSequence(a, "948953822242"); // Return length - remaining - 1.
+        a.Mark(exit);
+        a.EmitWord(0x2009); // MOVE.L A1,D0
+        ushort data = shape == "source" ? (ushort)0x11 : (ushort)1;
+        ushort addresses = shape switch { "cursor" => (ushort)1, "result" => (ushort)2, _ => (ushort)0 };
+        a.SetInstructionEffects(a.Offset, new(data, 0, addresses, 128, M68kConditionCodeSet.None,
+            M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+        a.EmitWord(0x4E75);
+        a.OptimizeForCpu(M68kCpuTarget.M68020);
+        var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        if (shape == "pair") Assert.InRange(code.Length, 1, 50);
+        var bus = new TestBus(0x50000);
+        code.CopyTo(bus.Memory, 0x10000);
+        using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68020, bus);
+        foreach (int count in new[] { 0, 1, 5 })
+        {
+            bus.WriteLong(0x2000, 0x20000);
+            bus.WriteLong(0x2004, (uint)count);
+            for (int n = 0; n < count; n++)
+                bus.WriteWord(0x20000u + (uint)n * 2, n is 2 or 4 ? (ushort)4 : (ushort)0xFFFF);
+            bus.WriteLong(0x40000, 0x1000);
+            cpu.Reset(0x10000, 0x40000);
+            cpu.State.A[0] = 0x1234;
+            cpu.State.D[0] = 0xDEADBEEF;
+            for (int n = 0; n < 128 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
+            Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+            Assert.Equal(0x40004u, cpu.State.A[7]);
+            uint expected = count == 0 ? uint.MaxValue : count == 1 ? 0u : 2u;
+            Assert.Equal(expected, cpu.State.D[0]);
+            if (shape == "source") Assert.Equal(0x20000u, cpu.State.D[4]);
+            if (shape == "result") Assert.Equal(expected, cpu.State.A[1]);
+            if (shape == "cursor") Assert.Equal(count == 0 ? 0x1234u : 0x20000u + 2u * (uint)count, cpu.State.A[0]);
+        }
+    }
+
+    [Theory]
     [CpuBudget(10, 40, 10, 11, 10, 5, 10, 5, "ReturnZero", "93C9", "7000")]
     [CpuBudget(10, 40, 10, 11, 10, 5, 10, 5, "ReturnMinusOne", "327CFFFF", "70FF")]
     [CpuBudget(12, 48, 12, 12, 12, 6, 12, 6, "ReturnBaseLive", "93C9", "")]
@@ -586,7 +642,7 @@ public sealed partial class M68kLoadedCopyTests
     }
 
     [Theory]
-    [CpuBudget(14, 112, 16, 35, 14, 11, 14, 11, "PaddedBase", false)]
+    [CpuBudget(14, 112, 16, 34, 14, 11, 14, 11, "PaddedBase", false)]
     [CpuBudget(20, 320, 20, 138, 20, 20, 20, 20, "PairedBase", true)]
     [CpuBudget(16, 120, 16, 34, 16, 12, 16, 12, "RemovePadding", false)]
     public void AlignedLoopOperands(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
@@ -600,12 +656,52 @@ public sealed partial class M68kLoadedCopyTests
         if (target == M68kCpuTarget.M68020) a.RequestLongAlignment(loop);
         EmitSequence(a, transfer ? "3218C3C3D081" : "D083");
         a.EmitDbra(2, loop);
-        bool keep = target == M68kCpuTarget.M68020 && shape == "PaddedBase";
+        bool fullAddress = target == M68kCpuTarget.M68020 && shape == "PaddedBase";
         var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
-            M68kConditionCodeSet.All, 31, deadBase: !transfer, keepLiteral: keep);
-        string setup = transfer ? "227830407403" : keep ? "327C304020117403" : "203830407403";
+            M68kConditionCodeSet.All, 31, deadBase: !transfer, sameSize: fullAddress);
+        string setup = transfer ? "227830407403" : fullAddress ? "2039000030407403" : "203830407403";
         string body = transfer ? "3218C3C3D08151CAFFF8" : "D08351CAFFFC";
         Assert.Equal(setup + extra + body + "4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(14, 108, 16, 33, 14, 11, 14, 11, "AlignedByte", "1011", "1038")]
+    [CpuBudget(14, 108, 16, 33, 14, 11, 14, 11, "AlignedWord", "3011", "3038")]
+    [CpuBudget(14, 112, 16, 34, 14, 11, 14, 11, "AlignedPointer", "2251", "2278")]
+    [CpuBudget(14, 108, 16, 33, 14, 11, 14, 11, "AlignedSign", "3251", "3278")]
+    public void FullAddressPreservesLoopAlignment(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string indirect, string absolute)
+    {
+        var a = new M68kAssembler();
+        const string loop = "method:alignedWidth:BB1";
+        EmitSequence(a, "327C3040" + indirect + "7403");
+        a.Mark(loop);
+        bool aligned = target == M68kCpuTarget.M68020;
+        if (aligned) a.RequestLongAlignment(loop);
+        a.EmitWord(0xD083);
+        a.EmitDbra(2, loop);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.All, 31, deadBase: shape is "AlignedByte" or "AlignedWord", sameSize: aligned);
+        string read = aligned ? absolute[..3] + "900003040" : absolute + "3040";
+        Assert.Equal(read + "7403D08351CAFFFC4E75", Convert.ToHexString(code));
+    }
+
+    [Fact]
+    public void AlignedReadSignExtendsHighAddresses()
+    {
+        var a = new M68kAssembler();
+        const string loop = "method:signedBase:BB1";
+        EmitSequence(a, "327CF04020117403");
+        a.Mark(loop);
+        a.RequestLongAlignment(loop);
+        a.EmitWord(0xD083);
+        a.EmitDbra(2, loop);
+        a.SetInstructionEffects(a.Offset, new(0xff, 0, 0x7d, 128, M68kConditionCodeSet.All,
+            M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+        a.EmitWord(0x4E75);
+        a.OptimizeForCpu(M68kCpuTarget.M68020);
+        var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        Assert.Equal("2039FFFFF0407403D08351CAFFFC4E75", Convert.ToHexString(code));
     }
 
     [Fact]
@@ -1312,7 +1408,9 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(8, 50, 8, 11, 8, 4, 8, 4, "CompoundMemory", "2258D3D82609D680", "2618D698D680", false, false)]
     [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "CompoundBump", "224252892609D680", "26025283D680", false, false)]
     [CpuBudget(10, 48, 10, 9, 10, 5, 10, 5, "CompoundStore", "2242D3C420C92609D680", "2602D68420C3D680", false, false)]
-    [CpuBudget(10, 40, 10, 8, 10, 5, 10, 5, "CompoundOld", "2242D3C32609D680", "2242D3C32609D680", false, false)]
+    [CpuBudget(6, 32, 6, 6, 6, 3, 6, 3, "CompoundOld", "2242D3C32609D680", "D682D680", false, false)]
+    [CpuBudget(10, 40, 10, 8, 10, 5, 10, 5, "CompoundOldLive", "2242D3C32609D680", "2242D3C32609D680", true, false)]
+    [CpuBudget(10, 40, 10, 8, 10, 5, 10, 5, "CompoundOldCarry", "2242D3C32609D780", "2242D3C32609D780", false, false)]
     [CpuBudget(10, 40, 10, 8, 10, 5, 10, 5, "CompoundLive", "2242D3C52609D680", "2242D3C52609D680", true, false)]
     [CpuBudget(10, 40, 10, 8, 10, 5, 10, 5, "CompoundCarry", "2242D3C52609D780", "2242D3C52609D780", false, false)]
     [CpuBudget(10, 40, 10, 8, 10, 5, 10, 5, "CompoundEntry", "2242D3C52609D680", "2242D3C52609D680", false, true)]
@@ -2882,11 +2980,11 @@ public sealed partial class M68kLoadedCopyTests
     }
 
     [Theory]
-    [InlineData("cursor")]
-    [InlineData("entry")]
-    [InlineData("data")]
-    [InlineData("result")]
-    public void CannotReuseInterferingPointerBase(string guard)
+    [InlineData("cursor", "207900003080", 37)]
+    [InlineData("entry", "307C30802250", 38)]
+    [InlineData("data", "343900003080", 36)]
+    [InlineData("result", "227900003080", 37)]
+    public void CannotReuseInterferingPointerBase(string guard, string read, int cycles)
     {
         const string loop = "method:protected:BB1";
         var a = new M68kAssembler();
@@ -2903,8 +3001,14 @@ public sealed partial class M68kLoadedCopyTests
         a.RequestLongAlignment(loop);
         a.EmitWord(0xD840);
         a.EmitDbra(3, loop);
-        CheckRegisterSequence(a, M68kCpuTarget.M68020, M68kCpuModel.M68020, 20, 200, "base-" + guard, false,
-            M68kConditionCodeSet.All, 31, keepLiteral: true, deadData: guard == "result" ? 0 : 4);
+        // Keep the initial load into D2 and the final transfer into A0.
+        // An external entry at the read blocks the absolute addressing mode.
+        var code = CheckRegisterSequence(a, M68kCpuTarget.M68020, M68kCpuModel.M68020, 20, cycles, "base-" + guard, false,
+            M68kConditionCodeSet.All, 31, sameSize: guard != "entry", keepLiteral: guard == "entry",
+            deadData: guard == "result" ? 0 : 4);
+        Assert.Equal($"24383040{read}2042D84051CBFFFC4E75", Convert.ToHexString(code));
+        Assert.Equal(12, a.Labels[loop]);
+        M68kBudgetChecks.AssertStackFree(a);
     }
 
     [Theory]

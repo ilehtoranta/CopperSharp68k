@@ -17,9 +17,9 @@ public sealed class M68kTransformTests(ITestOutputHelper output)
     [CpuBudget(20, 1984, 20, 526, 20, 133, 20, 133, nameof(TransformFixture.Negate), true)]
     [CpuBudget(20, 1984, 20, 526, 20, 133, 20, 133, nameof(TransformFixture.Invert), true)]
     [CpuBudget(24, 2624, 24, 718, 24, 261, 24, 261, nameof(TransformFixture.Invert), false)]
-    [CpuBudget(32, 3168, 36, 855, 32, 263, 32, 263, nameof(TransformFixture.Add), false)]
-    [CpuBudget(32, 3168, 36, 855, 32, 263, 32, 263, nameof(TransformFixture.Sub), false)]
-    [CpuBudget(34, 3552, 38, 919, 34, 327, 34, 327, nameof(TransformFixture.Xor), false)]
+    [CpuBudget(32, 3168, 36, 854, 32, 263, 32, 263, nameof(TransformFixture.Add), false)]
+    [CpuBudget(32, 3168, 36, 854, 32, 263, 32, 263, nameof(TransformFixture.Sub), false)]
+    [CpuBudget(34, 3552, 38, 918, 34, 327, 34, 327, nameof(TransformFixture.Xor), false)]
     public void Transform(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry, bool ram)
     {

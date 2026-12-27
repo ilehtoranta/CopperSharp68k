@@ -158,6 +158,46 @@ internal sealed partial class M68kPeepholeOptimizer
             [(signed ? 0xEBC0 : 0xE9C0) | reg, reg << 12 | offset << 6 | width], null, allowEqualSize: true);
     }
 
+    // A shifted high word and an unsigned low word occupy disjoint bits.
+    // SWAP puts the original low word in place. The word read overwrites
+    // everything else, so no separate shifted copy or combine is needed.
+    private bool TryPackWordPair(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 4 >= code.Count || (code[i].Opcode & 0xF1F8) != 0x2000) return false;
+        int data = code[i].Opcode & 7, temp = code[i].Opcode >> 9 & 7;
+        if (data == temp) return false;
+        int first = code[i + 1].Opcode, second = code[i + 2].Opcode;
+        bool swap = first == (0x4840 | temp) && second == (0x4240 | temp);
+        bool counted = first == (0x7010 | data << 9) && (second & ~8) == (0xE1A0 | data << 9 | temp);
+        if (!swap && !counted && ((first & ~8) != (0xE180 | temp) || (second & ~8) != (0xE180 | temp)))
+            return false;
+
+        var read = code[i + 3];
+        int mode = read.Opcode >> 3 & 7, source = read.Opcode & 7;
+        if ((read.Opcode & 0xFFC0) != (0x3000 | data << 9) || mode > 5 ||
+            (mode == 0 ? source == data || source == temp : source == 7) ||
+            read.Length != (mode == 5 ? 4 : 2)) return false;
+        var combine = code[i + 4];
+        bool add = combine.Opcode == (0xD080 | data << 9 | temp);
+        if (!add && combine.Opcode != (0x8080 | data << 9 | temp) &&
+            combine.Opcode != (0xB180 | temp << 9 | data)) return false;
+        if (!flow.TryGetFacts(combine.Offset, out var output) || (output.LiveDataAfter & (1 << temp)) != 0 ||
+            ((!swap || add) && (output.LiveConditionsAfter & M68kConditionCodeSet.Extend) != 0) ||
+            !flow.TryGetFacts(read.Offset, out var input) || input.Effects.IsBarrier) return false;
+        // MOVEQ #16 also clears the upper word of the original low operand.
+        if (!counted && !ProvesBits(code, flow, i, data, 0xFFFF0000, 0)) return false;
+        for (int j = i; j < i + 4; j++)
+            if (!CanFoldOperands(code[j], code[j + 1])) return false;
+        int start = code[i].Offset, end = combine.Offset + combine.Length;
+        bool test = (output.LiveConditionsAfter & (M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero)) != 0;
+        if (_assembler.HasRequestedAlignmentInRange(start + 1, end) || RisksLoopPadding(end, test ? 4 : 6)) return false;
+        var words = new List<int> { 0x4840 | data, read.Opcode };
+        if (read.Length == 4) words.Add(read.ExtensionWord);
+        if (test) words.Add(0x4A80 | data); // TST.L for whole-result NZ
+        return ReplaceRegisterSequence(start, end, words, null);
+    }
+
     // A quotient and remainder (or a split longword) can be combined
     // in either order. The first SWAP only exchanges the two inputs
     // of the final commutative instruction. The unused half must die.

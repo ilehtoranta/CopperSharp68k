@@ -7671,17 +7671,30 @@ public sealed partial class CompilerExecutionTests
 			methodText);
 	}
 
-	[Fact]
-	public void FullExceptionModeEmitsFinallyRuntimeContract()
+	[Theory]
+	[InlineData(nameof(CompilerFixtures.FinallyEntry), false)]
+	[InlineData(nameof(CompilerFixtures.ExceptionalFinallyEntry), true)]
+	public void FullExceptionModeEmitsFinallyRuntimeContract(string name, bool canUnwind)
 	{
 		var result = Compile(
 			M68kCpuTarget.M68000,
 			M68kOutputFormat.Assembly,
-			"CopperSharp.Compiler.Tests.CompilerFixtures::FinallyEntry",
+			$"CopperSharp.Compiler.Tests.CompilerFixtures::{name}",
 			exceptionMode: M68kExceptionMode.Full);
 
-		Assert.Contains("__c68k_exception_endfinally:", result.Text, StringComparison.Ordinal);
-		Assert.Contains("C68K_runtime_003Aexception_002Dtable", result.Text, StringComparison.Ordinal);
+		const string helper = "__c68k_exception_endfinally:";
+		const string table = "C68K_runtime_003Aexception_002Dtable";
+		if (canUnwind)
+		{
+			Assert.Contains(helper, result.Text, StringComparison.Ordinal);
+			Assert.Contains(table, result.Text, StringComparison.Ordinal);
+		}
+		else
+		{
+			Assert.DoesNotContain(helper, result.Text, StringComparison.Ordinal);
+			Assert.DoesNotContain(table, result.Text, StringComparison.Ordinal);
+		}
+		Assert.Equal(canUnwind ? 42u : 3u, ExecuteHunk(result, M68kCpuModel.M68000));
 	}
 
 	[Fact]
@@ -9185,7 +9198,7 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[CpuBudget(28, 288, 30, 63, 28, 33, 28, 33)]
+	[CpuBudget(24, 224, 24, 45, 24, 25, 24, 25)]
 	public void PromotesLoopCounterAcrossRegisterAbiCall(
 		M68kCpuTarget target, M68kCpuModel model, int maxBytes, int maxCycles)
 	{
@@ -9209,6 +9222,8 @@ public sealed partial class CompilerExecutionTests
 			Assert.Equal((uint)(3 - calls++), state.D[0]);
 			Assert.Equal(0u, state.D[1]);
 			state.D[2] = state.D[0] + state.D[1];
+			state.D[0] = 0xDEAD_BEEF;
+			state.D[1] = uint.MaxValue;
 		});
 
 		long cycles = 0;
@@ -9218,14 +9233,12 @@ public sealed partial class CompilerExecutionTests
 		Assert.InRange(result.Code.Length, 1, maxBytes);
 		Assert.InRange(cycles, 1, maxCycles);
 		M68kBudgetChecks.AssertAllocation(result);
-		Assert.Matches(
-			@"\tsub(?:\.l\td[0-7],d[0-7]|q\.l\t#[1-8],d[0-7])",
-			result.Text);
-		Assert.Matches(target == M68kCpuTarget.M68020
-			? @"\tcmp\.l\td[0-7],d[0-7]"
-			: @"\ttst\.l\td[0-7]", result.Text);
+		Assert.Matches(target == M68kCpuTarget.M68000
+			? @"\tsubq\.w\t#1,d[0-7]\r?\n\tbne\.s\t"
+			: @"\tsubq\.l\t#1,d[0-7]\r?\n\tbne\.s\t", result.Text);
+		Assert.DoesNotMatch(@"\t(?:cmpi?|tst)\.[bwl]\t", result.Text);
 		Assert.DoesNotContain("\tmove.l\t(a7)+", result.Text, StringComparison.Ordinal);
-		Assert.DoesNotMatch(@"\tsubq\.l\t#1,\d+\(a7\)", result.Text);
+		Assert.DoesNotMatch(@"\tsubq\.[wl]\t#1,\d+\(a7\)", result.Text);
 	}
 
 	[Theory]
@@ -10503,10 +10516,26 @@ public sealed partial class CompilerExecutionTests
 			"\tmove.l\td0,d4\r\n\tmovea.l\td4,a0",
 			result.Text,
 			StringComparison.Ordinal);
+		// All sites pop exactly one return address. Save the advanced frame
+		// cursor before A1 becomes the table pointer.
 		Assert.Matches(
-			@"\tmove\.l\t4\(a6\),d0\r?\n" +
-			@"\tadd\.l\t12\(a1\),d0\r?\n" +
-			@"\tmove\.l\td0,12\(a6\)",
+			@"__c68k_exception_dispatch:\r?\n" +
+			@"\tmove\.l\t\(a1\)\+,d1\r?\n" +
+			@"\tmove\.l\ta1,12\(a6\)\r?\n" +
+			@"__c68k_find_unwind_site:",
+			result.Text);
+		// The comparison consumes the first four bytes of a 20-byte row.
+		// On a hit the descriptor and state follow the PC in that order.
+		Assert.Matches(
+			@"\tcmp\.l\t\(a1\)\+,d1\r?\n" +
+			@"\tbeq(?:\.s)?\t(?<hit>\w+)\r?\n" +
+			@"\tlea\t16\(a1\),a1\r?\n" +
+			@"\tdbra\td0,\w+\r?\n" +
+			@"\tbra(?:\.s)?\t__c68k_exception_unhandled\r?\n" +
+			@"\k<hit>:\r?\n" +
+			@"\tmove\.l\t\(a1\)\+,16\(a6\)\r?\n" +
+			@"\tmove\.l\t\(a1\),d0\r?\n" +
+			@"\tmovea\.l\td0,a1",
 			result.Text);
 		Assert.DoesNotMatch(
 			@"\tmove\.l\t12\(a1\),d0\r?\n" +
@@ -11342,7 +11371,7 @@ public sealed partial class CompilerExecutionTests
 		Assert.Equal(
 			"Console input/output example\nType text: ",
 			System.Text.Encoding.Latin1.GetString(eofOutput));
-		Assert.Equal((29_424L, 2_911L, 16_452L, 1_712L),
+		Assert.Equal((29_312L, 2_903L, 16_412L, 1_709L),
 			(input.Cycles, input.Instructions, eof.Cycles, eof.Instructions));
 	}
 
@@ -23528,9 +23557,39 @@ public sealed partial class CompilerExecutionTests
 		});
 
 		Assert.Matches(@"move\.b\td[0-7],3\(a[0-6]\)", result.Text);
-		Assert.Matches(@"move\.w\td[0-7],6\(a[0-6]\)", result.Text);
+		Assert.Matches(@"move\.w\t#\$5AA5,6\(a[0-6]\)", result.Text);
 		Assert.Matches(@"move\.b\t3\(a[0-6]\),d[0-7]", result.Text);
 		Assert.Matches(@"move\.w\t6\(a[0-6]\),d[0-7]", result.Text);
+	}
+
+	[Theory]
+	[CpuBudget(30, 88, 30, 22, 30, 8, 30, 8)]
+	public void KeepsAptrPackedWordAccessesNarrow(
+		M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles)
+	{
+		var result = M68kCompiler.Compile(new M68kCompilationRequest
+		{
+			AssemblyPath = FixtureAssembly,
+			EntryPoint = "CopperSharp.Compiler.Tests.CompilerFixtures::AptrByteWordAccessEntry",
+			Cpu = target, OutputFormat = M68kOutputFormat.Hunk, IncludedExportNames = []
+		});
+		M68kBudgetChecks.AssertAllocation(result);
+		Assert.InRange(result.Code.Length, 1, bytes);
+		var bus = CreateHunkBus(result);
+		foreach (uint seed in new uint[] { 0, 0x5555_5555, uint.MaxValue })
+		{
+			bus.Memory.AsSpan(0x4000, 10).Fill(0xCC);
+			var value = Execute(bus, model, HunkLoadAddress + result.EntryPoint, initialize: state =>
+			{
+				for (int n = 0; n < 8; n++) state.D[n] = seed;
+			}, afterReturn: state =>
+			{
+				Assert.Equal(StackPointer + 4, state.A[7]);
+				Assert.InRange(state.Cycles, 1, cycles);
+			});
+			Assert.Equal(0x00A5_5AA5u, value);
+			Assert.Equal("CCCCCCA5CCCC5AA5CCCC", Convert.ToHexString(bus.Memory.AsSpan(0x4000, 10)));
+		}
 	}
 
 	[Theory]

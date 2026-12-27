@@ -250,9 +250,23 @@ internal sealed partial class M68kPeepholeOptimizer
                 (facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
                 !CanReassignLoad(code, n, guard, flow, latch: -1) ||
                 HasNamedEntry(op.Offset, end) || _assembler.HasReturnAddressInRange(op.Offset + 1, end) ||
-                _assembler.HasRequestedAlignmentInRange(op.Offset + 1, end) ||
-                RisksLoopPadding(op.Offset + op.Length, op.Length - 2) &&
-                !ConsumesLoopPadding(code, n + 1, op.Offset + op.Length, flow)) return false;
+                _assembler.HasRequestedAlignmentInRange(op.Offset + 1, end)) return false;
+
+            // Pair the shorter empty result with a cursor copy on the
+            // nonempty edge. Prove both paths before removing either word.
+            int pointer = -1, load = 0;
+            if (RisksLoopPadding(op.Offset + op.Length, op.Length - 2) &&
+                !ConsumesLoopPadding(code, n + 1, op.Offset + op.Length, flow))
+            {
+                var copy = code[guard + 1];
+                int cursor = copy.Opcode >> 9 & 7, temp = copy.Opcode & 7;
+                if (_cpu != M68kCpuTarget.M68020 || op.Length != 4 ||
+                    (copy.Opcode & 0xF1F8) != 0x2040 || copy.Length != 2 || !PlainOperand(copy) ||
+                    cursor == 7 || cursor == reg || temp == 0 || (loop.LiveDataAfter & (1 << temp)) != 0)
+                    return false;
+                pointer = DirectAddressSource(code, guard + 1, flow, latch: -1, out load);
+                if (pointer < 0 || pointer >= n) return false;
+            }
 
             int source = code[i - 1].Opcode & 7;
             bool reuse = value == -1 && source != 0 && (output.LiveDataAfter & (1 << source)) == 0 &&
@@ -266,6 +280,7 @@ internal sealed partial class M68kPeepholeOptimizer
             else _buffer.WriteWord(code[i - 1].Offset, 0x2000 | source);
             MoveLabelsToOffset(result.Offset, result.Offset + 2, result.Offset + 2);
             _buffer.RemoveBytes(reuse ? code[i - 1].Offset : result.Offset, reuse ? 4 : 2);
+            if (pointer >= 0) ApplyDirectAddressLoad(code[pointer], code[guard + 1], load);
             _buffer.WriteWord(op.Offset, 0x7000 | (value & 255));
             if (op.Length > 2) _buffer.RemoveBytes(op.Offset + 2, op.Length - 2);
             return true;
@@ -1030,6 +1045,46 @@ internal sealed partial class M68kPeepholeOptimizer
         }
         if (low && ((word & 7) == peer || (word & 7) == reg)) word ^= exchange;
         if (high && ((word >> 9 & 7) == peer || (word >> 9 & 7) == reg)) word ^= exchange << 9;
+        return true;
+    }
+
+    // In a reversed expression the result register still holds the right
+    // operand. Eliminate the address temporary without allocating another.
+    private bool TryFoldAddressResult(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var seed = code[i];
+        if (i + 2 >= code.Count || (seed.Opcode & 0xF1F8) != 0x2040 || seed.Length != 2)
+            return false; // MOVEA.L Dn,An
+        var operation = code[i + 1];
+        var result = code[i + 2];
+        int temp = seed.Opcode >> 9 & 7, left = seed.Opcode & 7, right = operation.Opcode & 7;
+        if (temp == 7 || left == right || operation.Length != 2 || result.Length != 2 ||
+            (operation.Opcode >> 9 & 7) != temp || (operation.Opcode & 0xF1F8) is not (0xD1C0 or 0x91C0) ||
+            result.Opcode != (0x2008 | right << 9 | temp) || !CanFoldOperands(seed, operation) ||
+            !CanFoldOperands(operation, result) || !flow.TryGetFacts(result.Offset, out var output) ||
+            (output.LiveAddressAfter & (1 << temp)) != 0 ||
+            (output.LiveConditionsAfter & M68kConditionCodeSet.Extend) != 0) return false;
+
+        bool add = (operation.Opcode & 0xF000) == 0xD000;
+        bool direct = add && (output.LiveConditionsAfter &
+            (M68kConditionCodeSet.Carry | M68kConditionCodeSet.Overflow)) == 0;
+        int end = result.Offset + 2;
+        if (RisksLoopPadding(end, direct ? 4 : 2) ||
+            _assembler.HasRequestedAlignmentInRange(seed.Offset + 1, end)) return false;
+        if (direct)
+        {
+            _buffer.WriteWord(seed.Offset, (ushort)(0xD080 | right << 9 | left));
+            _buffer.RemoveBytes(operation.Offset, 4);
+        }
+        else
+        {
+            // MOVE restores the original NZVC after the operation.
+            if ((output.LiveDataAfter & (1 << left)) != 0) return false;
+            _buffer.WriteWord(seed.Offset, (ushort)((add ? 0xD080 : 0x9080) | left << 9 | right));
+            _buffer.WriteWord(operation.Offset, (ushort)(0x2000 | right << 9 | left));
+            _buffer.RemoveBytes(result.Offset, 2);
+        }
         return true;
     }
 }

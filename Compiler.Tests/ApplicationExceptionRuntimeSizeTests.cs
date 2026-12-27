@@ -33,7 +33,7 @@ public sealed partial class CompilerExecutionTests
 		Assert.DoesNotContain("__c68k_exception_resume", compact.Map);
 		Assert.DoesNotContain("__c68k_exception_jump_state", compact.Map);
 		Assert.Contains("__c68k_exception_unwind_frame", compact.Map);
-		foreach (var model in new[] { M68kCpuModel.M68000, M68kCpuModel.M68020, M68kCpuModel.M68040 })
+		foreach (var model in new[] { M68kCpuModel.M68000, M68kCpuModel.M68020, M68kCpuModel.M68040, M68kCpuModel.M68060 })
 		foreach (uint load in new uint[] { 0x10000, 0x20000 })
 		foreach (var reason in new uint[] { 0, 3, 4, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 })
 		{

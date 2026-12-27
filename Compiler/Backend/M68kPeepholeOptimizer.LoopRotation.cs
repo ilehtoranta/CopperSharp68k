@@ -720,6 +720,8 @@ internal sealed partial class M68kPeepholeOptimizer
             code[first].Opcode != (0x4A00 | (step.Opcode & 0xC7))) return false;
         var stop = code[first + 1];
         int body = code[first + 2].Offset, exit = back.Offset + back.Length;
+        if ((stop.Opcode & 0xFF00) == 0x6F00)
+            return TryRotatePositiveCountdown(code, first, i, flow, repeat);
         const M68kConditionCodeSet changed = M68kConditionCodeSet.Carry | M68kConditionCodeSet.Overflow;
         if (!code[first].IsDecoded || !stop.IsDecoded || stop.Offset != head + 2 ||
             (stop.Opcode & 0xFF00) != 0x6700 ||
@@ -734,6 +736,76 @@ internal sealed partial class M68kPeepholeOptimizer
         _buffer.Branches[_buffer.Branches.IndexOf(repeat)] = repeat with { Target = target };
         _referencedLabelNames.Add(target);
         _unrelocatableLabelNames.Add(target);
+        return true;
+    }
+
+    // With a positive seed, the initial TST/BLE always enters the body.
+    // The test can follow the decrement instead. A call or assignment
+    // that may change the counter still needs TST to handle signed wrap.
+    private bool TryRotatePositiveCountdown(IReadOnlyList<M68kEmittedInstruction> code, int first,
+        int latch, M68kInstructionDataflow flow, BranchFixup repeat)
+    {
+        if (first < 1 || first + 3 >= latch) return false;
+        var seed = code[first - 1];
+        var test = code[first];
+        var stop = code[first + 1];
+        var step = code[latch - 1];
+        var back = code[latch];
+        int reg = step.Opcode & 7, head = test.Offset;
+        int body = code[first + 2].Offset, exit = back.Offset + back.Length;
+        if (step.Opcode != (0x5380 | reg) || (seed.Opcode & 0xFF80) != (0x7000 | reg << 9) ||
+            (seed.Opcode & 127) == 0 || seed.Offset + 2 != head ||
+            !PlainOperand(seed) || !PlainOperand(test) || stop.Offset != head + 2 ||
+            !stop.IsDecoded || stop.Kind != M68kInstructionKind.ConditionalBranch ||
+            stop.TargetOffset != exit || stop.Offset + stop.Length != body || code[latch + 1].Offset != exit ||
+            !TryGetBranch(stop.Offset, out _) || HasControlTransferAddend(stop) || HasInternalLabel(stop) ||
+            _assembler.TryGetInstructionEffects(stop.Offset, out _) ||
+            _assembler.HasRequestedAlignmentInRange(head + 1, exit) ||
+            flow.PredecessorsOf(first).Count != 2 || !flow.PredecessorsOf(first).Contains(first - 1) ||
+            !flow.PredecessorsOf(first).Contains(latch) ||
+            flow.PredecessorsOf(first + 1) is not [var beforeStop] || beforeStop != first ||
+            !HasOnlyLocalEntries(test, code, [first - 1, latch]) ||
+            !HasOnlyLocalEntries(stop, code, [first])) return false;
+
+        // A preserved counter takes values 1..127 before SUBQ. Subtraction
+        // produces the same NZVC as TST even when a flag is live on exit.
+        bool omit = true;
+        for (int n = first + 2; n < latch; n++)
+        {
+            var op = code[n];
+            if (op.Offset != code[n - 1].Offset + code[n - 1].Length || !op.IsDecoded ||
+                op.Kind is not (M68kInstructionKind.Normal or M68kInstructionKind.Call) ||
+                op.IsNonReturning || !flow.TryGetFacts(op.Offset, out var facts)) return false;
+            if (omit && (flow.PredecessorsOf(n) is not [var prior] || prior != n - 1 ||
+                !HasOnlyLocalEntries(op, code, [n - 1]))) omit = false;
+            if (n == latch - 1) continue;
+            if (op.Kind == M68kInstructionKind.Call)
+            {
+                if (!_assembler.TryGetInstructionEffects(op.Offset, out var call) ||
+                    call.IndirectBranchTargets is not null || (call.DefinesData & (1 << reg)) != 0) omit = false;
+            }
+            else if (facts.Effects.IsBarrier || (facts.Effects.DefinesData & (1 << reg)) != 0) omit = false;
+        }
+
+        // Move the existing test when it is still needed. Relocations,
+        // instruction effects and the register ABI stay with the call.
+        if (RisksLoopPadding(exit, omit ? body - head : stop.Length)) return false;
+        if (!omit)
+        {
+            int Place(int offset) => offset < head || offset >= back.Offset ? offset :
+                offset < stop.Offset ? offset + back.Offset - stop.Offset : offset - 2;
+            _buffer.RotateCodeRanges(head, stop.Offset, back.Offset, Place,
+                (name, at) => name == repeat.Target ? head : Place(at));
+        }
+        else
+        {
+            // MOVEQ left the upper word clear. On the 68000 subtracting
+            // from just the low word saves four cycles per iteration.
+            if (_cpu == M68kCpuTarget.M68000) _buffer.WriteWord(step.Offset, 0x5340 | reg);
+            MoveLabelsToOffset(stop.Offset, body, head);
+        }
+        _buffer.WriteWord(back.Offset, (omit ? 0x6600 : 0x6E00) | (back.Opcode & 255));
+        _buffer.RemoveBytes(head, omit ? body - head : stop.Length);
         return true;
     }
 

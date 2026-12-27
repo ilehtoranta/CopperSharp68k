@@ -102,28 +102,53 @@ public sealed partial class CompilerExecutionTests
 			ExceptionMode = M68kExceptionMode.Full, Hunk = new() { IncludeSymbols = false }, CodeSizeOptimizations = new()
 		});
 		Assert.Contains("pass=NarrowApplicationExceptionSites", result.Map);
-		// Locate the private helper by its PC-relative table load and range-check
-		// prologue. The test then calls the emitted helper with valid/invalid PCs.
-		byte[] prologue = [0x20, 0x09, 0x92, 0x80, 0x30, 0x01, 0x48, 0xc0, 0xb2, 0x80];
+		// Lookup now falls through into dispatch. Stop at the actual hit and
+		// miss targets to exercise the linked code without running a handler.
+		byte[] prologue = [0x92, 0x89, 0x30, 0x01, 0x48, 0xC0, 0xB2, 0x80]; // SUB.L A1,D1 through CMP.L D0,D1
 		var lookup = result.Code.AsSpan().IndexOf(prologue) - 4;
 		Assert.True(lookup >= 0);
-		Assert.Equal(0x43fa, BinaryPrimitives.ReadUInt16BigEndian(result.Code.AsSpan(lookup, 2)));
-		foreach (var model in new[] { M68kCpuModel.M68000, M68kCpuModel.M68020, M68kCpuModel.M68040 })
+		Assert.Equal(0x43FA, BinaryPrimitives.ReadUInt16BigEndian(result.Code.AsSpan(lookup, 2)));
+		var guard = lookup + 4 + prologue.Length;
+		var compare = result.Code.AsSpan(guard, 16).IndexOf(new byte[] { 0xB2, 0x51, 0x67 });
+		Assert.True(compare >= 0);
+		uint miss = BranchTarget(guard, 0x66);
+		uint hit = BranchTarget(guard + compare + 2, 0x67);
+		Assert.NotEqual(miss, hit);
+		foreach (var model in new[] { M68kCpuModel.M68000, M68kCpuModel.M68020, M68kCpuModel.M68040, M68kCpuModel.M68060 })
 		foreach (var load in new uint[] { 0x10000, 0x20000 })
 		{
 			var bus = LoadApplicationSizeHunk(result.Image, load, 0x40000);
 			var table = load + result.Symbols.Single(symbol => symbol.Name == "__c68k_method_table").Address;
 			var count = bus.ReadLong(table);
+			Assert.True(count >= 8);
+			var first = new Dictionary<uint, uint>();
+			using var cpu = M68kCoreFactory.Default.Create(model, bus);
 			for (uint index = 0; index < count; index++)
 			{
-				var row = table + 4 + index * 8; // ConsoleIO: four narrow fields, no cleanup column.
+				var row = table + 4 + index * 8; // ConsoleIO has four narrow fields.
 				var pc = unchecked(table + (uint)(short)bus.ReadWord(row));
+				first.TryAdd(pc, row);
 				foreach (var delta in new[] { 0, 1, 65536, -65536 })
 				{
-					var found = Execute(bus, model, load + (uint)lookup, initialize: state => state.D[1] = unchecked(pc + (uint)delta));
-					Assert.Equal(delta == 0 ? 1u : 0u, found);
+					cpu.Reset(load + (uint)lookup, StackPointer);
+					cpu.State.D[1] = unchecked(pc + (uint)delta);
+					for (int n = 0; n < count * 8 + 32 &&
+						cpu.State.ProgramCounter != load + hit && cpu.State.ProgramCounter != load + miss; n++)
+						cpu.ExecuteInstruction();
+					Assert.Equal(load + (delta == 0 ? hit : miss), cpu.State.ProgramCounter);
+					Assert.Equal(StackPointer, cpu.State.A[7]);
+					if (delta == 0) Assert.Equal(first[pc], cpu.State.A[1]);
 				}
 			}
+		}
+
+		uint BranchTarget(int at, byte opcode)
+		{
+			Assert.Equal(opcode, result.Code[at]);
+			int displacement = unchecked((sbyte)result.Code[at + 1]);
+			if (displacement == 0)
+				displacement = BinaryPrimitives.ReadInt16BigEndian(result.Code.AsSpan(at + 2, 2));
+			return checked((uint)(at + 2 + displacement));
 		}
 	}
 

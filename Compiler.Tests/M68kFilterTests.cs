@@ -19,7 +19,7 @@ public sealed class M68kFilterTests(ITestOutputHelper output)
     [CpuBudget(40, 2232, 44, 805, 40, 297, 40, 297, nameof(FilterFixture.LastMax), 1, ">=", 0)]
     [CpuBudget(40, 2228, 44, 804, 40, 295, 40, 295, nameof(FilterFixture.LastMin), 2, "<=", 65535)]
     [CpuBudget(40, 2162, 44, 793, 40, 273, 40, 273, nameof(FilterFixture.MaxWord), 2, ">", 0)]
-    [CpuBudget(46, 2296, 56, 798, 48, 273, 48, 273, nameof(FilterFixture.MinWord), 2, "<", 65536)]
+    [CpuBudget(46, 2296, 50, 795, 48, 273, 48, 273, nameof(FilterFixture.MinWord), 2, "<", 65536)]
     [CpuBudget(42, 2166, 48, 795, 42, 273, 42, 273, nameof(FilterFixture.MinSigned), -2, "<", 32767)]
     [CpuBudget(42, 2166, 48, 795, 42, 273, 42, 273, nameof(FilterFixture.MaxSigned), -2, ">", -32768)]
     [CpuBudget(44, 2572, 48, 798, 44, 279, 44, 279, nameof(FilterFixture.MaxLong), 4, ">", int.MinValue)]

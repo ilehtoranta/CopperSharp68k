@@ -18,7 +18,7 @@ public sealed class M68kWideRowTests(ITestOutputHelper output)
     [CpuBudget(62, 1546, 64, 458, 62, 128, 62, 128, typeof(RuntimeRowFixture), nameof(RuntimeRowFixture.Words), 2)]
     [CpuBudget(76, 1594, 80, 468, 78, 132, 78, 132, typeof(RuntimeRowFixture), nameof(RuntimeRowFixture.Pitched), 2)]
     [CpuBudget(24, 584, 26, 134, 24, 44, 24, 44, typeof(WideRowFixture), nameof(WideRowFixture.FixedBytes), 1)]
-    [CpuBudget(30, 904, 88, 3741, 30, 60, 30, 60, typeof(WideRowFixture), nameof(WideRowFixture.FixedWords), 2)]
+    [CpuBudget(30, 904, 88, 205, 30, 60, 30, 60, typeof(WideRowFixture), nameof(WideRowFixture.FixedWords), 2)]
     [CpuBudget(24, 388, 24, 92, 24, 36, 24, 36, typeof(WideRowFixture), nameof(WideRowFixture.FixedByteFill), 1)]
     [CpuBudget(30, 580, 30, 132, 30, 52, 30, 52, typeof(WideRowFixture), nameof(WideRowFixture.FixedWordFill), 2)]
     [CpuBudget(62, 996, 64, 302, 62, 101, 62, 101, typeof(WideRowFixture), nameof(WideRowFixture.ByteFill), 1)]
