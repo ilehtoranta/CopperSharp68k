@@ -245,6 +245,9 @@ internal sealed partial class M68kAssembler
 			while (TryMovePackedCallerEarlier(rewritten, Offset, singleCallOnly: true,
 				includeCopyEnds: true) is { } closerCaller)
 				rewritten = closerCaller;
+			// A straight move may still overflow a crossing word branch.
+			// Exchange nearby-sized ranges using the newly shortened spans.
+			ExchangeTransfers(includeShortRelocations: false);
 		}
 		return rewritten;
 
