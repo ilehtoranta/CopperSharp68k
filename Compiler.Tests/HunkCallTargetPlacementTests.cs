@@ -92,6 +92,22 @@ public sealed class HunkCallTargetPlacementTests
 			[unchecked((ushort)(value >> 16)), unchecked((ushort)value)], entry));
 	}
 
+	[Theory]
+	[InlineData(0x347C, 0, false, 0x95CA)] // MOVEA.W #0,A2
+	[InlineData(0x347C, 1, false, 0x347C)]
+	[InlineData(0x347C, 0, true, 0x347C)]
+	[InlineData(0x45EA, 4, false, 0x588A)] // LEA 4(A2),A2
+	[InlineData(0x4FEF, 8, false, 0x508F)]
+	[InlineData(0x4FEF, -8, false, 0x518F)]
+	[InlineData(0x4FEF, 9, false, 0x4FEF)]
+	[InlineData(0x4FEF, 0, false, 0x4FEF)]
+	[InlineData(0x45E9, 4, false, 0x45E9)] // different base
+	public void CompactsOnlyEquivalentAddressUpdates(int op, int value, bool entry, int expected)
+	{
+		Assert.Equal(expected, LinkSequence([0x4E71, 0x4E71, (ushort)op],
+			[unchecked((ushort)value)], entry));
+	}
+
 	private static int LinkSequence(int first, int middle, int last, bool entry) =>
 		LinkSequence([(ushort)first, (ushort)middle], [(ushort)last], entry);
 
