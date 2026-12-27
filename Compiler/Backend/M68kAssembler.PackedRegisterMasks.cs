@@ -7,6 +7,49 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kAssembler
 {
+	private HunkFunctionTableLayout? FoldPackedDeadTests(HunkFunctionTableLayout packed)
+	{
+		var entries = GetInstructionRewriteDestinations();
+		entries.UnionWith(_labels.Where(label => !IsIlLabel(label.Key)).Select(label => label.Value));
+		var code = GetExecutableInstructionStream();
+		var cuts = new List<(int Offset, int Count)>();
+		for (var i = 0; i + 1 < code.Count; i++)
+		{
+			var test = code[i];
+			if (!test.IsDecoded || test.Length != 2 || test.Offset <= packed.Slot ||
+				(test.Opcode & 0xFFF8) is not (0x4A00 or 0x4A40 or 0x4A80) ||
+				entries.Contains(test.Offset) || TryGetInstructionEffects(test.Offset, out _))
+				continue;
+
+			// TST Dn affects only NZVC. Follow contiguous MOVEA instructions
+			// until an instruction replaces all four flags without reading them.
+			var next = test.Offset + 2;
+			for (var j = i + 1; j < code.Count; j++)
+			{
+				var write = code[j];
+				if (!write.IsDecoded || write.Offset != next || next >= packed.Method ||
+					TryGetInstructionEffects(next, out _)) break;
+				var op = write.Opcode;
+				if ((op & 0xF1C0) is 0x2040 or 0x3040)
+				{
+					next += write.Length;
+					continue;
+				}
+
+				// MOVE, MOVEQ, EXT, register TST, and ordinary ALU operations
+				// with a data-register destination. Exclude ADDA, SUBA, MUL/DIV
+				// and the opposite direction encodings shared with ADDX/SUBX.
+				if ((op >> 12) is 1 or 2 or 3 || (op & 0xF100) == 0x7000 ||
+					(op & 0xFFF8) is 0x4880 or 0x48C0 or 0x4A00 or 0x4A40 or 0x4A80 ||
+					((op & 0xC0) != 0xC0 && (op & 0xF100) is 0x8000 or 0x9000 or 0xB000 or 0xC000 or 0xD000))
+					cuts.Add((test.Offset, 2));
+				break;
+			}
+		}
+		return cuts.Count == 0 ? null : RemovePackedInstructions(packed, cuts, 2,
+			nameof(M68kCodeSizeOptions.PlaceHunkCallTargets));
+	}
+
 	private HunkFunctionTableLayout? FoldPackedBooleanMasks(HunkFunctionTableLayout packed)
 	{
 		var entries = GetInstructionRewriteDestinations();

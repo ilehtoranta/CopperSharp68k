@@ -237,6 +237,15 @@ internal sealed partial class M68kAssembler
 			while (TryCompactPackedUnconditionalBranches(rewritten) is { } compactBoolean)
 				rewritten = compactBoolean;
 		}
+		if (FoldPackedDeadTests(rewritten ?? packed) is { } testedFlags)
+		{
+			rewritten = testedFlags;
+			while (TryCompactPackedUnconditionalBranches(rewritten) is { } compactFlags)
+				rewritten = compactFlags;
+			while (TryMovePackedCallerEarlier(rewritten, Offset, singleCallOnly: true,
+				includeCopyEnds: true) is { } closerCaller)
+				rewritten = closerCaller;
+		}
 		return rewritten;
 
 		void ExchangeTransfers(bool includeShortRelocations, int? limit = null, int span = 1)
