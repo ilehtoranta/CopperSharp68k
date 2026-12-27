@@ -87,6 +87,41 @@ internal sealed partial class M68kAssembler
 		return adjusted;
 	}
 
+	private HunkFunctionTableLayout? FoldPackedAddressImmediates(HunkFunctionTableLayout packed)
+	{
+		var entries = GetInstructionRewriteDestinations();
+		entries.UnionWith(_labels.Where(label => !IsIlLabel(label.Key)).Select(label => label.Value));
+		var operands = _addresses.Select(address => address.Offset)
+			.Concat(_pcRelative.Select(fixup => fixup.DisplacementOffset)).ToHashSet();
+		var cuts = new List<(int Offset, int Count)>();
+		foreach (var instruction in GetExecutableInstructionStream())
+		{
+			var start = instruction.Offset;
+			if (!instruction.IsDecoded || instruction.Length != 6 ||
+				(instruction.Opcode & 0xF1FF) is not (0xB1FC or 0x207C) ||
+				start <= packed.Slot || start + 6 > packed.Method ||
+				entries.Contains(start + 2) || entries.Contains(start + 4) ||
+				operands.Contains(start + 2) || operands.Contains(start + 4) ||
+				TryGetInstructionEffects(start, out _))
+				continue;
+
+			// CMPA.W and MOVEA.W sign-extend the immediate before the
+			// full 32-bit operation. Discard only a redundant high word.
+			var value = unchecked((int)_buffer.ReadLong(start + 2));
+			if (value is >= short.MinValue and <= short.MaxValue)
+				cuts.Add((start + 2, 2));
+		}
+		if (cuts.Count == 0 || RemovePackedInstructions(packed, cuts, 2,
+			nameof(M68kCodeSizeOptions.PlaceHunkCallTargets)) is not { } adjusted) return null;
+		for (var i = 0; i < cuts.Count; i++)
+		{
+			var offset = cuts[i].Offset - 2 - 2 * i;
+			var op = _buffer.ReadWord(offset);
+			_buffer.WriteWord(offset, (op & 0x0E00) | ((op & 0xF000) == 0xB000 ? 0xB0FC : 0x307C));
+		}
+		return adjusted;
+	}
+
 	private HunkFunctionTableLayout? FoldPackedBooleanInputs(HunkFunctionTableLayout packed)
 	{
 		var entries = GetInstructionRewriteDestinations();
