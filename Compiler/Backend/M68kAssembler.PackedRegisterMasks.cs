@@ -7,6 +7,57 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kAssembler
 {
+	private HunkFunctionTableLayout? FoldPackedUnsignedLoads(HunkFunctionTableLayout packed)
+	{
+		var entries = GetInstructionRewriteDestinations();
+		entries.UnionWith(_labels.Where(label => !IsIlLabel(label.Key)).Select(label => label.Value));
+		var operands = _addresses.Select(address => address.Offset)
+			.Concat(_pcRelative.Select(fixup => fixup.DisplacementOffset)).ToHashSet();
+		var code = GetExecutableInstructionStream();
+		var cuts = new List<(int Offset, int Count)>();
+		var loads = new List<(int Start, int Opcode, int Displacement)>();
+		for (var i = 1; i < code.Count; i++)
+		{
+			var load = code[i - 1];
+			var mask = code[i];
+			var start = load.Offset;
+			var op = load.Opcode;
+			var reg = (op >> 9) & 7;
+			var mode = (op >> 3) & 7;
+			// Clearing Dn first is safe only when the source cannot read it.
+			if (!load.IsDecoded || !mask.IsDecoded || (op & 0xF1C0) is not (0x1000 or 0x3000) ||
+				mode is not (0 or 2 or 5) || (mode == 0 && (op & 7) == reg) ||
+				load.Length != (mode == 5 ? 4 : 2) || mask.Offset != start + load.Length ||
+				mask.Opcode != (0x0280 | reg) || mask.Length != 6 ||
+				start <= packed.Slot || mask.Offset + 6 > packed.Method ||
+				TryGetInstructionEffects(start, out _) || TryGetInstructionEffects(mask.Offset, out _) ||
+				_buffer.ReadLong(mask.Offset + 2) != ((op >> 12) == 1 ? 255 : 65535))
+				continue;
+
+			var safe = true;
+			for (var offset = start + 2; offset < mask.Offset + 6; offset += 2)
+				if (entries.Contains(offset) || operands.Contains(offset)) safe = false;
+			if (!safe) continue;
+			loads.Add((start, op, mode == 5 ? _buffer.ReadWord(start + 2) : 0));
+			cuts.Add((mask.Offset + 4, 2));
+		}
+		if (cuts.Count == 0 || RemovePackedInstructions(packed, cuts, 2,
+			nameof(M68kCodeSizeOptions.PlaceHunkCallTargets)) is not { } adjusted) return null;
+
+		// MOVEQ clears the high bits. Keep the original read, then restore
+		// ANDI.L flags from the full result (including N for $80/$8000).
+		for (var i = 0; i < loads.Count; i++)
+		{
+			var (start, op, displacement) = loads[i];
+			var offset = start - 2 * i;
+			_buffer.WriteWord(offset, 0x7000 | (op & 0x0E00));
+			_buffer.WriteWord(offset + 2, op);
+			if (((op >> 3) & 7) == 5) _buffer.WriteWord(offset + 4, displacement);
+			_buffer.WriteWord(cuts[i].Offset - 2 * i - 2, 0x4A80 | ((op >> 9) & 7));
+		}
+		return adjusted;
+	}
+
 	private HunkFunctionTableLayout? FoldPackedStoreMasks(HunkFunctionTableLayout packed)
 	{
 		var entries = GetInstructionRewriteDestinations();
