@@ -144,6 +144,77 @@ public sealed class HunkCallTargetPlacementTests
 		return BinaryPrimitives.ReadUInt16BigEndian(code[4..]);
 	}
 
+	[Fact]
+	public void ExchangesCallerAndRetargetsItsCopiedLeaf()
+	{
+		const string leaf = "method:leaf";
+		const string copy = "generated:hunk-far-call-leaf:" + leaf;
+		var a = new M68kAssembler
+		{
+			GeneratedCodeSizeOptions = new() { PlaceHunkCallTargets = true },
+			CompactHunkAddresses = true,
+		};
+		a.EmitJmp("caller", external: false);
+		a.Mark(M68kAssembler.HunkTableInsertionLabel);
+		Pad(0xF000);
+		a.Mark(leaf);
+		a.EmitWord(0x7001);
+		a.EmitWord(0x4E75);
+		a.Mark(leaf + ":end");
+		Pad(0x10400);
+		a.Mark("target");
+		a.EmitWord(0x4E75);
+		Fence(0x11000, "method:landing");
+		Fence(0x1100C, "method:swap");
+		Fence(0x19000, "method:before");
+		a.Mark("method:range");
+		a.Mark("caller");
+		a.EmitBsr(copy);
+		a.EmitJsr("target", external: false);
+		a.EmitWord(0x4E75);
+		a.Mark("method:range:end");
+		Pad(0x1A000);
+		a.Mark(copy);
+		a.EmitWord(0x7001);
+		a.EmitWord(0x4E75);
+		Pad(0x1B000);
+		a.Mark("lookup");
+		a.EmitWord(0x41FA);
+		a.EmitPcRelativeWord("table");
+		a.EmitWord(0x7000);
+		a.EmitWord(0x4E75);
+		a.Mark("lookup:end");
+		a.MarkDataStart();
+		a.EmitLong(0);
+		a.Mark("table");
+		a.EmitAddress("caller");
+		a.EmitAddress("target");
+		a.TrackHunkFunctionAddressTable("lookup", "lookup:end", "table", 2);
+
+		var image = a.Link(0, new Dictionary<string, uint>(), accountForRelocations: true);
+		var source = image.Labels["caller"];
+		Assert.Equal(image.Labels["method:landing:end"], source);
+		AssertCall(source, leaf);
+		AssertCall(source + 4, "target");
+
+		void AssertCall(int pc, string label)
+		{
+			Assert.Equal(0x6100, BinaryPrimitives.ReadUInt16BigEndian(image.Bytes.AsSpan(pc)));
+			Assert.Equal(image.Labels[label], pc + 2 + BinaryPrimitives.ReadInt16BigEndian(image.Bytes.AsSpan(pc + 2)));
+		}
+		void Fence(int end, string label)
+		{
+			a.Mark(label);
+			Pad(end - 2);
+			a.EmitWord(0x4E75);
+			a.Mark(label + ":end");
+		}
+		void Pad(int end)
+		{
+			while (a.Offset < end) a.EmitWord(0x4E71);
+		}
+	}
+
 	[Theory]
 	[InlineData(false, false)]
 	[InlineData(true, false)]
