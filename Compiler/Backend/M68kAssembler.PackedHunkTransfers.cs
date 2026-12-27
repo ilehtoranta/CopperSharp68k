@@ -190,6 +190,16 @@ internal sealed partial class M68kAssembler
 			for (var span = 1; span <= 5; span++)
 				ExchangeTransfers(includeShortRelocations: false, updateLimit - 4, span);
 		}
+		// After compaction, retry exchanges that need to switch a copied
+		// dependency back to its original. Validate both moves together.
+		while (TryCompactPackedUnconditionalBranches(rewritten ?? packed) is { } shorter)
+			rewritten = shorter;
+		var leafEntries = GetPackedLeafOriginals();
+		if (leafEntries.Count != 0)
+			for (var span = 1; span <= 3; span++)
+				while (TryExchangePackedTransfer(rewritten ?? packed, true, Offset, false, span, leafEntries)
+					is { } exchangedLeaf)
+					rewritten = exchangedLeaf;
 		return rewritten;
 
 		void ExchangeTransfers(bool includeShortRelocations, int? limit = null, int span = 1)
