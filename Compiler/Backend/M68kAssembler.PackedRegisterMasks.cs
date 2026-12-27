@@ -122,6 +122,44 @@ internal sealed partial class M68kAssembler
 		return adjusted;
 	}
 
+	private HunkFunctionTableLayout? FoldPackedAddressUpdates(HunkFunctionTableLayout packed)
+	{
+		var entries = GetInstructionRewriteDestinations();
+		entries.UnionWith(_labels.Where(label => !IsIlLabel(label.Key)).Select(label => label.Value));
+		var operands = _addresses.Select(address => address.Offset)
+			.Concat(_pcRelative.Select(fixup => fixup.DisplacementOffset)).ToHashSet();
+		var cuts = new List<(int Offset, int Count)>();
+		var replacements = new List<int>();
+		foreach (var instruction in GetExecutableInstructionStream())
+		{
+			var start = instruction.Offset;
+			if (!instruction.IsDecoded || instruction.Length != 4 ||
+				start <= packed.Slot || start + 4 > packed.Method ||
+				entries.Contains(start + 2) || operands.Contains(start + 2) ||
+				TryGetInstructionEffects(start, out _))
+				continue;
+
+			// SUBA and quick arithmetic on An leave the condition codes
+			// untouched, just like MOVEA and LEA.
+			var op = instruction.Opcode;
+			var reg = (op >> 9) & 7;
+			var displacement = unchecked((short)_buffer.ReadWord(start + 2));
+			if ((op & 0xF1FF) == 0x307C && displacement == 0)
+				replacements.Add(0x91C8 | reg << 9 | reg); // SUBA.L An,An
+			else if ((op & 0xF1FF) == (0x41E8 | reg) && displacement is >= -8 and <= 8 and not 0)
+				replacements.Add((displacement > 0 ? 0x5088 : 0x5188) |
+					(Math.Abs(displacement) & 7) << 9 | reg);
+			else continue;
+			cuts.Add((start + 2, 2));
+		}
+
+		if (cuts.Count == 0 || RemovePackedInstructions(packed, cuts, 2,
+			nameof(M68kCodeSizeOptions.PlaceHunkCallTargets)) is not { } adjusted) return null;
+		for (var i = 0; i < cuts.Count; i++)
+			_buffer.WriteWord(cuts[i].Offset - 2 - 2 * i, replacements[i]);
+		return adjusted;
+	}
+
 	private HunkFunctionTableLayout? FoldPackedBooleanInputs(HunkFunctionTableLayout packed)
 	{
 		var entries = GetInstructionRewriteDestinations();
