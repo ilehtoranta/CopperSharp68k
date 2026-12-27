@@ -217,6 +217,15 @@ internal sealed partial class M68kAssembler
 			while (TryCompactPackedUnconditionalBranches(rewritten) is { } compactStore)
 				rewritten = compactStore;
 		}
+		var loadLimit = Offset;
+		if (FoldPackedUnsignedLoads(rewritten ?? packed) is { } unsignedLoads)
+		{
+			rewritten = unsignedLoads;
+			while (TryCompactPackedUnconditionalBranches(rewritten) is { } compactLoad)
+				rewritten = compactLoad;
+			for (var span = 1; span <= 3; span++)
+				ExchangeTransfers(includeShortRelocations: false, loadLimit - 4, span);
+		}
 		return rewritten;
 
 		void ExchangeTransfers(bool includeShortRelocations, int? limit = null, int span = 1)

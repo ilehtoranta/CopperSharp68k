@@ -122,10 +122,35 @@ public sealed class HunkCallTargetPlacementTests
 			[(ushort)store, 0x204B, (ushort)write], false));
 	}
 
+	[Theory]
+	[InlineData(0x1210, 255, false, true)] // MOVE.B (A0),D1
+	[InlineData(0x3202, 65535, false, true)] // MOVE.W D2,D1
+	[InlineData(0x1201, 255, false, false)] // D1 is also the source
+	[InlineData(0x3210, 255, false, false)]
+	[InlineData(0x1210, 255, true, false)] // alternate entry at mask
+	public void ZeroExtendsIndependentLoads(int op, int mask, bool entry, bool folded)
+	{
+		var code = LinkWords([0x4E71, 0x4E71, (ushort)op], [0x0281, 0, (ushort)mask], entry);
+		if (folded)
+			Assert.Equal(new ushort[] { 0x7200, (ushort)op, 0x4A81, 0x4E75 }, code[..4]);
+		else
+			Assert.Equal(new ushort[] { (ushort)op, 0x0281, 0, (ushort)mask }, code[..4]);
+	}
+
+	[Fact]
+	public void PreservesSignedLoadDisplacement()
+	{
+		var code = LinkWords([0x4E71, 0x4E71, 0x322B, 0xFFF8], [0x0281, 0, 65535], false);
+		Assert.Equal(new ushort[] { 0x7200, 0x322B, 0xFFF8, 0x4A81, 0x4E75 }, code[..5]);
+	}
+
 	private static int LinkSequence(int first, int middle, int last, bool entry) =>
 		LinkSequence([(ushort)first, (ushort)middle], [(ushort)last], entry);
 
-	private static int LinkSequence(ushort[] prefix, ushort[] suffix, bool entry)
+	private static int LinkSequence(ushort[] prefix, ushort[] suffix, bool entry) =>
+		LinkWords(prefix, suffix, entry)[0];
+
+	private static ushort[] LinkWords(ushort[] prefix, ushort[] suffix, bool entry)
 	{
 		var a = new M68kAssembler
 		{
@@ -155,7 +180,10 @@ public sealed class HunkCallTargetPlacementTests
 
 		var image = a.Link(0, new Dictionary<string, uint>(), accountForRelocations: true);
 		var code = image.Bytes.AsSpan(image.Labels["caller"]);
-		return BinaryPrimitives.ReadUInt16BigEndian(code[4..]);
+		var words = new ushort[Math.Min(5, (code.Length - 4) / 2)];
+		for (var i = 0; i < words.Length; i++)
+			words[i] = BinaryPrimitives.ReadUInt16BigEndian(code[(4 + i * 2)..]);
+		return words;
 	}
 
 	[Fact]
