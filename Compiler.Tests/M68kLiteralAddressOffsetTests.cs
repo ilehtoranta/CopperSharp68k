@@ -16,6 +16,7 @@ public sealed class M68kLiteralAddressOffsetTests
 	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060)]
 	public void FoldedOffsetsKeepRelocationDataRegistersAndObservedFlags(M68kCpuTarget target, M68kCpuModel model)
 	{
+		var bus = new TestBus(0x100000);
 		foreach (var storage in new[] { "emitted", "deferred", "external" })
 		foreach (var subtract in new[] { false, true })
 		foreach (var offset in new[] { -244, 4, 244 })
@@ -43,8 +44,8 @@ public sealed class M68kLiteralAddressOffsetTests
 					BinaryPrimitives.ReadUInt32BigEndian(actualCode.Bytes.AsSpan(2, 4)));
 				for (ushort flags = 0; flags < 32; flags++)
 				{
-					var expected = Execute(expectedCode, origin, external, model, flags);
-					var actual = Execute(actualCode, origin, external, model, flags);
+					var expected = Execute(bus, expectedCode, origin, external, model, flags);
+					var actual = Execute(bus, actualCode, origin, external, model, flags);
 					Assert.Equal(expected.Data, actual.Data);
 					Assert.Equal(expected.Address, actual.Address);
 					Assert.Equal(expected.Flags, actual.Flags);
@@ -99,10 +100,10 @@ public sealed class M68kLiteralAddressOffsetTests
 		if (hazard == "entry") assembler.EmitAddress(Entry + ":IL_0010");
 	}
 
-	private static (uint[] Data, uint[] Address, ushort Flags) Execute(LinkedCode code, uint origin,
+	private static (uint[] Data, uint[] Address, ushort Flags) Execute(TestBus bus, LinkedCode code, uint origin,
 		bool external, M68kCpuModel model, ushort flags)
 	{
-		var bus = new TestBus(0x100000);
+		Array.Clear(bus.Memory);
 		code.Bytes.CopyTo(bus.Memory.AsSpan((int)origin));
 		if (external)
 			for (var n = 0; n < 1024; n++) bus.WriteWord(ExternalData + (uint)n * 2, (ushort)(n * 257));

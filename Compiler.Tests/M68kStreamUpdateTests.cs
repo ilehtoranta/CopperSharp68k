@@ -154,7 +154,7 @@ public sealed class M68kStreamUpdateTests(ITestOutputHelper output)
     [CpuBudget(32, 1640, 36, 663, 32, 138, 32, 138, nameof(StreamUpdateFixture.ReverseCopy))]
     [CpuBudget(34, 1648, 36, 663, 34, 139, 34, 139, nameof(StreamUpdateFixture.ReverseWords))]
     [CpuBudget(34, 2164, 36, 666, 34, 139, 34, 139, nameof(StreamUpdateFixture.ReverseLongs))]
-    [CpuBudget(32, 1764, 36, 602, 32, 139, 32, 139, nameof(StreamUpdateFixture.ReverseSum))]
+    [CpuBudget(30, 1760, 32, 599, 30, 138, 30, 138, nameof(StreamUpdateFixture.ReverseSum))]
     [CpuBudget(24, 1488, 24, 529, 24, 134, 24, 134, nameof(StreamUpdateFixture.Xor), true)]
     [CpuBudget(24, 2000, 24, 657, 24, 134, 24, 134, nameof(StreamUpdateFixture.Add), true)]
     [CpuBudget(24, 1488, 24, 529, 24, 134, 24, 134, nameof(StreamUpdateFixture.Subtract), true)]

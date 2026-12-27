@@ -172,27 +172,48 @@ public sealed class M68kControlFlowCleanupTests
 	[InlineData("public", false)]
 	[InlineData("address", false)]
 	[InlineData("interior", false)]
-	[InlineData("branch", false)]
-	public void AdjacentReturnsRequireAnUnreferencedPrivateBlock(string variant, bool merge)
+	[InlineData("branch", true)]
+	[InlineData("different-effects", false)]
+	public void AdjacentReturnsRequireCompatiblePrivateEntries(string variant, bool merge)
 	{
 		foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
 			M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
 		{
 			var a = new M68kAssembler();
 			a.Mark(Entry);
-			if (variant == "branch") a.EmitBranch(M68kCondition.Equal, Case);
+			bool conditional = variant is "branch" or "different-effects";
+			if (conditional) a.EmitBranch(M68kCondition.Equal, Case);
 			a.EmitWord(0x7003);
 			a.EmitWord(0x4E75);
 			a.Mark(Case);
 			if (variant == "public") a.Mark("public_entry");
+			if (variant == "different-effects")
+				a.SetInstructionEffects(a.Offset, new(0xFF, 0, 0xFD, 0x80,
+					M68kConditionCodeSet.All, M68kConditionCodeSet.None,
+					M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
 			a.EmitWord(0x4E75);
 			a.Mark(Entry + ":end");
 			if (variant == "address") a.EmitAddress(Case);
 			if (variant == "interior") a.EmitAddress(Entry, addend: 4);
+			var original = a.Link(Origin, new Dictionary<string, uint>());
 			a.OptimizeForCpu(target);
 			var linked = a.Link(Origin, new Dictionary<string, uint>());
 			Assert.Equal(merge ? 1 : 2, a.GetInstructionStream().Count(i => i.Opcode == 0x4E75));
 			Assert.Equal(0x4E75, ReadWord(linked.Bytes, linked.Labels[Case]));
+			if (conditional)
+			{
+				if (merge) Assert.Equal("670270034E75", Convert.ToHexString(linked.Bytes));
+				var model = target switch
+				{
+					M68kCpuTarget.M68000 => M68kCpuModel.M68000,
+					M68kCpuTarget.M68020 => M68kCpuModel.M68020,
+					M68kCpuTarget.M68040 => M68kCpuModel.M68040,
+					M68kCpuTarget.M68060 => M68kCpuModel.M68060,
+					_ => throw new ArgumentOutOfRangeException(nameof(target))
+				};
+				foreach (ushort flags in new ushort[] { 0, 4, 16, 31 })
+					AssertEquivalent(Execute(original, model, flags: flags), Execute(linked, model, flags: flags));
+			}
 			if (variant is "address" or "interior")
 				Assert.Equal(Origin + 4, ReadLong(linked.Bytes, linked.Bytes.Length - 4));
 		}

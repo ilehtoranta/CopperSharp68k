@@ -7,6 +7,55 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // With both index and sum assigned to address registers, an
+    // integer reduction may rebuild a scaled data operand on every
+    // trip. Keep that operand in its original data register instead.
+    private bool TryAdvanceAddressTerm(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 8 >= code.Count) return false;
+        int index = code[i].Opcode & 7, length = code[i + 1].Opcode & 7;
+        if (index == 7 || code[i].Opcode != (0x91C8 | index << 9 | index) ||
+            code[i + 1].Opcode != (0xB1C0 | index << 9 | length) ||
+            (code[i + 2].Opcode & 0xFF00) != 0x6400 ||
+            (code[i + 3].Opcode & 0xF1FF) != (0x2008 | index)) return false;
+
+        int term = code[i + 3].Opcode >> 9 & 7, at = i + 4, scaled = term;
+        bool copied = (code[at].Opcode & 0xF1FF) == (0x2000 | term);
+        if (copied)
+        {
+            if (i + 10 >= code.Count) return false;
+            scaled = code[at++].Opcode >> 9 & 7;
+            if (scaled == term) return false;
+        }
+        int op = code[at++].Opcode;
+        int shift = op == (0xD080 | scaled << 9 | scaled) ? 1 :
+            (op & 0xF1FF) == (0xE188 | scaled) ? op >> 9 & 7 : 0;
+        if (shift is < 1 or > 3 || term == length || scaled == length) return false;
+        int stride = 1 << shift;
+        if (copied)
+        {
+            int combine = code[at++].Opcode;
+            if (combine == (0xD080 | term << 9 | scaled)) stride++;
+            else if (combine == (0x9080 | term << 9 | scaled)) stride = 1 - stride;
+            else return false;
+        }
+        int use = code[at].Opcode, sum = use >> 9 & 7;
+        int end = code[at + 3].Offset;
+        if (stride > 8 || sum == 7 || sum == index ||
+            (use & 0xF1FF) != (0xD1C0 | term) && (use & 0xF1FF) != (0x91C0 | term) ||
+            code[at + 1].Opcode != (0x5288 | index) || !flow.TryGetFacts(end, out var output) ||
+            (output.LiveAddressBefore & (1 << index)) != 0 ||
+            !PrivateCountdown(code, i, i + 1, at + 2, (1 << length) | (1 << term) | (1 << scaled), flow,
+                out var done, out var repeat)) return false;
+        var plan = new ArithmeticStream();
+        plan.Setup.Add(0x7000 | term << 9);
+        plan.Body.Add(use);
+        plan.Body.Add((stride > 0 ? 0x5080 : 0x5180) | (Math.Abs(stride) & 7) << 9 | term);
+        return EmitArithmeticStream(code[i].Offset, end, length, length, 0, plan, repeat.Target,
+            done.Target, [repeat, done], longCountdown: true, testLongLength: true);
+    }
+
     // The setup and test belong to the same loop. No other branch,
     // address, call or public entry can reach the removed instructions.
     private bool PrivateCountdown(IReadOnlyList<M68kEmittedInstruction> code, int i, int test, int last,
@@ -29,6 +78,213 @@ internal sealed partial class M68kPeepholeOptimizer
                 HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
         }
         return true;
+    }
+
+    // Sum (i + b) in reverse as n + ... + 1 and seed the
+    // accumulator with (b - 1) * n. This removes the second
+    // induction register. Keep the zero result in the load.
+    private void UseBiasedCountdown(ArithmeticStream plan, int counter, int sum, int bias)
+    {
+        if (plan.LengthLoad is not { } load || plan.Prefix is not { Count: 1 } ||
+            plan.Body.Count != 2 || plan.Setup.Count != 1) return;
+        int op = plan.Body[0] & 0xF1F8;
+        if (op is not (0xD080 or 0x9080)) return;
+        int factor = op == 0xD080 ? bias - 1 : 1 - bias;
+        int scale = Math.Abs(factor);
+        // A single trip must amortize the setup. The 020 uses
+        // two register doubles instead of a slow immediate shift.
+        if (_cpu == M68kCpuTarget.M68000 && factor is not (-1 or 1 or 2 or 4) ||
+            _cpu == M68kCpuTarget.M68020 && factor is not (-2 or -1 or 1 or 2 or 3 or 4) ||
+            factor is not (-8 or -4 or -2 or -1 or 1 or 2 or 3 or 4 or 5 or 7 or 8 or 9)) return;
+        int power = scale switch { 3 => 2, 5 => 4, 7 or 9 => 8, _ => scale };
+        plan.Prefix = null;
+        plan.LengthLoad = load with { Opcode = (ushort)((load.Opcode & 0xF1FF) | sum << 9) };
+        plan.Setup.Clear();
+        plan.Setup.Add(0x2000 | counter << 9 | sum);
+        if (factor < 0) plan.Setup.Add(0x4480 | sum);
+        if (power == 2 || power == 4 && _cpu == M68kCpuTarget.M68020)
+        {
+            plan.Setup.Add(0xD080 | sum << 9 | sum);
+            if (power == 4) plan.Setup.Add(0xD080 | sum << 9 | sum);
+        }
+        else if (power != 1)
+            plan.Setup.Add(0xE188 | System.Numerics.BitOperations.Log2((uint)power) << 9 | sum);
+        if (power != scale)
+            plan.Setup.Add((scale < power ? 0x9080 : 0xD080) | sum << 9 | counter);
+        plan.Body.Clear();
+        plan.Body.Add(op | sum << 9 | counter);
+    }
+
+    // A wrapping term a*i + b can advance in its old temporary.
+    // The setup is needed only on the nonempty path. All operands
+    // are full longwords, including the reduction and the step.
+    private static int InductIndexTerm(IReadOnlyList<M68kEmittedInstruction> code,
+        int first, int step, int index, int length, int sum, ArithmeticStream plan, int live, out int bias)
+    {
+        bias = 0;
+        int load = code[first].Opcode, temp = load >> 9 & 7;
+        if (step - first == 2 && load == (0xD080 | sum << 9 | index) && code[first + 1].Opcode == load)
+        {
+            plan.Setup.Add(0x7000 | index << 9);
+            plan.Body.Add(load);
+            plan.Body.Add(0x5480 | index);
+            return 2;
+        }
+        if (step - first is < 3 or > 5 || load != (0x2000 | temp << 9 | index) ||
+            !RunBody.Distinct(temp, length, sum, index) || (live & (1 << temp)) != 0) return 0;
+        int stride = 1, use = code[step - 1].Opcode, stop = step - 1;
+        if (use != (0xB180 | temp << 9 | sum) && ((use & 0x0FFF) != (0x80 | sum << 9 | temp) ||
+            (use >> 12) is not (8 or 9 or 12 or 13))) return 0;
+        // An absolute addend can feed a wrapping sum directly. It
+        // still executes exactly once on every nonempty iteration.
+        var read = code[step - 2];
+        bool sample = read.Length == 4 && read.Opcode == (0xD0B8 | temp << 9) &&
+            (use & 0xF1F8) == 0xD080;
+        if (sample) stop--;
+        int saved = -1;
+        for (int j = first + 1; j < stop; j++)
+        {
+            int adjust = code[j].Opcode;
+            if (code[j].Length != 2) return 0;
+            if (j == first + 1 && (adjust & 0xF1FF) == (0x2000 | temp))
+            {
+                // A scale such as 3*i can retain a copy while
+                // shifting the other operand.
+                saved = adjust >> 9 & 7;
+                if (!RunBody.Distinct(saved, length, sum, index, temp) || (live & (1 << saved)) != 0)
+                    return 0;
+            }
+            else if ((adjust & 0xF100) == 0x7000 && j + 1 < stop)
+            {
+                int reg = adjust >> 9 & 7, scale = adjust & 255;
+                var mul = code[++j];
+                if (scale is < 2 or > 127 || !RunBody.Distinct(reg, length, sum, index, temp) ||
+                    reg == saved || (live & (1 << reg)) != 0 || mul.Length != 4 ||
+                    mul.Opcode != (0x4C00 | reg) || mul.ExtensionWord != (temp << 12 | 0x0800)) return 0;
+                stride *= scale;
+                bias *= scale;
+            }
+            else if ((adjust & 0xF0FF) == (0x5080 | temp))
+            {
+                int value = (adjust >> 9 & 7) == 0 ? 8 : adjust >> 9 & 7;
+                bias += (adjust & 0x0100) == 0 ? value : -value;
+            }
+            else if (adjust == (0xD080 | temp << 9 | index) ||
+                saved >= 0 && adjust == (0xD080 | temp << 9 | saved)) stride++;
+            else if (saved >= 0 && adjust == (0x9080 | temp << 9 | saved)) stride--;
+            else
+            {
+                int shift = adjust == (0xD080 | temp << 9 | temp) ? 1 :
+                    (adjust & 0xF1FF) == (0xE188 | temp) ? adjust >> 9 & 7 : 0;
+                if (shift is < 1 or > 6) return 0;
+                stride <<= shift;
+                bias <<= shift;
+            }
+        }
+        if (stride is < 1 or > 127 || bias is < -128 or > 127) return 0;
+        plan.Setup.Add(0x7000 | temp << 9 | (bias & 255));
+        if (stride > 8) plan.Setup.Add(0x7000 | index << 9 | stride);
+        if (sample)
+        {
+            plan.Body.Add(0xD0B8 | sum << 9);
+            plan.Body.Add(read.ExtensionWord);
+        }
+        plan.Body.Add(use);
+        plan.Body.Add(stride <= 8 ? 0x5080 | (stride & 7) << 9 | temp : 0xD080 | temp << 9 | index);
+        return stride;
+    }
+
+    // With an even stride the sum equals n * ((stride / 2) * n
+    // + bias - stride / 2). Halving the constant avoids forming
+    // the high word of a wide product. Keep the empty edge short.
+    private bool TryEmitIndexProduct(int begin, int end, int length, int sum, int stride, int bias,
+        ArithmeticStream plan, BranchFixup repeat, BranchFixup done, M68kEmittedInstruction? load = null)
+    {
+        int half = stride / 2, delta = bias - half;
+        if (_cpu is not (M68kCpuTarget.M68040 or M68kCpuTarget.M68060) ||
+            stride < 2 || (stride & (stride - 1)) != 0 || delta is < -8 or > 8 ||
+            plan.Body.Count != 2 || (plan.Body[0] & 0xF1F8) is not (0xD080 or 0x9080)) return false;
+        int use = plan.Body[0];
+        bool subtract = (use >> 12) == 9;
+        int bytes = 8 + (half != 1 ? 2 : 0) + (delta != 0 ? 2 : 0) +
+            (load == null ? 4 : subtract ? 2 : 0);
+        if (end - begin < bytes) return false;
+
+        _assembler.RetireLoopAlignments(begin, end);
+        MoveLabelsToOffset(begin + 2, end, begin);
+        _buffer.Branches.Remove(repeat);
+        _buffer.Branches.Remove(done);
+        int tail = begin, result = sum;
+        if (load is { } input)
+        {
+            // A zero length read straight into the accumulator is
+            // also the result. Preserve the address, width and order.
+            _buffer.WriteWord(input.Offset, (input.Opcode & 0xF1FF) | sum << 9);
+        }
+        else
+        {
+            // An existing initial value must survive the product.
+            result = use & 7;
+            Write(0x4A80 | length);
+        }
+        _buffer.Labels[done.Target] = end;
+        _buffer.Branches.Add(new(tail, done.Target));
+        Write(0x6702);
+        Write(load == null ? 0x2000 | result << 9 | length : 0x2000 | length << 9 | sum);
+        if (half != 1)
+            Write(0xE188 | System.Numerics.BitOperations.Log2((uint)half) << 9 | result);
+        if (delta != 0)
+            Write((delta < 0 ? 0x5180 : 0x5080) | (Math.Abs(delta) & 7) << 9 | result);
+        Write(0x4C00 | length);
+        Write(0x0800 | result << 12);
+        if (load == null) Write(use);
+        else if (subtract) Write(0x4480 | result);
+        if (tail < end) _buffer.RemoveBytes(tail, end - tail);
+        return true;
+
+        void Write(int word)
+        {
+            _buffer.WriteWord(tail, word);
+            tail += 2;
+        }
+    }
+
+    // Scheduling can place an independent accumulator load after
+    // the length. Keep both reads in place and rotate only the
+    // private branch-to-latch region that follows them.
+    private bool TryFoldRotatedIndexTerm(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 7 >= code.Count || (code[i].Opcode & 0xF1FF) != 0x7000 ||
+            (code[i + 1].Opcode & 0xFF00) != 0x6000 ||
+            code[i + 1].TargetOffset is not int at || !TryGetInstructionIndex(code, at, out int test) ||
+            test < i + 5 || test > i + 8 || test + 2 >= code.Count) return false;
+        int index = code[i].Opcode >> 9 & 7, length = code[test].Opcode & 7;
+        int step = test - 1;
+        var (_, sum) = LongOperands(code[step - 1].Opcode);
+        int begin = code[i].Offset, end = code[test + 2].Offset;
+        if (!RunBody.Distinct(index, length, sum) ||
+            code[step].Opcode != (0x5280 | index) || code[test].Opcode != (0xB080 | index << 9 | length) ||
+            (code[test + 1].Opcode & 0xFF00) != 0x6500 || code[test + 1].TargetOffset != code[i + 2].Offset ||
+            !TryGetBranch(code[i + 1].Offset, out var entry) ||
+            !TryGetBranch(code[test + 1].Offset, out var repeat) ||
+            !HasSingleLoopEntry(begin, end, repeat, begin, code[test + 1].Offset) ||
+            HasNamedEntry(begin, end) || !flow.TryGetFacts(end, out var exit) ||
+            (exit.LiveDataBefore & ((1 << length) | (1 << index))) != 0 ||
+            exit.LiveConditionsBefore != M68kConditionCodeSet.None) return false;
+        for (int j = i; j <= test + 1; j++)
+        {
+            var op = code[j];
+            if (op.Offset + op.Length != code[j + 1].Offset || !op.IsDecoded || HasInternalLabel(op) ||
+                HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+        }
+        var plan = new ArithmeticStream();
+        int stride = InductIndexTerm(code, i + 2, step, index, length, sum, plan,
+            exit.LiveDataBefore, out int bias);
+        if (stride == 0) return false;
+        return TryEmitIndexProduct(begin, end, length, sum, stride, bias, plan, repeat, entry) ||
+            EmitArithmeticStream(begin, end, length, length, 0, plan, repeat.Target, entry.Target,
+                [repeat, entry], longCountdown: true, testLongLength: true);
     }
 
     // Induct the combined sample when the original loop recomputes
@@ -101,7 +357,10 @@ internal sealed partial class M68kPeepholeOptimizer
             (touched & (1 << length | 1 << sum | 1 << index)) != 0) return false;
         int test = seed + (lateCopy ? 2 : 1);
         int dead = (1 << length) | (1 << index);
-        if ((code[test].Opcode & 0xF1FF) == 0x203C && code[test].Length == 6)
+        // A loop-invariant MOVEQ can bias an index reduction as
+        // two consecutive additions. Start that index at the bias.
+        bool quickBias = (code[test].Opcode & 0xF100) == 0x7000;
+        if (quickBias || (code[test].Opcode & 0xF1FF) == 0x203C && code[test].Length == 6)
         {
             int mask = code[test].Opcode >> 9 & 7;
             if (mask == sum || (dead & (1 << mask)) != 0) return false;
@@ -109,7 +368,7 @@ internal sealed partial class M68kPeepholeOptimizer
             test++;
         }
         if (code[test].Opcode != (0xB080 | index << 9 | length) ||
-            (code[test + 1].Opcode & 0xFF00) != 0x6400) return false;
+            (code[test + 1].Opcode & 0xFF00) != 0x6400 || test + 4 >= code.Count) return false;
 
         int step = test + 2;
         bool indexed = false;
@@ -120,8 +379,10 @@ internal sealed partial class M68kPeepholeOptimizer
             bool read = op.Length == 4 && (op.Opcode & 0xF1FF) == 0xD0B8;
             bool literal = op.Length == 6 && (op.Opcode & 0xF1FF) == 0x203C;
             bool address = (op.Opcode & 0xF1F8) is 0xD1C0 or 0x91C0 or 0x2008;
+            bool product = _cpu != M68kCpuTarget.M68000 && op.Length == 4 &&
+                (op.Opcode & 0xFFF8) == 0x4C00 && (op.ExtensionWord & 0x8FFF) == 0x0800;
             if (op.Kind != M68kInstructionKind.Normal ||
-                !(read || literal || op.Length == 2 && IsCountedLoopInstruction(op.Opcode)) ||
+                !(read || literal || product || op.Length == 2 && IsCountedLoopInstruction(op.Opcode)) ||
                 !flow.TryGetFacts(op.Offset, out var f) || f.Effects.IsBarrier ||
                 f.Effects.WritesMemory != M68kMemorySet.None ||
                 !read && f.Effects.ReadsMemory != M68kMemorySet.None ||
@@ -154,8 +415,28 @@ internal sealed partial class M68kPeepholeOptimizer
         for (int at = code[i + 2].Offset; at < code[seed].Offset; at += 2)
             (plan.Prefix ??= []).Add(_buffer.ReadWord(at));
         int afterSeed = seed + (lateCopy ? 2 : 1);
-        if (keepCompare || test != afterSeed ||
-            !TryInductScaledSample(code, test + 2, step, index, length, sum, plan, flow))
+        if (quickBias)
+        {
+            int first = code[test + 2].Opcode, last = code[test + 3].Opcode;
+            int extra = code[afterSeed].Opcode >> 9 & 7;
+            int add = 0xD080 | sum << 9;
+            if (step != test + 4 || !(first == (add | index) && last == (add | extra) ||
+                    last == (add | index) && first == (add | extra))) return false;
+            plan.Setup.Add(code[afterSeed].Opcode);
+            plan.Body.Add(add | extra);
+            plan.Body.Add(0x5280 | extra);
+            UseBiasedCountdown(plan, length, sum, unchecked((sbyte)code[afterSeed].Opcode));
+            return EmitArithmeticStream(start, end, length, sum, 0, plan, repeat.Target,
+                done.Target, [repeat, done], longCountdown: true, compactEntry: true);
+        }
+        int bias = 0;
+        int stride = keepCompare || test != afterSeed ? 0 :
+            InductIndexTerm(code, test + 2, step, index, length, sum, plan, exit.LiveDataBefore, out bias);
+        if (stride == 1) UseBiasedCountdown(plan, length, sum, bias);
+        if (absolute && seed == i + 2 && TryEmitIndexProduct(code[i + 1].Offset, end, length, sum,
+                stride, bias, plan, repeat, done, copy)) return true;
+        if (stride == 0 && (keepCompare || test != afterSeed ||
+            !TryInductScaledSample(code, test + 2, step, index, length, sum, plan, flow)))
         {
             // CMP.L saves two cycles over SUBQ.L at a 68000 latch.
             // Retaining the comparison also preserves both operands
@@ -484,7 +765,8 @@ internal sealed partial class M68kPeepholeOptimizer
             if (TryFoldOneBasedReduction(code, init, dataflow)) return true;
             // Avoid an unconditional entry jump even on zero-trip input.
             // A literal mask may separate the index seed from the test.
-            int seed = (code[init].Opcode & 0xF1FF) == 0x203C ? init - 1 : init;
+            int seed = (code[init].Opcode & 0xF1FF) == 0x203C ||
+                (code[init].Opcode & 0xF100) == 0x7000 && (code[init].Opcode & 255) != 0 ? init - 1 : init;
             if (seed > 0 && (code[seed].Opcode & 0xF1F8) == 0x2000) seed--;
             if (seed >= 0 && TryUseIndexedLength(code, seed, dataflow)) return true;
             // A positive invariant limit can be either a MOVEQ or a

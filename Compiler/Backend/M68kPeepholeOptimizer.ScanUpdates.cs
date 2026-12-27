@@ -300,21 +300,56 @@ internal sealed partial class M68kPeepholeOptimizer
         }
         else
         {
-            if (wordPosition) plan.Setup.AddRange([move | 0x103C, count]);
-            else
-            {
-                plan.Setup.Add(move | index);
-                plan.Setup.Add(0x5280 | position);
-            }
             int origin = shareCount ? 0 : index;
             if (shareCount)
-                plan.Setup.Insert(0, 0x2000 | index << 9); // MOVE.L D0,Dcounter
-            else if (count <= 128) finish.Add(0x7000 | index << 9 | (count - 1));
-            else finish.AddRange([0x203C | index << 9, 0, count - 1]);
+            {
+                // Both the winning counter and D0 retain the same high
+                // word. The difference is the index even with a negative
+                // origin. Set the miss value to exactly origin + 1.
+                bool early = _cpu is M68kCpuTarget.M68000 or M68kCpuTarget.M68020;
+                int copy = 0x2000 | index << 9;
+                // The two-byte saving with MOVEA.W would be consumed by
+                // an alignment NOP on the 68020, costing an extra cycle.
+                if (count >= 65409 && (position < 8 || _cpu != M68kCpuTarget.M68020))
+                {
+                    int quick = 0x7000 | ((count - 1) & 255);
+                    if (position < 8)
+                        plan.Setup.InsertRange(0, [quick, copy, 0x7000 | position << 9 | (count & 255)]);
+                    else plan.Setup.InsertRange(0, [quick, copy, move | 0x103C, count & 65535]);
+                }
+                else if (position >= 8 && (early ? count > 256 : count > short.MaxValue))
+                {
+                    // MOVEA.W sign-extends the miss value. Derive the
+                    // origin from that value before copying it to DBRA.
+                    plan.Setup.InsertRange(0, [move | 0x103C, count & 65535, 0x2000 | position, 0x5380, copy]);
+                }
+                else
+                {
+                    // A complemented byte can also avoid an alignment NOP.
+                    if (early && count <= 256) plan.Setup.InsertRange(0, [0x7000 | (256 - count), 0x4600, copy]);
+                    else plan.Setup.InsertRange(0, [0x203C, 0, count - 1, copy]);
+                    SeedMiss();
+                }
+            }
+            else
+            {
+                SeedMiss();
+                if (count is <= 128 or >= 65409) finish.Add(0x7000 | index << 9 | ((count - 1) & 255));
+                else finish.AddRange([0x203C | index << 9, 0, count - 1]);
+            }
             finish.Add(0x9080 | origin << 9 | position);
             finish.Add(move | origin);
+
+            void SeedMiss()
+            {
+                if (wordPosition) plan.Setup.AddRange([move | 0x103C, count]);
+                else if (position < 8 && (count >= 65409 ||
+                    count <= 127 && _cpu != M68kCpuTarget.M68020))
+                    plan.Setup.Add(0x7000 | position << 9 | (count & 255));
+                else plan.Setup.AddRange([move | index, 0x5280 | position]);
+            }
         }
-        // Other fixed counts using MOVE.L need zero upper bits.
+        // A full winning position must use the same upper bits as the origin.
         return plan with { Inputs = bound < 0 ? 0 : 1 << bound, ExtraResults = 1 << position,
             Finish = finish, FullCounter = shareCount || !wordPosition && !fullRange, SharedCount = shareCount };
     }

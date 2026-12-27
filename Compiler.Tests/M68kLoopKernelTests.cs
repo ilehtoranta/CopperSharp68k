@@ -15,7 +15,7 @@ public sealed class M68kLoopKernelTests(ITestOutputHelper output)
 {
     [Theory]
     [CpuBudget(28, 2128, 28, 593, 28, 200, 28, 200, nameof(KernelFixture.Totals))]
-    [CpuBudget(38, 2156, 40, 599, 38, 205, 38, 205, nameof(KernelFixture.Compound))]
+    [CpuBudget(36, 2152, 40, 599, 36, 204, 36, 204, nameof(KernelFixture.Compound))]
     [CpuBudget(18, 1464, 20, 590, 18, 132, 18, 132, nameof(KernelFixture.Copy))]
     [CpuBudget(18, 1976, 20, 590, 18, 132, 18, 132, nameof(KernelFixture.CopyLong))]
     [CpuBudget(18, 1464, 20, 590, 18, 132, 18, 132, nameof(KernelFixture.CopyWord))]
@@ -23,7 +23,7 @@ public sealed class M68kLoopKernelTests(ITestOutputHelper output)
     [CpuBudget(18, 1200, 20, 460, 18, 132, 18, 132, nameof(KernelFixture.FillWord))]
     [CpuBudget(28, 1478, 28, 656, 28, 134, 28, 134, nameof(KernelFixture.Mismatch))]
     [CpuBudget(24, 1206, 24, 525, 24, 133, 24, 133, nameof(KernelFixture.Find))]
-    [CpuBudget(40, 1514, 40, 664, 40, 139, 40, 139, nameof(KernelFixture.Runtime))]
+    [CpuBudget(38, 1510, 38, 663, 38, 138, 38, 138, nameof(KernelFixture.Runtime))]
     [CpuBudget(30, 1544, 30, 686, 30, 140, 30, 140, nameof(KernelFixture.Uneven))]
     [CpuBudget(50, 1144, 52, 268, 50, 105, 50, 105, nameof(KernelFixture.Escaped))]
     [CpuBudget(18, 536, 20, 158, 18, 36, 18, 36, nameof(KernelFixture.Copy), true)]

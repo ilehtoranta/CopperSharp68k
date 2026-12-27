@@ -18,7 +18,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(10, 50, 10, 11, 10, 3, 10, 3, nameof(FixedReadFixture.InputDifference))]
     [CpuBudget(12, 54, 12, 12, 12, 3, 12, 3, nameof(FixedReadFixture.HighInput))]
     [CpuBudget(12, 56, 12, 11, 12, 4, 12, 4, nameof(FixedReadFixture.TwoReads))]
-    [CpuBudget(18, 94, 18, 20, 18, 7, 18, 7, nameof(FixedReadFixture.KeepCall))]
+    [CpuBudget(14, 84, 14, 19, 14, 5, 14, 5, nameof(FixedReadFixture.KeepCall))]
     [CpuBudget(10, 48, 10, 10, 10, 3, 10, 3, nameof(FixedReadFixture.Discard))]
     [CpuBudget(20, 80, 20, 16, 20, 5, 20, 5, nameof(FixedReadFixture.Publish))]
     [CpuBudget(16, 56, 16, 12, 16, 4, 16, 4, nameof(FixedReadFixture.Guarded))]

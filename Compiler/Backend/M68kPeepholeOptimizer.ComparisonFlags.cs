@@ -7,6 +7,128 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // A copy between two tests can be a leftover argument move.
+    // The following CMP establishes all four flags that MOVE changed.
+    private bool TryRemoveDeadGuardCopy(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i == 0 || i + 2 >= code.Count || (code[i].Opcode & 0xF1F8) != 0x2000 ||
+            code[i - 1].Kind != M68kInstructionKind.ConditionalBranch ||
+            code[i + 2].Kind != M68kInstructionKind.ConditionalBranch) return false;
+        var move = code[i];
+        var cmp = code[i + 1];
+        if ((cmp.Opcode & 0xF1F8) is not (0xB080 or 0xB1C0) ||
+            move.Offset + move.Length != cmp.Offset || !PlainOperand(move) || !PlainOperand(cmp) ||
+            IsReferencedLabelAt(move.Offset) || _assembler.HasReturnAddressInRange(move.Offset, cmp.Offset) ||
+            !CanFoldAcrossUnreferencedIlLabels(move.Offset, cmp.Offset, allowUnreferencedMarkers: true) ||
+            !flow.TryGetFacts(move.Offset, out var facts) ||
+            (facts.LiveDataAfter & (1 << (move.Opcode >> 9 & 7))) != 0 ||
+            (facts.LiveConditionsAfter & facts.Effects.WritesConditions) != 0 ||
+            RisksLoopPadding(cmp.Offset, 2)) return false;
+        _buffer.RemoveBytes(move.Offset, 2);
+        return true;
+    }
+
+    // MOVEQ #floor,Dt / BRA test / CMP.L Dt,Dx / BLS done / SUBQ.L #step,Dx
+    // can use the borrow from SUBQ when floor == step - 1. The input
+    // must die on rejection and the hoisted threshold must be private.
+    private bool TryFoldLoopStep(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var seed = code[i];
+        if (i + 8 >= code.Count || (seed.Opcode & 0xF1F0) != 0x7000 ||
+            (code[i + 1].Opcode & 0xFF00) != 0x6000) return false;
+        int first = i + 2;
+        bool staged = (code[first].Opcode & 0xF1F8) == 0x2008;
+        int compare = staged ? first + 1 : first;
+        var cmp = code[compare];
+        var branch = code[compare + 1];
+        int floor = seed.Opcode & 15, temp = seed.Opcode >> 9 & 7;
+        bool address = staged || (cmp.Opcode & 0xF1F8) == 0xB1C0;
+        int from = cmp.Opcode >> 9 & 7, kind = branch.Opcode & 0xFF00;
+        int x = staged ? code[first].Opcode & 7 : from;
+        int step = kind == 0x6300 ? floor + 1 : floor;
+        if ((!address || staged) && temp == from || step is < 1 or > 8 || kind is not (0x6300 or 0x6500) ||
+            address && x == 7 || staged && (code[first].Opcode >> 9 & 7) != from ||
+            cmp.Opcode != ((address && !staged ? 0xB1C0 : 0xB080) | from << 9 | temp) ||
+            branch.TargetOffset is not int exit ||
+            !TryGetBranch(branch.Offset, out _) || !TryGetBranch(code[i + 1].Offset, out _))
+            return false;
+        int end = InstructionIndexAtOrAfter(code, exit);
+        int input = address ? AddressSource() : i;
+        if (input < 0 || end < compare + 6 || end > compare + 8 || end >= code.Count ||
+            code[end].Offset != exit ||
+            code[i + 1].TargetOffset != code[end - 2].Offset ||
+            (code[end - 2].Opcode & 0xF1F8) != 0xB080 ||
+            code[end - 1].TargetOffset != code[first].Offset ||
+            (code[end - 1].Opcode & 0xFF00) != 0x6500 ||
+            !TryGetBranch(code[end - 1].Offset, out var repeat) ||
+            !HasSingleLoopEntry(code[input].Offset, exit, repeat, seed.Offset, code[end - 1].Offset) ||
+            HasNamedEntry(code[input].Offset, exit) || !flow.TryGetFacts(exit, out var live) ||
+            (live.LiveDataBefore & (1 << temp)) != 0 ||
+            (!address || staged) && (live.LiveDataBefore & (1 << from)) != 0 ||
+            address && (live.LiveAddressBefore & (1 << x)) != 0 ||
+            live.LiveConditionsBefore != M68kConditionCodeSet.None) return false;
+
+        int subtract = 0x5180 | (step & 7) << 9, at = -1;
+        for (int j = i; j < end; j++)
+        {
+            var op = code[j];
+            if (op.Offset + op.Length != code[j + 1].Offset || !op.IsDecoded ||
+                HasInternalLabel(op) || HasAddressFixup(op) ||
+                _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+            if (j < compare + 2 || j == end - 1) continue;
+            if (op.Length != 2 || !PlainOperand(op) || !flow.TryGetFacts(op.Offset, out var facts) ||
+                facts.Effects.IsBarrier || facts.Effects.ReadsConditions != M68kConditionCodeSet.None ||
+                facts.Effects.ReadsMemory != M68kMemorySet.None ||
+                facts.Effects.WritesMemory != M68kMemorySet.None ||
+                ((facts.Effects.UsesData | facts.Effects.DefinesData) &
+                    ((1 << temp) | (staged ? 1 << from : 0))) != 0) return false;
+            if (address && op.Opcode != (subtract | 8 | x) &&
+                ((facts.Effects.UsesAddress | facts.Effects.DefinesAddress) & (1 << x)) != 0) return false;
+            if (at >= 0)
+            {
+                if (address && op.Opcode == (subtract | 8 | x)) return false;
+                continue;
+            }
+            if (op.Opcode != (subtract | (address ? 8 : 0) | x))
+            {
+                if (!address && ((facts.Effects.UsesData | facts.Effects.DefinesData) & (1 << x)) != 0)
+                    return false;
+                continue;
+            }
+            if (!facts.ConditionsAreDeadAfter) return false;
+            at = op.Offset;
+        }
+        if (at < 0) return false;
+        if (address) _buffer.WriteWord(code[input].Offset, 0x2000 | temp << 9 | (code[input].Opcode & 63));
+        _buffer.WriteWord(code[first].Offset, subtract | (address ? temp : x));
+        _buffer.WriteWord(branch.Offset, 0x6500 | (branch.Opcode & 255));
+        _buffer.RemoveBytes(at, 2);
+        if (staged) _buffer.RemoveBytes(cmp.Offset, 2);
+        _buffer.RemoveBytes(seed.Offset, 2);
+        return true;
+
+        // SUBQ on An leaves the flags unchanged. Retarget a private
+        // load to the threshold register, now free on both edges.
+        int AddressSource()
+        {
+            for (int n = i - 1; n >= 0 && n >= i - 6; n--)
+            {
+                var op = code[n];
+                if (!PlainOperand(op) || op.Offset + op.Length != code[n + 1].Offset ||
+                    !flow.TryGetFacts(op.Offset, out var f) || f.Effects.IsBarrier) return -1;
+                if ((op.Opcode & 0xFFC0) == (0x2040 | x << 9) &&
+                    ((op.Opcode >> 3 & 7) == 2 || (op.Opcode & 62) == 56))
+                    return (f.LiveDataAfter & (1 << temp)) == 0 &&
+                        (f.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) == 0 ? n : -1;
+                if (((f.Effects.UsesData | f.Effects.DefinesData) & (1 << temp)) != 0 ||
+                    ((f.Effects.UsesAddress | f.Effects.DefinesAddress) & (1 << x)) != 0) return -1;
+            }
+            return -1;
+        }
+    }
+
     // CMP and SUBQ give the same branch decision. If the rejected
     // path discards the input, subtract the threshold once and adjust
     // the accepted path by only the difference between the constants.

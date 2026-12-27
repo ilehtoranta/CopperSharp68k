@@ -23,16 +23,16 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(28, 100, 28, 20, 28, 10, 28, 10, nameof(SuffixFixture.TightenBoth))]
     [CpuBudget(30, 116, 30, 27, 30, 11, 30, 11, nameof(SuffixFixture.TightenScaled))]
     [CpuBudget(42, 140, 42, 32, 42, 15, 42, 15, nameof(SuffixFixture.TightenOdd))]
-    [CpuBudget(32, 1812, 36, 372, 32, 13, 32, 13, nameof(SuffixFixture.WeightTwo))]
+    [CpuBudget(28, 1616, 32, 339, 32, 13, 32, 13, nameof(SuffixFixture.WeightTwo))]
     [CpuBudget(30, 1744, 36, 371, 30, 12, 30, 12, nameof(SuffixFixture.WeightToZero))]
-    [CpuBudget(34, 1076, 50, 249, 38, 16, 38, 16, nameof(SuffixFixture.WeightShort))]
-    [CpuBudget(32, 1812, 46, 409, 32, 233, 32, 233, nameof(SuffixFixture.OddStride))]
+    [CpuBudget(30, 976, 50, 249, 38, 16, 38, 16, nameof(SuffixFixture.WeightShort))]
+    [CpuBudget(28, 1616, 32, 339, 28, 200, 28, 200, nameof(SuffixFixture.OddStride))]
     [CpuBudget(32, 1936, 36, 403, 32, 264, 32, 264, nameof(SuffixFixture.Nonlinear))]
     [CpuBudget(36, 2384, 40, 499, 36, 232, 36, 232, nameof(SuffixFixture.ReadStride))]
-    [CpuBudget(54, 3746, 62, 806, 54, 367, 54, 367, nameof(SuffixFixture.ThresholdRead))]
-    [CpuBudget(50, 2158, 64, 426, 50, 272, 50, 272, nameof(SuffixFixture.ExtraReturn))]
-    [CpuBudget(60, 3872, 68, 838, 60, 335, 60, 335, nameof(SuffixFixture.ReadAfter))]
-    [CpuBudget(50, 2154, 58, 422, 50, 271, 50, 271, nameof(SuffixFixture.OnSkip))]
+    [CpuBudget(34, 2450, 38, 499, 34, 264, 34, 264, nameof(SuffixFixture.ThresholdRead))]
+    [CpuBudget(26, 88, 26, 18, 26, 8, 26, 8, nameof(SuffixFixture.ExtraReturn))]
+    [CpuBudget(42, 2516, 46, 564, 42, 233, 42, 233, nameof(SuffixFixture.ReadAfter))]
+    [CpuBudget(40, 2078, 50, 409, 40, 266, 40, 266, nameof(SuffixFixture.OnSkip))]
     [CpuBudget(40, 2208, 50, 474, 40, 299, 40, 299, nameof(SuffixFixture.StepHasInput))]
     public void CompiledInactiveSuffixes(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
@@ -53,7 +53,8 @@ public sealed partial class M68kLoadedCopyTests
         foreach (uint x in new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 17, 255, 256, 65535, 65536, 65544, 0x7FFFFFFF, 0x80000000, uint.MaxValue })
         foreach (uint n in new uint[] { 0, 1, 2, 3, 5, 15, 32 })
             Check(x, n);
-        bool direct = name is nameof(SuffixFixture.ResidueFour) or nameof(SuffixFixture.ResidueOdd) or
+        bool direct = name is nameof(SuffixFixture.ExtraReturn) or
+            nameof(SuffixFixture.ResidueFour) or nameof(SuffixFixture.ResidueOdd) or
             nameof(SuffixFixture.ResidueZero) or nameof(SuffixFixture.SignedCeiling) or
             nameof(SuffixFixture.SignedStride) or nameof(SuffixFixture.TightenBoth) or
             nameof(SuffixFixture.TightenOdd) or nameof(SuffixFixture.TightenScaled) or
@@ -67,9 +68,7 @@ public sealed partial class M68kLoadedCopyTests
             foreach (uint n in new uint[] { 0x10000, 0x10001, 0x7FFFFFFF, 0x80000000, uint.MaxValue })
                 Check(x, n);
         }
-        bool usesStack = name is nameof(SuffixFixture.ExtraReturn) or nameof(SuffixFixture.OnSkip) or
-            nameof(SuffixFixture.ReadAfter) or nameof(SuffixFixture.ThresholdRead);
-        Assert.Equal(usesStack ? 0x17FFCu : 0x18000u, low);
+        Assert.Equal(0x18000u, low);
         output.WriteLine($"BENCH {target} {name} {image.Code.Length} {peak}");
         Assert.InRange(image.Code.Length, 1, bytes);
         Assert.InRange(peak, 1, cycles);

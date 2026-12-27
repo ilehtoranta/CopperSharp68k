@@ -904,6 +904,15 @@ internal sealed partial class M68kPeepholeOptimizer
             indexed = mode == 6;
             high = size != 3 || family is 8 or 12; // address operations have An in bits 11..9
         }
+        // The 32-bit MULS.L result is also an input. It lives in
+        // the extension word, including for an immediate multiplier.
+        // Leave the double-width result and reserved formats alone.
+        else if (((word & 0xFFF8) == 0x4C00 && op.Length == 4 || word == 0x4C3C && op.Length == 8) &&
+            (op.ExtensionWord & 0x8FFF) == 0x0800)
+        {
+            int product = op.ExtensionWord >> 12;
+            if (product == peer || product == reg) extension = op.ExtensionWord ^ (exchange << 12);
+        }
         else if (family == 14 && size != 3) { low = true; high = (word & 32) != 0; }
         else if (family == 0 && mode == 0) high = (word & 0x100) != 0;
         else if (family == 5 && mode is 0 or 6) indexed = mode == 6;

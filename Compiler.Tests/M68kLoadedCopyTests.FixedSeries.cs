@@ -35,7 +35,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(30, 1024, 30, 191, 30, 136, 30, 136, nameof(FixedSeriesFixture.Extra))]
     [CpuBudget(26, 2352, 24, 427, 26, 229, 26, 229, nameof(FixedSeriesFixture.Reload))]
     [CpuBudget(32, 1674, 36, 354, 32, 217, 32, 217, nameof(FixedSeriesFixture.Guard))]
-    [CpuBudget(22, 4042, 28, 1010, 20, 6, 20, 6, nameof(FixedSeriesFixture.Hard))]
+    [CpuBudget(22, 4042, 28, 1010, 18, 5, 18, 5, nameof(FixedSeriesFixture.Hard))]
     [CpuBudget(24, 60, 26, 16, 24, 7, 24, 7, nameof(FixedSeriesFixture.Under))]
     public void CompiledFixedSeries(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {

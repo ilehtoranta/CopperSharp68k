@@ -28,7 +28,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(26, 84, 26, 18, 26, 8, 26, 8, nameof(GuardedCountFixture.Unguarded))]
     [CpuBudget(24, 94, 24, 22, 24, 8, 24, 8, nameof(GuardedCountFixture.ZeroBias))]
     [CpuBudget(34, 116, 34, 26, 34, 11, 34, 11, nameof(GuardedCountFixture.CrossThreshold))]
-    [CpuBudget(28, 1552, 32, 339, 28, 200, 28, 200, nameof(GuardedCountFixture.TripleStep))]
+    [CpuBudget(24, 1356, 28, 306, 24, 167, 24, 167, nameof(GuardedCountFixture.TripleStep))]
     [CpuBudget(34, 118, 34, 28, 34, 13, 34, 13, nameof(GuardedCountFixture.WrapStep))]
     [CpuBudget(34, 114, 34, 26, 34, 11, 34, 11, nameof(GuardedCountFixture.LastWord))]
     [CpuBudget(20, 78, 20, 18, 20, 7, 20, 7, nameof(GuardedCountFixture.PlainStep))]

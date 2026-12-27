@@ -107,20 +107,24 @@ internal sealed partial class M68kPeepholeOptimizer
             if ((op.Opcode & 0xF1FF) == (0x2000 | length))
             {
                 int copy = op.Opcode >> 9 & 7, end = op.Offset + 2;
-                // Reverse traversals often copy the normalized length
-                // back to the load register for pointer arithmetic and
-                // decrement the other copy. Put the long read in the
-                // word counter and normalize directly into the offset.
-                bool reverse = !masked && n == i + 3 && copy == raw &&
-                    (code[n + 1].Opcode & 0xF1FF) == (0x5140 | length);
-                int counter = reverse ? length : copy;
+                // A search consumes the full counter at its exit, but
+                // only the low word of the original length. Other loops
+                // use the zero-extended copy for pointer arithmetic and
+                // decrement the original. Give the long read to the
+                // word-only register in either case.
+                int next = code[n + 1].Opcode & 0xF1FF;
+                bool wordLength = !lengthRead && (!masked || n == i + 2) &&
+                    (next == (0x5140 | length) || next == (0x5140 | copy) ||
+                     n + 2 < code.Count && (code[n + 2].Opcode & 0xF1FF) == (0x5140 | length)) &&
+                    BitsAreUnobserved(flow, code, n + 1, length, 0xFFFF0000, generatedOnly: false);
+                int counter = wordLength ? length : copy;
                 if ((used & (1 << copy)) != 0 || code[n + 1].Offset != end ||
-                    (code[n + 1].Opcode & 0xF1FF) != (0x5140 | counter) ||
+                    !wordLength && next != (0x5140 | copy) ||
                     (facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
                     !CanReassignLoad(code, i, n, flow, latch: -1) ||
                     HasNamedEntry(load.Offset, end) || _assembler.HasReturnAddressInRange(load.Offset + 1, end) ||
                     _assembler.HasRequestedAlignmentInRange(load.Offset + 1, end) ||
-                    !BitsAreUnobserved(flow, code, n + 1, counter, 0xFFFF0000, generatedOnly: false) ||
+                    !wordLength && !BitsAreUnobserved(flow, code, n + 1, copy, 0xFFFF0000, generatedOnly: false) ||
                     (!masked && !rawOverwritten && raw != copy && (facts.LiveDataAfter & (1 << raw)) != 0 &&
                      !BitsAreUnobserved(flow, code, n + 1, raw, uint.MaxValue, generatedOnly: false))) return false;
                 // Pair a one-word saving with an independent absolute
@@ -145,7 +149,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 // If only the counter consumes the normalized length, the
                 // mask (or clear and word copy) has no surviving result.
                 var last = masked ? normalize : code[i + 2];
-                int result = reverse ? raw : length;
+                int result = wordLength ? copy : length;
                 bool dropLength = !lengthRead && (facts.LiveDataAfter & (1 << result)) == 0 &&
                     flow.TryGetFacts(last.Offset, out var norm) &&
                     (norm.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) == 0;
@@ -164,7 +168,7 @@ internal sealed partial class M68kPeepholeOptimizer
                     _buffer.RemoveBytes(normalize.Offset, after - normalize.Offset);
                     return true;
                 }
-                if (masked || reverse) _buffer.WriteWord(normalize.Offset, 0x7000 | result << 9);
+                if (masked || wordLength) _buffer.WriteWord(normalize.Offset, 0x7000 | result << 9);
                 if (masked) _buffer.RemoveBytes(normalize.Offset + 4, 2);
                 _buffer.WriteWord(normalize.Offset + 2, 0x3000 | result << 9 | counter);
                 return true;
@@ -251,6 +255,21 @@ internal sealed partial class M68kPeepholeOptimizer
         if ((seed.Opcode & 0xF1FF) is not (0x7000 or 0x70FF)) return false;
         int temp = seed.Opcode >> 9 & 7;
         var use = code[i + 1];
+        // On the 68020 a long SUB from an absolute short address costs
+        // one more cycle than loading and negating the same value.
+        // NEG supplies all five flags of 0 - value, including X.
+        if (_cpu == M68kCpuTarget.M68020 && (seed.Opcode & 255) == 0 &&
+            use.Opcode == (0x90B8 | temp << 9) && use.Length == 4 &&
+            CanFoldOperands(seed, use) &&
+            !_assembler.HasRequestedAlignmentInRange(seed.Offset + 1, use.Offset + 4))
+        {
+            MoveLabelsToOffset(use.Offset, use.Offset + 4, seed.Offset);
+            _buffer.WriteWord(seed.Offset, 0x2038 | temp << 9);
+            _buffer.WriteWord(use.Offset, use.ExtensionWord);
+            _buffer.WriteWord(use.Offset + 2, 0x4480 | temp);
+            return true;
+        }
+
         int end = use.Offset + 2;
         if (use.Length != 2 || !CanFoldOperands(seed, use) ||
             _assembler.HasRequestedAlignmentInRange(seed.Offset + 1, end) ||

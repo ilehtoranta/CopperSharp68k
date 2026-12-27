@@ -108,14 +108,16 @@ internal static partial class M68kMachineOptimizer
 		// Follow the back edge through the join on both paths. No
 		// assumption about a loop-invariant bound follows from its type.
 		int x = Root(remaining), total = Root(result), i = Root(index), n = Root(bound);
-		bool returnBoth = false;
+		bool returnBoth = false, returnIndex = false;
 		if (defs.TryGetValue(total, out var combine) && combine.Operation == Op.Xor &&
 			exit.Instructions.Contains(combine) && combine.Uses is [var firstTerm, var secondTerm])
 		{
 			if (Root(secondTerm) == x) total = Root(firstTerm);
 			else if (Root(firstTerm) == x) total = Root(secondTerm);
+			else if (Root(secondTerm) == i) { total = Root(firstTerm); returnIndex = true; }
+			else if (Root(firstTerm) == i) { total = Root(secondTerm); returnIndex = true; }
 			else return false;
-			returnBoth = true;
+			returnBoth = !returnIndex;
 		}
 		bool shrinking = false;
 		if (Input(n, out int trips, out int carry))
@@ -138,7 +140,10 @@ internal static partial class M68kMachineOptimizer
 			!Step(increment, latch, Op.Add, i, throughJoin: true, out uint stride) || stride != 1 ||
 			!Integer(trips) || !Integer(result) ||
 			M68kRegisterSet.From(M68kRegister.D0, M68kRegister.D1).Overlaps(f.ReservedRegisters)) return false;
-		if (!guarded && !shrinking && !returnBoth && FoldIndexPredicate()) return true;
+		// In an unsigned unit-stride loop with a fixed bound the
+		// first failed index test is always i == n, even at UINT_MAX.
+		if (returnIndex && (guarded || shrinking)) return false;
+		if (!guarded && !shrinking && !returnBoth && !returnIndex && FoldIndexPredicate()) return true;
 		if (!ordinary) return false;
 		uint minimum = 0, bottom = 0;
 		if (!zeroTest)
@@ -158,8 +163,9 @@ internal static partial class M68kMachineOptimizer
 			!Literal(init, out uint initial) || initial != 0 || !UnchangedOnSkip(fall, x)) return false;
 
 		if (keepUpdates || !OnUpdate(fall, Op.Subtract, x, out uint step) || equality && step != 1)
-			return ExitInactiveSuffix();
+			return !returnIndex && ExitInactiveSuffix();
 		bool weighted = !OnUpdate(rise, Op.Add, total, out uint scale);
+		if (returnIndex && (weighted || scale != 1 || step != 1)) return false;
 		if (weighted)
 		{
 			if (!fastMultiply || returnBoth ||
@@ -210,7 +216,7 @@ internal static partial class M68kMachineOptimizer
 			int empty = NewData();
 			latch.Instructions.Add(AsConstant(f.CreateInstruction(Op.Constant, ret.IlOffset, definitions: [empty]),
 				M68kMachineConstant.Int32(0)));
-			latch.Instructions.Add(f.CreateInstruction(Op.Return, ret.IlOffset, [empty],
+			latch.Instructions.Add(f.CreateInstruction(Op.Return, ret.IlOffset, [returnIndex ? trips : empty],
 				sourceInstruction: ret.SourceInstruction));
 		}
 		if (needsTest || wraps)
@@ -253,6 +259,14 @@ internal static partial class M68kMachineOptimizer
 		exit.Instructions.Clear();
 		int small = Shift(check, difference, scale, OpCodes.Shl);
 		int large = Shift(exit, trips, scale, OpCodes.Shl);
+		if (returnIndex)
+		{
+			// All successes leave count == n, so count XOR i is zero.
+			small = Binary(check, Op.Xor, OpCodes.Xor, difference, trips);
+			large = NewData();
+			exit.Instructions.Add(AsConstant(f.CreateInstruction(Op.Constant, offset, definitions: [large]),
+				M68kMachineConstant.Int32(0)));
+		}
 		if (returnBoth)
 		{
 			// When the input is exhausted the remaining value is

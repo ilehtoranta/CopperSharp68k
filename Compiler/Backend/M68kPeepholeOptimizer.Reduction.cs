@@ -148,14 +148,11 @@ internal sealed partial class M68kPeepholeOptimizer
         // is private to the loop. Otherwise use the original scratch.
         if (input.Scratch == 0 && ((live | plan.Inputs) & baseBit) != 0) return false;
         int cursorSetup = input.Base == cursor + 8 ? 0 : 0x2040 | cursor << 9 | input.Base;
-        bool quickSeed = count <= 128 || count == 65536 && !plan.FullCounter;
-        // A complemented byte or word needs two instructions. Form
-        // it before the counter copy so a two-byte alignment gap on
-        // the 020 cannot consume the saving and add an executed NOP.
-        int complement = plan.SharedCount && _cpu is M68kCpuTarget.M68000 or M68kCpuTarget.M68020
-            ? count switch { >= 129 and <= 256 => 255, >= 65409 and <= 65536 => 65535, _ => 0 }
-            : 0;
-        int seed = bound < 0 ? quickSeed ? 2 : plan.FullCounter && complement == 0 ? 6 : 4 : counter == bound ? 6 : 8;
+        // DBRA observes only the low word. In a shared index plan
+        // the initial value and its matching sentinel are built together.
+        bool quickSeed = count is <= 128 or >= 65409;
+        int seed = plan.SharedCount ? 0 : bound < 0 ? quickSeed ? 2 : plan.FullCounter ? 6 : 4 :
+            counter == bound ? 6 : 8;
         int words = plan.Setup.Count + plan.Test.Count + plan.Update.Count + (plan.Finish?.Count ?? 0);
         if (plan.First != null) words += 4;
         if (plan.Advance != 0) words++;
@@ -178,18 +175,16 @@ internal sealed partial class M68kPeepholeOptimizer
             _buffer.Branches.Add(new(at, stop.Target));
             Write(0x6500); Write(0);
         }
-        else if (quickSeed) Write(0x7000 | counter << 9 | ((count - 1) & 255));
-        else if (complement != 0)
+        else if (!plan.SharedCount)
         {
-            Write(0x7000 | ((count - 1) ^ complement));
-            Write(complement == 255 ? 0x4600 : 0x4640);
+            if (quickSeed) Write(0x7000 | counter << 9 | ((count - 1) & 255));
+            else if (plan.FullCounter)
+            {
+                Write(0x203C | counter << 9);
+                Write(0); Write(count - 1);
+            }
+            else { Write(0x303C | counter << 9); Write(count - 1); }
         }
-        else if (plan.FullCounter)
-        {
-            Write(plan.SharedCount ? 0x203C : 0x203C | counter << 9);
-            Write(0); Write(count - 1);
-        }
-        else { Write(0x303C | counter << 9); Write(count - 1); }
         if (!plan.SharedCount && cursorSetup != 0) Write(cursorSetup);
         foreach (int word in plan.Setup) Write(word);
         _buffer.Labels[initial.Target] = at;

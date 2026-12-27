@@ -1976,12 +1976,15 @@ public sealed class M68kInstructionDataflowTests
 		Assert.DoesNotContain("movea.l\t#$00000007,a1", assembly, StringComparison.Ordinal);
 	}
 
-	[Fact]
-	public void AdjustsKnownAddressConstantWithQuickArithmetic()
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void AdjustsKnownAddressConstantOnlyWhenItsFirstValueIsUsed(bool observe)
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x247C); // MOVEA.L #40,A2
 		assembler.EmitLong(40);
+		if (observe) assembler.EmitWord(0x220A); // MOVE.L A2,D1
 		assembler.EmitWord(0x247C); // MOVEA.L #47,A2
 		assembler.EmitLong(47);
 		assembler.EmitWord(0x4E92); // JSR (A2)
@@ -1990,7 +1993,10 @@ public sealed class M68kInstructionDataflowTests
 		assembler.OptimizeForCpu(M68kCpuTarget.M68020);
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68020);
-		Assert.Contains("addq.l\t#7,a2", assembly, StringComparison.Ordinal);
+		if (observe)
+			Assert.Contains("addq.l\t#7,a2", assembly, StringComparison.Ordinal);
+		else
+			Assert.Equal("347C002F4E924E75", Convert.ToHexString(assembler.Link(0x10000, new Dictionary<string, uint>()).Bytes));
 		Assert.DoesNotContain("movea.l\t#$0000002F,a2", assembly, StringComparison.Ordinal);
 	}
 

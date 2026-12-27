@@ -26,12 +26,20 @@ public sealed class M68kFilterTests(ITestOutputHelper output)
     [CpuBudget(32, 2254, 32, 785, 32, 269, 32, 269, nameof(FilterFixture.FixedMax), 1, ">", -1)]
     [CpuBudget(32, 2124, 32, 784, 32, 267, 32, 267, nameof(FilterFixture.FixedMin), 2, "<", 65535)]
     [CpuBudget(28, 2097212, 30, 786447, 28, 262152, 28, 262152, nameof(FilterFixture.FixedFullMax), 1, ">", 127)]
-    [CpuBudget(36, 16500, 38, 6176, 36, 2063, 36, 2063, nameof(FilterFixture.FixedOddMin), 2, "<", 65535)]
+    [CpuBudget(34, 16500, 34, 6173, 36, 2063, 36, 2063, nameof(FilterFixture.FixedOddMin), 2, "<", 65535)]
     [CpuBudget(32, 4166, 32, 1551, 32, 521, 32, 521, nameof(FilterFixture.FixedQuickMin), 2, "<", 65535)]
     [CpuBudget(34, 4202, 34, 1564, 36, 525, 36, 525, nameof(FilterFixture.FixedSplitMin), 2, "<", 65535)]
     [CpuBudget(34, 8234, 34, 3076, 36, 1029, 36, 1029, nameof(FilterFixture.FixedNearByteMin), 2, "<", 65535)]
-    [CpuBudget(36, 1048690, 38, 393247, 36, 131086, 36, 131086, nameof(FilterFixture.FixedWideMin), 2, "<", 65535)]
-    [CpuBudget(34, 2097198, 34, 786436, 36, 262150, 36, 262150, nameof(FilterFixture.FixedNearWordMin), 2, "<", 65535)]
+    [CpuBudget(34, 1048686, 34, 393244, 34, 131086, 34, 131086, nameof(FilterFixture.FixedWideMin), 2, "<", 65535)]
+    [CpuBudget(32, 2097190, 34, 786436, 32, 262149, 32, 262149, nameof(FilterFixture.FixedNearWordMin), 2, "<", 65535)]
+    [CpuBudget(30, 4130, 36, 1541, 30, 517, 30, 517, nameof(FilterFixture.FixedByteLimitMin), 1, "<", 255)]
+    [CpuBudget(34, 4900, 36, 1541, 34, 517, 34, 517, nameof(FilterFixture.FixedLongLimitMin), 4, "<", int.MaxValue)]
+    [CpuBudget(34, 4934, 36, 1554, 34, 520, 34, 520, nameof(FilterFixture.FixedLongPowerMin), 4, "<", int.MaxValue)]
+    [CpuBudget(34, 1048654, 34, 393232, 34, 131082, 34, 131082, nameof(FilterFixture.FixedSignedBoundaryMin), 2, "<", 65535)]
+    [CpuBudget(34, 2093134, 34, 784912, 34, 261642, 34, 261642, nameof(FilterFixture.FixedBelowQuickMin), 2, "<", 65535)]
+    [CpuBudget(32, 2093158, 34, 784924, 32, 261645, 32, 261645, nameof(FilterFixture.FixedNegativeQuickMin), 2, "<", 65535)]
+    [CpuBudget(30, 2093154, 34, 784924, 30, 261645, 30, 261645, nameof(FilterFixture.FixedNegativeByteMin), 1, "<", 255)]
+    [CpuBudget(34, 2485616, 36, 784926, 34, 261645, 34, 261645, nameof(FilterFixture.FixedNegativeLongMin), 4, "<", int.MaxValue)]
     [CpuBudget(40, 2148, 44, 791, 40, 269, 40, 269, nameof(FilterFixture.MaxSeed), 1, ">", 127)]
     [CpuBudget(40, 2160, 44, 793, 40, 273, 40, 273, nameof(FilterFixture.MaxSByte), -1, ">", -128)]
     [CpuBudget(34, 2012, 36, 663, 34, 266, 34, 266, nameof(FilterFixture.ByteSumXor), 1, "sumxor", 0)]
@@ -93,6 +101,14 @@ public sealed class M68kFilterTests(ITestOutputHelper output)
             nameof(FilterFixture.FixedNearByteMin) => [255],
             nameof(FilterFixture.FixedWideMin) => [32769],
             nameof(FilterFixture.FixedNearWordMin) => [65535],
+            nameof(FilterFixture.FixedByteLimitMin) => [127],
+            nameof(FilterFixture.FixedLongLimitMin) => [127],
+            nameof(FilterFixture.FixedLongPowerMin) => [128],
+            nameof(FilterFixture.FixedSignedBoundaryMin) => [32768],
+            nameof(FilterFixture.FixedBelowQuickMin) => [65408],
+            nameof(FilterFixture.FixedNegativeQuickMin) => [65409],
+            nameof(FilterFixture.FixedNegativeByteMin) => [65409],
+            nameof(FilterFixture.FixedNegativeLongMin) => [65409],
             _ when fixedSize => [64],
             _ => [64, 0, 1, 2, 5, 15, 16, 17, 32768, 65535]
         };
@@ -121,8 +137,8 @@ public sealed class M68kFilterTests(ITestOutputHelper output)
                     if (count == 16) raw = (uint)i;
                     if (count == 17) raw = 0;
                     if (count == 513 && miss) raw = ushort.MaxValue;
-                    if (fixedSize && count > 64 && count != 513 && width == 2)
-                        raw = i == winner && !miss ? 0u : ushort.MaxValue;
+                    if (fixedSize && count > 64 && count != 513 && operation == "<")
+                        raw = i == winner && !miss ? 0u : (uint)seed;
                     else if (count >= 32768)
                         raw = i == winner && count >= 65535 && !miss ? operation switch
                         {
@@ -518,6 +534,102 @@ public static unsafe class FilterFixture
         var p = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
         int best = 65535, position = -1;
         for (int i = 0; i < 65535; i++)
+        {
+            var x = p[i];
+            if (x < best) { best = x; position = i; }
+        }
+        return position;
+    }
+
+    public static int FixedByteLimitMin()
+    {
+        var p = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int best = 255, position = -1;
+        for (int i = 0; i < 127; i++)
+        {
+            var x = p[i];
+            if (x < best) { best = x; position = i; }
+        }
+        return position;
+    }
+
+    public static int FixedLongLimitMin()
+    {
+        var p = (int*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int best = int.MaxValue, position = -1;
+        for (int i = 0; i < 127; i++)
+        {
+            var x = p[i];
+            if (x < best) { best = x; position = i; }
+        }
+        return position;
+    }
+
+    public static int FixedLongPowerMin()
+    {
+        var p = (int*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int best = int.MaxValue, position = -1;
+        for (int i = 0; i < 128; i++)
+        {
+            var x = p[i];
+            if (x < best) { best = x; position = i; }
+        }
+        return position;
+    }
+
+    public static int FixedSignedBoundaryMin()
+    {
+        var p = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int best = 65535, position = -1;
+        for (int i = 0; i < 32768; i++)
+        {
+            var x = p[i];
+            if (x < best) { best = x; position = i; }
+        }
+        return position;
+    }
+
+    public static int FixedBelowQuickMin()
+    {
+        var p = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int best = 65535, position = -1;
+        for (int i = 0; i < 65408; i++)
+        {
+            var x = p[i];
+            if (x < best) { best = x; position = i; }
+        }
+        return position;
+    }
+
+    public static int FixedNegativeQuickMin()
+    {
+        var p = (ushort*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int best = 65535, position = -1;
+        for (int i = 0; i < 65409; i++)
+        {
+            var x = p[i];
+            if (x < best) { best = x; position = i; }
+        }
+        return position;
+    }
+
+    public static int FixedNegativeByteMin()
+    {
+        var p = (byte*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int best = 255, position = -1;
+        for (int i = 0; i < 65409; i++)
+        {
+            var x = p[i];
+            if (x < best) { best = x; position = i; }
+        }
+        return position;
+    }
+
+    public static int FixedNegativeLongMin()
+    {
+        var p = (int*)APTR.ReadUInt32((APTR)0x2000, 0);
+        int best = int.MaxValue, position = -1;
+        for (int i = 0; i < 65409; i++)
         {
             var x = p[i];
             if (x < best) { best = x; position = i; }

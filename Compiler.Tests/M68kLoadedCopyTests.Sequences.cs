@@ -4544,7 +4544,7 @@ public sealed partial class M68kLoadedCopyTests
 
     [Theory]
     [CpuBudget(8, 40, 8, 8, 8, 3, 8, 3, "FixedInput")]
-    [CpuBudget(10, 44, 10, 9, 10, 3, 10, 3, "FixedLong")]
+    [CpuBudget(8, 40, 8, 8, 8, 3, 8, 3, "FixedLong")]
     [CpuBudget(10, 48, 10, 10, 10, 3, 10, 3, "FixedInterleave")]
     [CpuBudget(10, 44, 10, 9, 10, 4, 10, 4, "FixedUse")]
     [CpuBudget(10, 44, 10, 9, 10, 4, 10, 4, "FixedOutput")]
@@ -4585,7 +4585,7 @@ public sealed partial class M68kLoadedCopyTests
             flags == M68kConditionCodeSet.Zero ? 4 : flags == M68kConditionCodeSet.Carry ? 1 :
                 flags == M68kConditionCodeSet.Extend ? 16 : 0,
             deadData: shape == "FixedTemporary" ? 0 : 16, keepLiteral: !fold);
-        if (fold) Assert.StartsWith(shape == "FixedLong" ? "2439" : "2438", Convert.ToHexString(code));
+        if (fold) Assert.StartsWith("2438", Convert.ToHexString(code));
         if (shape == "FixedOverwrite") Assert.Equal("24383040D4804E75", Convert.ToHexString(code));
     }
 
@@ -4594,7 +4594,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(40, 1946, 40, 359, 40, 195, 40, 195, "CountAbsoluteMask")]
     [CpuBudget(32, 1882, 32, 390, 32, 195, 32, 195, "CountAbsoluteExtend")]
     [CpuBudget(32, 1882, 32, 390, 32, 195, 32, 195, "CountAbsoluteOther")]
-    [CpuBudget(34, 1690, 34, 326, 34, 163, 34, 163, "CountAbsoluteLong")]
+    [CpuBudget(32, 1686, 32, 325, 32, 163, 32, 163, "CountAbsoluteLong")]
     [CpuBudget(32, 1882, 32, 390, 32, 195, 32, 195, "CountAbsoluteFlags")]
     [CpuBudget(32, 1882, 32, 390, 32, 195, 32, 195, "CountAbsoluteLive")]
     [CpuBudget(32, 1882, 32, 390, 32, 195, 32, 195, "CountAbsoluteIndex")]
@@ -4659,7 +4659,7 @@ public sealed partial class M68kLoadedCopyTests
         };
         var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, flags,
             flags == M68kConditionCodeSet.All ? 31 : flags == M68kConditionCodeSet.Extend ? 16 : 0,
-            deadData: dead, keepLiteral: !fold, sameSize: fold);
+            deadData: dead, keepLiteral: !fold, sameSize: fold && shape != "CountAbsoluteLong");
         if (fold) Assert.Contains("5283538466", Convert.ToHexString(code));
     }
 
@@ -5018,7 +5018,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(34, 1148, 34, 204, 34, 135, 34, 135, "ScaleSampleRegister", 3, "B380", true)]
     [CpuBudget(38, 1156, 38, 206, 38, 135, 38, 135, "ScaleSampleHigh", 3, "B380", true)]
     [CpuBudget(36, 1156, 36, 205, 36, 136, 36, 136, "ScaleSampleVaried", 4, "B380", true)]
-    [CpuBudget(38, 1156, 38, 206, 38, 136, 38, 136, "ScaleSampleAbsolute", 3, "B380", true)]
+    [CpuBudget(36, 1152, 36, 205, 36, 136, 36, 136, "ScaleSampleAbsolute", 3, "B380", true)]
     [CpuBudget(42, 1176, 42, 208, 42, 139, 42, 139, "ScaleSampleWrap", 7, "B380", true)]
     [CpuBudget(36, 1152, 36, 204, 36, 137, 36, 137, "ScaleSampleLate", 5, "B380", true)]
     [CpuBudget(34, 1148, 34, 204, 34, 135, 34, 135, "ScaleSampleDeadSource", 3, "B380", true)]
@@ -6263,5 +6263,572 @@ public sealed partial class M68kLoadedCopyTests
         var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, live, CcrMask(live),
             deadData: shape == "SinkFinalIndexLive" ? 1 : 5, keepLiteral: keep);
         if (!keep && shape != "SinkFinalLiveIn") Assert.EndsWith("72054E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "SavedReadAddByteNear")]
+    [CpuBudget(4, 24, 4, 7, 4, 2, 4, 2, "SavedReadAddBytePost")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "SavedReadAddWordNear")]
+    [CpuBudget(4, 24, 4, 7, 4, 2, 4, 2, "SavedReadAddWordPost")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "SavedReadAddLongNear")]
+    [CpuBudget(4, 30, 4, 7, 4, 2, 4, 2, "SavedReadAddLongPost")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "SavedReadAddLongOffset")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "SavedReadAndByteNear")]
+    [CpuBudget(4, 24, 4, 7, 4, 2, 4, 2, "SavedReadAndBytePost")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "SavedReadAndWordNear")]
+    [CpuBudget(4, 24, 4, 7, 4, 2, 4, 2, "SavedReadAndWordPost")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "SavedReadAndLongNear")]
+    [CpuBudget(4, 30, 4, 7, 4, 2, 4, 2, "SavedReadAndLongPost")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "SavedReadAndLongOffset")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "SavedReadOrByteNear")]
+    [CpuBudget(4, 24, 4, 7, 4, 2, 4, 2, "SavedReadOrBytePost")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "SavedReadOrWordNear")]
+    [CpuBudget(4, 24, 4, 7, 4, 2, 4, 2, "SavedReadOrWordPost")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "SavedReadOrLongNear")]
+    [CpuBudget(4, 30, 4, 7, 4, 2, 4, 2, "SavedReadOrLongPost")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "SavedReadOrLongOffset")]
+    [CpuBudget(8, 38, 8, 8, 8, 2, 8, 2, "SavedReadFar")]
+    [CpuBudget(4, 30, 4, 7, 4, 2, 4, 2, "SavedReadIndirect")]
+    [CpuBudget(4, 32, 4, 8, 4, 2, 4, 2, "SavedReadPre")]
+    [CpuBudget(6, 36, 6, 8, 6, 2, 6, 2, "SavedReadIndexed")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "SavedReadKeepUpper")]
+    [CpuBudget(10, 44, 10, 9, 10, 4, 10, 4, "SavedReadReturnTemp")]
+    [CpuBudget(10, 44, 10, 9, 10, 4, 10, 4, "SavedReadXor")]
+    [CpuBudget(10, 44, 10, 9, 10, 4, 10, 4, "SavedReadDifference")]
+    [CpuBudget(10, 40, 10, 9, 10, 4, 10, 4, "SavedReadChangedSize")]
+    [CpuBudget(10, 44, 10, 9, 10, 4, 10, 4, "SavedReadPartialCopy")]
+    [CpuBudget(14, 58, 14, 12, 14, 6, 14, 6, "SavedReadThroughTemp")]
+    [CpuBudget(10, 48, 10, 10, 10, 4, 10, 4, "SavedReadBaseOld")]
+    public void SavedOperandRead(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var (input, expected) = shape switch
+        {
+            "SavedReadAddByteNear" => ("120010383040D001", "D0383040"),
+            "SavedReadAddBytePost" => ("12001018D001", "D018"),
+            "SavedReadAddWordNear" => ("320030383040D041", "D0783040"),
+            "SavedReadAddWordPost" => ("32003018D041", "D058"),
+            "SavedReadAddLongNear" => ("220020383040D081", "D0B83040"),
+            "SavedReadAddLongPost" => ("22002018D081", "D098"),
+            "SavedReadAddLongOffset" => ("220020280004D081", "D0A80004"),
+            "SavedReadAndByteNear" => ("120010383040C001", "C0383040"),
+            "SavedReadAndBytePost" => ("12001018C001", "C018"),
+            "SavedReadAndWordNear" => ("320030383040C041", "C0783040"),
+            "SavedReadAndWordPost" => ("32003018C041", "C058"),
+            "SavedReadAndLongNear" => ("220020383040C081", "C0B83040"),
+            "SavedReadAndLongPost" => ("22002018C081", "C098"),
+            "SavedReadAndLongOffset" => ("220020280004C081", "C0A80004"),
+            "SavedReadOrByteNear" => ("1200103830408001", "80383040"),
+            "SavedReadOrBytePost" => ("120010188001", "8018"),
+            "SavedReadOrWordNear" => ("3200303830408041", "80783040"),
+            "SavedReadOrWordPost" => ("320030188041", "8058"),
+            "SavedReadOrLongNear" => ("2200203830408081", "80B83040"),
+            "SavedReadOrLongPost" => ("220020188081", "8098"),
+            "SavedReadOrLongOffset" => ("2200202800048081", "80A80004"),
+            "SavedReadFar" => ("2200203900033040D081", "D0B900033040"),
+            "SavedReadIndirect" => ("22002010D081", "D090"),
+            "SavedReadPre" => ("22002020D081", "D0A0"),
+            "SavedReadIndexed" => ("220020302000D081", "D0B02000"),
+            "SavedReadKeepUpper" => ("220030383040C041", "C0783040"),
+            "SavedReadReturnTemp" => ("220020383040D081", "220020383040D081"),
+            "SavedReadXor" => ("220020383040B380", "220020383040B380"),
+            "SavedReadDifference" => ("2200203830409081", "2200203830409081"),
+            "SavedReadChangedSize" => ("220020383040D041", "220020383040D041"),
+            "SavedReadPartialCopy" => ("120020383040D081", "120020383040D081"),
+            "SavedReadThroughTemp" => ("7806C084220020301000D081", "7806C084220020301000D081"),
+            "SavedReadBaseOld" => ("7806C084220020300000D081", "7806C084D0B00000"),
+            _ => throw new ArgumentOutOfRangeException(nameof(shape))
+        };
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch: shape != "SavedReadReturnTemp");
+    }
+
+    [Theory]
+    [CpuBudget(18, 368, 18, 76, 18, 46, 18, 46, "LoopBorrowBasic")]
+    [CpuBudget(18, 368, 18, 76, 18, 46, 18, 46, "LoopBorrowTwo")]
+    [CpuBudget(18, 368, 18, 76, 18, 46, 18, 46, "LoopBorrowEight")]
+    [CpuBudget(20, 432, 20, 84, 20, 54, 20, 54, "LoopBorrowMiddle")]
+    [CpuBudget(20, 432, 20, 84, 20, 54, 20, 54, "LoopBorrowBefore")]
+    [CpuBudget(24, 484, 24, 93, 24, 63, 24, 63, "LoopBorrowReadX")]
+    [CpuBudget(24, 484, 24, 93, 24, 63, 24, 63, "LoopBorrowReadFloor")]
+    [CpuBudget(22, 420, 22, 85, 22, 55, 22, 55, "LoopBorrowLiveX")]
+    [CpuBudget(22, 420, 22, 85, 22, 55, 22, 55, "LoopBorrowLiveFloor")]
+    [CpuBudget(22, 420, 22, 85, 22, 55, 22, 55, "LoopBorrowFlags")]
+    [CpuBudget(22, 420, 22, 85, 22, 55, 22, 55, "LoopBorrowCarry")]
+    [CpuBudget(22, 420, 22, 85, 22, 55, 22, 55, "LoopBorrowUnequal")]
+    [CpuBudget(22, 420, 22, 85, 22, 55, 22, 55, "LoopBorrowSigned")]
+    [CpuBudget(22, 420, 22, 85, 22, 55, 22, 55, "LoopBorrowInterior")]
+    [CpuBudget(22, 388, 22, 85, 22, 55, 22, 55, "LoopBorrowNarrow")]
+    public void LoopThresholdBorrow(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        const string body = "method:borrow:BB1", latch = "method:borrow:BB2", done = "method:borrow:BB3";
+        int floor = shape == "LoopBorrowEight" ? 7 : 2;
+        int step = shape switch
+        {
+            "LoopBorrowTwo" => 2,
+            "LoopBorrowUnequal" => 4,
+            _ => floor + 1
+        };
+        EmitSequence(a, "78007608");
+        a.EmitWord((ushort)(0x7400 | floor));
+        a.EmitBranch(M68kCondition.True, latch);
+        a.Mark(body);
+        a.EmitWord(0xB082);
+        a.EmitBranch(shape switch
+        {
+            "LoopBorrowTwo" => M68kCondition.CarrySet,
+            "LoopBorrowSigned" => M68kCondition.LessOrEqual,
+            _ => M68kCondition.LowerOrSame
+        }, done);
+        if (shape == "LoopBorrowInterior") a.Mark("method:borrowAlternate");
+        if (shape == "LoopBorrowReadX") a.EmitWord(0xD280);
+        if (shape == "LoopBorrowReadFloor") a.EmitWord(0xD282);
+        if (shape == "LoopBorrowBefore") a.EmitWord(0xD284);
+        a.EmitWord((ushort)((shape == "LoopBorrowNarrow" ? 0x5140 : 0x5180) | (step & 7) << 9));
+        if (shape == "LoopBorrowMiddle") a.EmitWord(0xD284);
+        a.EmitWord(0x5284);
+        a.Mark(latch);
+        a.EmitWord(0xB883);
+        a.EmitBranch(M68kCondition.CarrySet, body);
+        a.Mark(done);
+        var live = shape switch
+        {
+            "LoopBorrowFlags" => M68kConditionCodeSet.All,
+            "LoopBorrowCarry" => M68kConditionCodeSet.Extend,
+            _ => M68kConditionCodeSet.None
+        };
+        bool keep = shape is not ("LoopBorrowBasic" or "LoopBorrowTwo" or "LoopBorrowEight" or
+            "LoopBorrowMiddle" or "LoopBorrowBefore");
+        int dead = shape == "LoopBorrowLiveX" ? 4 : shape == "LoopBorrowLiveFloor" ? 1 : 5;
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, live, CcrMask(live),
+            deadData: dead, keepLiteral: keep);
+    }
+
+    [Theory]
+    [CpuBudget(18, 146, 18, 31, 18, 14, 18, 14, "ShiftCountHalf")]
+    [CpuBudget(18, 146, 18, 31, 18, 14, 18, 14, "ShiftCountSignedHalf")]
+    [CpuBudget(18, 998, 18, 207, 18, 89, 18, 89, "ShiftCountTimesFour")]
+    [CpuBudget(22, 200, 22, 44, 22, 22, 22, 22, "ShiftCountByte")]
+    [CpuBudget(22, 200, 22, 43, 22, 22, 22, 22, "ShiftCountWord")]
+    [CpuBudget(22, 202, 22, 44, 22, 22, 22, 22, "ShiftCountInputLive")]
+    [CpuBudget(22, 202, 22, 44, 22, 22, 22, 22, "ShiftCountIndexLive")]
+    [CpuBudget(22, 202, 22, 44, 22, 22, 22, 22, "ShiftCountKeepFlags")]
+    [CpuBudget(22, 202, 22, 44, 22, 22, 22, 22, "ShiftCountKeepExtend")]
+    [CpuBudget(22, 202, 22, 44, 22, 22, 22, 22, "ShiftCountSecondary")]
+    [CpuBudget(24, 170, 24, 36, 24, 19, 24, 19, "ShiftCountChanging")]
+    public void ShiftedTripGuard(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        const string head = "method:shiftCount:BB1", exit = "method:shiftCount:BB2";
+        var a = new M68kAssembler();
+        EmitSequence(a, "7407C0827400");
+        a.EmitWord(shape switch
+        {
+            "ShiftCountSignedHalf" => 0xE280,
+            "ShiftCountTimesFour" => 0xE588,
+            "ShiftCountByte" => 0xE208,
+            "ShiftCountWord" => 0xE248,
+            _ => 0xE288
+        });
+        a.Mark(head);
+        a.EmitWord(0xB480);
+        a.EmitBranch(M68kCondition.CarryClear, exit);
+        if (shape == "ShiftCountSecondary") a.Mark("method:readMore");
+        EmitSequence(a, "22383040");
+        if (shape == "ShiftCountChanging") a.EmitWord(0x5380);
+        a.EmitWord(0x5282);
+        a.EmitBranch(M68kCondition.True, head);
+        a.Mark(exit);
+        var live = shape switch
+        {
+            "ShiftCountKeepFlags" => M68kConditionCodeSet.All,
+            "ShiftCountKeepExtend" => M68kConditionCodeSet.Extend,
+            _ => M68kConditionCodeSet.None
+        };
+        bool keep = shape is not ("ShiftCountHalf" or "ShiftCountSignedHalf" or "ShiftCountTimesFour");
+        int dead = shape == "ShiftCountInputLive" ? 4 : shape == "ShiftCountIndexLive" ? 1 : 5;
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, live, CcrMask(live),
+            deadData: dead, keepLiteral: keep);
+    }
+
+    [Theory]
+    [CpuBudget(24, 448, 24, 87, 24, 55, 24, 55, "BorrowAddressBasic")]
+    [CpuBudget(22, 444, 22, 87, 22, 55, 22, 55, "BorrowAddressTwo")]
+    [CpuBudget(24, 84, 24, 20, 24, 9, 24, 9, "BorrowAddressZero")]
+    [CpuBudget(24, 448, 24, 87, 24, 55, 24, 55, "BorrowAddressStaged")]
+    [CpuBudget(30, 532, 30, 104, 30, 72, 30, 72, "BorrowAddressStagedKept")]
+    [CpuBudget(28, 500, 28, 96, 28, 64, 28, 64, "BorrowAddressLiveAddress")]
+    [CpuBudget(28, 500, 28, 96, 28, 64, 28, 64, "BorrowAddressFlags")]
+    [CpuBudget(28, 500, 28, 96, 28, 64, 28, 64, "BorrowAddressCarry")]
+    [CpuBudget(28, 500, 28, 96, 28, 64, 28, 64, "BorrowAddressLiveFloor")]
+    [CpuBudget(30, 564, 30, 104, 30, 72, 30, 72, "BorrowAddressReadFloor")]
+    [CpuBudget(28, 482, 28, 96, 28, 64, 28, 64, "BorrowAddressNotLatch")]
+    [CpuBudget(28, 500, 28, 96, 28, 64, 28, 64, "BorrowAddressInside")]
+    [CpuBudget(30, 564, 30, 104, 30, 72, 30, 72, "BorrowAddressReadAddress")]
+    [CpuBudget(30, 564, 30, 104, 30, 72, 30, 72, "BorrowAddressReadAfter")]
+    [CpuBudget(28, 500, 28, 96, 28, 64, 28, 64, "BorrowAddressDifferent")]
+    [CpuBudget(28, 500, 28, 96, 28, 64, 28, 64, "BorrowAddressNarrow")]
+    [CpuBudget(28, 500, 28, 96, 28, 64, 28, 64, "BorrowAddressNamed")]
+    [CpuBudget(26, 456, 26, 88, 26, 56, 26, 56, "BorrowAddressBefore")]
+    [CpuBudget(30, 508, 30, 97, 30, 65, 30, 65, "BorrowAddressOldValue")]
+    [CpuBudget(30, 508, 30, 97, 30, 65, 30, 65, "BorrowAddressFreshUse")]
+    [CpuBudget(28, 500, 28, 96, 28, 64, 28, 64, "BorrowAddressOffset")]
+    [CpuBudget(24, 84, 24, 20, 24, 9, 24, 9, "BorrowAddressZeroStaged")]
+    public void AddressCounterBorrow(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        const string body = "method:address:BB1", latch = "method:address:BB2", done = "method:address:BB3";
+        var a = new M68kAssembler();
+        bool staged = shape is "BorrowAddressStaged" or "BorrowAddressStagedKept" or "BorrowAddressZeroStaged";
+        if (shape == "BorrowAddressBefore") a.EmitWord(0xD280);
+        EmitSequence(a, shape switch
+        {
+            "BorrowAddressZero" or "BorrowAddressZeroStaged" => "22782FFC",
+            "BorrowAddressTwo" => "2250",
+            "BorrowAddressOffset" => "22680004",
+            _ => "22783040"
+        });
+        if (shape == "BorrowAddressOldValue") a.EmitWord(0xD282);
+        if (shape == "BorrowAddressFreshUse") a.EmitWord(0xD289);
+        if (shape == "BorrowAddressNamed") a.Mark("method:extra");
+        EmitSequence(a, "780076087406");
+        a.EmitBranch(M68kCondition.True, latch);
+        a.Mark(body);
+        EmitSequence(a, staged ? "2A09BA82" : "B3C2");
+        a.EmitBranch(shape == "BorrowAddressTwo" ? M68kCondition.CarrySet : M68kCondition.LowerOrSame, done);
+        if (shape == "BorrowAddressInside") a.Mark("method:alternate");
+        if (shape == "BorrowAddressReadAddress") a.EmitWord(0xD289);
+        if (shape == "BorrowAddressReadFloor") a.EmitWord(0xD282);
+        a.EmitWord(0x5886);
+        a.EmitWord(shape switch
+        {
+            "BorrowAddressDifferent" => (ushort)0x5D89,
+            "BorrowAddressNarrow" => (ushort)0x5F49,
+            "BorrowAddressTwo" => (ushort)0x5D89,
+            _ => (ushort)0x5F89
+        });
+        if (shape == "BorrowAddressReadAfter") a.EmitWord(0xD289);
+        a.EmitWord(0x5284);
+        a.Mark(latch);
+        a.EmitWord(shape == "BorrowAddressNotLatch" ? (ushort)0xB843 : (ushort)0xB883);
+        a.EmitBranch(M68kCondition.CarrySet, body);
+        a.Mark(done);
+        var live = shape switch
+        {
+            "BorrowAddressFlags" => M68kConditionCodeSet.All,
+            "BorrowAddressCarry" => M68kConditionCodeSet.Extend,
+            _ => M68kConditionCodeSet.None
+        };
+        bool keep = shape is not ("BorrowAddressBasic" or "BorrowAddressTwo" or "BorrowAddressZero" or
+            "BorrowAddressStaged" or "BorrowAddressZeroStaged" or "BorrowAddressBefore");
+        int dead = shape == "BorrowAddressLiveFloor" ? 0 : shape is "BorrowAddressStaged" or "BorrowAddressZeroStaged" ? 36 : 4;
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, live, CcrMask(live),
+            deadBase: shape != "BorrowAddressLiveAddress", deadData: dead, keepLiteral: keep);
+    }
+
+    [Theory]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectWordAddB")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectWordAddW")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "DirectWordAddL")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectWordSubB")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectWordSubW")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "DirectWordSubL")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectWordAndB")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectWordAndW")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "DirectWordAndL")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectWordOrB")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectWordOrW")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "DirectWordOrL")]
+    [CpuBudget(6, 28, 6, 7, 6, 2, 6, 2, "DirectWordCmpB")]
+    [CpuBudget(6, 28, 6, 7, 6, 2, 6, 2, "DirectWordCmpW")]
+    [CpuBudget(6, 34, 6, 7, 6, 2, 6, 2, "DirectWordCmpL")]
+    [CpuBudget(8, 32, 8, 8, 8, 2, 8, 2, "DirectLongAddB")]
+    [CpuBudget(8, 32, 8, 8, 8, 2, 8, 2, "DirectLongAddW")]
+    [CpuBudget(8, 38, 8, 8, 8, 2, 8, 2, "DirectLongAddL")]
+    [CpuBudget(8, 32, 8, 8, 8, 2, 8, 2, "DirectLongSubB")]
+    [CpuBudget(8, 32, 8, 8, 8, 2, 8, 2, "DirectLongSubW")]
+    [CpuBudget(8, 38, 8, 8, 8, 2, 8, 2, "DirectLongSubL")]
+    [CpuBudget(8, 32, 8, 8, 8, 2, 8, 2, "DirectLongAndB")]
+    [CpuBudget(8, 32, 8, 8, 8, 2, 8, 2, "DirectLongAndW")]
+    [CpuBudget(8, 38, 8, 8, 8, 2, 8, 2, "DirectLongAndL")]
+    [CpuBudget(8, 32, 8, 8, 8, 2, 8, 2, "DirectLongOrB")]
+    [CpuBudget(8, 32, 8, 8, 8, 2, 8, 2, "DirectLongOrW")]
+    [CpuBudget(8, 38, 8, 8, 8, 2, 8, 2, "DirectLongOrL")]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "DirectLongCmpB")]
+    [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "DirectLongCmpW")]
+    [CpuBudget(8, 38, 8, 7, 8, 2, 8, 2, "DirectLongCmpL")]
+    [CpuBudget(6, 30, 6, 8, 6, 2, 6, 2, "DirectIndexAddB")]
+    [CpuBudget(6, 30, 6, 8, 6, 2, 6, 2, "DirectIndexAddW")]
+    [CpuBudget(6, 36, 6, 8, 6, 2, 6, 2, "DirectIndexAddL")]
+    [CpuBudget(6, 30, 6, 8, 6, 2, 6, 2, "DirectIndexSubB")]
+    [CpuBudget(6, 30, 6, 8, 6, 2, 6, 2, "DirectIndexSubW")]
+    [CpuBudget(6, 36, 6, 8, 6, 2, 6, 2, "DirectIndexSubL")]
+    [CpuBudget(6, 30, 6, 9, 6, 2, 6, 2, "DirectIndexAndB")]
+    [CpuBudget(6, 30, 6, 9, 6, 2, 6, 2, "DirectIndexAndW")]
+    [CpuBudget(6, 36, 6, 9, 6, 2, 6, 2, "DirectIndexAndL")]
+    [CpuBudget(6, 30, 6, 9, 6, 2, 6, 2, "DirectIndexOrB")]
+    [CpuBudget(6, 30, 6, 9, 6, 2, 6, 2, "DirectIndexOrW")]
+    [CpuBudget(6, 36, 6, 9, 6, 2, 6, 2, "DirectIndexOrL")]
+    [CpuBudget(6, 30, 6, 8, 6, 2, 6, 2, "DirectIndexCmpB")]
+    [CpuBudget(6, 30, 6, 8, 6, 2, 6, 2, "DirectIndexCmpW")]
+    [CpuBudget(6, 36, 6, 8, 6, 2, 6, 2, "DirectIndexCmpL")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectShortAddB")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectAluAddB")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectShortAddW")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectAluAddW")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "DirectShortAddL")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "DirectAluAddL")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectShortSubB")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectAluSubB")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectShortSubW")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectAluSubW")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "DirectShortSubL")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "DirectAluSubL")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectShortAndB")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectAluAndB")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectShortAndW")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectAluAndW")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "DirectShortAndL")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "DirectAluAndL")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectShortOrB")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectAluOrB")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectShortOrW")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectAluOrW")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "DirectShortOrL")]
+    [CpuBudget(6, 34, 6, 8, 6, 2, 6, 2, "DirectAluOrL")]
+    [CpuBudget(6, 28, 6, 7, 6, 2, 6, 2, "DirectShortCmpB")]
+    [CpuBudget(6, 28, 6, 7, 6, 2, 6, 2, "DirectAluCmpB")]
+    [CpuBudget(6, 28, 6, 7, 6, 2, 6, 2, "DirectShortCmpW")]
+    [CpuBudget(6, 28, 6, 7, 6, 2, 6, 2, "DirectAluCmpW")]
+    [CpuBudget(6, 34, 6, 7, 6, 2, 6, 2, "DirectShortCmpL")]
+    [CpuBudget(6, 34, 6, 7, 6, 2, 6, 2, "DirectAluCmpL")]
+    [CpuBudget(6, 32, 6, 7, 6, 2, 6, 2, "DirectReadL")]
+    [CpuBudget(6, 32, 6, 7, 6, 2, 6, 2, "DirectLoadBaseL")]
+    [CpuBudget(6, 28, 8, 7, 6, 2, 6, 2, "DirectLoadBaseW")]
+    [CpuBudget(6, 32, 6, 7, 6, 2, 6, 2, "DirectStoreL")]
+    [CpuBudget(6, 32, 6, 7, 6, 2, 6, 2, "DirectStoreBaseL")]
+    [CpuBudget(6, 28, 6, 8, 6, 2, 6, 2, "DirectStoreBaseW")]
+    [CpuBudget(8, 36, 8, 8, 8, 3, 8, 3, "DirectMismatch")]
+    [CpuBudget(8, 40, 8, 8, 8, 3, 8, 3, "DirectLive")]
+    [CpuBudget(10, 48, 10, 9, 10, 4, 10, 4, "DirectReuse")]
+    [CpuBudget(8, 40, 8, 8, 8, 3, 8, 3, "DirectSelf")]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "DirectLargeImmediate")]
+    [CpuBudget(8, 36, 8, 8, 8, 2, 8, 2, "DirectLargeEA")]
+    public void DirectMemoryOperand(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var (input, expected) = shape switch
+        {
+            "DirectWordAddB" => ("12383040D001", "D0383040"),
+            "DirectWordAddW" => ("32383040D041", "D0783040"),
+            "DirectWordAddL" => ("22383040D081", "D0B83040"),
+            "DirectWordSubB" => ("123830409001", "90383040"),
+            "DirectWordSubW" => ("323830409041", "90783040"),
+            "DirectWordSubL" => ("223830409081", "90B83040"),
+            "DirectWordAndB" => ("12383040C001", "C0383040"),
+            "DirectWordAndW" => ("32383040C041", "C0783040"),
+            "DirectWordAndL" => ("22383040C081", "C0B83040"),
+            "DirectWordOrB" => ("123830408001", "80383040"),
+            "DirectWordOrW" => ("323830408041", "80783040"),
+            "DirectWordOrL" => ("223830408081", "80B83040"),
+            "DirectWordCmpB" => ("12383040B001", "B0383040"),
+            "DirectWordCmpW" => ("32383040B041", "B0783040"),
+            "DirectWordCmpL" => ("22383040B081", "B0B83040"),
+            "DirectLongAddB" => ("123900008000D001", "D03900008000"),
+            "DirectLongAddW" => ("323900008000D041", "D07900008000"),
+            "DirectLongAddL" => ("223900008000D081", "D0B900008000"),
+            "DirectLongSubB" => ("1239000080009001", "903900008000"),
+            "DirectLongSubW" => ("3239000080009041", "907900008000"),
+            "DirectLongSubL" => ("2239000080009081", "90B900008000"),
+            "DirectLongAndB" => ("123900008000C001", "C03900008000"),
+            "DirectLongAndW" => ("323900008000C041", "C07900008000"),
+            "DirectLongAndL" => ("223900008000C081", "C0B900008000"),
+            "DirectLongOrB" => ("1239000080008001", "803900008000"),
+            "DirectLongOrW" => ("3239000080008041", "807900008000"),
+            "DirectLongOrL" => ("2239000080008081", "80B900008000"),
+            "DirectLongCmpB" => ("123900008000B001", "B03900008000"),
+            "DirectLongCmpW" => ("323900008000B041", "B07900008000"),
+            "DirectLongCmpL" => ("223900008000B081", "B0B900008000"),
+            "DirectIndexAddB" => ("12302000D001", "D0302000"),
+            "DirectIndexAddW" => ("32302000D041", "D0702000"),
+            "DirectIndexAddL" => ("22302000D081", "D0B02000"),
+            "DirectIndexSubB" => ("123020009001", "90302000"),
+            "DirectIndexSubW" => ("323020009041", "90702000"),
+            "DirectIndexSubL" => ("223020009081", "90B02000"),
+            "DirectIndexAndB" => ("12302000C001", "C0302000"),
+            "DirectIndexAndW" => ("32302000C041", "C0702000"),
+            "DirectIndexAndL" => ("22302000C081", "C0B02000"),
+            "DirectIndexOrB" => ("123020008001", "80302000"),
+            "DirectIndexOrW" => ("323020008041", "80702000"),
+            "DirectIndexOrL" => ("223020008081", "80B02000"),
+            "DirectIndexCmpB" => ("12302000B001", "B0302000"),
+            "DirectIndexCmpW" => ("32302000B041", "B0702000"),
+            "DirectIndexCmpL" => ("22302000B081", "B0B02000"),
+            "DirectShortAddB" => ("123900003040D001", "D0383040"),
+            "DirectAluAddB" => ("D03900003040", "D0383040"),
+            "DirectShortAddW" => ("323900003040D041", "D0783040"),
+            "DirectAluAddW" => ("D07900003040", "D0783040"),
+            "DirectShortAddL" => ("223900003040D081", "D0B83040"),
+            "DirectAluAddL" => ("D0B900003040", "D0B83040"),
+            "DirectShortSubB" => ("1239000030409001", "90383040"),
+            "DirectAluSubB" => ("903900003040", "90383040"),
+            "DirectShortSubW" => ("3239000030409041", "90783040"),
+            "DirectAluSubW" => ("907900003040", "90783040"),
+            "DirectShortSubL" => ("2239000030409081", "90B83040"),
+            "DirectAluSubL" => ("90B900003040", "90B83040"),
+            "DirectShortAndB" => ("123900003040C001", "C0383040"),
+            "DirectAluAndB" => ("C03900003040", "C0383040"),
+            "DirectShortAndW" => ("323900003040C041", "C0783040"),
+            "DirectAluAndW" => ("C07900003040", "C0783040"),
+            "DirectShortAndL" => ("223900003040C081", "C0B83040"),
+            "DirectAluAndL" => ("C0B900003040", "C0B83040"),
+            "DirectShortOrB" => ("1239000030408001", "80383040"),
+            "DirectAluOrB" => ("803900003040", "80383040"),
+            "DirectShortOrW" => ("3239000030408041", "80783040"),
+            "DirectAluOrW" => ("807900003040", "80783040"),
+            "DirectShortOrL" => ("2239000030408081", "80B83040"),
+            "DirectAluOrL" => ("80B900003040", "80B83040"),
+            "DirectShortCmpB" => ("123900003040B001", "B0383040"),
+            "DirectAluCmpB" => ("B03900003040", "B0383040"),
+            "DirectShortCmpW" => ("323900003040B041", "B0783040"),
+            "DirectAluCmpW" => ("B07900003040", "B0783040"),
+            "DirectShortCmpL" => ("223900003040B081", "B0B83040"),
+            "DirectAluCmpL" => ("B0B900003040", "B0B83040"),
+            "DirectReadL" => ("203900003040", "20383040"),
+            "DirectLoadBaseL" => ("207900003040", "20783040"),
+            "DirectLoadBaseW" => ("307900003040", "30783040"),
+            "DirectStoreL" => ("23C000003044", "21C03044"),
+            "DirectStoreBaseL" => ("23C800003044", "21C83044"),
+            "DirectStoreBaseW" => ("33C800003044", "31C83044"),
+            "DirectMismatch" => ("22383040D041", "22383040D041"),
+            "DirectLive" => ("22383040D081", "22383040D081"),
+            "DirectReuse" => ("22383040D081B380", "22383040D081B380"),
+            "DirectSelf" => ("22383040D281", "22383040D281"),
+            "DirectLargeImmediate" => ("203C00003040", "203C00003040"),
+            "DirectLargeEA" => ("203900008000", "203900008000"),
+            _ => throw new ArgumentOutOfRangeException(nameof(shape))
+        };
+        if (shape == "DirectLoadBaseW" && target == M68kCpuTarget.M68020) expected = input;
+        CheckSequence(target, model, bytes, cycles, shape, input, expected, scratch: shape != "DirectLive");
+    }
+
+    [Theory]
+    [CpuBudget(14, 48, 14, 11, 14, 6, 14, 6, "NarrowWordSearch")]
+    [CpuBudget(20, 72, 20, 15, 20, 8, 20, 8, "NarrowWordDelayed")]
+    [CpuBudget(14, 48, 14, 11, 14, 6, 14, 6, "NarrowWordMasked")]
+    [CpuBudget(16, 56, 16, 12, 16, 7, 16, 7, "NarrowWordAscending")]
+    [CpuBudget(16, 52, 16, 12, 16, 7, 16, 7, "NarrowWordRetain")]
+    [CpuBudget(16, 56, 16, 12, 16, 7, 16, 7, "NarrowWordOffsetLong")]
+    [CpuBudget(18, 60, 18, 13, 18, 8, 18, 8, "NarrowWordRetainFirst")]
+    [CpuBudget(18, 60, 18, 13, 18, 8, 18, 8, "NarrowWordGapReads")]
+    [CpuBudget(18, 60, 18, 13, 18, 8, 18, 8, "NarrowWordGapRaw")]
+    [CpuBudget(18, 60, 18, 13, 18, 8, 18, 8, "NarrowWordAssigned")]
+    [CpuBudget(18, 64, 18, 13, 18, 6, 18, 6, "NarrowWordLengthMask")]
+    [CpuBudget(18, 60, 18, 13, 18, 8, 18, 8, "NarrowWordObservedAgain")]
+    [CpuBudget(14, 50, 14, 12, 14, 6, 14, 6, "NarrowWordIndexed")]
+    [CpuBudget(12, 44, 12, 11, 12, 6, 12, 6, "NarrowWordPostinc")]
+    [CpuBudget(12, 44, 12, 11, 12, 6, 12, 6, "NarrowWordIndirect")]
+    [CpuBudget(14, 44, 14, 11, 14, 6, 14, 6, "NarrowWordNarrow")]
+    public void NormalizedSearchCounter(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var (input, expected, dead) = shape switch
+        {
+            "NarrowWordSearch" => ("203830447600360020035340D043", "26383044700030035340D043", 8),
+            "NarrowWordDelayed" => ("20383044760036002438304820035340D043D082", "2638304470003003243830485340D043D082", 8),
+            "NarrowWordMasked" => ("2638304402830000FFFF20035340D043", "26383044700030035340D043", 8),
+            "NarrowWordAscending" => ("203830447600360024035E825343D443", "26383044740034035E825343D443", 9),
+            "NarrowWordRetain" => ("203830447600360020035340D043", "203830447600360020035340D043", 0),
+            "NarrowWordOffsetLong" => ("203830447600360020035340D083", "203830447600360020035340D083", 8),
+            "NarrowWordRetainFirst" => ("203830447600360024035E825343D443", "203830447600360024035E825343D443", 8),
+            "NarrowWordGapReads" => ("2038304476003600D88320035340D043", "2038304476003600D88320035340D043", 8),
+            "NarrowWordGapRaw" => ("2038304476003600D88020035340D043", "2038304476003600D88020035340D043", 8),
+            "NarrowWordAssigned" => ("203830447600360024035E825343D443", "203830447600360024035E825343D443", 1),
+            "NarrowWordLengthMask" => ("2638304402830000FFFF20035340D083", "2638304402830000FFFF20035340D083", 8),
+            "NarrowWordObservedAgain" => ("203830447600360020035340D043B780", "203830447600360020035340D043B780", 8),
+            "NarrowWordIndexed" => ("203020007600360020035340D043", "26302000700030035340D043", 8),
+            "NarrowWordPostinc" => ("20187600360020035340D043", "2618700030035340D043", 8),
+            "NarrowWordIndirect" => ("20107600360020035340D043", "2610700030035340D043", 8),
+            "NarrowWordNarrow" => ("303830447600360020035340D043", "76003638304420035340D043", 8),
+            _ => throw new ArgumentOutOfRangeException(nameof(shape))
+        };
+        var a = new M68kAssembler();
+        EmitSequence(a, input);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31,
+            keepLiteral: input == expected, deadData: dead);
+        Assert.Equal(expected + "4E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(12, 54, 12, 11, 12, 4, 12, 4, "NegateShortAddress")]
+    [CpuBudget(12, 54, 12, 12, 12, 4, 12, 4, "NegateShortEntry")]
+    [CpuBudget(12, 54, 12, 12, 12, 4, 12, 4, "NegateNonzero")]
+    [CpuBudget(12, 48, 12, 12, 12, 4, 12, 4, "NegateNarrow")]
+    public void AbsoluteLongNegation(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        EmitSequence(a, "21C03040"); // MOVE.L D0,$3040.W
+        a.EmitWord(shape == "NegateNonzero" ? (ushort)0x7601 : (ushort)0x7600);
+        if (shape == "NegateShortEntry") a.Mark("other_subtract");
+        a.EmitWord(shape == "NegateNarrow" ? (ushort)0x9678 : (ushort)0x96B8);
+        a.EmitWord(0x3040);
+        bool fold = target == M68kCpuTarget.M68020 && shape == "NegateShortAddress";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31,
+            keepLiteral: !fold, sameSize: fold);
+        if (fold) Assert.Equal("21C030402638304044834E75", Convert.ToHexString(code));
+    }
+
+    [Theory]
+    [CpuBudget(10, 36, 10, 8, 10, 4, 10, 4, "AdjustedQuick")]
+    [CpuBudget(10, 44, 10, 9, 10, 4, 10, 4, "AdjustedEight")]
+    [CpuBudget(8, 36, 8, 8, 8, 3, 8, 3, "AdjustedZero")]
+    [CpuBudget(10, 36, 10, 8, 10, 4, 10, 4, "AdjustedWrap")]
+    [CpuBudget(14, 48, 14, 10, 14, 5, 14, 5, "AdjustedWide")]
+    [CpuBudget(14, 56, 14, 11, 14, 5, 14, 5, "AdjustedWideDown")]
+    [CpuBudget(10, 36, 10, 8, 10, 4, 10, 4, "AdjustedHigh")]
+    [CpuBudget(10, 36, 10, 8, 10, 4, 10, 4, "AdjustedLow")]
+    [CpuBudget(16, 48, 16, 11, 16, 5, 16, 5, "AdjustedStride")]
+    [CpuBudget(16, 56, 16, 12, 16, 5, 16, 5, "AdjustedOffsetMin")]
+    [CpuBudget(16, 56, 16, 12, 16, 5, 16, 5, "AdjustedOffsetMax")]
+    [CpuBudget(18, 60, 18, 13, 18, 5, 18, 5, "AdjustedTooWide")]
+    [CpuBudget(12, 44, 12, 10, 12, 4, 12, 4, "AdjustedSameSize")]
+    [CpuBudget(12, 44, 12, 10, 12, 4, 12, 4, "AdjustedBackwards")]
+    [CpuBudget(12, 36, 12, 9, 12, 4, 12, 4, "AdjustedEntry")]
+    [CpuBudget(12, 44, 12, 9, 12, 5, 12, 5, "AdjustedIntervening")]
+    [CpuBudget(14, 44, 14, 10, 14, 5, 14, 5, "AdjustedClobber")]
+    [CpuBudget(14, 48, 14, 12, 14, 5, 14, 5, "AdjustedPostincrement")]
+    [CpuBudget(14, 50, 14, 13, 14, 5, 14, 5, "AdjustedPredecrement")]
+    [CpuBudget(12, 36, 12, 9, 12, 4, 12, 4, "AdjustedOtherEntry")]
+    public void ReuseObservedAddress(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        var (first, use, last, replacement) = shape switch
+        {
+            "AdjustedQuick" => ("347C3020", "220A", "347C3026", "5C8A"),
+            "AdjustedEight" => ("347C3020", "208A", "347C3018", "518A"),
+            "AdjustedZero" => ("347C3020", "228A", "347C3020", ""),
+            "AdjustedWrap" => ("347CFFFC", "220A", "347C0004", "508A"),
+            "AdjustedWide" => ("247C0001FFFC", "5285220A", "247C00020000", "588A"),
+            "AdjustedWideDown" => ("247C0001FFFC", "5285228A", "247C0001FFFB", "538A"),
+            "AdjustedHigh" => ("347C7FFC", "220A", "247C00008000", "588A"),
+            "AdjustedLow" => ("347C8000", "220A", "247CFFFF7FF8", "518A"),
+            "AdjustedStride" => ("247C0001FFFC", "5285220A", "247C00020100", "45EA0104"),
+            "AdjustedOffsetMin" => ("247C0001FFFC", "5285208A", "247C00017FFC", "45EA8000"),
+            "AdjustedOffsetMax" => ("247C0001FFFC", "5285208A", "247C00027FFB", "45EA7FFF"),
+            "AdjustedTooWide" => ("247C0001FFFC", "5285208A", "247C00027FFC", ""),
+            "AdjustedSameSize" => ("347C3020", "208A", "347C302A", ""),
+            "AdjustedBackwards" => ("347C3020", "208A", "347C3017", ""),
+            "AdjustedEntry" => ("347C3020", "220A", "347C3026", ""),
+            "AdjustedIntervening" => ("347C3020", "220A5283", "347C3026", "5C8A"),
+            "AdjustedClobber" => ("347C3020", "D5C0220A", "347C3026", ""),
+            "AdjustedPostincrement" => ("347C3020", "220A241A", "347C3026", ""),
+            "AdjustedPredecrement" => ("347C3020", "220A2422", "347C3026", ""),
+            "AdjustedOtherEntry" => ("347C3020", "220A", "347C3026", ""),
+            _ => throw new ArgumentOutOfRangeException(nameof(shape))
+        };
+        var a = new M68kAssembler();
+        EmitSequence(a, first);
+        if (shape == "AdjustedOtherEntry") a.Mark("other_base");
+        EmitSequence(a, use);
+        if (shape == "AdjustedEntry") a.Mark("other_adjustment");
+        EmitSequence(a, last);
+        bool fold = replacement.Length != 0 || shape == "AdjustedZero";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31,
+            keepLiteral: !fold);
+        if (fold) Assert.Equal(first + use + replacement + "4E75", Convert.ToHexString(code));
     }
 }

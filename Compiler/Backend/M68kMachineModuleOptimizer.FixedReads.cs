@@ -25,18 +25,25 @@ internal static partial class M68kMachineModuleOptimizer
 		// In a conditional loop with a second induction variable,
 		// inlining can displace the decrement into an address register
 		// and add a transfer on every trip.
-		if (loops > 4 || caller.LocalHomes.Count != 0) return false;
+		if (loops > 5 || caller.LocalHomes.Count != 0) return false;
+		// A repeated read used by the condition must stay in the
+		// condition. In a diamond both arms can advance local values.
+		bool diamond = loops == 5 && caller.Blocks.Count == 7;
+		bool threshold = loops == 4 && caller.Blocks.Exists(b => b.LoopDepth == 1 &&
+			b.Instructions.LastOrDefault()?.Operation == M68kMachineOperation.ConditionalBranch &&
+			b.Instructions.Exists(op => op.Operation == M68kMachineOperation.Call));
 		// If both the range check and a failing update leave
 		// the loop, there is no longer an inactive latch path.
 		bool twoExits = caller.Blocks.Count(b => b.LoopDepth == 1 &&
 			b.Successors.Any(id => caller.Blocks.Exists(t => t.Id == id && t.LoopDepth == 0))) == 2;
-		if (site.LoopDepth != 0 && !twoExits) return false;
+		bool local = twoExits || threshold || diamond;
+		if (site.LoopDepth != 0 && !local) return false;
 		return caller.Blocks.All(b => b.LoopDepth == 0 ||
 				b.LoopDepth == 1 && b.Instructions.All(op =>
 					op.Operation is M68kMachineOperation.Add or M68kMachineOperation.Copy or
 						M68kMachineOperation.Constant or
 						M68kMachineOperation.Branch or M68kMachineOperation.ConditionalBranch ||
-						twoExits && (op.Operation is M68kMachineOperation.Subtract or M68kMachineOperation.Xor ||
+						local && (op.Operation is M68kMachineOperation.Subtract or M68kMachineOperation.Xor ||
 							op.Operation == M68kMachineOperation.Call &&
 							(IsFixedAddressRead(op, module) ||
 								op.LogicalCall is { ResolvedTargets: [var callee] } && fixedReads.Contains(callee)))));

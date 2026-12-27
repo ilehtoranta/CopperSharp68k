@@ -127,11 +127,18 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
     {
         foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
             M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
-            // The software product can read the original D6 instead
-            // of a copy in D1. The multiply itself must survive.
-            Assert.Contains(ProductLoop(target, guard).GetInstructionStream(),
-                op => target == M68kCpuTarget.M68000 ? op.Opcode is 0xC0C1 or 0xC0C6 :
-                    op.Opcode is 0x4C01 or 0x4C02);
+        {
+            // A live D1 still needs its index copy. Otherwise the
+            // multiply can read D6 directly, with D0 as its product.
+            var code = ProductLoop(target, guard).GetInstructionStream();
+            if (target == M68kCpuTarget.M68000)
+                Assert.Contains(code, op => op.Opcode == 0xC0C6);
+            else
+            {
+                int source = guard switch { "operation" => 2, "temporary" => 1, _ => 6 };
+                Assert.Contains(code, op => op.Opcode == (0x4C00 | source) && op.ExtensionWord == 0x0800);
+            }
+        }
     }
 
     [Theory]
