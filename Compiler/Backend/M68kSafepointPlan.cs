@@ -75,6 +75,8 @@ internal static class M68kSafepointPlanner
 			}
 			slots.Add(value, slot);
 		}
+		if (safepoints.Any(p => p.LiveReferences.Count > 1))
+			RemoveCoveredCopies(function, safepoints, slots, firstRootSlot);
 		var plan = new M68kSafepointPlan(
 			safepoints,
 			slots,
@@ -82,6 +84,44 @@ internal static class M68kSafepointPlanner
 			slots.Values.Distinct().Count());
 		Verify(function, plan);
 		return plan;
+	}
+
+	// A temporary reference passed to a call need not be published a
+	// second time if an identical source is rooted at every safepoint
+	// where the copy is live. Keep the existing coloring and compact
+	// only entirely vacant slots, leaving the spill area untouched.
+	private static void RemoveCoveredCopies(M68kMachineFunction function, M68kSafepoint[] points,
+		Dictionary<int, int> slots, int firstRootSlot)
+	{
+		var sources = function.Blocks.SelectMany(b => b.Instructions)
+			.Where(i => i.Operation == M68kMachineOperation.Copy && !i.TransportsManagedByrefOwner &&
+				i.Uses is [var input] && i.Definitions is [var output] && Reference(input) && Reference(output))
+			.ToDictionary(i => i.Definitions[0], i => i.Uses[0]);
+		if (sources.Count == 0) return;
+		var redundant = slots.Keys.Where(sources.ContainsKey).ToHashSet();
+		foreach (var point in points)
+			foreach (int value in point.LiveReferences)
+				if (redundant.Contains(value) && !Covered(value, point.LiveReferences))
+					redundant.Remove(value);
+		if (redundant.Count == 0) return;
+
+		foreach (int value in redundant) slots.Remove(value);
+		var order = slots.Values.Distinct().Order().Select((slot, i) => (slot, i))
+			.ToDictionary(p => p.slot, p => firstRootSlot + p.i);
+		foreach (int value in slots.Keys.ToArray()) slots[value] = order[slots[value]];
+		for (int i = 0; i < points.Length; i++)
+			if (points[i].LiveReferences.Overlaps(redundant))
+				points[i] = points[i] with { LiveReferences = points[i].LiveReferences.Except(redundant).ToHashSet() };
+
+		bool Reference(int value) => function.Values[value] is
+			{ IsGcReference: true, Kind: CilStackValueKind.Reference, Width: M68kMachineValueWidth.Long };
+
+		bool Covered(int value, IReadOnlySet<int> live)
+		{
+			while (sources.TryGetValue(value, out value))
+				if (live.Contains(value)) return true;
+			return false;
+		}
 	}
 
 	private static HashSet<int> AnalyzeImmortalReferences(
@@ -390,6 +430,9 @@ internal static class M68kRootSynchronizer
 							current == EmptyRoot,
 						_ => false
 					};
+				var wasClear = instruction.Operation == M68kMachineOperation.RootStore &&
+					instruction.SpillSlotIndex is int destination &&
+					state.TryGetValue(destination, out int before) && before == EmptyRoot;
 				ApplyRootStateTransfer(
 					instruction,
 					state,
@@ -397,7 +440,7 @@ internal static class M68kRootSynchronizer
 					EmptyRoot);
 				if (!redundant)
 				{
-					rewritten.Add(instruction);
+					rewritten.Add(wasClear ? instruction with { RootSlotWasClear = true } : instruction);
 				}
 			}
 			block.Instructions.Clear();

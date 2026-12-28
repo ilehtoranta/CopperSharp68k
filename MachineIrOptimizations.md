@@ -861,6 +861,46 @@ budget on every CPU.
 | 68040 | 72 / 25 → 26 / 12 | 70 / 22 → 36 / 11 | 120 / 41 → 92 / 34 | 4,636 / 2,838 → 4,564 / 2,216 |
 | 68060 | 72 / 25 → 26 / 12 | 70 / 22 → 36 / 11 | 120 / 41 → 92 / 34 | 4,636 / 2,838 → 4,564 / 2,216 |
 
+## Repeated length checks, counted chunks and register tests
+
+A successful checked dereference proves that the same reference is
+non-null through full-width copies. A second length read can reuse the
+first across scalar copies and a private guard. Keep the first fault and
+compare allocations with and without reuse. A temporary copy needs no
+separate GC root when an identical reference covers it at every safepoint.
+A known nonthrowing length read needs no temporary publication. Its
+paired clear can disappear only when all incoming paths left the slot
+empty. Spill roots and managed by-reference owners stay separate.
+
+For a counted chunk, prove that the index starts nonnegative and advances
+by one with the trip counter. The strict signed limit must be the same
+buffer's remaining length, optionally capped by a signed minimum. A
+different buffer, skipped step, larger cap on the wrong branch or
+exception region retains the check. The tests execute valid accesses and
+faulting paths with peephole optimization disabled, bounded and at a
+fixed point.
+
+Late register rewrites share small masks, fold updated indices into
+displacements and preserve full-width index reads, implicit return
+values and live flags. On the 68000, doubling can replace a one-bit left
+shift when the flags agree. An address comparison with zero can use a
+dead caller-scratch data register on that CPU. The later targets can
+test the address register directly with `TST.L` as described in the
+[Motorola programmer’s reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf#page=297).
+
+Each pair gives **code bytes / modeled cycles** from `ebba83b2f` to this
+revision. The two check fixtures use fixed-point optimization.
+`ConsoleIO` has independent limits for the input and EOF paths. All three
+images retain their previous saved-register counts with no spills or
+reloads. Each target runs on its own CPU model.
+
+| CPU | CheckAliases | CheckChunks | ConsoleIO input | ConsoleIO EOF |
+| --- | ---: | ---: | ---: | ---: |
+| 68000 | 2,350 / 14,734 → 2,238 / 13,784 | 3,676 / 28,778 → 3,020 / 23,022 | 4,580 / 26,622 → 4,316 / 20,192 | 4,580 / 14,600 → 4,316 / 10,162 |
+| 68020 | 2,342 / 3,555 → 2,230 / 3,356 | 3,764 / 7,008 → 3,108 / 5,655 | 4,644 / 6,069 → 4,376 / 4,569 | 4,644 / 3,314 → 4,376 / 2,275 |
+| 68040 | 2,338 / 1,352 → 2,226 / 1,287 | 3,666 / 2,683 → 3,004 / 2,215 | 4,564 / 2,216 → 4,304 / 1,586 | 4,564 / 1,251 → 4,304 / 814 |
+| 68060 | 2,338 / 1,352 → 2,226 / 1,287 | 3,666 / 2,683 → 3,004 / 2,215 | 4,564 / 2,216 → 4,304 / 1,586 | 4,564 / 1,251 → 4,304 / 814 |
+
 ## Multiple accumulators, normalized returns and known bits
 
 For a loop with two accumulators feeding a final reduction, the allocator

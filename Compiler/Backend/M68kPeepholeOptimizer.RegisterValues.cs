@@ -7,6 +7,47 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // Compare against a literal zero sets the same NZVC as testing the
+    // whole address. An immediate CMPA.W also compares all 32 bits.
+    private bool TryTestAddressForZero(M68kInstructionDataflow flow)
+    {
+        foreach (var op in ExecutableCandidates(flow))
+        {
+            int word = op.Opcode, reg = word >> 9 & 7;
+            if (!((word & 0xF1FF) == 0xB0FC && op.Length == 4 && op.ExtensionWord == 0 ||
+                  (word & 0xF1FF) == 0xB1FC && op.Length == 6 && op.ExtensionLong == 0) ||
+                !PlainOperand(op) || RisksLoopPadding(op.Offset + op.Length, op.Length - 2)) continue;
+            int test = 0x4A88 | reg; // TST.L An
+            if (_cpu == M68kCpuTarget.M68000)
+            {
+                if (!flow.TryGetFacts(op.Offset, out var facts) || (facts.LiveDataAfter & 3) == 3) continue;
+                test = 0x2008 | reg | (facts.LiveDataAfter & 1) << 9; // MOVE.L An,D0 or D1
+            }
+            _buffer.WriteWord(op.Offset, test);
+            _buffer.RemoveBytes(op.Offset + 2, op.Length - 2);
+            return true;
+        }
+        return false;
+    }
+
+    // On the 68000, register addition costs less than a one-bit left
+    // shift of the same size. ASL and ADD agree on all five flags for
+    // this count. LSL clears V, so a live overflow flag blocks it.
+    private bool TryDoubleInsteadOfShift(M68kInstructionDataflow flow)
+    {
+        if (_cpu != M68kCpuTarget.M68000) return false;
+        foreach (var op in ExecutableCandidates(flow))
+        {
+            int word = op.Opcode, reg = word & 7;
+            if ((word & 0xFF30) != 0xE300 || (word & 0xC0) == 0xC0 ||
+                !PlainOperand(op) || !flow.TryGetFacts(op.Offset, out var facts) ||
+                (word & 8) != 0 && (facts.LiveConditionsAfter & M68kConditionCodeSet.Overflow) != 0) continue;
+            _buffer.WriteWord(op.Offset, 0xD000 | reg << 9 | (word & 0xC0) | reg);
+            return true;
+        }
+        return false;
+    }
+
     // The fallthrough of an unsigned guard can prove that a
     // zero-extension is the original value. Forward it to the result
     // copy when the temporary is dead on both outgoing paths.
@@ -32,7 +73,6 @@ internal sealed partial class M68kPeepholeOptimizer
         uint limit = wide ? compare.ExtensionLong : compare.ExtensionWord;
         uint max = width == 1 ? 255u : 65535u;
         if (limit > max + ((guard.Opcode & 0xFF00) == 0x6400 ? 1u : 0u) ||
-            !wide && (flow.GetDataValueBefore(compare.Offset, input).KnownZeroMask & 0xFFFF0000u) != 0xFFFF0000u ||
             !flow.TryGetFacts(exit, out var other) || !flow.TryGetFacts(copy.Offset, out var result) ||
             ((other.LiveDataBefore | result.LiveDataAfter) & (1 << temp)) != 0 ||
             !CanRewriteRegisterWindow(code, i, i + 2, flow) || !guard.IsDecoded ||
@@ -42,6 +82,13 @@ internal sealed partial class M68kPeepholeOptimizer
             if (code[j].Offset != code[j - 1].Offset + code[j - 1].Length ||
                 flow.PredecessorsOf(j) is not [var prior] || prior != j - 1 ||
                 !HasOnlyLocalEntries(code[j], code, flow.PredecessorsOf(j))) return false;
+
+        // A word comparison proves nothing about bits 16..31. They
+        // can still be forwarded into an isolated byte or word store
+        // when neither the result flags nor a wider use can see them.
+        if (!wide && (flow.GetDataValueBefore(compare.Offset, input).KnownZeroMask & 0xFFFF0000u) != 0xFFFF0000u &&
+            ((result.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
+             !OnlyNarrowStoreFollows(code, i + 4, flow, copy.Opcode >> 9 & 7, width))) return false;
 
         _buffer.WriteWord(copy.Offset, (copy.Opcode & ~7) | input);
         MoveLabelsToOffset(code[i].Offset, compare.Offset, compare.Offset);
@@ -108,12 +155,15 @@ internal sealed partial class M68kPeepholeOptimizer
         var low = code[j];
         var next = code[j + 1];
         if (low.Opcode != (0xC040 | dest << 9 | mask) &&
+            low.Opcode != (0xC080 | dest << 9 | mask) &&
             (low.Opcode != (0x0240 | dest) || low.Length != 4 || low.ExtensionWord != 255) ||
             next.Opcode != (0x303C | mask << 9) || next.Length != 4 ||
             !CanRewriteRegisterWindow(code, i, j + 1, flow) || !flow.TryGetFacts(next.Offset, out var facts))
             return false;
         int at = code[i].Offset, end = next.Offset + 4;
-        if (RisksLoopPadding(end, end - at - 10)) return false;
+        // The long AND sequence saves six bytes. A possible two-byte
+        // alignment pad still leaves a shorter loop body.
+        if (end - at < 16 && RisksLoopPadding(end, end - at - 10)) return false;
         _buffer.WriteWord(copy.Offset, copy.Opcode - 0x2000);
         // MOVE.W sets N from bit 15. Keep that width when N is observed.
         if ((next.ExtensionWord & 0x8000) != 0 && (facts.LiveConditionsAfter & M68kConditionCodeSet.Negative) != 0)

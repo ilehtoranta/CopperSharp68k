@@ -4,6 +4,7 @@
  */
 
 using System.Reflection.Emit;
+using CopperSharp.Compiler.Metadata;
 
 namespace CopperSharp.Compiler.Backend;
 
@@ -111,32 +112,162 @@ internal sealed partial class M68kIntegerRangeAnalysis
 			{ Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long };
 	}
 
-	public void ProveArrayAccesses()
+	private bool IsStringRead(CompilationModule? module, M68kMachineInstruction op, string intrinsic)
+	{
+		if (module == null || op.Operation != M68kMachineOperation.Call ||
+			op.SourceInstruction is not { IsVolatile: false, ConstrainedTypeToken: null } source ||
+			source.OpCode != OpCodes.Callvirt || (op.Origin?.SourceMethod ?? _function.SourceMethod) is not { } caller)
+			return false;
+		source = op.Origin?.SourceInstruction ?? source;
+		return source.OpCode == OpCodes.Callvirt && source.Operand is int token &&
+			module.ResolveMethodToken(token, caller, source.Offset) is { Definition: null } method &&
+			method.ImportName == intrinsic;
+	}
+
+	public void ProveArrayAccesses(CompilationModule? module = null)
 	{
 		if (_function.HasExceptionHandlers) return;
+		Dictionary<int, M68kMachineBlock>? blocks = null;
+		IReadOnlyDictionary<int, HashSet<int>>? dominators = null;
 		foreach (var block in _function.Blocks)
 		{
-			HashSet<(int Array, int Index)>? checkedPairs = null;
+			HashSet<(int Array, int Index, bool Text)>? checkedPairs = null;
 			for (int n = 0; n < block.Instructions.Count; n++)
 			{
 				var op = block.Instructions[n];
-				if (op.Operation is not (M68kMachineOperation.ArrayLoad or M68kMachineOperation.ArrayStore or
-					M68kMachineOperation.ArrayAddress) || op.Uses.Length < 2) continue;
+				if (op.Uses.Length < 2) continue;
+				bool text = op.Operation == M68kMachineOperation.Call;
+				if (text ? op.Uses.Length != 2 || !IsStringRead(module, op, "intrinsic:string-char")
+					: op.Operation is not (M68kMachineOperation.ArrayLoad or M68kMachineOperation.ArrayStore or
+						M68kMachineOperation.ArrayAddress)) continue;
 				int array = Origin(op.Uses[0]), index = Origin(op.Uses[1]);
 				checkedPairs ??= [];
-				if (!checkedPairs.Add((array, index)) || InBounds(array, index, block.Id))
-					block.Instructions[n] = op with { ArrayBoundsProven = true };
+				if (!checkedPairs.Add((array, index, text)) || InBounds(array, index, block.Id, text) ||
+					GuardedAccess(block, index, array, text))
+					block.Instructions[n] = text
+						? op with { ArrayBoundsProven = true, IsSafepoint = false, MayThrow = false }
+						: op with { ArrayBoundsProven = true };
 			}
 		}
 
-		bool InBounds(int array, int index, int blockId)
+		bool IsLength(int value, int array, bool text) =>
+			_definitions.TryGetValue(value, out var length) &&
+			length.Uses is [var owner] && Origin(owner) == array &&
+			(text ? IsStringRead(module, length, "intrinsic:string-length") :
+				length.Operation == M68kMachineOperation.ArrayLoad && length.SourceInstruction?.OpCode == OpCodes.Ldlen);
+
+		// In the first block after a strict test every backedge must have
+		// passed that test. Follow the actual phi inputs, even when a branch
+		// in the loop body splits the update and the latch.
+		bool GuardedAccess(M68kMachineBlock body, int index, int array, bool text)
+		{
+			if (!_phis.ContainsKey(index) || !Int32(index) || body.Id == _function.EntryBlockId ||
+				body.Predecessors is not [var prior]) return false;
+			blocks ??= _function.Blocks.ToDictionary(b => b.Id);
+			var header = blocks[prior];
+			if (header.Id == _function.EntryBlockId || header.Predecessors is not [var a, var b] ||
+				header.Successors is not [var enter, var exit] || enter != body.Id || exit == enter ||
+				!LessThan(header, out int trip, out int bound) ||
+				!header.Phis.Any(p => p.Definition == trip) || !header.Phis.Any(p => p.Definition == index))
+				return false;
+			dominators ??= M68kControlFlowAnalysis.ComputeDominators(_function);
+			if (dominators[a].Contains(body.Id)) (a, b) = (b, a);
+			if (dominators[a].Contains(header.Id) || !dominators[b].Contains(body.Id) ||
+				!Advances(index, a, b, out int start)) return false;
+			if (index == trip)
+				return Literal(start, out int first) && first >= 0 && IsLength(bound, array, text);
+
+			// index == start + trip. A positive trip count cannot exceed
+			// length - start. No signed subtraction or increment can wrap:
+			// the initial index is nonnegative, and an outer loop can only
+			// feed the index left by this very loop back into its entry.
+			if (!Advances(trip, a, b, out int zero) || !Literal(zero, out int initial) || initial != 0 ||
+				!StartsNonnegative(start, index)) return false;
+			if (header.Phis.Find(p => p.Definition == bound) is { } limit)
+			{
+				if (Join(limit.Inputs[b]) != bound) return false;
+				bound = Origin(limit.Inputs[a]);
+			}
+			int remaining = Uncap(bound);
+			return _definitions.TryGetValue(remaining, out var difference) &&
+				difference.Operation == M68kMachineOperation.Subtract && difference.Uses is [var length, var offset] &&
+				Int32(remaining) && Int32(length) && Int32(offset) && Join(offset) == start &&
+				IsLength(Origin(length), array, text);
+		}
+
+		bool Int32(int id) => _function.Values[id] is
+			{ Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long };
+
+		bool LessThan(M68kMachineBlock block, out int left, out int right)
+		{
+			left = right = -1;
+			if (block.Instructions.LastOrDefault() is not
+				{ Operation: M68kMachineOperation.ConditionalBranch, Uses: [var x, var y] } branch ||
+				!Int32(x) || !Int32(y)) return false;
+			left = Origin(x);
+			right = Origin(y);
+			return branch.BranchCondition switch
+			{
+				{ SourceKind: M68kMachineConditionSourceKind.Compare, Condition: M68kCondition.LessThan } => true,
+				null when !branch.ConsumesConditionCodes => branch.SourceInstruction?.OpCode == OpCodes.Blt ||
+					branch.SourceInstruction?.OpCode == OpCodes.Blt_S,
+				_ => false
+			};
+		}
+
+		int Join(int value)
+		{
+			int id = Origin(value);
+			if (Int32(id) && _phis.TryGetValue(id, out var phi) && phi.Inputs.Count == 2)
+			{
+				int first = Origin(phi.Inputs.Values.First());
+				if (phi.Inputs.Values.All(v => Int32(v) && Origin(v) == first)) return first;
+			}
+			return id;
+		}
+
+		bool Advances(int value, int entry, int latch, out int start)
+		{
+			var phi = _phis[value];
+			start = Join(phi.Inputs[entry]);
+			int update = Join(phi.Inputs[latch]);
+			return Int32(start) && Int32(update) && _definitions.TryGetValue(update, out var op) &&
+				op.Operation == M68kMachineOperation.Add && op.Uses is [var x, var y] && Join(x) == value &&
+				Literal(y, out int step) && step == 1;
+		}
+
+		bool StartsNonnegative(int start, int index)
+		{
+			if (Literal(start, out int n)) return n >= 0;
+			return start != index && _phis.TryGetValue(start, out var phi) && phi.Inputs.Count == 2 &&
+				phi.Inputs.Values.All(v => Int32(v) && (Origin(v) == index || Literal(v, out int c) && c >= 0));
+		}
+
+		// Recognize the signed minimum selected by a private diamond.
+		// Both arms must agree with the operands of the comparison.
+		int Uncap(int value)
+		{
+			if (!_phis.TryGetValue(value, out var cap) || cap.Inputs.Count != 2) return value;
+			var arms = cap.Inputs.Keys.ToArray();
+			var first = blocks![arms[0]];
+			var second = blocks[arms[1]];
+			if (first.Id == _function.EntryBlockId || second.Id == _function.EntryBlockId ||
+				first.Predecessors is not [var p] || second.Predecessors is not [var q] || p != q ||
+				blocks[p].Successors is not [var low, var high] || low == high ||
+				!cap.Inputs.TryGetValue(low, out int smaller) || !cap.Inputs.TryGetValue(high, out int larger) ||
+				!LessThan(blocks[p], out int left, out int right) || Origin(smaller) != left ||
+				!Literal(right, out int limit) || !Literal(larger, out int other) || other != limit)
+				return value;
+			return left;
+		}
+
+		bool InBounds(int array, int index, int blockId, bool text)
 		{
 			bool guarded = _unitStrideGuards.TryGetValue(blockId, out var loop) && loop.Index == index;
 			// A successful ldlen in the guard proves non-null too. The strict
 			// comparison leaves room for the increment even at Int32.MaxValue.
-			if (guarded && _definitions.TryGetValue(loop.Limit, out var length) &&
-				length.Operation == M68kMachineOperation.ArrayLoad && length.SourceInstruction?.OpCode == OpCodes.Ldlen &&
-				length.Uses is [var owner] && Origin(owner) == array) return true;
+			if (guarded && IsLength(loop.Limit, array, text)) return true;
+			if (text) return false;
 
 			// Constant propagation can replace ldlen. Recover the exact array
 			// allocation through a loop phi only when the backedge returns it unchanged.

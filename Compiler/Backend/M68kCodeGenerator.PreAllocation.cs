@@ -22,9 +22,12 @@ internal sealed partial class M68kCodeGenerator
 		SelectZeroBranch(machineFunction, ref original);
 		M68kMachineFunction? beforePromotion = null;
 		SelectProtectedLocals(machineFunction, ref beforePromotion);
+		M68kMachineFunction? beforeLengths = null;
+		SelectRepeatedLengths(method, machineFunction, ref beforeLengths);
 		var (allocatedFunction, plans) = Allocate(machineFunction, true);
 		// Compare promotion against the same zero-test and division
 		// choices. A pre-selection fallback alone can hide a new save.
+		PreferLowerPressure(beforeLengths, true);
 		PreferLowerPressure(beforePromotion, true);
 		PreferLowerPressure(original, false);
 		_integerArithmeticPlans = plans;
@@ -154,6 +157,76 @@ internal sealed partial class M68kCodeGenerator
 		};
 		block.Instructions.RemoveAt(at);
 		function.Values.Remove(zero);
+	}
+
+	// A string or array length cannot change on a path consisting
+	// solely of scalar copies and a guard. Keep the first read (and
+	// its null exception) and reuse its result on a private edge.
+	private void SelectRepeatedLengths(CilMethod method, M68kMachineFunction function,
+		ref M68kMachineFunction? original)
+	{
+		if (function.HasExceptionHandlers) return;
+		var reads = function.Blocks.SelectMany(b => b.Instructions).Where(op =>
+			op.Operation is M68kMachineOperation.ArrayLoad or M68kMachineOperation.Call &&
+			op.Uses is [var input] && op.Definitions is [var result] &&
+			!op.ProducesConditionCodes && !op.ConsumesConditionCodes &&
+			function.Values[input] is { Kind: CilStackValueKind.Reference, Width: M68kMachineValueWidth.Long } &&
+			function.Values[result] is { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long } &&
+			op.SourceInstruction is { IsVolatile: false, ConstrainedTypeToken: null } source &&
+			(source.OpCode == OpCodes.Ldlen || source.OpCode == OpCodes.Callvirt) &&
+			IsLengthRead(method, op)).Select(op => op.Id).ToHashSet();
+		if (reads.Count < 2) return;
+		var blocks = function.Blocks.ToDictionary(b => b.Id);
+		var copies = function.Blocks.SelectMany(b => b.Instructions)
+			.Where(op => op.Operation == M68kMachineOperation.Copy && op.Uses is [var input] &&
+				op.Definitions is [var dest] && function.Values[input].Kind == CilStackValueKind.Reference &&
+				function.Values[dest].Kind == CilStackValueKind.Reference)
+			.ToDictionary(op => op.Definitions[0], op => op.Uses[0]);
+
+		int Receiver(M68kMachineInstruction op)
+		{
+			int id = op.Uses[0];
+			while (copies.TryGetValue(id, out int source)) id = source;
+			return id;
+		}
+
+		foreach (var block in function.Blocks)
+		{
+			for (int i = 0; i < block.Instructions.Count; i++)
+			{
+				var op = block.Instructions[i];
+				if (!reads.Contains(op.Id)) continue;
+				var cursor = block;
+				int at = i;
+				for (int remaining = 12; remaining > 0; remaining--)
+				{
+					if (at == 0)
+					{
+						if (cursor != block || block.Id == function.EntryBlockId ||
+							block.Predecessors is not [var prior] || prior == block.Id) break;
+						cursor = blocks[prior];
+						at = cursor.Instructions.Count;
+						if (at == 0) break;
+					}
+					var prev = cursor.Instructions[--at];
+					if (reads.Contains(prev.Id) && prev.Operation == op.Operation && Receiver(prev) == Receiver(op))
+					{
+						original ??= function.CopyForAllocation();
+						block.Instructions[i] = M68kMachineOptimizer.AsCopy(op, prev.Definitions[0]) with
+						{
+							LogicalCall = null,
+							ExactMemoryAccesses = default
+						};
+						reads.Remove(op.Id);
+						break;
+					}
+					if (prev.Operation is not (M68kMachineOperation.Copy or M68kMachineOperation.ConditionalBranch or
+						M68kMachineOperation.Branch or M68kMachineOperation.Convert or M68kMachineOperation.Constant) ||
+						prev.MayThrow || prev.IsSafepoint || prev.MemoryEffect != M68kMachineMemoryEffect.None ||
+						!prev.Clobbers.IsEmpty) break;
+				}
+			}
+		}
 	}
 
 	// A temporary confined to the protected side of a try needs no

@@ -446,9 +446,7 @@ public sealed partial class CompilerExecutionTests
 			// Exercise MC68020 output with the exact MC68020 timing profile.
 			{ M68kCpuTarget.M68020, M68kCpuModel.M68020 },
 			{ M68kCpuTarget.M68040, M68kCpuModel.M68040 },
-			// The emulator has no MC68060 model yet. The compiler intentionally
-			// limits MC68060 output to the integer subset available on MC68040.
-			{ M68kCpuTarget.M68060, M68kCpuModel.M68040 }
+			{ M68kCpuTarget.M68060, M68kCpuModel.M68060 }
 		};
 
 	public static TheoryData<M68kCpuTarget, M68kCpuModel, M68kGcSweepStrategy, bool>
@@ -567,15 +565,9 @@ public sealed partial class CompilerExecutionTests
 				"MultiwordPhiReturnEntry"
 			})
 			{
-				foreach (var (target, model) in new[]
+				foreach (var cpu in CpuTargets)
 				{
-					(M68kCpuTarget.M68000, M68kCpuModel.M68000),
-					(M68kCpuTarget.M68020, M68kCpuModel.M68040),
-					(M68kCpuTarget.M68040, M68kCpuModel.M68040),
-					(M68kCpuTarget.M68060, M68kCpuModel.M68040)
-				})
-				{
-					result.Add(entry, target, model);
+					result.Add(entry, (M68kCpuTarget)cpu[0], (M68kCpuModel)cpu[1]);
 				}
 			}
 			return result;
@@ -657,15 +649,9 @@ public sealed partial class CompilerExecutionTests
 		var result = new TheoryData<string, M68kCpuTarget, M68kCpuModel>();
 		foreach (var entry in entries)
 		{
-			foreach (var (target, model) in new[]
+			foreach (var cpu in CpuTargets)
 			{
-				(M68kCpuTarget.M68000, M68kCpuModel.M68000),
-				(M68kCpuTarget.M68020, M68kCpuModel.M68040),
-				(M68kCpuTarget.M68040, M68kCpuModel.M68040),
-				(M68kCpuTarget.M68060, M68kCpuModel.M68040)
-			})
-			{
-				result.Add(entry, target, model);
+				result.Add(entry, (M68kCpuTarget)cpu[0], (M68kCpuModel)cpu[1]);
 			}
 		}
 		return result;
@@ -686,14 +672,9 @@ public sealed partial class CompilerExecutionTests
 				("NarrowSignedNegateEntry", 120u)
 			})
 			{
-				foreach (var (target, model) in new[]
+				foreach (var cpu in CpuTargets)
 				{
-					(M68kCpuTarget.M68000, M68kCpuModel.M68000),
-					(M68kCpuTarget.M68020, M68kCpuModel.M68040),
-					(M68kCpuTarget.M68040, M68kCpuModel.M68040)
-				})
-				{
-					result.Add(entryPoint, expected, target, model);
+					result.Add(entryPoint, expected, (M68kCpuTarget)cpu[0], (M68kCpuModel)cpu[1]);
 				}
 			}
 
@@ -10681,10 +10662,13 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[MemberData(nameof(CpuTargets))]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 2484, 40, 2426)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 2500, 40, 524)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 2480, 40, 173)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 2480, 40, 173)]
 	public void IffInspectSampleExecutesSuccessAndNestedCleanup(
-		M68kCpuTarget target,
-		M68kCpuModel model)
+		M68kCpuTarget target, M68kCpuModel model, int bytes, int saved,
+		long cycles)
 	{
 		const uint execBase = 0x0000_3000;
 		const uint dosBase = 0x0000_3800;
@@ -10789,6 +10773,8 @@ public sealed partial class CompilerExecutionTests
 			events.Add("free-iff");
 		});
 
+		M68kBudgetChecks.AssertAllocation(result, savedBytes: saved);
+		Assert.InRange(result.Code.Length, 1, bytes);
 		Assert.Equal(
 			(uint)global::Amiga.DOS.RETURN_OK,
 			Execute(
@@ -10800,7 +10786,8 @@ public sealed partial class CompilerExecutionTests
 					state.D[0] = 1;
 					state.A[0] = path;
 				},
-				maxInstructions: 1_000_000));
+				maxInstructions: 1_000_000,
+				afterReturn: state => Assert.InRange(state.Cycles, 1, cycles)));
 		Assert.Equal(["dos.library", "iffparse.library"], openedLibraries);
 		Assert.Equal([iffBase, dosBase], closedLibraries);
 		Assert.Equal(
@@ -11132,10 +11119,13 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[MemberData(nameof(CpuTargets))]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 586, 32, 2272, 2610)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 560, 28, 473, 512)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 560, 28, 184, 186)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 560, 28, 184, 186)]
 	public void PolymorphismSampleExecutesClassAndInterfaceDispatch(
-		M68kCpuTarget target,
-		M68kCpuModel model)
+		M68kCpuTarget target, M68kCpuModel model, int bytes, int saved,
+		long additionCycles, long multiplicationCycles)
 	{
 		var sampleAssembly = Path.Combine(AppContext.BaseDirectory, "Polymorphism.dll");
 		var result = AmigaM68kCompiler.Compile(new M68kCompilationRequest
@@ -11159,13 +11149,16 @@ public sealed partial class CompilerExecutionTests
 			state.D[0] = heap;
 			heap += (size + 3) & ~3u;
 		});
+		M68kBudgetChecks.AssertAllocation(result, savedBytes: saved);
+		Assert.InRange(result.Code.Length, 1, bytes);
 		Assert.Equal(
 			21u,
 			Execute(
 				bus,
 				model,
 				HunkLoadAddress + result.EntryPoint,
-				initialize: state => state.D[0] = 0));
+				initialize: state => state.D[0] = 0,
+				afterReturn: state => Assert.InRange(state.Cycles, 1, additionCycles)));
 
 		bus = CreateHunkBus(result);
 		heap = 0x0001_0000u;
@@ -11181,7 +11174,8 @@ public sealed partial class CompilerExecutionTests
 				bus,
 				model,
 				HunkLoadAddress + result.EntryPoint,
-				initialize: state => state.D[0] = 1));
+				initialize: state => state.D[0] = 1,
+				afterReturn: state => Assert.InRange(state.Cycles, 1, multiplicationCycles)));
 
 		var additionConstructor = Assert.Single(result.Symbols.Where(symbol =>
 			symbol.Name.Contains("PolymorphismExample.Addition::.ctor", StringComparison.Ordinal)));
@@ -11357,10 +11351,10 @@ public sealed partial class CompilerExecutionTests
 
 	[Theory]
 	[Trait("Category", "Benchmark")]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 4580, 184, 26622, 2330, 14600, 1314)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 4644, 180, 6069, 2304, 3314, 1304)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 4564, 180, 2216, 2216, 1251, 1251)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 4564, 180, 2216, 2216, 1251, 1251)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 4316, 184, 20192, 1756, 10162, 916)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 4376, 180, 4569, 1674, 2275, 867)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 4304, 180, 1586, 1586, 814, 814)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 4304, 180, 1586, 1586, 814, 814)]
 	public void ConsoleIoInputAndEofPathsHavePinnedCosts(M68kCpuTarget target, M68kCpuModel model,
 		int bytes, int saved, long inputCycles, int inputInstructions, long eofCycles, int eofInstructions)
 	{
@@ -18242,12 +18236,7 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000)]
-	// Copper68k's exact MC68020 timing profile does not yet cover PEA (A1),
-	// so execute the MC68020-compatible artifact on the MC68040 core.
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68040)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68040)]
+	[MemberData(nameof(CpuTargets))]
 	public void DictionaryStringKeysPreserveOrdinalEqualityAcrossForcedCollection(
 		M68kCpuTarget target,
 		M68kCpuModel model)

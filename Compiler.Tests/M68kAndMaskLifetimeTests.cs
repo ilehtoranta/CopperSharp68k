@@ -13,7 +13,7 @@ public sealed class M68kAndMaskLifetimeTests
     [InlineData(true, true)]
     public void NarrowAndRetainsMaskObservedBeforeOrAfter(bool observeBefore, bool observeAfter)
     {
-        byte[] Build(bool optimize)
+        byte[] Build(M68kCpuTarget target, bool optimize)
         {
             var a = new M68kAssembler();
             a.EmitWord(0x7C00); // MOVEQ #0,D6
@@ -30,18 +30,34 @@ public sealed class M68kAndMaskLifetimeTests
             if (optimize) {
                 var buffer = (M68kAssemblyBuffer)typeof(M68kAssembler)
                     .GetField("_buffer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(a)!;
-                var optimizer = new M68kPeepholeOptimizer(a, buffer, M68kCpuTarget.M68000, M68kClrPolicy.Auto, []);
+                var optimizer = new M68kPeepholeOptimizer(a, buffer, target, M68kClrPolicy.Auto, []);
                 var rewrite = typeof(M68kPeepholeOptimizer).GetMethod("TryNarrowZeroExtendedRegisterAnd",
                     BindingFlags.Instance | BindingFlags.NonPublic)!;
-                Assert.True(rewrite.CreateDelegate<Func<M68kInstructionDataflow, bool>>(optimizer)
-                    (M68kInstructionDataflow.Analyze(a)));
+                var changed = rewrite.CreateDelegate<Func<M68kInstructionDataflow, bool>>(optimizer)
+                    (M68kInstructionDataflow.Analyze(a));
+                // Keeping the literal for another use and replacing AND.L
+                // with ANDI.W would cost two more bytes.
+                Assert.Equal(!observeBefore && !observeAfter, changed);
             }
             return a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
         }
-        foreach (var model in new[] { M68kCpuModel.M68000, M68kCpuModel.M68020 })
-        foreach (uint value in new uint[] { 0, 0x200, 0x240, 0xFFFF })
+        foreach (var (target, model) in new[]
         {
-            string Run(byte[] code)
+            (M68kCpuTarget.M68000, M68kCpuModel.M68000),
+            (M68kCpuTarget.M68020, M68kCpuModel.M68020),
+            (M68kCpuTarget.M68040, M68kCpuModel.M68040),
+            (M68kCpuTarget.M68060, M68kCpuModel.M68060)
+        })
+        {
+            var original = Build(target, false);
+            var optimized = Build(target, true);
+            if (observeBefore || observeAfter) Assert.Equal(original, optimized);
+            else Assert.Equal(original.Length - 4, optimized.Length);
+
+            foreach (uint value in new uint[] { 0, 0x200, 0x240, 0xFFFF })
+                Assert.Equal(Run(original, value), Run(optimized, value));
+
+            string Run(byte[] code, uint value)
             {
                 var bus = new TestBus(0x20000); code.CopyTo(bus.Memory, 0x10000);
                 bus.WriteLong(0x18000, 0x1000);
@@ -52,7 +68,6 @@ public sealed class M68kAndMaskLifetimeTests
                 Assert.Equal(0x1000u, cpu.State.ProgramCounter);
                 return string.Join(",", cpu.State.D) + ":" + cpu.State.StatusRegister;
             }
-            Assert.Equal(Run(Build(false)), Run(Build(true)));
         }
     }
 }

@@ -2114,6 +2114,47 @@ public sealed class M68kRegisterAllocationTests
 		Assert.Equal(2, plan.RootSlotCount);
 	}
 
+	[Theory]
+	[InlineData(false, false)]
+	[InlineData(false, true)]
+	[InlineData(true, false)]
+	[InlineData(true, true)]
+	public void SafepointCoversOnlyReferencesWithALiveSource(bool copyLivesLonger, bool throughIntermediate)
+	{
+		var function = new M68kMachineFunction("root-copies", 0);
+		var block = AddBlock(function, 0, 0);
+		var source = CreateReference(function);
+		var intermediate = throughIntermediate ? CreateReference(function) : source;
+		var copy = CreateReference(function);
+		var other = CreateReference(function);
+		block.Instructions.Add(function.CreateInstruction(
+			M68kMachineOperation.Other, 0, definitions: [source.Id]));
+		if (throughIntermediate)
+			block.Instructions.Add(function.CreateInstruction(
+				M68kMachineOperation.Copy, 1, uses: [source.Id], definitions: [intermediate.Id]));
+		block.Instructions.Add(function.CreateInstruction(
+			M68kMachineOperation.Copy, 2, uses: [intermediate.Id], definitions: [copy.Id]));
+		block.Instructions.Add(function.CreateInstruction(
+			M68kMachineOperation.Other, 3, definitions: [other.Id]));
+		block.Instructions.Add(function.CreateInstruction(
+			M68kMachineOperation.Call, 4, uses: [source.Id, copy.Id, other.Id], isSafepoint: true));
+		block.Instructions.Add(function.CreateInstruction(
+			M68kMachineOperation.Call, 5, uses: [copyLivesLonger ? copy.Id : source.Id], isSafepoint: true));
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Return, 6));
+
+		var live = M68kLivenessAnalysis.AnalyzeInstructions(function, M68kLivenessAnalysis.Analyze(function));
+		var plan = M68kSafepointPlanner.Create(function, live, firstRootSlot: 2);
+		Assert.Equal(copyLivesLonger ? 3 : 2, plan.RootSlotCount);
+		Assert.Equal(Enumerable.Range(2, plan.RootSlotCount), plan.RootSlotByValue.Values.Order());
+		Assert.Contains(source.Id, plan.Safepoints[0].LiveReferences);
+		Assert.Contains(other.Id, plan.Safepoints[0].LiveReferences);
+		Assert.Equal(copyLivesLonger, plan.RootSlotByValue.ContainsKey(copy.Id));
+		Assert.Equal(copyLivesLonger ? copy.Id : source.Id, Assert.Single(plan.Safepoints[1].LiveReferences));
+		M68kRootSynchronizer.Insert(function, plan, live);
+		Assert.Equal(copyLivesLonger, block.Instructions.Any(op =>
+			op.Operation == M68kMachineOperation.RootStore && op.Uses[0] == copy.Id));
+	}
+
 	[Fact]
 	public void SafepointOmitsImmortalLiteralButKeepsHeapReference()
 	{
@@ -2342,6 +2383,54 @@ public sealed class M68kRegisterAllocationTests
 			1,
 			function.Blocks.Sum(block => block.Instructions.Count(
 				static item => item.Operation == M68kMachineOperation.RootClear)));
+	}
+
+	[Theory]
+	[InlineData(false, false)]
+	[InlineData(false, true)]
+	[InlineData(true, false)]
+	[InlineData(true, true)]
+	public void RootStoreNeedsAnEmptySlotOnEveryPredecessor(bool clearRight, bool reverse)
+	{
+		var function = new M68kMachineFunction("root-state-join", 0);
+		var entry = AddBlock(function, 0, 0);
+		var left = AddBlock(function, 1, 10);
+		var right = AddBlock(function, 2, 20);
+		var join = AddBlock(function, 3, 30);
+		Connect(entry, left);
+		Connect(entry, right);
+		Connect(left, join);
+		Connect(right, join);
+		var test = CreateLong(function);
+		entry.Instructions.Add(function.CreateInstruction(
+			M68kMachineOperation.Other, 0, definitions: [test.Id]));
+		entry.Instructions.Add(function.CreateInstruction(
+			M68kMachineOperation.ConditionalBranch, 1, uses: [test.Id]));
+
+		PublishAndRetire(left, 10);
+		if (clearRight) PublishAndRetire(right, 20);
+		left.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Branch, 12));
+		right.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Branch, 22));
+		PublishAndRetire(join, 30);
+		join.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Return, 32));
+		if (reverse) function.Blocks.Reverse();
+
+		var result = M68kRegisterAllocatorPipeline.Run(function);
+		Assert.Equal(1, result.Safepoints.RootSlotCount);
+		Assert.False(Store(left).RootSlotWasClear);
+		Assert.Equal(clearRight, Store(join).RootSlotWasClear);
+
+		void PublishAndRetire(M68kMachineBlock block, int offset)
+		{
+			var value = CreateReference(function);
+			block.Instructions.Add(function.CreateInstruction(
+				M68kMachineOperation.Other, offset, definitions: [value.Id]));
+			block.Instructions.Add(function.CreateInstruction(
+				M68kMachineOperation.Call, offset + 1, uses: [value.Id], isSafepoint: true));
+		}
+
+		static M68kMachineInstruction Store(M68kMachineBlock block) =>
+			Assert.Single(block.Instructions, op => op.Operation == M68kMachineOperation.RootStore);
 	}
 
 	[Fact]

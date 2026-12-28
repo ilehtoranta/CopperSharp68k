@@ -787,9 +787,225 @@ internal sealed partial class M68kPeepholeOptimizer
             if (TryCompareStoredCopy(code, i, flow) || TryForwardGuardedFrameStore(code, i, flow) ||
                 TryCancelNegationBias(code, i, flow) || TryFoldByteExtraction(code, i, flow) ||
                 TryFoldStagedIndexStore(code, i, flow) || TryFoldStagedComparison(code, i, flow) ||
-                TryForwardRangeCheckedValue(code, i, flow)) return true;
+                TryForwardRangeCheckedValue(code, i, flow) || TryReuseStoredFlags(code, i, flow) ||
+                TryFoldGuardedCopyBack(code, i, flow) || TryUseUpdatedIndex(code, i, flow)) return true;
         }
         return false;
+    }
+
+    // MOVE of a register sets N/Z and clears V/C at the moved width.
+    // CMPA of zero tests all 32 bits even with a word immediate. Neither
+    // touches X. Auto-update must not have changed the compared address.
+    private bool TryReuseStoredFlags(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        int move = code[i].Opcode, mode = move >> 6 & 7, source = move & 7;
+        if ((move & 0x30) != 0 || mode == 1) return false;
+        var test = code[i + 1];
+        if ((move & 8) != 0)
+        {
+            if ((move & 0xF000) != 0x2000 || mode is 3 or 4 && (move >> 9 & 7) == source ||
+                !(test.Opcode == (0xB0FC | source << 9) && test.ExtensionWord == 0 ||
+                  test.Opcode == (0xB1FC | source << 9) && test.ExtensionLong == 0 ||
+                  test.Opcode == (0x4A88 | source))) return false;
+        }
+        else
+        {
+            int tst = (move & 0xF000) switch
+            {
+                0x1000 => 0x4A00, 0x3000 => 0x4A40, 0x2000 => 0x4A80, _ => -1
+            };
+            if (test.Opcode != (tst | source)) return false;
+        }
+        if (!CanRewriteRegisterWindow(code, i, i + 1, flow) ||
+            RisksLoopPadding(test.Offset + test.Length, test.Length)) return false;
+        _buffer.RemoveBytes(test.Offset, test.Length);
+        return true;
+    }
+
+    // The old index can be addressed relative to its updated value:
+    // (d,An,old.L*s) == (d-delta*s,An,new.L*s) modulo 2^32. Keep
+    // the update before the memory access, including its X flag.
+    private bool TryUseUpdatedIndex(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        int copy = code[i].Opcode, counter = copy & 7, index = copy >> 9 & 7;
+        if ((copy & 0xF1F8) != 0x2000 || counter == index || i + 2 >= code.Count) return false;
+        int update = code[i + 1].Opcode;
+        if ((update & 0xF0FF) != (0x5080 | counter)) return false;
+        var access = code[i + 2];
+        int op = access.Opcode, extension = access.ExtensionWord;
+        if (access.Length != 4 || (extension & 0xF900) != (index << 12 | 0x800) ||
+            _cpu == M68kCpuTarget.M68000 && (extension & 0x600) != 0 ||
+            !flow.TryGetFacts(access.Offset, out var facts)) return false;
+        int width = DataMoveWidth(op);
+        bool load = width != 0 && (op & 0x38) == 0x30;
+        bool store = (op & 0xF000) is 0x1000 or 0x2000 or 0x3000 &&
+            (op & 0x1F8) == 0x180 && (op & 7) != index;
+        if (!load && !store) return false;
+
+        if ((facts.LiveDataAfter & (1 << index)) != 0)
+        {
+            if (!load || (op >> 9 & 7) != index) return false;
+            if (width < 4 && (i + 3 >= code.Count || code[i + 3].Offset != access.Offset + 4 ||
+                code[i + 3].Opcode != (0x0280 | index) || code[i + 3].ExtensionLong > WidthMask(width) ||
+                !PlainOperand(code[i + 3]))) return false;
+        }
+
+        int delta = (update >> 9 & 7) is 0 ? 8 : update >> 9 & 7;
+        if ((update & 0x100) != 0) delta = -delta;
+        int displacement = unchecked((sbyte)extension) - (delta << (extension >> 9 & 3));
+        if (displacement is < -128 or > 127 || RisksLoopPadding(access.Offset + 4, 2) ||
+            !CanRewriteRegisterWindow(code, i, i + 2, flow)) return false;
+        _buffer.WriteWord(access.Offset + 2, counter << 12 | (extension & 0xE00) | (displacement & 255));
+        MoveLabelsToOffset(code[i].Offset, code[i + 1].Offset, code[i + 1].Offset);
+        _buffer.RemoveBytes(code[i].Offset, 2);
+        return true;
+    }
+
+    // The fallthrough of a range test sometimes copies its operand
+    // back into the original register. Keep the compare in place and
+    // check the width actually consumed by the path after the copy.
+    private bool TryFoldGuardedCopyBack(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 2 >= code.Count) return false;
+        int read = code[i].Opcode, input = read & 7, temp = read >> 9 & 7;
+        int width = DataMoveWidth(read);
+        int mode = read >> 3 & 7;
+        if (width == 0 || mode is not (0 or 2 or 5 or 6)) return false;
+        var cmp = code[i + 1];
+        // A byte sign test may already use the flags from MOVE.B.
+        bool compare = cmp.Kind != M68kInstructionKind.ConditionalBranch;
+        int guard = compare ? i + 2 : i + 1;
+        if (guard + 1 >= code.Count) return false;
+        var branch = code[guard];
+        var copy = code[guard + 1];
+        int written = DataMoveWidth(copy.Opcode);
+        if (mode != 0) input = copy.Opcode >> 9 & 7;
+        if (input == temp || written == 0 || (copy.Opcode & 0x0FFF) != (input << 9 | temp) ||
+            compare && cmp.Opcode != ((width == 1 ? 0x0C00 : width == 2 ? 0x0C40 : 0x0C80) | temp) ||
+            branch.Kind != M68kInstructionKind.ConditionalBranch || !TryGetBranch(branch.Offset, out _) ||
+            branch.TargetOffset is not int exit || exit == copy.Offset + 2 ||
+            !CanRewriteRegisterWindow(code, i, guard - 1, flow) || !PlainOperand(copy) ||
+            !branch.IsDecoded || HasInternalLabel(branch) || _assembler.TryGetInstructionEffects(branch.Offset, out _) ||
+            !flow.TryGetFacts(copy.Offset, out var facts) || !flow.TryGetFacts(exit, out var taken) ||
+            (facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0) return false;
+        for (int j = guard; j <= guard + 1; j++)
+            if (code[j].Offset != code[j - 1].Offset + code[j - 1].Length ||
+                flow.PredecessorsOf(j) is not [var prior] || prior != j - 1 ||
+                !HasOnlyLocalEntries(code[j], code, flow.PredecessorsOf(j))) return false;
+
+        bool lowOnly = (facts.LiveDataAfter & (1 << input)) == 0 ||
+            OnlyNarrowStoreFollows(code, guard + 1, flow, input, width);
+        if (written > width && !lowOnly) return false;
+        if (mode != 0)
+        {
+            // Load directly into the result if the taken path discards it.
+            // Neither the checked register nor the final copy's high bits
+            // may be used. Do not lose an index carried by the temporary.
+            if (written < width || (taken.LiveDataBefore & (1 << input)) != 0 ||
+                mode == 6 && ((code[i].ExtensionWord & 0x100) != 0 || (code[i].ExtensionWord >> 12) == temp) ||
+                RisksLoopPadding(copy.Offset + 2, 2)) return false;
+            if (((taken.LiveDataBefore | facts.LiveDataAfter) & (1 << temp)) != 0 &&
+                !DeadUntilReload(code, i, guard, temp, flow)) return false;
+
+            _buffer.WriteWord(code[i].Offset, (read & 0xF1FF) | input << 9);
+            if (compare) _buffer.WriteWord(cmp.Offset, (cmp.Opcode & ~7) | input);
+            _buffer.RemoveBytes(copy.Offset, 2);
+            return true;
+        }
+
+        bool direct = compare && ((taken.LiveDataBefore | facts.LiveDataAfter) & (1 << temp)) == 0;
+        int clear = lowOnly && width < 4 && (taken.LiveDataBefore & (1 << input)) == 0
+            ? FindInputMask(code, i, flow, input, width) : -1;
+        // A dead word temporary may also have an immediately preceding
+        // zero fill. CMPI overwrites all its flags and reads no high bits.
+        bool zero = direct && i > 0 && code[i - 1].Opcode == (0x7000 | temp << 9) &&
+            CanRewriteRegisterWindow(code, i - 1, i, flow);
+        int saved = (direct ? 4 : 2) + (zero ? 2 : 0) + (clear >= 0 ? 6 : 0);
+        if (RisksLoopPadding(copy.Offset + 2, saved)) return false;
+        _buffer.RemoveBytes(copy.Offset, 2);
+        if (direct)
+        {
+            _buffer.WriteWord(cmp.Offset, (cmp.Opcode & ~7) | input);
+            int start = code[zero ? i - 1 : i].Offset;
+            MoveLabelsToOffset(start, cmp.Offset, cmp.Offset);
+            _buffer.RemoveBytes(start, cmp.Offset - start);
+        }
+        if (clear >= 0) _buffer.RemoveBytes(code[clear].Offset, 6);
+        return true;
+    }
+
+    // Register liveness conservatively reads the old destination at
+    // every partial MOVE. Stop a loop path when it reaches the same
+    // load again, provided nothing in between has read the register.
+    private bool DeadUntilReload(IReadOnlyList<M68kEmittedInstruction> code, int load,
+        int guard, int temp, M68kInstructionDataflow flow)
+    {
+        int budget = 32, bit = 1 << temp;
+        return Target(guard) && Next(guard + 1);
+
+        bool Target(int i) => code[i].TargetOffset is int address &&
+            TryGetInstructionIndex(code, address, out int index) && Dead(index);
+
+        bool Next(int i) => i + 1 < code.Count && code[i].Offset + code[i].Length == code[i + 1].Offset &&
+            Dead(i + 1);
+
+        bool Dead(int i)
+        {
+            if (i == load) return true;
+            var op = code[i];
+            if (--budget < 0 || !flow.TryGetFacts(op.Offset, out var facts)) return false;
+            if ((facts.LiveDataBefore & bit) == 0) return true;
+            if (!op.IsDecoded || facts.Effects.IsBarrier || (facts.Effects.UsesData & bit) != 0 ||
+                _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+            if (op.Kind == M68kInstructionKind.Normal) return Next(i);
+            return op.Kind is M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch &&
+                TryGetBranch(op.Offset, out _) && Target(i) &&
+                (op.Kind == M68kInstructionKind.UnconditionalBranch || Next(i));
+        }
+    }
+
+    // Removing the copy can expose an earlier ANDI.L that only zeroed
+    // bits neither successor consumes. No intervening read may see them.
+    private int FindInputMask(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow, int input, int width)
+    {
+        for (int j = i - 1; j >= 0 && j >= i - 4; j--)
+        {
+            var op = code[j];
+            if (!flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier) break;
+            if (((facts.Effects.DefinesData | facts.Effects.UsesData) & (1 << input)) == 0) continue;
+            if (op.Opcode == (0x0280 | input) && op.Length == 6 &&
+                op.ExtensionLong == (width == 1 ? 255u : 65535u) &&
+                (facts.Effects.WritesConditions & facts.LiveConditionsAfter) == 0 &&
+                CanRewriteRegisterWindow(code, j, i, flow)) return j;
+            break;
+        }
+        return -1;
+    }
+
+    private bool OnlyNarrowStoreFollows(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow, int input, int width)
+    {
+        if (i + 1 >= code.Count || code[i + 1].Offset != code[i].Offset + 2) return false;
+        var next = code[i + 1];
+        if ((next.Opcode & 0xFF00) == 0x6000)
+        {
+            if (next.Kind != M68kInstructionKind.UnconditionalBranch || !TryGetBranch(next.Offset, out _) ||
+                next.TargetOffset is not int target || !TryGetInstructionIndex(code, target, out int index) ||
+                _assembler.TryGetInstructionEffects(next.Offset, out _)) return false;
+            next = code[index];
+        }
+
+        // A brief index is a separate read, possibly at full width.
+        int mode = next.Opcode >> 6 & 7;
+        return (next.Opcode & 63) == input && mode >= 2 &&
+            ((next.Opcode & 0xF000) == 0x1000 || width == 2 && (next.Opcode & 0xF000) == 0x3000) &&
+            (mode != 6 || (next.ExtensionWord >> 12) != input && (next.ExtensionWord & 0x100) == 0) &&
+            PlainOperand(next) && flow.TryGetFacts(next.Offset, out var use) &&
+            (use.LiveDataAfter & (1 << input)) == 0;
     }
 
     // One or both comparison operands can be in registers copied

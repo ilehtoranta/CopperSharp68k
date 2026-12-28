@@ -134,7 +134,7 @@ public sealed class PointerIdentityInliningTests
 	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000)]
 	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020)]
 	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68040)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060)]
 	public void CallsToBothIdenticalPointerHelpersInline(M68kCpuTarget target, M68kCpuModel model)
 	{
 		foreach (var mode in new[] { M68kPeepholeOptimizationMode.Disabled,
@@ -162,7 +162,7 @@ public sealed class PointerIdentityInliningTests
 	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, M68kPeepholeOptimizationMode.Disabled)]
 	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, M68kPeepholeOptimizationMode.FixedPoint)]
 	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, M68kPeepholeOptimizationMode.Disabled)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68040, M68kPeepholeOptimizationMode.FixedPoint)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, M68kPeepholeOptimizationMode.FixedPoint)]
 	public void InlinedPointerPreservesAllBitsAndTheStack(
 		M68kCpuTarget target, M68kCpuModel model, M68kPeepholeOptimizationMode peephole)
 	{

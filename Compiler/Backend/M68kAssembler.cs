@@ -197,6 +197,7 @@ internal sealed partial class M68kAssembler
 		new(0xFFF8, 0x4A00, static opcode => "tst.b\td" + (opcode & 7)),
 		new(0xFFF8, 0x4A40, static opcode => "tst.w\td" + (opcode & 7)),
 		new(0xFFF8, 0x4A80, static opcode => "tst.l\td" + (opcode & 7)),
+		new(0xFFF8, 0x4A88, static opcode => "tst.l\ta" + (opcode & 7)),
 		new(0xFFFF, 0x42A7, static _ => "clr.l\t-(a7)"),
 		new(0xFFF8, 0x4290, static opcode => "clr.l\t(a" + (opcode & 7) + ")"),
 		new(0xFFF8, 0x4880, static opcode => "ext.w\td" + (opcode & 7)),

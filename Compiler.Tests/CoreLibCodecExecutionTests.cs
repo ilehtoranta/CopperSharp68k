@@ -16,11 +16,11 @@ public sealed partial class CompilerExecutionTests
 		{ M68kCpuTarget.M68000, M68kCpuModel.M68000, M68kPeepholeOptimizationMode.FixedPoint },
 		{ M68kCpuTarget.M68020, M68kCpuModel.M68020, M68kPeepholeOptimizationMode.FixedPoint },
 		{ M68kCpuTarget.M68040, M68kCpuModel.M68040, M68kPeepholeOptimizationMode.FixedPoint },
-		{ M68kCpuTarget.M68060, M68kCpuModel.M68040, M68kPeepholeOptimizationMode.FixedPoint },
+		{ M68kCpuTarget.M68060, M68kCpuModel.M68060, M68kPeepholeOptimizationMode.FixedPoint },
 		{ M68kCpuTarget.M68000, M68kCpuModel.M68000, M68kPeepholeOptimizationMode.Disabled },
 		{ M68kCpuTarget.M68020, M68kCpuModel.M68020, M68kPeepholeOptimizationMode.Disabled },
 		{ M68kCpuTarget.M68040, M68kCpuModel.M68040, M68kPeepholeOptimizationMode.Disabled },
-		{ M68kCpuTarget.M68060, M68kCpuModel.M68040, M68kPeepholeOptimizationMode.Disabled }
+		{ M68kCpuTarget.M68060, M68kCpuModel.M68060, M68kPeepholeOptimizationMode.Disabled }
 	};
 
 	[Theory, MemberData(nameof(CpuTargets))]

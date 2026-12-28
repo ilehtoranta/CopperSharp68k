@@ -449,6 +449,9 @@ internal sealed record M68kMachineInstruction(
 {
 	public M68kMachineBulkCopy? BulkCopy { get; init; }
 
+	// Set by root synchronization at stores with a known empty slot.
+	public bool RootSlotWasClear { get; init; }
+
 	// Proven on the normal path before register allocation and spill rewriting.
 	public bool ArrayBoundsProven { get; init; }
 	public bool DivisorKnownNonZero { get; init; }

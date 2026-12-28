@@ -35,6 +35,37 @@ public sealed class M68kRangeSelectionTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData(nameof(RangeFixture.ChunkedText), true)]
+    [InlineData(nameof(RangeFixture.ChunkedArray), true)]
+    [InlineData(nameof(RangeFixture.SumText), true)]
+    [InlineData(nameof(RangeFixture.OtherString), false)]
+    [InlineData(nameof(RangeFixture.Overshoot), false)]
+    [InlineData(nameof(RangeFixture.SkipIndex), false)]
+    [InlineData(nameof(RangeFixture.NegativeStart), false)]
+    [InlineData(nameof(RangeFixture.LongerArray), false)]
+    public void CountedAccessRequiresTheSameBufferAndUnitStep(string entry, bool proven)
+    {
+        using var module = new CompilationModule(typeof(RangeFixture).Assembly.Location);
+        var cil = module.ResolveEntryPoint(typeof(RangeFixture).FullName + "::" + entry);
+        foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+            M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+        {
+            var f = CilMachineIrBuilder.Build(cil, module, target);
+            M68kMachineOptimizer.Run(f, target);
+            M68kMachineArithmeticOptimizer.Run(f, target, module);
+            var access = Assert.Single(f.Blocks.SelectMany(b => b.Instructions),
+                op => op.Operation is M68kMachineOperation.ArrayLoad or M68kMachineOperation.Call &&
+                    op.Uses.Length == 2);
+            Assert.Equal(proven, access.ArrayBoundsProven);
+            if (proven && access.Operation == M68kMachineOperation.Call)
+            {
+                Assert.False(access.MayThrow);
+                Assert.False(access.IsSafepoint);
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(nameof(RangeFixture.ArrayLoop), false, true)]
     [InlineData(nameof(RangeFixture.OtherArray), false, true)]
     [InlineData(nameof(RangeFixture.OtherArray), true, false)]
@@ -284,20 +315,43 @@ public sealed partial class CompilerExecutionTests
     [Theory]
     [CpuBudget(1608, 8342, 1566, 1842, 1564, 710, 1564, 710, M68kPeepholeOptimizationMode.Disabled)]
     [CpuBudget(1576, 8288, 1534, 1824, 1530, 708, 1530, 708, M68kPeepholeOptimizationMode.Bounded)]
-    [CpuBudget(1548, 8184, 1518, 1813, 1510, 702, 1510, 702, M68kPeepholeOptimizationMode.FixedPoint)]
+    [CpuBudget(1536, 8098, 1504, 1803, 1498, 702, 1498, 702, M68kPeepholeOptimizationMode.FixedPoint)]
     public void ArrayRangeChecksPreserveExceptions(M68kCpuTarget target, M68kCpuModel model,
-        int bytes, int cycles, M68kPeepholeOptimizationMode mode)
+        int bytes, int cycles, M68kPeepholeOptimizationMode mode) =>
+        AssertRangeExecution(target, model, bytes, cycles, mode, nameof(RangeFixture.CheckBounds),
+            target == M68kCpuTarget.M68000 ? 4 : 0, 31u);
+
+    [Theory]
+    [CpuBudget(2386, 14194, 2382, 3450, 2380, 1313, 2380, 1313, M68kPeepholeOptimizationMode.Disabled)]
+    [CpuBudget(2348, 14044, 2348, 3412, 2346, 1304, 2346, 1304, M68kPeepholeOptimizationMode.Bounded)]
+    [CpuBudget(2238, 13784, 2230, 3356, 2226, 1287, 2226, 1287, M68kPeepholeOptimizationMode.FixedPoint)]
+    public void CheckedReferenceCopiesPreserveExceptions(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, M68kPeepholeOptimizationMode mode) =>
+        AssertRangeExecution(target, model, bytes, cycles, mode, nameof(RangeFixture.CheckAliases),
+            8, 1023u);
+
+    [Theory]
+    [CpuBudget(3242, 24342, 3320, 5862, 3218, 2321, 3218, 2321, M68kPeepholeOptimizationMode.Disabled)]
+    [CpuBudget(3174, 24018, 3252, 5791, 3154, 2300, 3154, 2300, M68kPeepholeOptimizationMode.Bounded)]
+    [CpuBudget(3020, 23022, 3108, 5655, 3004, 2215, 3004, 2215, M68kPeepholeOptimizationMode.FixedPoint)]
+    public void ChunkedAccessPreservesExceptions(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, M68kPeepholeOptimizationMode mode) =>
+        AssertRangeExecution(target, model, bytes, cycles, mode, nameof(RangeFixture.CheckChunks),
+            88, 4095u);
+
+    private void AssertRangeExecution(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        M68kPeepholeOptimizationMode mode, string entry, int saved, uint expected)
     {
         var image = Compile(target, M68kOutputFormat.Hunk,
-            typeof(RangeFixture).FullName + "::" + nameof(RangeFixture.CheckBounds),
+            typeof(RangeFixture).FullName + "::" + entry,
             imports: new Dictionary<string, uint> { [M68kRuntimeImports.Allocate] = 0x2800 },
             peepholeOptimization: mode);
-        M68kBudgetChecks.AssertAllocation(image, savedBytes: target == M68kCpuTarget.M68000 ? 4 : 0);
+        M68kBudgetChecks.AssertAllocation(image, savedBytes: saved);
         Assert.InRange(image.Code.Length, 1, bytes);
         var bus = CreateHunkBus(image);
         _ = RegisterBumpAllocator(bus, 0x2800);
         long elapsed = 0;
-        Assert.Equal(31u, Execute(bus, model, HunkLoadAddress + image.EntryPoint,
+        Assert.Equal(expected, Execute(bus, model, HunkLoadAddress + image.EntryPoint,
             afterReturn: state => elapsed = state.Cycles));
         Assert.InRange(elapsed, 1, cycles);
     }
@@ -316,6 +370,180 @@ public static class RangeFixture
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int OversizeArray() => new int[0x3FFFFFFD].Length;
+
+    public static int CheckAliases()
+    {
+        int result = 0;
+        var data = new int[2];
+        data[1] = 7;
+        if (ReadText("abc", 1) == 200) result |= 1;
+        if (ReadText("abc", 3) == 3) result |= 2;
+        if (SelectLength(data, null!, false) == 4) result |= 4;
+        if (ReadElement(data, 1) == 9) result |= 8;
+        try { _ = ReadText(null!, -1); } catch (NullReferenceException) { result |= 16; }
+        try { _ = ReadText("ab", -1); } catch (IndexOutOfRangeException) { result |= 32; }
+        try { _ = SelectLength(data, null!, true); } catch (NullReferenceException) { result |= 64; }
+        try { _ = ReadElement(null!, 1); } catch (NullReferenceException) { result |= 128; }
+        try { _ = ReadElement(data, 2); } catch (IndexOutOfRangeException) { result |= 256; }
+        var box = new Box { Data = data };
+        try { _ = Replace(box, null!); } catch (NullReferenceException) { result |= 512; }
+        return result;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ReadText(string value, int start)
+    {
+        int sum = 0;
+        for (int i = start; i < value.Length; i++) sum += value[i];
+        return sum + value.Length;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ReadElement(int[] data, int index) => data.Length + data[index];
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int SelectLength(int[] first, int[] second, bool replace)
+    {
+        int length = first.Length;
+        var selected = replace ? second : first;
+        return length + selected.Length;
+    }
+
+    private sealed class Box
+    {
+        public int[] Data = null!;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Replace(Box box, int[] next)
+    {
+        int length = box.Data.Length;
+        box.Data = next;
+        return length + box.Data.Length;
+    }
+
+    public static int CheckChunks()
+    {
+        int result = 0;
+        var values = new int[5];
+        values[0] = 3;
+        values[4] = 9;
+        if (ChunkedText("ABCDE") == 335) result |= 1;
+        if (ChunkedText("") == 0) result |= 2;
+        if (ChunkedText("A\u0101\u0102Z") == 281) result |= 4;
+        if (ChunkedArray(values) == 12) result |= 8;
+        if (SumText("abc") == 294) result |= 16;
+        try { _ = ChunkedText(null!); } catch (NullReferenceException) { result |= 32; }
+        try { _ = OtherString("abc", "ab"); } catch (IndexOutOfRangeException) { result |= 64; }
+        try { _ = OtherString("a", null!); } catch (NullReferenceException) { result |= 128; }
+        try { _ = Overshoot("abc"); } catch (IndexOutOfRangeException) { result |= 256; }
+        try { _ = SkipIndex("abcd"); } catch (IndexOutOfRangeException) { result |= 512; }
+        try { _ = NegativeStart("a", -1); } catch (IndexOutOfRangeException) { result |= 1024; }
+        try { _ = LongerArray(values); } catch (IndexOutOfRangeException) { result |= 2048; }
+        return result;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int ChunkedText(string value)
+    {
+        int index = 0, sum = 0;
+        while (index < value.Length)
+        {
+            int left = value.Length - index;
+            int count = left < 3 ? left : 3;
+            for (int i = 0; i < count; i++)
+            {
+                int c = value[index++];
+                sum += c > 255 ? '?' : c;
+            }
+        }
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int ChunkedArray(int[] data)
+    {
+        int index = 0, sum = 0;
+        while (index < data.Length)
+        {
+            int left = data.Length - index;
+            int count = left < 2 ? left : 2;
+            for (int i = 0; i < count; i++) sum += data[index++];
+        }
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int SumText(string text)
+    {
+        int sum = 0;
+        for (int i = 0; i < text.Length; i++) sum += text[i];
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int OtherString(string limit, string data)
+    {
+        int sum = 0;
+        for (int i = 0; i < limit.Length; i++) sum += data[i];
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int Overshoot(string value)
+    {
+        int index = 0, sum = 0;
+        while (index < value.Length)
+        {
+            int left = value.Length - index;
+            int count = left < 3 ? left : 4;
+            for (int i = 0; i < count; i++) sum += value[index++];
+        }
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int SkipIndex(string value)
+    {
+        int index = 0, sum = 0;
+        while (index < value.Length)
+        {
+            int left = value.Length - index;
+            int count = left < 3 ? left : 3;
+            for (int i = 0; i < count; i++)
+            {
+                sum += value[index];
+                index += 2;
+            }
+        }
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int NegativeStart(string value, int index)
+    {
+        int sum = 0;
+        while (index < value.Length)
+        {
+            int left = value.Length - index;
+            int count = left < 3 ? left : 3;
+            for (int i = 0; i < count; i++) sum += value[index++];
+        }
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static int LongerArray(int[] data)
+    {
+        int index = 0, sum = 0;
+        while (index < data.Length)
+        {
+            int left = data.Length - index + 1;
+            int count = left < 2 ? left : 2;
+            for (int i = 0; i < count; i++) sum += data[index++];
+        }
+        return sum;
+    }
 
     public static int CheckBounds()
     {

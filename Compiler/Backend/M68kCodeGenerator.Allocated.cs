@@ -257,7 +257,7 @@ internal sealed partial class M68kCodeGenerator
 		}
 		var nonNullBlockEntries = CreateAllocatedNonNullBlockEntryFacts(
 			method,
-			allocated);
+			allocated, out var nonNullTransfers);
 		var naturalLoops = M68kLoopFootprintAnalysis.Discover(allocated.Function);
 		RecordAllocatedLoopLayouts(method, allocated, naturalLoops);
 		// The former self-jump had no padding. Keep that size budget for
@@ -343,8 +343,9 @@ internal sealed partial class M68kCodeGenerator
 				// a preceding branch really prevents fallthrough.
 				_isolatedCatchReturns.Add((AllocatedBlockLabel(method, block.Id), end, afterReturn));
 			}
-			foreach (var instruction in block.Instructions)
+			for (int pos = 0; pos < block.Instructions.Count; pos++)
 			{
+				var instruction = block.Instructions[pos];
 				if (ilLabelPlan.InstructionOffsets.TryGetValue(
 						instruction.Id,
 						out var instructionOffset))
@@ -358,6 +359,14 @@ internal sealed partial class M68kCodeGenerator
 					EmitConstantSwitch(method, allocated, constantSwitch);
 					continue;
 				}
+				if (instruction.Operation == M68kMachineOperation.RootStore && SkipLengthRoot(method, block, pos))
+				{
+					// When the incoming slot was already clear the entire
+					// publication pair has no observable effect.
+					if (instruction.RootSlotWasClear)
+						_allocatedSuppressedInstructions.Add(block.Instructions[pos + 2].Id);
+					continue;
+				}
 				if (_allocatedSuppressedInstructions.Contains(instruction.Id))
 				{
 					// Suppressed entry arguments and their canonical copies were
@@ -366,11 +375,7 @@ internal sealed partial class M68kCodeGenerator
 					// facts loses properties such as the inherent non-nullness of a
 					// managed by-reference argument and emits a redundant fatal check
 					// at its first use.
-					_allocatedKnownNonNullValues.UnionWith(
-						GetAllocatedNonNullTransferValues(
-							method,
-							allocated,
-							instruction));
+					_allocatedKnownNonNullValues.UnionWith(nonNullTransfers[instruction.Id]);
 					PropagateAllocatedNonNullCopy(
 						instruction,
 						_allocatedKnownNonNullValues);
@@ -392,11 +397,7 @@ internal sealed partial class M68kCodeGenerator
 					savedBytes,
 					nextBlockId);
 				if (IsEmittingVolatileAccess) EmitVolatileSynchronization();
-				_allocatedKnownNonNullValues.UnionWith(
-					GetAllocatedNonNullTransferValues(
-						method,
-						allocated,
-						instruction));
+				_allocatedKnownNonNullValues.UnionWith(nonNullTransfers[instruction.Id]);
 				PropagateAllocatedNonNullCopy(
 					instruction,
 					_allocatedKnownNonNullValues);
@@ -4640,6 +4641,31 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.Mark(success);
 	}
 
+	// A proven non-null length intrinsic emits one header read. It
+	// cannot reach the collector or throw. An adjacent clear still
+	// retires any old reference in this slot on the normal path.
+	private bool SkipLengthRoot(CilMethod method, M68kMachineBlock block, int i)
+	{
+		var ops = block.Instructions;
+		if (i + 2 >= ops.Count || ops[i].Uses is not [var receiver] ||
+			ops[i].SpillSlotIndex is not int slot || !_allocatedKnownNonNullValues.Contains(receiver) ||
+			ops[i + 2].Operation != M68kMachineOperation.RootClear ||
+			ops[i + 2].SpillSlotIndex != slot) return false;
+		var read = ops[i + 1];
+		if (read.Uses is not [var value] || value != receiver || read.Definitions.Length != 1 ||
+			_allocatedSuppressedInstructions.Contains(read.Id) || read.StackVarargsRegister != null ||
+			read.SourceInstruction is not { IsVolatile: false }) return false;
+		return IsLengthRead(method, read);
+	}
+
+	private bool IsLengthRead(CilMethod method, M68kMachineInstruction read)
+	{
+		var source = read.SourceInstruction!;
+		return read.Operation == M68kMachineOperation.ArrayLoad && source.OpCode == OpCodes.Ldlen ||
+			read.Operation == M68kMachineOperation.Call && source.OpCode == OpCodes.Callvirt &&
+			ResolveAllocatedMachineMethod(method, read) is { Definition: null, ImportName: "intrinsic:string-length" };
+	}
+
 	private void EmitAllocatedArrayLength(
 		M68kAllocatedFunction allocated,
 		M68kMachineInstruction instruction)
@@ -4904,7 +4930,8 @@ internal sealed partial class M68kCodeGenerator
 
 	private IReadOnlyDictionary<int, HashSet<int>> CreateAllocatedNonNullBlockEntryFacts(
 		CilMethod method,
-		M68kAllocatedFunction allocated)
+		M68kAllocatedFunction allocated,
+		out IReadOnlyDictionary<int, int[]> transfers)
 	{
 		var function = allocated.Function;
 		var copySources = function.Blocks
@@ -4916,8 +4943,29 @@ internal sealed partial class M68kCodeGenerator
 		// incoming facts. Resolve them once while retaining every ordered copy
 		// propagation, edge transfer and fixed-point visit below.
 		var generated = function.Blocks.SelectMany(static block => block.Instructions)
-			.ToDictionary(static instruction => instruction.Id,
-				instruction => GetAllocatedNonNullTransferValues(method, allocated, instruction).ToArray());
+			.ToDictionary(static instruction => instruction.Id, instruction => ProvenValues(instruction).ToArray());
+		transfers = generated;
+
+		// A successful dereference proves the receiver and the original
+		// reference copied into it. Only follow full-width reference copies.
+		// A reloaded field, a conversion or a phi needs its own proof.
+		IEnumerable<int> ProvenValues(M68kMachineInstruction instruction)
+		{
+			foreach (int value in GetAllocatedNonNullTransferValues(method, allocated, instruction))
+			{
+				yield return value;
+				int current = value;
+				while (function.Values[current] is
+					{ Kind: CilStackValueKind.Reference, Width: M68kMachineValueWidth.Long } &&
+					copySources.TryGetValue(current, out int source) && function.Values[source] is
+					{ Kind: CilStackValueKind.Reference, Width: M68kMachineValueWidth.Long })
+				{
+					yield return source;
+					current = source;
+				}
+			}
+		}
+
 		var edgeGenerated = new Dictionary<(int, int), int[]>();
 		var edgeValues = new HashSet<int>();
 		foreach (var block in function.Blocks)

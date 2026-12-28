@@ -2896,7 +2896,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(10, 36, 6, 8, 6, 3, 6, 3, "LoadedRight17", "7211E088E088E288", "721142404840E248", "7211E2A8", "7211E2A8", false)]
     [CpuBudget(10, 42, 6, 8, 6, 3, 6, 3, "LoadedSigned19", "7213E080E080E680", "7213484048C0E680", "7213E2A0", "7213E2A0", false)]
     [CpuBudget(10, 50, 6, 9, 6, 3, 6, 3, "LoadedLeft23", "7217E188E188EF88", "721748404240EF88", "7217E3A8", "7217E3A8", false)]
-    [CpuBudget(6, 50, 6, 12, 6, 3, 6, 3, "ScratchAslOverflow", "E180E380", "E180E380", "E180E380", "E180E380", true)]
+    [CpuBudget(6, 48, 6, 12, 6, 3, 6, 3, "ScratchAslOverflow", "E180E380", "E180D080", "E180E380", "E180E380", true)]
     [CpuBudget(6, 46, 6, 8, 6, 3, 6, 3, "ScratchWordRight10", "E048E448", "720AE268", "E048E448", "E048E448", true)]
     [CpuBudget(6, 50, 6, 8, 6, 3, 6, 3, "ScratchWordSigned12", "E040E840", "720CE260", "720CE260", "E040E840", true)]
     [CpuBudget(6, 56, 6, 9, 6, 3, 6, 3, "ScratchWordLeft15", "E148EF48", "720FE368", "720FE368", "E148EF48", true)]
@@ -3458,7 +3458,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(28, 1688, 22, 271, 24, 125, 24, 125, "IndexedOtherStep")]
     [CpuBudget(28, 3328, 22, 531, 24, 245, 24, 245, "IndexedOtherSum")]
     [CpuBudget(28, 3328, 22, 531, 24, 245, 24, 245, "IndexedInterior")]
-    [CpuBudget(28, 3248, 26, 731, 28, 325, 28, 325, "IndexedBadScale")]
+    [CpuBudget(28, 3168, 26, 731, 28, 325, 28, 325, "IndexedBadScale")]
     [CpuBudget(24, 38, 20, 10, 20, 5, 20, 5, "IndexedEmpty")]
     [CpuBudget(26, 3164, 22, 531, 22, 286, 22, 286, "IndexedLiveLimit")]
     public void StreamFixedIndexStoresWithoutReorderingWrites(M68kCpuTarget target, M68kCpuModel model,
@@ -3496,13 +3496,16 @@ public sealed partial class M68kLoadedCopyTests
         a.EmitBranch(M68kCondition.True, loop);
         a.Mark(exit);
         bool fold = shape is "IndexedPositive" or "IndexedZero" or "IndexedNegative" or "IndexedSmall";
+        bool doubled = target == M68kCpuTarget.M68000 && shape == "IndexedBadScale";
         bool x = shape == "IndexedLiveX";
         int dead = (shape == "IndexedLiveScale" ? 0 : 4) | (shape == "IndexedLiveLimit" ? 0 : 8);
         var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, shape != "IndexedLiveStep",
             x ? M68kConditionCodeSet.Extend : M68kConditionCodeSet.None, x ? 16 : 0,
             deadBase: shape != "IndexedLiveBase", deadData: dead,
-            sameSize: target == M68kCpuTarget.M68020 && shape is "IndexedPositive" or "IndexedNegative",
-            keepLiteral: !fold && shape != "IndexedEmpty");
+            sameSize: doubled || target == M68kCpuTarget.M68020 && shape is "IndexedPositive" or "IndexedNegative",
+            keepLiteral: !fold && !doubled && shape != "IndexedEmpty");
+        if (doubled)
+            Assert.Equal("700072000C81000000286C0E2401D4822381280CD081528160EA4E75", Convert.ToHexString(code));
         if (shape == "IndexedEmpty")
         {
             Assert.Contains(a.GetInstructionStream(), op => op.Opcode == 0x4A81);

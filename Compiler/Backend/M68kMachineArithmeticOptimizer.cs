@@ -78,7 +78,7 @@ internal static partial class M68kMachineArithmeticOptimizer
 		M68kMachineOptimizer.FoldFixedSum(function, cpu);
 		M68kMachineOptimizer.FoldTerminalProgression(function);
 		var ranges = new M68kIntegerRangeAnalysis(function);
-		ranges.ProveArrayAccesses();
+		ranges.ProveArrayAccesses(module);
 		M68kKnownBits? known = null;
 		foreach (var block in function.Blocks)
 		{

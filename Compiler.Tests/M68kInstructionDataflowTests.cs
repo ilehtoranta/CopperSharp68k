@@ -698,8 +698,12 @@ public sealed class M68kInstructionDataflowTests
 		return assembler;
 	}
 
-	[Fact]
-	public void CallReturnNullFactDoesNotApplyToSavedReceiver()
+	[Theory]
+	[InlineData(M68kCpuTarget.M68000)]
+	[InlineData(M68kCpuTarget.M68020)]
+	[InlineData(M68kCpuTarget.M68040)]
+	[InlineData(M68kCpuTarget.M68060)]
+	public void CallReturnNullFactDoesNotApplyToSavedReceiver(M68kCpuTarget target)
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x204E); // MOVEA.L A6,A0 receiver.
@@ -717,10 +721,12 @@ public sealed class M68kInstructionDataflowTests
 		assembler.EmitWord(0x702A);
 		assembler.EmitWord(0x4E75);
 
-		assembler.OptimizeForCpu(M68kCpuTarget.M68000,
+		assembler.OptimizeForCpu(target,
 			peepholeOptimization: M68kPeepholeOptimizationMode.FixedPoint);
 
-		Assert.Equal(2, assembler.GetInstructionStream().Count(i => i.Opcode == 0xB0FC));
+		// The return value and the reloaded receiver each need their own test.
+		int test = target == M68kCpuTarget.M68000 ? 0x2008 : 0x4A88;
+		Assert.Equal(2, assembler.GetInstructionStream().Count(i => i.Opcode == test));
 	}
 
 	[Fact]
@@ -4501,8 +4507,10 @@ public sealed class M68kInstructionDataflowTests
 		Assert.Contains("andi.l\t#$0000FFFF,d7", assembly, StringComparison.Ordinal);
 	}
 
-	[Fact]
-	public void RemovesWordNormalizationObservedOnlyByTerminalWordStore()
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void RemovesWordNormalizationObservedOnlyByTerminalWordStore(bool overwrite)
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x0280); // ANDI.L #$FFFF,D0
@@ -4511,11 +4519,18 @@ public sealed class M68kInstructionDataflowTests
 		assembler.EmitLong(0x00DFF000);
 		assembler.EmitWord(0x3140); // MOVE.W D0,150(A0)
 		assembler.EmitWord(150);
+		if (overwrite) assembler.EmitWord(0x7001); // Kill the D0 result.
 		assembler.EmitWord(0x4E75); // RTS
 
 		assembler.OptimizeForM68000();
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
+		if (!overwrite)
+		{
+			Assert.Contains("andi.l\t#$0000FFFF,d0", assembly, StringComparison.Ordinal);
+			Assert.Contains("move.w\td0,150(a0)", assembly, StringComparison.Ordinal);
+			return;
+		}
 		Assert.DoesNotContain("andi.l\t#$0000FFFF,d0", assembly, StringComparison.Ordinal);
 		Assert.Contains("move.w\td0,150(a0)", assembly, StringComparison.Ordinal);
 	}
@@ -4582,8 +4597,10 @@ public sealed class M68kInstructionDataflowTests
 		Assert.Contains("and.w\td0,d2", assembly, StringComparison.Ordinal);
 	}
 
-	[Fact]
-	public void FoldsLongMaskToWordWhenDestinationUpperWordIsKnownZero()
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void FoldsLongMaskToWordWhenDestinationUpperWordIsKnownZero(bool overwrite)
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x7400); // MOVEQ #0,D2
@@ -4592,11 +4609,18 @@ public sealed class M68kInstructionDataflowTests
 		assembler.EmitLong(0x00007FFF);
 		assembler.EmitWord(0xC480); // AND.L D0,D2
 		assembler.EmitWord(0xD282); // ADD.L D2,D1 observes canonical long result
+		if (overwrite) assembler.EmitWord(0x7001); // Kill the D0 result.
 		assembler.EmitWord(0x4E75); // RTS
 
 		assembler.OptimizeForM68000();
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
+		if (!overwrite)
+		{
+			Assert.Contains("move.l\t#$00007FFF,d0", assembly, StringComparison.Ordinal);
+			Assert.Contains("and.l\td0,d2", assembly, StringComparison.Ordinal);
+			return;
+		}
 		Assert.Contains("andi.w\t#$7FFF,d2", assembly, StringComparison.Ordinal);
 		Assert.DoesNotContain("move.l\t#$00007FFF", assembly, StringComparison.Ordinal);
 	}
@@ -5726,8 +5750,10 @@ public sealed class M68kInstructionDataflowTests
 		Assert.Contains("move.w\td1,d6", assembly, StringComparison.Ordinal);
 	}
 
-	[Fact]
-	public void RemovesUnobservedUpperWordClearBeforeMaskedWordStore()
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void RemovesUnobservedUpperWordClearBeforeMaskedWordStore(bool overwrite)
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x7000); // MOVEQ #0,D0
@@ -5738,11 +5764,18 @@ public sealed class M68kInstructionDataflowTests
 		assembler.EmitWord(0x8000);
 		assembler.EmitWord(0x33C0); // MOVE.W D0,$00DFF09E
 		assembler.EmitLong(0x00DFF09E);
+		if (overwrite) assembler.EmitWord(0x7001); // Kill the D0 result.
 		assembler.EmitWord(0x4E75); // RTS
 
 		assembler.OptimizeForM68000();
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
+		if (!overwrite)
+		{
+			Assert.Contains("moveq\t#0,d0", assembly, StringComparison.Ordinal);
+			Assert.Contains("move.w\td0,$00DFF09E", assembly, StringComparison.Ordinal);
+			return;
+		}
 		Assert.DoesNotContain("moveq\t#0,d0", assembly, StringComparison.Ordinal);
 		Assert.Contains("move.w\td3,d0", assembly, StringComparison.Ordinal);
 		Assert.Contains("move.w\td0,$00DFF09E", assembly, StringComparison.Ordinal);

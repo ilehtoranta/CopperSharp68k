@@ -338,7 +338,10 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 						TryFoldIndexExpressions(dataflow) ||
 						TryFoldAllocatedOperands(dataflow) ||
 						TryForwardFieldResult(dataflow) ||
-						TryFoldLateRegisterUses(dataflow);
+						TryFoldLateRegisterUses(dataflow) ||
+						TryNarrowLogicalImmediate(dataflow, useRanges: true) ||
+						TryDoubleInsteadOfShift(dataflow) ||
+						TryTestAddressForZero(dataflow);
 				}
 			}
 			finally
@@ -7287,18 +7290,17 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				(mask.Opcode & 7) != destination ||
 				(set.Opcode & 0xFFF8) != 0x0040 || set.Length != 4 ||
 				(set.Opcode & 7) != destination ||
+				(copy.Opcode & 7) == destination ||
+				!UsesLowWordOnly(store, destination) ||
 				!dataflow.TryGetFacts(store.Offset, out var storeFacts) ||
-				(storeFacts.Effects.UsesData & (1 << destination)) == 0 ||
-				(storeFacts.Effects.DefinesData & (1 << destination)) != 0 ||
-				store.Length < 4 ||
-				instructions.Skip(index + 1).Take(4)
-					.Any(instruction => IsReferencedLabelAt(instruction.Offset)))
+				(storeFacts.LiveDataAfter & (1 << destination)) != 0 ||
+				!CanRewriteRegisterWindow(instructions, index, index + 4, dataflow))
 			{
 				continue;
 			}
 
-			// Every use after the word copy is word-sized. The copy overwrites the
-			// clear's flags, and the upper word is never observed before the store.
+			// The copy overwrites the clear's flags. Both the address
+			// and all subsequent users must be independent of the high word.
 			_buffer.RemoveBytes(clear.Offset, clear.Length);
 			return true;
 		}
@@ -9025,6 +9027,15 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		return false;
 	}
 
+	// An indexed word store may read the entire source register
+	// again as a long index. Leave full extension formats alone.
+	private static bool MayReadHighIndex(int extension, int register) =>
+		(extension & 0x100) != 0 || (extension & 0xF800) == (0x0800 | register << 12);
+
+	private static bool UsesLowWordOnly(M68kEmittedInstruction move, int source) =>
+		(move.Opcode & 0xF03F) == (0x3000 | source) &&
+		((move.Opcode >> 6 & 7) != 6 || !MayReadHighIndex(move.ExtensionWord, source));
+
 	private bool TryRemoveTerminalWordStoreNormalization(
 		M68kInstructionDataflow dataflow)
 	{
@@ -9055,17 +9066,13 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 					break;
 				}
 
-				var isLowWordMove =
-					(next.Opcode & 0xF000) == 0x3000 &&
-					((next.Opcode >> 3) & 7) == 0 &&
-					(next.Opcode & 7) == register;
-				if (isLowWordMove)
+				if (UsesLowWordOnly(next, register))
 				{
-					if (!IsDataRegisterReadBeforeOverwrite(
-							instructions,
-							nextIndex + 1,
-							register,
-							dataflow))
+					// MOVEA.W consumes a word but leaves the mask's flags intact.
+					if ((facts.LiveDataAfter & registerMask) == 0 &&
+						((next.Opcode >> 6 & 7) != 1 ||
+							(facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) == 0) &&
+						CanRewriteRegisterWindow(instructions, index, nextIndex, dataflow))
 					{
 						_buffer.RemoveBytes(mask.Offset, mask.Length);
 						return true;
@@ -9278,53 +9285,52 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		return true;
 	}
 
-	private bool TryNarrowLogicalImmediate(M68kInstructionDataflow dataflow)
+	private bool TryNarrowLogicalImmediate(M68kInstructionDataflow dataflow, bool useRanges = false)
 	{
-		foreach (var instruction in dataflow.Instructions)
+		var code = dataflow.Instructions;
+		for (int i = 0; i < code.Count; i++)
 		{
-			if (!dataflow.TryGetFacts(instruction.Offset, out var facts) ||
-				(facts.LiveConditionsAfter & (M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero)) !=
-				M68kConditionCodeSet.None ||
-				instruction.Length < 6 ||
-				HasInternalLabel(instruction) || HasAddressFixup(instruction) ||
-				_assembler.TryGetInstructionEffects(instruction.Offset, out _) ||
-				!TryReadLong(instruction.Offset + 2, out var immediate))
+			var op = code[i];
+			int operation = op.Opcode & 0xFFF8;
+			if (op.Length != 6 || operation is not (0x0280 or 0x0080 or 0x0A80) ||
+				!PlainOperand(op) || !dataflow.TryGetFacts(op.Offset, out var facts)) continue;
+			int reg = op.Opcode & 7;
+			uint immediate = op.ExtensionLong;
+			bool and = operation == 0x0280;
+			uint cleared = and ? ~immediate & 0xFFFF0000u : 0;
+			if (!and && (immediate & 0xFFFF0000u) != 0) continue;
+			var live = facts.LiveConditionsAfter & (M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero);
+			if (cleared != 0 || live != 0)
 			{
-				continue;
+				// Normally combine mask chains and reuse flags first. On the
+				// 68000, keeping a zero-filled word load and ANDI.W beats a
+				// partial word load and ANDI.L by four cycles at equal size.
+				if (!useRanges && (_cpu != M68kCpuTarget.M68000 || !and || i == 0 ||
+					(code[i - 1].Opcode & 0xFFC0) != (0x3000 | reg << 9))) continue;
+				if (!HasOnlyLocalEntries(op, code, dataflow.PredecessorsOf(i)) ||
+					RisksLoopPadding(op.Offset + 6, 2)) continue;
+				uint zero = dataflow.GetDataValueBefore(op.Offset, reg).KnownZeroMask;
+				if ((cleared & ~zero) != 0 || !useRanges && (zero | immediate) == uint.MaxValue) continue;
+				// With a zero high word, both tests of Z agree. If N is
+				// live, bit 15 must also be clear after the operation.
+				if (live != 0 && (zero & 0xFFFF0000u) != 0xFFFF0000u) continue;
+				uint possible = and ? immediate & ~zero : immediate | ~zero;
+				if ((live & M68kConditionCodeSet.Negative) != 0 && (possible & 0x8000) != 0) continue;
 			}
 
-			var opcode = instruction.Opcode;
-			var dataRegister = opcode & 7;
-			ushort wordOpcode;
-			if ((opcode & 0xFFF8) == 0x0280 && (immediate & 0xFFFF0000u) == 0xFFFF0000u)
+			if (and && (immediate & 0xFFFF) == 0)
 			{
-				if (immediate == 0xFFFF0000u)
-				{
-					// Keep the high word. CLR.W preserves X and clears V/C just like ANDI.L.
-					_buffer.WriteWord(instruction.Offset, (ushort)(0x4240 | dataRegister));
-					_buffer.RemoveBytes(instruction.Offset + 2, 4);
-					return true;
-				}
-				wordOpcode = (ushort)(0x0240 | dataRegister); // ANDI.L -> ANDI.W
-			}
-			else if ((opcode & 0xFFF8) == 0x0080 && (immediate & 0xFFFF0000u) == 0)
-			{
-				wordOpcode = (ushort)(0x0040 | dataRegister); // ORI.L -> ORI.W
-			}
-			else if ((opcode & 0xFFF8) == 0x0A80 && (immediate & 0xFFFF0000u) == 0)
-			{
-				wordOpcode = (ushort)(0x0A40 | dataRegister); // EORI.L -> EORI.W
+				// CLR.W preserves X and clears V/C just like ANDI.L.
+				_buffer.WriteWord(op.Offset, 0x4240 | reg);
+				_buffer.RemoveBytes(op.Offset + 2, 4);
 			}
 			else
 			{
-				continue;
+				_buffer.WriteWord(op.Offset, op.Opcode - 0x40); // long to word
+				_buffer.RemoveBytes(op.Offset + 2, 2);
 			}
-
-			_buffer.WriteWord(instruction.Offset, wordOpcode);
-			_buffer.RemoveBytes(instruction.Offset + 2, 2);
 			return true;
 		}
-
 		return false;
 	}
 
@@ -9477,85 +9483,77 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		return false;
 	}
 
-	private bool TryNarrowZeroExtendedRegisterAnd(
-		M68kInstructionDataflow dataflow)
+	private bool TryNarrowZeroExtendedRegisterAnd(M68kInstructionDataflow flow)
 	{
-		var instructions = dataflow.Instructions;
-		for (var index = 0; index < instructions.Count; index++)
+		var code = flow.Instructions;
+		// Each immediate costs two extra bytes. The entire source
+		// definition must disappear to pay for every replacement.
+		Span<int> uses = stackalloc int[3];
+		for (int i = 0; i + 1 < code.Count; i++)
 		{
-			var instruction = instructions[index];
-			if ((instruction.Opcode & 0xF1F8) != 0xC080 ||
-				instruction.Length != 2 ||
-				IsReferencedLabelAt(instruction.Offset))
-			{
-				continue;
-			}
+			var def = code[i];
+			if ((def.Opcode & 0xE1FF) != 0x203C || def.Length is not (4 or 6)) continue;
+			uint mask = def.Length == 6 ? def.ExtensionLong : def.ExtensionWord;
+			if (mask > 0x7FFF || IsReferencedLabelAt(def.Offset) ||
+				!flow.TryGetFacts(def.Offset, out var origin) ||
+				(origin.Effects.WritesConditions & origin.LiveConditionsAfter) != 0) continue;
 
-			var source = instruction.Opcode & 7;
-			var destination = instruction.Opcode >> 9 & 7;
-			var destinationRange = dataflow.GetDataValueBefore(
-				instruction.Offset,
-				destination);
-			var definitionIndex = -1;
-			uint mask = 0;
-			for (var candidateIndex = index - 1; candidateIndex >= 0; candidateIndex--)
+			int source = def.Opcode >> 9 & 7, bit = 1 << source, count = 0;
+			for (int j = i + 1; j < code.Count && count * 2 < def.Length; j++)
 			{
-				var candidate = instructions[candidateIndex];
-				if (!dataflow.TryGetFacts(candidate.Offset, out var candidateFacts) ||
-					candidateFacts.Effects.IsBarrier)
-				{
+				var op = code[j];
+				if (op.Kind != M68kInstructionKind.Normal || !flow.TryGetFacts(op.Offset, out var facts) ||
+					facts.Effects.IsBarrier || (facts.Effects.DefinesData & bit) != 0) break;
+				if ((facts.Effects.UsesData & bit) == 0) continue;
+
+				// With the high word zero and the sign bit of the mask clear,
+				// the word operation preserves the entire result and NZVC.
+				int dest = op.Opcode >> 9 & 7;
+				if ((op.Opcode & 0xF1FF) != (0xC080 | source) || op.Length != 2 || dest == source ||
+					(flow.GetDataValueBefore(op.Offset, dest).KnownZeroMask & 0xFFFF0000u) != 0xFFFF0000u)
 					break;
-				}
-				if ((candidateFacts.Effects.DefinesData & (1 << source)) == 0)
-				{
-					continue;
-				}
-				if ((candidate.Opcode & 0xF1FF) == 0x203C && candidate.Length == 6)
-				{
-					mask = candidate.ExtensionLong;
-					definitionIndex = candidateIndex;
-				}
-				else if ((candidate.Opcode & 0xF1FF) == 0x303C && candidate.Length == 4)
-				{
-					mask = candidate.ExtensionWord;
-					definitionIndex = candidateIndex;
-				}
-				break;
-			}
-			if (definitionIndex < 0 || mask > 0x7FFF ||
-				(destinationRange.KnownZeroMask & 0xFFFF0000u) != 0xFFFF0000u)
-			{
-				continue;
-			}
+				uses[count++] = j;
+				if ((facts.LiveDataAfter & bit) != 0) continue;
+				// Equal-sized pairs and triples break even on the 68020.
+				// A word definition may also keep an earlier mask live.
+				if (_cpu == M68kCpuTarget.M68020 && count * 2 == def.Length &&
+					(def.Length != 4 || !FreesPriorMask(i, source)) ||
+					!CanRewriteRegisterWindow(code, i, j, flow) ||
+					count > 1 && RisksLoopPadding(op.Offset + 2, def.Length - 2 * count)) break;
 
-			// With a zero upper destination word and a clear mask sign bit, word
-			// and long AND produce the same 32-bit value and N/Z/V/C flags.
-			_buffer.InsertBytes(instruction.Offset + 2, 2, shiftBoundaryLabels: true, shiftBoundaryAnchors: true);
-			_buffer.WriteWord(
-				instruction.Offset,
-				0x0240 | destination); // ANDI.W #mask,Dn
-			_buffer.WriteWord(instruction.Offset + 2, (ushort)mask);
-			var definition = instructions[definitionIndex];
-			// Adjacency only makes the definition's flags dead. Its data value
-			// may still feed a following comparison (e.g. DMA-enable masks).
-			// A nonadjacent definition can also have earlier consumers.
-			if (!IsReferencedLabelAt(definition.Offset) &&
-				!instructions.Skip(definitionIndex + 1).Take(index - definitionIndex - 1)
-					.Any(item => IsReferencedLabelAt(item.Offset) ||
-						!dataflow.TryGetFacts(item.Offset, out var facts) ||
-						(facts.Effects.UsesData & (1 << source)) != 0) &&
-				!IsDataRegisterReadBeforeOverwrite(instructions, index + 1, source, dataflow) &&
-				(definitionIndex == index - 1 ||
-				 dataflow.TryGetFacts(definition.Offset, out var definitionFacts) &&
-				 (definitionFacts.Effects.WritesConditions &
-				  definitionFacts.LiveConditionsAfter) == 0))
-			{
-				_buffer.RemoveBytes(definition.Offset, definition.Length);
+				for (int n = count - 1; n >= 0; n--)
+				{
+					var use = code[uses[n]];
+					_buffer.InsertBytes(use.Offset + 2, 2, shiftBoundaryLabels: true, shiftBoundaryAnchors: true);
+					_buffer.WriteWord(use.Offset, 0x0240 | (use.Opcode >> 9 & 7));
+					_buffer.WriteWord(use.Offset + 2, (ushort)mask);
+				}
+				_buffer.RemoveBytes(def.Offset, def.Length);
+				return true;
 			}
-			return true;
 		}
-
 		return false;
+
+		bool FreesPriorMask(int current, int source)
+		{
+			int bit = 1 << source;
+			bool used = false;
+			for (int k = current - 1; k >= 0; k--)
+			{
+				var op = code[k];
+				if (!flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier) break;
+				if ((facts.Effects.DefinesData & bit) != 0)
+					return used && op.Opcode == (0x203C | source << 9) && op.ExtensionLong <= 0x7FFF &&
+						(facts.LiveConditionsAfter & facts.Effects.WritesConditions) == 0 &&
+						!IsReferencedLabelAt(op.Offset) && CanRewriteRegisterWindow(code, k, current, flow);
+				if ((facts.Effects.UsesData & bit) == 0) continue;
+				if (used || (op.Opcode & 0xF1FF) != (0xC080 | source) ||
+					(flow.GetDataValueBefore(op.Offset, op.Opcode >> 9 & 7).KnownZeroMask & 0xFFFF0000u) != 0xFFFF0000u)
+					break;
+				used = true;
+			}
+			return false;
+		}
 	}
 
 	private static bool IsDataRegisterUpperWordObservedBeforeOverwrite(
@@ -9594,8 +9592,15 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				wordBinaryFamily is 0x8040 or 0x9040 or 0xC040 or 0xD040 &&
 				((instruction.Opcode >> 9) & 7) == register;
 			var isWordImmediateDestination =
-				(instruction.Opcode & 0xFFC0) is 0x0040 or 0x0240 or 0x0A40 &&
+				(instruction.Opcode & 0xFFF8) is 0x0040 or 0x0240 or 0x0A40 &&
 				(instruction.Opcode & 7) == register;
+			// A word source or destination does not bound the width
+			// of a second use in an effective address.
+			if (isWordMoveSource && !UsesLowWordOnly(instruction, register) ||
+				(isWordMoveDestination || isWordBinaryDestination) &&
+				((instruction.Opcode >> 3 & 7) == 6 || (instruction.Opcode & 63) == 59) &&
+				MayReadHighIndex(instruction.ExtensionWord, register)) return true;
+
 			if (isWordMoveSource ||
 				isWordMoveDestination ||
 				isWordBinaryDestination ||

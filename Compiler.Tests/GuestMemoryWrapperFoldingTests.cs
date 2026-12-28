@@ -20,7 +20,7 @@ public sealed class GuestMemoryWrapperFoldingTests
 			{ M68kCpuTarget.M68000, M68kCpuModel.M68000 },
 			{ M68kCpuTarget.M68020, M68kCpuModel.M68020 },
 			{ M68kCpuTarget.M68040, M68kCpuModel.M68040 },
-			{ M68kCpuTarget.M68060, M68kCpuModel.M68040 }
+			{ M68kCpuTarget.M68060, M68kCpuModel.M68060 }
 		};
 
 	[Theory]

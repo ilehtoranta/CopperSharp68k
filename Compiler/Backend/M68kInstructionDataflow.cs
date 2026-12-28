@@ -832,6 +832,14 @@ internal sealed class M68kInstructionDataflow
 				return;
 			}
 
+			if ((opcode & 0xFFF8) == 0x4A88)
+			{
+				UseAddress(opcode & 7);
+				WriteMoveConditions();
+				_canRemoveWhenOutputsDead = true;
+				return;
+			}
+
 			if ((opcode & 0xFFC0) is 0x4A80 or 0x4A40 or 0x4A00 &&
 				((opcode & 63) < 8 || (opcode & 63) is >= 16 and <= 57))
 			{
