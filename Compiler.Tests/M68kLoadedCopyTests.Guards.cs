@@ -873,4 +873,39 @@ public sealed partial class M68kLoadedCopyTests
         string expected = target != M68kCpuTarget.M68000 ? "4A8A" : dead == 1 ? "200A" : "220A";
         Assert.EndsWith(expected + "4E75", Convert.ToHexString(code));
     }
+
+    [Theory]
+    [CpuBudget(32, 240, 32, 63, 32, 29, 32, 29, "PadSelectBoth")]
+    [CpuBudget(32, 240, 32, 69, 32, 29, 32, 29, "PadSelectExport")]
+    [CpuBudget(32, 240, 32, 69, 32, 29, 32, 29, "PadSelectReturn")]
+    [CpuBudget(36, 264, 36, 75, 36, 32, 36, 32, "PadSelectExit")]
+    public void MovePaddingOnlyWithPrivateSelectorTargets(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        const string body = "method:pad:BB1", head = "method:pad:BB2", test = "method:pad:BB3", join = "method:pad:BB4";
+        var a = new M68kAssembler();
+        EmitSequence(a, "72037600");
+        a.EmitBranch(M68kCondition.True, test);
+        a.Mark(body);
+        EmitSequence(a, "343038000C420100"); // MOVE.W (A0,D3.L),D2 / CMPI.W #256,D2
+        a.EmitBranch(M68kCondition.CarrySet, shape == "PadSelectExit" ? head : join);
+        a.EmitWord(0x743F);
+        a.Mark(join);
+        if (shape == "PadSelectExport") a.Mark("public:alternate");
+        if (shape == "PadSelectReturn") a.MarkReturnAddress("generated:unwind_site:1");
+        // A branch across the header alignment stays word-sized.
+        if (shape == "PadSelectExit") a.EmitWord(0x2800);
+        a.EmitWord(0x5280);
+        a.Mark(head);
+        a.RequestLongAlignment(head);
+        a.EmitWord(0x5483);
+        a.Mark(test);
+        a.EmitDbra(1, body);
+        bool moved = target == M68kCpuTarget.M68020 && shape == "PadSelectBoth";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.All, 31, sameSize: moved, keepLiteral: !moved);
+        Assert.Equal(0, a.Labels[head] & 3);
+        Assert.Equal(0x4E, code[moved ? a.Labels[body] - 2 : a.Labels[head] - 2]);
+        Assert.Equal(0x71, code[moved ? a.Labels[body] - 1 : a.Labels[head] - 1]);
+    }
 }

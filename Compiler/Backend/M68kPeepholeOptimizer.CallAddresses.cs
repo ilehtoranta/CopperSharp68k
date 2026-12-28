@@ -7,6 +7,117 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // Keep the address dependency during cursor selection. Late copy
+    // and address folding can see that SUBA.L An,An sets An to zero.
+    // SUBA.W would sign-extend the low word instead.
+    private bool ClearsAddress(M68kEmittedInstruction op, int reg) =>
+        reg != 7 && op.Opcode == (0x91C8 | reg << 9 | reg) && PlainOperand(op);
+
+    private bool AddressClearedBeforeUse(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow, int reg)
+    {
+        for (int p = i + 1; p < code.Count && p <= i + 5; p++)
+        {
+            var op = code[p];
+            if (op.Offset != code[p - 1].Offset + code[p - 1].Length || !PlainOperand(op) ||
+                !flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier) return false;
+            if (ClearsAddress(op, reg)) return true;
+            if (((facts.Effects.UsesAddress | facts.Effects.DefinesAddress) & (1 << reg)) != 0) return false;
+        }
+        return false;
+    }
+
+    // An SP-relative buffer can be written through SP directly. Follow
+    // both sides of each join and loop edge, including the path after a
+    // call which re-establishes the base. The live range must contain
+    // only fixed or brief indexed stores and no stack adjustments.
+    private bool TryUseStackBase(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        int reg = code[i].Opcode >> 9 & 7, mask = 1 << reg;
+        if (reg > 1 || (code[i].Opcode & 0xF1FF) is not (0x41D7 or 0x204F) ||
+            !flow.TryGetFacts(code[i].Offset, out var initial) || (initial.LiveAddressAfter & mask) == 0)
+            return false;
+        var pending = new Stack<int>();
+        var seen = new HashSet<int>();
+        var loads = new List<int>();
+        var stores = new List<(int At, int Word)>();
+        bool indexed = false;
+        pending.Push(i);
+        while (pending.TryPop(out int n))
+        {
+            if (!seen.Add(n)) continue;
+            var op = code[n];
+            if (seen.Count > 96 || !op.IsDecoded || HasInternalLabel(op) ||
+                _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                !flow.TryGetFacts(op.Offset, out var facts)) return false;
+            var e = facts.Effects;
+            if (e.IsBarrier || op.Kind == M68kInstructionKind.Normal && e.StackDelta != 0 ||
+                (e.DefinesAddress & 128) != 0) return false;
+            if ((e.DefinesAddress & mask) != 0)
+            {
+                if (op.Length != 2 || !PlainOperand(op) ||
+                    (op.Opcode & 0xF1FF) is not (0x41D7 or 0x204F) ||
+                    _assembler.HasRequestedAlignmentInRange(op.Offset, op.Offset + 2) ||
+                    _assembler.HasReturnAddressInRange(op.Offset, op.Offset + 2) ||
+                    !CanFoldAcrossUnreferencedIlLabels(op.Offset, op.Offset + 2)) return false;
+                loads.Add(op.Offset);
+            }
+            else
+            {
+                var incoming = flow.PredecessorsOf(n);
+                if (n == 0 || incoming.Count == 0 || incoming.Any(p => p >= code.Count) ||
+                    !HasOnlyLocalEntries(op, code, incoming, generatedMarker: "generated:allocated_nonnull:",
+                        afterRaise: code[n - 1] is { Kind: M68kInstructionKind.Call, IsNonReturning: true } call &&
+                            call.Offset + call.Length == op.Offset))
+                    return false;
+                foreach (int p in incoming)
+                {
+                    if (code[p].Offset + code[p].Length != op.Offset && code[p].TargetOffset != op.Offset)
+                        return false;
+                    pending.Push(p);
+                }
+                if ((e.UsesAddress & mask) != 0)
+                {
+                    int word = op.Opcode, mode, replacement;
+                    if (!PlainOperand(op)) return false;
+                    if (word >> 12 is 1 or 2 or 3 && (word & 0x38) == 0 && (word >> 9 & 7) == reg)
+                    {
+                        mode = word >> 6 & 7;
+                        replacement = word | 0xE00;
+                    }
+                    else if ((word & 0xFF00) == 0x4200 && (word & 0xC0) != 0xC0 && (word & 7) == reg)
+                    {
+                        mode = word >> 3 & 7;
+                        replacement = word | 7;
+                    }
+                    else return false;
+                    if (mode is not (2 or 5 or 6) || mode == 6 && (op.ExtensionWord & 0x8100) != 0)
+                        return false;
+                    indexed |= mode == 6;
+                    stores.Add((op.Offset, replacement));
+                }
+            }
+
+            var successors = flow.SuccessorsOf(n);
+            if (op.Kind != M68kInstructionKind.Normal &&
+                (op.Kind is not (M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch or
+                    M68kInstructionKind.Dbcc) || !TryGetBranch(op.Offset, out _) ||
+                    op.TargetOffset is not int target || !TryGetInstructionIndex(code, target, out _))) return false;
+            if ((facts.LiveAddressAfter & mask) == 0) continue;
+            if (successors.Count == 0) return false;
+            foreach (int s in successors)
+            {
+                if (s >= code.Count || !flow.TryGetFacts(code[s].Offset, out var next)) return false;
+                if ((next.LiveAddressBefore & mask) != 0 && !ClearsAddress(code[s], reg)) pending.Push(s);
+            }
+        }
+        if (!indexed || loads.Count == 0) return false;
+        foreach (var (offset, word) in stores) _buffer.WriteWord(offset, word);
+        foreach (int at in loads.OrderDescending()) _buffer.RemoveBytes(at, 2);
+        return true;
+    }
+
     // A prior LEA of a local can outlive a whole sequence of argument
     // pushes, calls and stack cleanup. MOVE.L reproduces N and Z from
     // the sum, but clears V and C and leaves X unchanged.

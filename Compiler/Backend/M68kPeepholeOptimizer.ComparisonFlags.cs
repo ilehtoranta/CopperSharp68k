@@ -554,19 +554,105 @@ internal sealed partial class M68kPeepholeOptimizer
         return false;
     }
 
+    // Test a sequence of mutually exclusive constants as differences.
+    // On the unequal edge the register holds x - previous, so the next
+    // subtraction only needs (current - previous). Only Z may escape.
+    private bool TryFoldEqualityChain(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        int value;
+        if ((code[i].Opcode & 0xFFF8) == 0x0C80) value = code[i].Opcode & 7;
+        else if ((code[i].Opcode & 0xF100) == 0x7000 && (code[i + 1].Opcode & 0xF1F8) == 0xB080)
+            value = code[i + 1].Opcode >> 9 & 7;
+        else return false;
+        int mask = 1 << value;
+        int previous = 0, count = 0, saved = 0;
+        Span<(int At, int Bytes, int Word)> replacements = stackalloc (int, int, int)[16];
+        for (int n = i; n + 2 < code.Count && count < replacements.Length;)
+        {
+            var load = code[n];
+            int last = n, literal;
+            int scratch = -1;
+            if ((load.Opcode & 0xF100) == 0x7000)
+            {
+                scratch = load.Opcode >> 9 & 7;
+                if (scratch == value || code[n + 1].Opcode != (0xB080 | value << 9 | scratch) ||
+                    !CanRewriteRegisterWindow(code, n, n + 1, flow)) return false;
+                last++;
+                literal = unchecked((sbyte)load.Opcode);
+            }
+            else if (!PlainOperand(load)) return false;
+            else if (load.Opcode == (0x0C80 | value)) literal = unchecked((int)load.ExtensionLong);
+            else if (TryGetQuickReadModifyWriteArithmetic(load, out bool sub, out int amount, out int reg) &&
+                reg == value) literal = sub ? amount : -amount;
+            else return false;
+
+            var cmp = code[last];
+            var branch = code[last + 1];
+            int delta = unchecked(previous - literal);
+            if (delta is 0 or < -8 or > 8 || cmp.Offset + cmp.Length != branch.Offset ||
+                (branch.Opcode & 0xFF00) is not (0x6600 or 0x6700) ||
+                branch.Kind != M68kInstructionKind.ConditionalBranch || HasInternalLabel(branch) ||
+                _assembler.TryGetInstructionEffects(branch.Offset, out _) || !TryGetBranch(branch.Offset, out _) ||
+                branch.TargetOffset is not int at ||
+                !TryGetInstructionIndex(code, at, out int target) ||
+                flow.PredecessorsOf(last + 1) is not [var before] || before != last ||
+                !HasOnlyLocalEntries(branch, code, flow.PredecessorsOf(last + 1)) ||
+                !flow.TryGetFacts(cmp.Offset, out var facts) ||
+                (facts.LiveConditionsAfter & ~M68kConditionCodeSet.Zero) != 0 ||
+                scratch >= 0 && (facts.LiveDataAfter & (1 << scratch)) != 0 ||
+                !CanFoldAcrossUnreferencedIlLabels(load.Offset, branch.Offset)) return false;
+            int bytes = branch.Offset - load.Offset;
+            replacements[count++] = (load.Offset, bytes, EncodeQuickDataRegisterAdjustment(value, delta, false));
+            saved += bytes - 2;
+            if ((facts.LiveDataAfter & mask) == 0)
+            {
+                // A later method can have an aligned hot loop even if this
+                // analysis range ends before it. Keep 020 layout parity.
+                if (count < 2 || _cpu == M68kCpuTarget.M68020 && (saved & 2) != 0 ||
+                    _assembler.HasRequestedAlignmentInRange(code[i].Offset + 1, branch.Offset)) return false;
+                for (int k = count - 1; k >= 0; k--)
+                {
+                    var (offset, length, word) = replacements[k];
+                    _buffer.WriteWord(offset, word);
+                    if (length == 2) continue;
+                    MoveLabelsToOffset(offset + 2, offset + length, offset);
+                    _buffer.RemoveBytes(offset + 2, length - 2);
+                }
+                return true;
+            }
+
+            // Only a compare can pass the original x to another test.
+            if (scratch < 0 && load.Opcode != (0x0C80 | value) || last + 2 >= code.Count ||
+                code[last + 2].Offset != branch.Offset + branch.Length) return false;
+            bool beq = (branch.Opcode & 0x100) != 0;
+            int equal = beq ? target : last + 2;
+            n = beq ? last + 2 : target;
+            if (n <= last + 1 || !flow.TryGetFacts(code[equal].Offset, out var exit) ||
+                (exit.LiveDataBefore & mask) != 0 || flow.PredecessorsOf(n) is not [var pred] ||
+                pred != last + 1 || !HasOnlyLocalEntries(code[n], code, flow.PredecessorsOf(n))) return false;
+            previous = literal;
+        }
+        return false;
+    }
+
     private bool HasOnlyLocalEntries(M68kEmittedInstruction op,
         IReadOnlyList<M68kEmittedInstruction> code, IReadOnlyList<int> incoming,
-        string? generatedMarker = null)
+        string? generatedMarker = null, bool afterRaise = false)
     {
         int at = op.Offset, end = at + op.Length;
         var entries = _addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer);
-        if (entries.BlocksReplacement(at - 1, end) || _assembler.HasReturnAddressInRange(at, end)) return false;
+        // The runtime records the PC after a non-returning raise for stack walking.
+        // That call has no fallthrough edge. The site itself stays in place.
+        if (entries.BlocksReplacement(at - 1, end) || !afterRaise && _assembler.HasReturnAddressInRange(at, end))
+            return false;
         if (!_buffer.Labels.HasOffset(at)) return true;
         // Named entries, indirect destinations and branches from outside this
         // analysis range can arrive with independent register and flag values.
         bool Here(string name) => _buffer.Labels.TryGetValue(name, out int offset) && offset == at;
         foreach (var (name, offset) in _buffer.Labels)
-            if (offset == at && !(generatedMarker != null &&
+            if (offset == at && !(afterRaise && name.StartsWith("generated:unwind_site:", StringComparison.Ordinal)) &&
+                !(generatedMarker != null &&
                 name.StartsWith(generatedMarker, StringComparison.Ordinal)) &&
                 (!name.StartsWith("method:", StringComparison.Ordinal) ||
                 !(name.Contains(":IL_", StringComparison.Ordinal) || name.Contains(":BB", StringComparison.Ordinal))))

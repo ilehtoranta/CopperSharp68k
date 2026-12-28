@@ -1567,23 +1567,7 @@ internal sealed partial class M68kPeepholeOptimizer
         return !HasAddressFixup(address) && CanForwardLoadedRegister(code, i, flow) &&
             flow.TryGetFacts(read.Offset, out var facts) &&
             ((facts.LiveAddressAfter & ~facts.Effects.DefinesAddress & (1 << temp)) == 0 ||
-             afterLoops && ClearedBeforeUse());
-
-        // Preserve the original live ranges for cursor selection. Later
-        // a long self-subtraction can kill the old address, even when
-        // independent register initializations precede it.
-        bool ClearedBeforeUse()
-        {
-            for (int p = i + 2; p < code.Count && p <= i + 6; p++)
-            {
-                var op = code[p];
-                if (op.Offset != code[p - 1].Offset + code[p - 1].Length || !PlainOperand(op) ||
-                    !flow.TryGetFacts(op.Offset, out var f) || f.Effects.IsBarrier) return false;
-                if (op.Opcode == (0x91C8 | temp << 9 | temp)) return true;
-                if (((f.Effects.UsesAddress | f.Effects.DefinesAddress) & (1 << temp)) != 0) return false;
-            }
-            return false;
-        }
+             afterLoops && AddressClearedBeforeUse(code, i + 1, flow, temp));
     }
 
     private int ShortAddressPartner(IReadOnlyList<M68kEmittedInstruction> code, int start, int end,

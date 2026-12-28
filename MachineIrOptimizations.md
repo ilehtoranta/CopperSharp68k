@@ -994,6 +994,49 @@ stores, reloads and spill-frame bytes.
 | 68040 | 4,220 / 1,555 → 4,180 / 1,481 | 792 / 293 → 534 / 228 | 3,068 / 1,253 → 3,016 / 1,216 | 3,826 / 4,109 → 3,718 / 4,048 |
 | 68060 | 4,220 / 1,555 → 4,180 / 1,481 | 792 / 293 → 534 / 228 | 3,068 / 1,253 → 3,016 / 1,216 | 3,826 / 4,109 → 3,718 / 4,048 |
 
+## Fixed frame buffers, indexed stores and bounded arithmetic
+
+A loop can use SP in place of a saved register that carries the address
+of the first byte of a fixed local frame. The allocator checks every phi
+input and copy back to its local address, then recomputes preservation
+before emitting the frame and unwind information. Dynamic allocations,
+outgoing stack arguments, exception handlers, GC homes and unresolved
+parallel moves block this substitution.
+
+After allocation, the optimizer follows a temporary address register
+through local branches and loop backedges. If every definition copies SP
+and every use stores into the same stationary buffer, the stores can
+address SP directly. A register adjustment to SP invalidates the alias
+even when the old address still lives in a register. The word and long
+forms of self-subtraction on an address register have distinct input
+dependencies.
+
+A narrow conversion can use the updated array index with a compensating
+displacement when the selected value reaches only a narrow store. On
+the 68020 a padding word can move behind an unconditional branch if
+each local selector moves with its target. The aligned loop test stays
+at its original address. The three-write test clobbers scratch registers
+at each native call and checks the exact byte stream.
+
+An equality chain can subtract successive differences of one to eight
+when the operand dies on each matching exit and only equality matters.
+For unsigned word products, both operand bounds must hold on every
+incoming edge before the compiler removes a mask. A redundant byte or
+word extension can use a long copy only when the sign flag is either
+dead or unchanged.
+
+The table reports Hunk code bytes / modeled cycles. ConsoleIO measures
+input. CopperBars measures list construction. Its frame-update budgets
+remain 1,832 / 505 / 207 / 207 cycles in CPU order. Both console tests
+save four fewer register bytes per target and keep zero spills.
+
+| CPU | ConsoleIO | Three native writes | CopperBars |
+| --- | ---: | ---: | ---: |
+| 68000 | 4,240 / 19,424 → 4,228 / 19,296 | 1,824 / 6,516 → 1,812 / 6,460 | 1,016 / 24,296 → 998 / 23,960 |
+| 68020 | 4,228 / 4,322 → 4,212 / 4,216 | 1,840 / 1,534 → 1,820 / 1,381 | 1,048 / 5,901 → 1,032 / 5,797 |
+| 68040 | 4,180 / 1,481 → 4,172 / 1,470 | 1,818 / 554 → 1,812 / 547 | 1,034 / 2,189 → 1,008 / 2,173 |
+| 68060 | 4,180 / 1,481 → 4,172 / 1,470 | 1,818 / 554 → 1,812 / 547 | 1,034 / 2,189 → 1,008 / 2,173 |
+
 ## Multiple accumulators, normalized returns and known bits
 
 For a loop with two accumulators feeding a final reduction, the allocator

@@ -169,4 +169,68 @@ public sealed partial class M68kLoadedCopyTests
         CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31,
             deadBase: address, keepLiteral: shape is "RetainFrameNamed" or "RetainFrameIntervening");
     }
+
+    [Theory]
+    [CpuBudget(38, 946, 40, 221, 38, 113, 38, 113, "SelectIndexWord")]
+    [CpuBudget(38, 944, 40, 221, 38, 112, 38, 112, "SelectIndexByte")]
+    [CpuBudget(38, 946, 40, 221, 38, 113, 38, 113, "SelectIndexSub")]
+    [CpuBudget(38, 930, 40, 221, 38, 105, 38, 105, "SelectIndexMin")]
+    [CpuBudget(40, 994, 44, 241, 40, 125, 40, 125, "SelectIndexHigh")]
+    [CpuBudget(42, 1042, 52, 256, 42, 137, 42, 137, "SelectIndexReadAfter")]
+    [CpuBudget(40, 994, 44, 241, 40, 125, 40, 125, "SelectIndexIndexWord")]
+    [CpuBudget(40, 978, 44, 233, 40, 117, 40, 117, "SelectIndexRange")]
+    [CpuBudget(40, 1042, 44, 241, 40, 125, 40, 125, "SelectIndexLong")]
+    [CpuBudget(40, 996, 48, 237, 40, 122, 40, 122, "SelectIndexJoined")]
+    [CpuBudget(42, 1066, 44, 245, 42, 125, 42, 125, "SelectIndexWideCompare")]
+    public void RebaseOnlyNarrowSelectedLoads(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        const string fill = "method:pick:BB1", store = "method:pick:BB2",
+            test = "method:pick:BB3", sample = "method:pick:BB4", exit = "method:pick:BB5";
+        string variant = shape["SelectIndex".Length..];
+        bool small = variant == "Byte", down = variant == "Sub";
+        bool scaled = !small && target != M68kCpuTarget.M68000;
+        int offset = variant switch { "Min" => -126, "Range" => -128, _ => 0 };
+        var a = new M68kAssembler();
+        a.EmitWord(0x780C); // MOVEQ #12,D4
+        a.EmitBranch(M68kCondition.True, "method:pick:BB6");
+        a.Mark(fill);
+        a.EmitWord(variant == "Joined" ? (ushort)0x763F : (ushort)0x703F);
+        a.Mark(store);
+        a.EmitWord(variant == "Long" ? (ushort)0x22C0 : (ushort)0x12C0);
+        if (variant == "ReadAfter") a.EmitWord(0x2C00);
+        a.EmitWord(0x5282);
+        a.Mark(test);
+        if (target == M68kCpuTarget.M68020) a.RequestLongAlignment(test);
+        a.EmitWord(0xB484);
+        a.EmitBranch(M68kCondition.GreaterOrEqual, exit);
+        a.Mark(sample);
+        a.EmitWord(0x2005); // old index
+        a.EmitWord((ushort)((down ? 0x5185 : 0x5085) | (scaled || small ? 0x200 : 0x400)));
+        a.EmitWord(small ? (ushort)0x1030 : (ushort)0x3030);
+        a.EmitWord((ushort)((variant == "IndexWord" ? 0 : 0x0800) | (scaled ? 0x0200 : 0) | (offset & 255)));
+        EmitSequence(a, variant == "WideCompare" ? "0C8000006500" : small ? "0C000065" : "0C406500");
+        a.EmitBranch(M68kCondition.CarryClear, fill);
+        a.EmitBranch(M68kCondition.True, store);
+        a.Mark(exit);
+        a.EmitWord(0x2602);
+        a.EmitBranch(M68kCondition.True, "method:pick:BB7");
+        a.Mark("method:pick:BB6");
+        a.EmitWord(0x7400);
+        a.EmitWord((ushort)(down ? scaled ? 0x7A0B : 0x7A16 : 0x7A00));
+        a.EmitBranch(M68kCondition.True, test);
+        a.Mark("method:pick:BB7");
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All,
+            31, sameSize: target == M68kCpuTarget.M68020 && variant is "ReadAfter" or "Joined",
+            deadData: variant == "High" ? 0 : 1);
+        string hex = Convert.ToHexString(code);
+        if (variant is "Word" or "Byte" or "Sub" or "Min")
+        {
+            Assert.DoesNotContain("2005", hex);
+            int displacement = offset + (down ? 2 : small ? -1 : -2);
+            Assert.Contains($"{(small ? 0x1030 : 0x3030):X4}{(scaled ? 0x5A : 0x58):X2}{displacement & 255:X2}", hex);
+            Assert.Contains("6502", hex);
+        }
+        else Assert.Contains("2005", hex);
+    }
 }

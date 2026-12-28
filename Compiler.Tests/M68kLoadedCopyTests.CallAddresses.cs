@@ -412,4 +412,92 @@ public sealed partial class M68kLoadedCopyTests
             keepLiteral: !fold, symbols: new Dictionary<string, uint> { ["literal"] = 0x80004000 }, method: entry);
         if (fold) Assert.Contains("200B", Convert.ToHexString(code));
     }
+
+    [Theory]
+    [CpuBudget(20, 68, 20, 13, 20, 7, 20, 7, "FrameShiftSub")]
+    [CpuBudget(20, 68, 20, 13, 20, 7, 20, 7, "FrameShiftAdd")]
+    [CpuBudget(22, 72, 22, 14, 22, 8, 22, 8, "FrameShiftAddress")]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "FrameShiftClear")]
+    public void InvalidateAliasesOnUnknownStackAdjustments(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        if (shape == "FrameShiftClear")
+        {
+            EmitSequence(a, "224093C9"); // MOVEA.L D0,A1 and SUBA.L A1,A1
+            var clear = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31);
+            Assert.Equal("93C94E75", Convert.ToHexString(clear));
+            return;
+        }
+        EmitSequence(a, "47EF00040280000000FE"); // LEA 4(SP),A3 and ANDI.L #254,D0
+        bool address = shape == "FrameShiftAddress", subtract = shape != "FrameShiftAdd";
+        if (address) a.EmitWord(0x2040);
+        a.EmitWord(address ? (ushort)0x9FC8 : subtract ? (ushort)0x9FC0 : (ushort)0xDFC0);
+        EmitSequence(a, "240F5882"); // New SP + 4 is independent of A3.
+        a.EmitWord(address ? (ushort)0xDFC8 : subtract ? (ushort)0xDFC0 : (ushort)0x9FC0);
+        const M68kConditionCodeSet live = M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero;
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, live, 6, keepLiteral: true);
+    }
+
+    [Theory]
+    [CpuBudget(14, 46, 14, 12, 14, 6, 14, 6, "IndexedStackLea")]
+    [CpuBudget(14, 46, 14, 12, 14, 6, 14, 6, "IndexedStackReg")]
+    [CpuBudget(18, 62, 18, 15, 18, 7, 18, 7, "IndexedStackOffset")]
+    [CpuBudget(14, 58, 14, 13, 14, 6, 14, 6, "IndexedStackClear")]
+    [CpuBudget(22, 168, 22, 50, 22, 18, 22, 18, "IndexedStackLoop")]
+    [CpuBudget(14, 46, 14, 12, 14, 6, 14, 6, "IndexedStackSplit")]
+    [CpuBudget(24, 72, 24, 19, 24, 10, 24, 10, "IndexedStackMixed")]
+    [CpuBudget(18, 58, 18, 14, 18, 8, 18, 8, "IndexedStackShift")]
+    [CpuBudget(16, 50, 16, 13, 16, 7, 16, 7, "IndexedStackLive")]
+    [CpuBudget(16, 50, 16, 13, 16, 7, 16, 7, "IndexedStackExport")]
+    [CpuBudget(16, 50, 16, 13, 16, 7, 16, 7, "IndexedStackReturn")]
+    [CpuBudget(20, 66, 20, 16, 20, 8, 20, 8, "IndexedStackRead")]
+    [CpuBudget(16, 50, 16, 13, 16, 7, 16, 7, "IndexedStackOverride")]
+    [CpuBudget(18, 54, 18, 14, 18, 8, 18, 8, "IndexedStackAddrIndex")]
+    public void DirectIndexedStoresRequireOneStableStackBase(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        const string body = "method:store:BB1", other = "method:store:BB2";
+        string variant = shape["IndexedStack".Length..];
+        bool split = variant is "Split" or "Mixed";
+        var a = new M68kAssembler();
+        // Keep the original SP in D5. Temporarily base the frame in
+        // traced memory to check the address and order of each write.
+        EmitSequence(a, "2A0F2E487600"); // MOVE.L SP,D5 / MOVEA.L A0,SP / MOVEQ #0,D3
+        if (variant == "Loop") a.EmitWord(0x7203);
+        if (variant == "AddrIndex") a.EmitWord(0x2443); // MOVEA.L D3,A2
+        if (split)
+        {
+            a.EmitWord(0x4A80);
+            a.EmitBranch(M68kCondition.Equal, other);
+            a.EmitWord(0x224F);
+            a.EmitBranch(M68kCondition.True, body);
+            a.Mark(other);
+        }
+        a.EmitWord(variant switch { "Reg" => 0x224F, "Mixed" => 0x2248, _ => 0x43D7 });
+        a.Mark(body);
+        if (variant == "Export") a.Mark("public:write");
+        if (variant == "Return") a.MarkReturnAddress("generated:unwind_site:1");
+        if (variant == "Shift") a.EmitWord(0x548F);
+        if (variant == "Offset") EmitSequence(a, "23400008");
+        if (variant == "Read") EmitSequence(a, "2429000C");
+        if (variant == "Override")
+            a.SetInstructionEffects(a.Offset, new(9, 0, 2, 0, M68kConditionCodeSet.None,
+                M68kConditionCodeSet.All, M68kMemorySet.None, M68kMemorySet.Indirect, 0, false, false));
+        EmitSequence(a, variant switch
+        {
+            "AddrIndex" => "1380A804", "Clear" => "42B13804", _ => "13803804"
+        });
+        if (variant == "Loop")
+        {
+            a.EmitWord(0x5283);
+            a.EmitDbra(1, body);
+        }
+        a.EmitWord(0x2E45); // MOVEA.L D5,SP
+
+        bool fold = variant is "Lea" or "Reg" or "Offset" or "Clear" or "Loop" or "Split";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31,
+            deadBase: variant != "Live", keepLiteral: !fold);
+        if (fold) Assert.Contains(variant == "Clear" ? "42B73804" : "1F803804", Convert.ToHexString(code));
+    }
 }

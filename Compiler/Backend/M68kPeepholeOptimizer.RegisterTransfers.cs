@@ -831,7 +831,8 @@ internal sealed partial class M68kPeepholeOptimizer
             var op = code[i];
             if (op.Length == 2 && (op.Opcode & 0xF1F8) == 0x2040 &&
                 (TryFoldSignedWordSum(code, i, flow) || TryRemoveAddressCopyBack(code, i, flow))) return true;
-            if (TryStartInQuotientRegister(code, i, flow) ||
+            if (TryFoldSmallUnsignedResult(code, i, flow) ||
+                TryFoldEqualityChain(code, i, flow) || TryStartInQuotientRegister(code, i, flow) ||
                 TryFoldDecimalDivision(code, i, flow) || TryFoldByteFunnel(code, i, flow) ||
                 TryFoldSavedMaskOperand(code, i, flow) || TryBypassAddressTemporary(code, i, flow) ||
                 TryKeepLeafPointers(code, i, flow) || TryRemoveReturnedMask(code, i, flow) ||
@@ -858,7 +859,7 @@ internal sealed partial class M68kPeepholeOptimizer
         // be part of a larger address recurrence across a private call.
         for (int i = 0; i + 1 < code.Count; i++)
             if (TryReuseFrameAddress(code, i, flow) || TryReuseCallAddress(code, i, flow) ||
-                TryRemoveUnusedFrameAddress(code, i, flow)) return true;
+                TryRemoveUnusedFrameAddress(code, i, flow) || TryUseStackBase(code, i, flow)) return true;
         for (int i = 0; i + 7 < code.Count; i++)
             if (TryCountDetachedLoop(code, i, flow)) return true;
         for (int i = 0; i + 5 < code.Count; i++)
@@ -955,7 +956,8 @@ internal sealed partial class M68kPeepholeOptimizer
             }
 
             int end = op.Offset + 2;
-            if (op.Length != 2 || HasAddressFixup(op) || (facts.LiveAddressAfter & bit) != 0 ||
+            if (op.Length != 2 || HasAddressFixup(op) ||
+                (facts.LiveAddressAfter & bit) != 0 && !AddressClearedBeforeUse(code, j, flow, reg) ||
                 (facts.LiveConditionsAfter & facts.Effects.WritesConditions) != 0 ||
                 _assembler.HasRequestedAlignmentInRange(load.Offset + 1, end) || RisksLoopPadding(end, 2))
                 return false;
@@ -1078,10 +1080,12 @@ internal sealed partial class M68kPeepholeOptimizer
             (op & 0x1F8) == 0x180 && (op & 7) != index;
         if (!load && !store) return false;
 
+        int selector = -1;
         if ((facts.LiveDataAfter & (1 << index)) != 0)
         {
             if (!load || (op >> 9 & 7) != index) return false;
-            if (width < 4 && (last + 1 >= code.Count || code[last + 1].Offset != access.Offset + 4 ||
+            if (width < 4 && !TryGetNarrowSelector(code, last, flow, index, width, out selector) &&
+                (last + 1 >= code.Count || code[last + 1].Offset != access.Offset + 4 ||
                 code[last + 1].Opcode != (0x0280 | index) || code[last + 1].ExtensionLong > WidthMask(width) ||
                 !PlainOperand(code[last + 1]))) return false;
         }
@@ -1089,8 +1093,17 @@ internal sealed partial class M68kPeepholeOptimizer
         int delta = (update >> 9 & 7) is 0 ? 8 : update >> 9 & 7;
         if ((update & 0x100) != 0) delta = -delta;
         int displacement = unchecked((sbyte)extension) - (delta << (extension >> 9 & 3));
-        if (displacement is < -128 or > 127 || RisksLoopPadding(access.Offset + 4, 2) ||
+        if (displacement is < -128 or > 127 ||
             _assembler.HasRequestedAlignmentInRange(code[i].Offset + 1, access.Offset + 4)) return false;
+        if (RisksLoopPadding(access.Offset + 4, 2))
+        {
+            if (selector < 0 || combined) return false;
+            var fixup = _buffer.Branches[selector];
+            int at = fixup.OpcodeOffset;
+            _buffer.WriteWord(at, (_buffer.ReadWord(at) & 0xFF00) | 2);
+            _buffer.Branches[selector] = new BranchFixup(at, fixup.Target);
+            _buffer.RemoveBytes(at + 2, 2);
+        }
         if (combined)
         {
             MoveLabelsToOffset(access.Offset + 2, access.Offset + 4, access.Offset);
@@ -1099,6 +1112,34 @@ internal sealed partial class M68kPeepholeOptimizer
         _buffer.WriteWord(access.Offset + 2, counter << 12 | (extension & 0xE00) | (displacement & 255));
         MoveLabelsToOffset(code[i].Offset, code[i + 1].Offset, code[i + 1].Offset);
         _buffer.RemoveBytes(code[i].Offset, 2);
+        return true;
+    }
+
+    // A selected byte or word can discard the high half of the index
+    // register when both paths feed a narrow store. On an aligned 020
+    // loop, the selector may be a word branch to avoid a hot padding
+    // word. Shorten it together with the old-index copy in that case.
+    private bool TryGetNarrowSelector(IReadOnlyList<M68kEmittedInstruction> code, int load,
+        M68kInstructionDataflow flow, int input, int width, out int branch)
+    {
+        branch = -1;
+        if (load + 4 >= code.Count) return false;
+        var cmp = code[load + 1];
+        var choose = code[load + 2];
+        var fallback = code[load + 3];
+        if (cmp.Opcode != ((width == 1 ? 0x0C00 : 0x0C40) | input) || !PlainOperand(cmp) ||
+            cmp.Offset != code[load].Offset + code[load].Length ||
+            choose.Offset != cmp.Offset + cmp.Length ||
+            choose.Kind != M68kInstructionKind.ConditionalBranch || (choose.Opcode & 0xF000) != 0x6000 ||
+            !TryGetBranch(choose.Offset, out var fixup) || choose.TargetOffset != code[load + 4].Offset ||
+            _assembler.TryGetInstructionEffects(choose.Offset, out _) || HasInternalLabel(choose) ||
+            fallback.Offset != choose.Offset + choose.Length || !PlainOperand(fallback) ||
+            (fallback.Opcode & 0xFF00) != (0x7000 | input << 9) ||
+            !OnlyNarrowStoreFollows(code, load + 3, flow, input, width)) return false;
+        if (choose.Length == 4 && !fixup.CanRelaxToShort &&
+            !_assembler.HasRequestedAlignmentInRange(cmp.Offset, fallback.Offset) &&
+            CanFoldAcrossUnreferencedIlLabels(choose.Offset, fallback.Offset))
+            branch = _buffer.Branches.IndexOf(fixup);
         return true;
     }
 
@@ -1415,6 +1456,12 @@ internal sealed partial class M68kPeepholeOptimizer
     {
         int address = code[i].Opcode >> 9 & 7, data = code[i].Opcode & 7;
         if (address == 7 || !PlainOperand(code[i])) return false;
+        if (ClearsAddress(code[i + 1], address) && CanRewriteRegisterWindow(code, i, i + 1, flow) &&
+            !RisksLoopPadding(code[i].Offset + 2, 2))
+        {
+            _buffer.RemoveBytes(code[i].Offset, 2);
+            return true;
+        }
         int restore = 0x2008 | data << 9 | address;
         for (int j = i + 1; j < code.Count && j <= i + 8; j++)
         {

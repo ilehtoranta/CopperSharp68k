@@ -2417,7 +2417,8 @@ internal sealed partial class M68kAssembler
 	// Put a surviving alignment word after a forward BRA, before the
 	// first instruction of the skipped body. Loop backedges then enter
 	// the body after the NOP. The aligned header and all later offsets
-	// stay fixed. Only move straight-line code with no PC operands.
+	// stay fixed. A local selector can move with the body if both
+	// ends of the branch shift together and no operand reads the PC.
 	private void MoveLoopPaddingOffBackedges()
 	{
 		if (!_optimizeAlignedLoops || _longAlignmentPaddingLabels.Count == 0) return;
@@ -2446,8 +2447,21 @@ internal sealed partial class M68kAssembler
 				_buffer.InstructionEffectOverrides.Keys.Any(Moves)) continue;
 			var body = GetExecutableInstructionRange(start, pad);
 			if (body.Count == 0 || body[^1].Offset + body[^1].Length != pad ||
-				body.Any(op => !op.IsDecoded || op.Kind != M68kInstructionKind.Normal ||
-					op.Length != 2 && !IsIndexedStore(op))) continue;
+				body.Any(op => !op.IsDecoded || !CanMove(op))) continue;
+
+			bool CanMove(M68kEmittedInstruction op)
+			{
+				if (op.Kind == M68kInstructionKind.ConditionalBranch)
+					return (op.Opcode & 0xF000) == 0x6000 && op.TargetOffset is int to &&
+						to >= start && to < pad && body.Any(other => other.Offset == to);
+				if (op.Kind != M68kInstructionKind.Normal) return false;
+				if (op.Length == 2) return true;
+				if (op.Length != 4 || _buffer.HasLabelAt(op.Offset + 2)) return false;
+				if ((op.Opcode & 0xFFF8) is 0x0C00 or 0x0C40) return true; // CMPI.B/W #imm,Dn
+				// A brief index on an address register is independent of PC.
+				return (op.Opcode >> 12) is 1 or 2 or 3 && (op.ExtensionWord & 0x0100) == 0 &&
+					((op.Opcode & 0x1F8) == 0x180 || (op.Opcode & 0x1F8) == 0x030);
+			}
 
 			_buffer.RotateCodeRanges(start, pad, head, Place, (_, at) => Place(at));
 			_longAlignmentPaddingLabels.Remove(label);
@@ -2457,12 +2471,7 @@ internal sealed partial class M68kAssembler
 			int Place(int at) => Moves(at) ? at + 2 : at;
 		}
 
-		// A brief index on an address register has no dependence on PC.
-		bool IsIndexedStore(M68kEmittedInstruction op) =>
-			op.Length == 4 && (op.Opcode >> 12) is 1 or 2 or 3 && (op.Opcode & 0x1F8) == 0x180 &&
-			(op.ExtensionWord & 0x0100) == 0 && !_buffer.HasLabelAt(op.Offset + 2);
-
-		// All incoming branches must get shorter. A forward short branch
+		// Incoming branches from outside must get shorter. A forward short branch
 		// at the displacement limit would otherwise need widening.
 		bool HasBranchToBody(int start, int pad)
 		{
@@ -2470,6 +2479,7 @@ internal sealed partial class M68kAssembler
 			foreach (var branch in _branches)
 			{
 				if (!_labels.TryGetValue(branch.Target, out int to) || to < start || to >= pad) continue;
+				if (branch.OpcodeOffset >= start && branch.OpcodeOffset < pad) continue;
 				if (branch.OpcodeOffset < pad + 2) return false;
 				targeted |= to == start;
 			}

@@ -8584,4 +8584,28 @@ public sealed class M68kInstructionDataflowTests
 		Assert.Contains("move.b\td3,d2", assembly, StringComparison.Ordinal);
 		Assert.Contains("eor.b\td2,d1", assembly, StringComparison.Ordinal);
 	}
+
+	[Theory]
+	[InlineData(0x91C8, 0, 1, 1)]      // SUBA.L A0,A0
+	[InlineData(0x9DCE, 0, 64, 64)]     // SUBA.L A6,A6
+	[InlineData(0x90C8, 0, 1, 1)]      // SUBA.W A0,A0
+	[InlineData(0x93C8, 0, 3, 2)]      // SUBA.L A0,A1
+	[InlineData(0xD1C8, 0, 1, 1)]      // ADDA.L A0,A0
+	[InlineData(0xDFC0, 1, 128, 128)]  // ADDA.L D0,A7
+	[InlineData(0x9FC0, 1, 128, 128)]  // SUBA.L D0,A7
+	[InlineData(0x9FC8, 0, 129, 128)]  // SUBA.L A0,A7
+	[InlineData(0x9FCF, 0, 128, 128)]  // SUBA.L A7,A7
+	public void RegisterAddressArithmeticInvalidatesStackOffsets(int opcode, int data, int address, int result)
+	{
+		var op = new M68kEmittedInstruction(0, 2, (ushort)opcode, 0, 0, true,
+			M68kInstructionKind.Normal, null, false, false);
+		var e = M68kInstructionDataflow.GetEffects(op);
+		Assert.Equal(data, e.UsesData);
+		Assert.Equal(address, e.UsesAddress);
+		Assert.Equal(result, e.DefinesAddress);
+		Assert.Equal(0, e.DefinesData);
+		Assert.Equal(M68kConditionCodeSet.None, e.WritesConditions);
+		Assert.Equal(result == 128 ? (int?)null : 0, e.StackDelta);
+		Assert.Equal(result != 128, e.CanRemoveWhenOutputsDead);
+	}
 }

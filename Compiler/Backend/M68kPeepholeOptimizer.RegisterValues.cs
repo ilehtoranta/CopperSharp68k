@@ -287,6 +287,94 @@ internal sealed partial class M68kPeepholeOptimizer
         return false;
     }
 
+    // A word product sometimes arrives with a cast back to the same
+    // unsigned range. Prove an upper bound on every incoming path. MULU
+    // and the redundant long AND both set N/Z, clear C/V and retain X.
+    private bool TryFoldSmallUnsignedResult(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var op = code[i];
+        var next = code[i + 1];
+        int dest = op.Opcode >> 9 & 7;
+        if ((op.Opcode & 0xF1F8) == 0xC0C0 && next.Opcode == (0x0280 | dest) &&
+            next.ExtensionLong is 0xFFFF or 0xFF && next.Length == 6 &&
+            !RisksLoopPadding(next.Offset + 6, 6) && CanRewriteRegisterWindow(code, i, i + 1, flow) &&
+            TryUnsignedBound(code, i, flow, dest, true, out uint left) &&
+            TryUnsignedBound(code, i, flow, op.Opcode & 7, true, out uint right) &&
+            left * right <= next.ExtensionLong)
+        {
+            MoveLabelsToOffset(next.Offset, next.Offset + 6, next.Offset + 6);
+            _buffer.RemoveBytes(next.Offset, 6);
+            return true;
+        }
+        // Zero extension is a copy if the source is already narrow.
+        // The narrow sign flag may remain visible after MOVE.B/W.
+        int source = next.Opcode & 7;
+        if ((op.Opcode & 0xF1FF) != 0x7000 || source == dest || next.Length != 2 ||
+            (next.Opcode & 0xFFF8) != (0x3000 | dest << 9) &&
+            (next.Opcode & 0xFFF8) != (0x1000 | dest << 9) ||
+            RisksLoopPadding(next.Offset + 2, 2) || !CanRewriteRegisterWindow(code, i, i + 1, flow) ||
+            !flow.TryGetFacts(next.Offset, out var after) ||
+            !TryUnsignedBound(code, i, flow, source, false, out uint limit)) return false;
+        uint max = next.Opcode >> 12 == 3 ? 0xFFFFu : 0xFFu;
+        if ((after.LiveConditionsAfter & M68kConditionCodeSet.Negative) != 0) max >>= 1;
+        // Keep a known zero visible to neutral operand elimination.
+        if (limit == 0 || limit > max) return false;
+        _buffer.WriteWord(op.Offset, 0x2000 | dest << 9 | source);
+        MoveLabelsToOffset(next.Offset, next.Offset + 2, next.Offset + 2);
+        _buffer.RemoveBytes(next.Offset, 2);
+        return true;
+    }
+
+    private bool TryUnsignedBound(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow, int register, bool word, out uint maximum)
+    {
+        maximum = 0;
+        var seen = new HashSet<(int, int)>();
+        var pending = new Stack<(int, int)>();
+        bool found = false;
+        pending.Push((i, register));
+        while (pending.TryPop(out var item))
+        {
+            if (!seen.Add(item)) continue;
+            var (n, reg) = item;
+            var incoming = flow.PredecessorsOf(n);
+            if (n == 0 || seen.Count > 64 || incoming.Count == 0 || incoming.Any(p => p >= code.Count) ||
+                !HasOnlyLocalEntries(code[n], code, incoming)) return false;
+            foreach (int p in incoming)
+            {
+                var op = code[p];
+                if (!op.IsDecoded || HasInternalLabel(op) || _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                    op.Offset + op.Length != code[n].Offset && op.TargetOffset != code[n].Offset ||
+                    !flow.TryGetFacts(op.Offset, out var before) || before.Effects.IsBarrier) return false;
+                if ((before.Effects.DefinesData & (1 << reg)) == 0)
+                {
+                    if (op.Kind != M68kInstructionKind.Normal && !TryGetBranch(op.Offset, out _)) return false;
+                    pending.Push((p, reg));
+                    continue;
+                }
+                if (!PlainOperand(op)) return false;
+                int value = op.Opcode;
+                // The constant materializer can convert ANDI into a
+                // register AND. Follow the source before that operation.
+                if ((value & 0xFFF8) == (0xC080 | reg << 9) ||
+                    word && (value & 0xFFF8) == (0xC040 | reg << 9))
+                {
+                    pending.Push((p, value & 7));
+                    continue;
+                }
+                uint bound;
+                if ((value & 0xFF00) == (0x7000 | reg << 9)) bound = unchecked((uint)(sbyte)value);
+                else if (value == (0x203C | reg << 9) || value == (0x0280 | reg)) bound = op.ExtensionLong;
+                else if (word && (value == (0x303C | reg << 9) || value == (0x0240 | reg))) bound = op.ExtensionWord;
+                else return false;
+                maximum = Math.Max(maximum, word ? bound & 0xFFFF : bound);
+                found = true;
+            }
+        }
+        return found;
+    }
+
     private bool CanRewriteRegisterWindow(IReadOnlyList<M68kEmittedInstruction> code, int first,
         int last, M68kInstructionDataflow flow)
     {

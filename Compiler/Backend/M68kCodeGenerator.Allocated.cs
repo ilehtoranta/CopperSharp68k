@@ -203,6 +203,7 @@ internal sealed partial class M68kCodeGenerator
 			} };
 		}
 		var frameArguments = PrepareFrameArguments(method, abi, ref allocated);
+		if (frameArguments == 0) allocated = ReuseFrameBase(method, allocated);
 		_emittingAllocatedFunction = allocated;
 		// Finalize preservation before recording either unwind layouts or
 		// incoming stack displacements. No already-emitted frame is resized.

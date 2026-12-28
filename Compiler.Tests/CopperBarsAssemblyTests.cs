@@ -233,10 +233,10 @@ public sealed partial class CopperBarsAssemblyTests
 public sealed partial class CompilerExecutionTests
 {
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 1016, 1168, 1832, 24296, 112, 1, 1, 4)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 1048, 1200, 505, 5901, 112, 1, 1, 4)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 1034, 1188, 207, 2189, 112, 1, 1, 4)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 1034, 1188, 207, 2189, 112, 1, 1, 4)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 998, 1152, 1832, 23960, 112, 1, 1, 4)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 1032, 1184, 505, 5797, 112, 1, 1, 4)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 1008, 1160, 207, 2173, 112, 1, 1, 4)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 1008, 1160, 207, 2173, 112, 1, 1, 4)]
 	public void CopperWaitUpdatesPreserveStridesAndWrap(M68kCpuTarget target, M68kCpuModel model,
 		int bytes, int hunkBytes, long cycles, long buildCycles, int saved, int spills, int reloads, int frame)
 	{

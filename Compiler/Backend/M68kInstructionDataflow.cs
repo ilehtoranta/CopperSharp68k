@@ -124,6 +124,7 @@ internal sealed class M68kInstructionDataflow
 	}
 
 	internal IReadOnlyList<M68kEmittedInstruction> Instructions => _instructions;
+	internal IReadOnlyList<int> SuccessorsOf(int instructionIndex) => _successors[instructionIndex];
 	internal IReadOnlyList<int> PredecessorsOf(int instructionIndex) => _predecessors[instructionIndex];
 
 	internal bool TryGetFacts(int offset, out M68kInstructionDataflowFacts facts)
@@ -883,16 +884,6 @@ internal sealed class M68kInstructionDataflow
 				return;
 			}
 
-			if ((opcode & 0xF1FF) is 0xD1C0 or 0x91C0 ||
-				(opcode & 0xF1F8) == 0x91C8)
-			{
-				AddEffectiveAddress(opcode, EffectiveAddressAccess.Read);
-				UseAddress((opcode >> 9) & 7);
-				DefineAddress((opcode >> 9) & 7);
-				_canRemoveWhenOutputsDead = true;
-				return;
-			}
-
 			if ((opcode & 0xF000) == 0x5000)
 			{
 				ClassifyQuickOrSet(opcode);
@@ -1011,8 +1002,8 @@ internal sealed class M68kInstructionDataflow
 				var operation = opcode & 0xF000;
 				var operationMode = (opcode >> 6) & 7;
 				_canRemoveWhenOutputsDead =
-					operation is 0x9000 or 0xB000 or 0xD000 ||
-					operationMode is not 3 and not 7;
+					_stackDelta.HasValue && (operation is 0x9000 or 0xB000 or 0xD000 ||
+					operationMode is not 3 and not 7);
 				return;
 			}
 
@@ -1254,8 +1245,8 @@ internal sealed class M68kInstructionDataflow
 
 			if (operationMode is 3 or 7)
 			{
-				AddEffectiveAddress(opcode, EffectiveAddressAccess.Read);
 				var destination = (opcode >> 9) & 7;
+				AddEffectiveAddress(opcode, EffectiveAddressAccess.Read);
 				UseAddress(destination);
 				DefineAddress(destination);
 				if (destination == 7)

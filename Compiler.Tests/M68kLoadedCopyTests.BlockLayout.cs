@@ -80,6 +80,9 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(18, 84, 18, 22, 18, 6, 18, 6, "AddressPushEntry")]
     [CpuBudget(24, 102, 24, 27, 24, 8, 24, 8, "AddressPushCondition")]
     [CpuBudget(20, 104, 20, 26, 20, 7, 20, 7, "AddressPushStack")]
+    [CpuBudget(18, 88, 18, 22, 18, 6, 18, 6, "AddressPushClear")]
+    [CpuBudget(20, 92, 20, 24, 20, 7, 20, 7, "AddressPushWord")]
+    [CpuBudget(20, 92, 20, 23, 20, 7, 20, 7, "AddressPushDifferent")]
     public void PushSymbolicAddressesWithTheOriginalRelocation(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape)
     {
@@ -103,6 +106,9 @@ public sealed partial class M68kLoadedCopyTests
             a.Mark("method:args:BB3");
         }
         if (shape != "AddressPushFlags") a.EmitWord(0x7601);
+        if (shape == "AddressPushClear") a.EmitWord(0x93C9); // SUBA.L A1,A1
+        if (shape == "AddressPushWord") a.EmitWord(0x92C9); // SUBA.W A1,A1
+        if (shape == "AddressPushDifferent") a.EmitWord(0x93C8); // SUBA.L A0,A1
         a.EmitWord(0x4CDF);
         a.EmitWord(shape switch
         {
@@ -111,15 +117,16 @@ public sealed partial class M68kLoadedCopyTests
             _ => (ushort)0x0030
         });
         bool folded = shape is "AddressPushExternal" or "AddressPushOffset" or "AddressPushInternal"
-            or "AddressPushAdjacent";
+            or "AddressPushAdjacent" or "AddressPushClear";
         var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
-            M68kConditionCodeSet.All, 31, deadBase: shape != "AddressPushLive", keepLiteral: !folded && shape != "AddressPushReplace",
+            M68kConditionCodeSet.All, 31, deadBase: shape is not ("AddressPushLive" or "AddressPushClear" or "AddressPushWord" or "AddressPushDifferent"),
+            keepLiteral: !folded && shape != "AddressPushReplace",
             symbols: local ? null : new Dictionary<string, uint> { ["literal"] = 0x80003040 });
         string hex = Convert.ToHexString(code);
         if (shape == "AddressPushReplace") Assert.Contains("22402F002F09", hex);
         if (shape == "AddressPushAdjacent") Assert.Contains("2F3C80003040", hex);
         if (shape == "AddressPushInternal") Assert.Contains("487AFFFC", hex);
-        if (shape == "AddressPushExternal") Assert.Contains("487980003040", hex);
+        if (shape is "AddressPushExternal" or "AddressPushClear") Assert.Contains("487980003040", hex);
         if (shape == "AddressPushOffset") Assert.Contains("487980003056", hex);
     }
 }
