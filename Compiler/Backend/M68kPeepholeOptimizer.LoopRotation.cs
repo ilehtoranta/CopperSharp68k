@@ -821,6 +821,174 @@ internal sealed partial class M68kPeepholeOptimizer
         return label;
     }
 
+    // Moving a long-aligned loop header past one MOVEQ may cost
+    // a padding word. Remember the distance to the back edge before
+    // removing an address instruction in that particular loop.
+    private Dictionary<string, int>? _originalLoopSpans;
+
+    private void RecordAddressSaving(IReadOnlyList<M68kEmittedInstruction> code, int i)
+    {
+        if (_cpu != M68kCpuTarget.M68020) return;
+        for (int j = i + 1; j < code.Count && j <= i + 36; j++)
+        {
+            var back = code[j];
+            if (back.Kind != M68kInstructionKind.UnconditionalBranch) continue;
+            if (back.TargetOffset is int head && head < code[i].Offset &&
+                _assembler.HasRequestedAlignmentInRange(head, head + 1) &&
+                TryGetBranch(back.Offset, out var repeat))
+                (_originalLoopSpans ??= new(StringComparer.Ordinal)).TryAdd(repeat.Target, back.Offset - head);
+            break;
+        }
+    }
+
+    // A nested loop can leave through a preceding block instead of
+    // falling through at the latch. A free register already saved by
+    // the method can count trips while the ascending index stays live.
+    private bool TryCountDetachedLoop(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 7 >= code.Count || (code[i].Opcode & 0xF1FF) != 0x7000) return false;
+        int index = code[i].Opcode >> 9 & 7;
+        var limit = code[i + 1];
+        bool immediate = limit.Opcode == (0x0C80 | index) && limit.Length == 6;
+        int bodyIndex = i + (immediate ? 3 : 4);
+        var test = code[bodyIndex - 2];
+        var branch = code[bodyIndex - 1];
+        int scratch = limit.Opcode >> 9 & 7, mask = immediate ? 0 : 1 << scratch;
+        int trips = immediate ? unchecked((int)limit.ExtensionLong) : limit.Opcode & 127;
+        if (trips is < 3 or > 127 ||
+            !immediate && ((limit.Opcode & 0xF180) != 0x7000 || index == scratch ||
+                test.Opcode != (0xB080 | index << 9 | scratch)) ||
+            (branch.Opcode & 0xFF00) is not (0x6400 or 0x6C00 or 0x6200 or 0x6E00) || branch.Length is not (2 or 4) ||
+            branch.TargetOffset is not int exit || exit >= code[i].Offset ||
+            !TryGetBranch(branch.Offset, out var leave) ||
+            !flow.TryGetFacts(exit, out var after) || after.LiveConditionsBefore != M68kConditionCodeSet.None ||
+            !flow.TryGetFacts(code[bodyIndex].Offset, out var entry) ||
+            entry.LiveConditionsBefore != M68kConditionCodeSet.None ||
+            ((entry.LiveDataBefore | after.LiveDataBefore) & mask) != 0 ||
+            !CanRewriteRegisterWindow(code, i + 1, bodyIndex - 2, flow) || !PlainOperand(code[i]) ||
+            code[i].Offset + 2 != limit.Offset || test.Offset + test.Length != branch.Offset ||
+            branch.Offset + branch.Length != code[bodyIndex].Offset || HasInternalLabel(branch) ||
+            _assembler.TryGetInstructionEffects(branch.Offset, out _)) return false;
+
+        bool called = false;
+        int free = 0xFC & ~(entry.LiveDataBefore | after.LiveDataBefore | 1 << index | mask);
+        int last = bodyIndex;
+        for (; last + 1 < code.Count && last <= i + 36; last++)
+        {
+            var op = code[last];
+            if (op.Offset + op.Length != code[last + 1].Offset || op.Offset - exit > 112) return false;
+            if (op.Opcode == (0x5280 | index)) break;
+            if (!flow.TryGetFacts(op.Offset, out var facts) ||
+                !TryGetInductionEffects(op, facts, out var effects) ||
+                (effects.DefinesData & (1 << index)) != 0) return false;
+            called |= op.Kind == M68kInstructionKind.Call;
+            free &= ~(effects.UsesData | effects.DefinesData);
+        }
+        if (!called || free == 0 || last + 2 >= code.Count || last > i + 36 ||
+            !PlainOperand(code[last])) return false;
+        var back = code[last + 1];
+        if ((back.Opcode & 0xFF00) != 0x6000 || back.Length is not (2 or 4) || back.TargetOffset != limit.Offset ||
+            !TryGetBranch(back.Offset, out var repeat) ||
+            !IsPrivateInductionLoop(code, i + 1, flow, code[i].Offset, back, repeat) ||
+            RisksLoopPadding(back.Offset + back.Length, branch.Length - (immediate ? 0 : 2))) return false;
+
+        // A long immediate already saves a word after relaxation.
+        // Otherwise a requested alignment must fit within this loop's
+        // earlier savings, even if a new NOP is required.
+        if (!immediate && _assembler.HasRequestedAlignmentInRange(limit.Offset, limit.Offset + 1) &&
+            (_originalLoopSpans == null || !_originalLoopSpans.TryGetValue(repeat.Target, out int original) ||
+                original < back.Offset - limit.Offset + 2)) return false;
+
+        int saved = i - 1;
+        while (saved >= 0 && saved >= i - 96 && code[saved].Opcode != 0x48E7) saved--;
+        if (saved < 0 || saved < i - 96 || !PlainOperand(code[saved])) return false;
+        int spare = 2;
+        while (spare < 8 && ((free & (1 << spare)) == 0 ||
+            (code[saved].ExtensionWord & (1 << (15 - spare))) == 0)) spare++;
+        if (spare == 8) return false;
+
+        // A short exit branch and the old comparison already pay for
+        // the trip count and DBRA. The old BRA stays as the exit jump.
+        int head = limit.Offset + 2, body = branch.Offset + branch.Length;
+        int shift = body - head, dbra = back.Offset - shift;
+        int done = _buffer.Branches.IndexOf(leave), again = _buffer.Branches.IndexOf(repeat);
+        int Place(int at) => at < head || at >= back.Offset ? at :
+            at < body ? at + back.Offset - body : at - shift;
+        _buffer.RotateCodeRanges(head, body, back.Offset, Place,
+            (name, at) => name == repeat.Target ? head : Place(at));
+        _buffer.Branches[done] = leave with { OpcodeOffset = back.Offset };
+        _buffer.Branches[again] = new BranchFixup(dbra, repeat.Target, CanRelaxToShort: false);
+        int initial = (branch.Opcode & 0xFF00) is 0x6200 or 0x6E00 ? trips : trips - 1;
+        _buffer.WriteWord(limit.Offset, 0x7000 | spare << 9 | initial);
+        _buffer.WriteWord(dbra, 0x51C8 | spare);
+        _buffer.WriteWord(dbra + 2, 0);
+        if (shift > 4) _buffer.RemoveBytes(dbra + 4, shift - 4);
+        return true;
+    }
+
+    // BRA head / body / Bcc exit / head / BRA body. Put the head
+    // first so both the entry and the path into the body fall through.
+    // The test remains after the body, with the opposite branch sense.
+    private bool TryRotateSplitLoop(IReadOnlyList<M68kEmittedInstruction> code, int i)
+    {
+        var entry = code[i];
+        int start = entry.Offset;
+        if ((entry.Opcode & 0xFF00) != 0x6000 || entry.TargetOffset is not int head ||
+            head <= start || head - start > 120 || !TryGetInstructionIndex(code, head, out int j) ||
+            j < i + 3 || !TryGetBranch(start, out var first)) return false;
+        var test = code[j - 1];
+        int body = code[i + 1].Offset;
+        if (test.Kind != M68kInstructionKind.ConditionalBranch || (test.Opcode & 0xF000) != 0x6000 ||
+            test.TargetOffset is not int end || end <= head || end - start > 124 ||
+            !TryGetInstructionIndex(code, end, out int exit) || exit < j + 2 ||
+            !TryGetBranch(test.Offset, out var done)) return false;
+        var jump = code[exit - 1];
+        if ((jump.Opcode & 0xFF00) != 0x6000 || jump.TargetOffset != body ||
+            !TryGetBranch(jump.Offset, out var back) ||
+            !HasSingleLoopEntry(start, end, back, start, start + 1) || HasNamedEntry(start, end) ||
+            _assembler.HasRequestedAlignmentInRange(start + 1, body) ||
+            _assembler.HasRequestedAlignmentInRange(body + 1, head) ||
+            _assembler.HasRequestedAlignmentInRange(head + 1, end) ||
+            _assembler.HasRequestedAlignmentInRange(body, body + 1) &&
+            _assembler.HasRequestedAlignmentInRange(head, head + 1)) return false;
+        for (int n = i; n < exit; n++)
+        {
+            var op = code[n];
+            if (op.Offset + op.Length != code[n + 1].Offset || !op.IsDecoded ||
+                HasInternalLabel(op) || HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _))
+                return false;
+            if (n == i || n == j - 1 || n == exit - 1) continue;
+            // Keep each block straight-line, without PC-relative operands.
+            if (op.Kind != M68kInstructionKind.Normal ||
+                !(IsCountedLoopInstruction(op.Opcode) || (op.Opcode & 0xFFF8) is
+                    0x4A00 or 0x4A40 or 0x4A80 or 0x4C40)) return false;
+        }
+
+        int headLength = jump.Offset - head, bodyLength = test.Offset - body;
+        int latch = start + headLength + bodyLength;
+        // Both unconditional branches disappear. One alignment word inside
+        // the loop and one after it still fit in the vacated space.
+        Span<ushort> words = stackalloc ushort[(headLength + bodyLength) / 2];
+        for (int n = 0; n < words.Length; n++)
+        {
+            int at = 2 * n;
+            words[n] = _buffer.ReadWord(at < headLength ? head + at : body + at - headLength);
+        }
+        // Keep IL markers and aliases on the corresponding instructions.
+        var labels = _buffer.Labels;
+        foreach (var (name, at) in labels.Where(p => p.Value >= body && p.Value < end).ToArray())
+            labels[name] = at < head ? start + headLength + at - body : start + at - head;
+        _buffer.Branches.Remove(first);
+        _buffer.Branches.Remove(done);
+        _buffer.Branches.Remove(back);
+        for (int n = 0; n < words.Length; n++) _buffer.WriteWord(start + n * 2, words[n]);
+        _buffer.WriteWord(latch, (test.Opcode & 0xFF00) ^ 0x0102);
+        _buffer.Branches.Add(new(latch, first.Target));
+        _buffer.RemoveBytes(latch + 2, end - latch - 2);
+        return true;
+    }
+
     private bool TryRotateIndexLoop(M68kInstructionDataflow dataflow)
     {
         var code = ExecutableCandidates(dataflow);

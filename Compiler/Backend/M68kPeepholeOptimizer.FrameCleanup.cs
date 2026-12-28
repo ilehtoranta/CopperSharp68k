@@ -230,10 +230,14 @@ internal sealed partial class M68kPeepholeOptimizer
 		M68kInstructionDataflow flow)
 	{
 		var store = code[i];
-		if (store.Length != 4 || (store.Opcode & 0xFFF8) != 0x2F40 ||
+		if (store.Length != 4 || (store.Opcode & 0xFFF0) != 0x2F40 ||
 			(store.ExtensionWord & 0x8001) != 0 || !PlainFrameAccess(store) ||
 			flow.GetAddressAliasBefore(store.Offset, 7).Kind != M68kAddressAliasKind.Stack) return false;
-		int source = store.Opcode & 7;
+		int source = store.Opcode & 15;
+		// An address result left in a root slot is often reloaded into
+		// a data register for a null test. Retain the GC-visible store.
+		if (i + 1 < code.Count && code[i + 1].Offset == store.Offset + 4 &&
+			Reuse(i, i + 1)) return true;
 		for (int j = i + 1; j < code.Count && j <= i + 3; j++)
 		{
 			var op = code[j];
@@ -248,7 +252,8 @@ internal sealed partial class M68kPeepholeOptimizer
 			if (op.Kind != M68kInstructionKind.Normal || !flow.TryGetFacts(op.Offset, out var facts) ||
 				facts.Effects is not { IsBarrier: false, StackDelta: 0,
 					ReadsMemory: M68kMemorySet.None, WritesMemory: M68kMemorySet.None } effects ||
-				(effects.DefinesData & (1 << source)) != 0 || (effects.DefinesAddress & 0x80) != 0) return false;
+				((effects.DefinesData | effects.DefinesAddress << 8) & (1 << source)) != 0 ||
+				(effects.DefinesAddress & 0x80) != 0) return false;
 		}
 		return false;
 
@@ -265,7 +270,7 @@ internal sealed partial class M68kPeepholeOptimizer
 			// With no intervening computation the MOVE to the slot has
 			// already set the reload's NZVC, and Bcc preserves them.
 			int destination = read.Opcode >> 9 & 7;
-			if (source == destination && branch == i + 1)
+			if (source == destination && branch <= i + 1)
 			{
 				if (RisksLoopPadding(end, 4) || index == branch + 1 &&
 					code[branch].Length == 2 && code[branch].TargetOffset == end) return false;

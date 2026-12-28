@@ -955,16 +955,17 @@ internal sealed class M68kInstructionDataflow
 				_canRemoveWhenOutputsDead = true;
 				return;
 			}
-			if (opcode is 0x4C41 or 0x4C7C && (extensionWord & 0xF7FF) <= 2)
+			if (((opcode & 0xFFF8) == 0x4C40 || opcode == 0x4C7C) && (extensionWord & 0x87F8) == 0)
 			{
-				UseData(0);
-				if (opcode == 0x4C41) UseData(1);
-				DefineData(0);
+				int dq = extensionWord >> 12;
+				UseData(dq);
+				if (opcode != 0x4C7C) UseData(opcode & 7);
+				DefineData(dq);
 				WriteMoveConditions();
 				// Keep division observable. The divisor may be zero and
 				// overflow can leave the old remainder and N/Z in place.
 				int dr = extensionWord & 7;
-				if (dr != 0)
+				if (dr != dq)
 				{
 					UseData(dr);
 					DefineData(dr);

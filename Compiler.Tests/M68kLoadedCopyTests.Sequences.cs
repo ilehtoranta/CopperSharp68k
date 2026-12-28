@@ -3241,7 +3241,7 @@ public sealed partial class M68kLoadedCopyTests
     [Theory]
     [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "FirstBlockUpdate", "56812001", "5680", true)]
     [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "FirstBlockXor", "B5812001", "B580", true)]
-    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "FirstBlockVisible", "56812001", "220056812001", false)]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "FirstBlockVisible", "56812001", "56802200", false)]
     [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "FirstBlockLiteral", "203C23458ABCD081", "068023458ABC", true)]
     [CpuBudget(12, 40, 12, 9, 12, 4, 12, 4, "LiveLiteralInput", "203C23458ABCD081", "2200203C23458ABCD081", false)]
     [CpuBudget(12, 40, 12, 9, 12, 4, 12, 4, "IndependentEntry", "203C23458ABCD081", "2200203C23458ABCD081", true)]
@@ -3787,7 +3787,9 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(14, 66, 14, 14, 14, 7, 14, 7, "PruneSome")]
     [CpuBudget(28, 150, 28, 35, 28, 12, 28, 12, "PruneLive")]
     [CpuBudget(16, 102, 16, 29, 16, 6, 16, 6, "PruneEntry")]
-    [CpuBudget(18, 114, 18, 32, 18, 7, 18, 7, "PruneMemory")]
+    [CpuBudget(10, 46, 10, 11, 10, 5, 10, 5, "PruneMemory")]
+    [CpuBudget(30, 162, 30, 38, 30, 13, 30, 13, "PruneMemoryLive")]
+    [CpuBudget(18, 114, 18, 32, 18, 7, 18, 7, "PruneStack")]
     [CpuBudget(18, 106, 18, 30, 18, 7, 18, 7, "PruneAddress")]
     public void KeepOnlyWrittenCalleeRegistersInPrivateLeaves(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape)
@@ -3798,7 +3800,9 @@ public sealed partial class M68kLoadedCopyTests
         EmitSequence(a, "48E73800"); // save D2-D4
         if (shape is "PruneSome" or "PruneLive") a.EmitWord(0x5282);
         if (shape == "PruneLive") EmitSequence(a, "52835284D082D083D084");
-        if (shape == "PruneMemory") a.EmitWord(0x2010);
+        if (shape is "PruneMemory" or "PruneMemoryLive") a.EmitWord(0x2010);
+        if (shape == "PruneMemoryLive") EmitSequence(a, "528252835284D082D083D084");
+        if (shape == "PruneStack") a.EmitWord(0x2017);
         if (shape == "PruneAddress") a.EmitWord(0x220F);
         a.EmitWord(0xB081);
         a.EmitBranch(M68kCondition.LowerOrSame, done);
@@ -3808,7 +3812,8 @@ public sealed partial class M68kLoadedCopyTests
         EmitSequence(a, "4CDF001C");
         var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
             shape == "PruneSome" ? M68kConditionCodeSet.Extend : M68kConditionCodeSet.All,
-            shape == "PruneSome" ? 16 : 31, keepLiteral: shape is not ("PruneAll" or "PruneSome"));
+            shape == "PruneSome" ? 16 : 31, keepLiteral: shape is not ("PruneAll" or "PruneSome" or "PruneMemory"));
+        if (shape == "PruneMemory") Assert.Equal("2010B081630220014E75", Convert.ToHexString(code));
         if (shape == "PruneAll") Assert.Equal("B081630220014E75", Convert.ToHexString(code));
         if (shape == "PruneSome")
             Assert.Equal("2F025282B08163022001241F4E75", Convert.ToHexString(code));
@@ -4054,6 +4059,7 @@ public sealed partial class M68kLoadedCopyTests
 
     [Theory]
     [CpuBudget(14, 840, 14, 162, 14, 97, 14, 97, "SavedArgument")]
+    [CpuBudget(14, 840, 14, 162, 14, 97, 14, 97, "SavedInputDead")]
     [CpuBudget(20, 868, 20, 168, 20, 100, 20, 100, "SavedArgumentLive")]
     [CpuBudget(22, 992, 22, 199, 22, 131, 22, 131, "SavedInputReused")]
     [CpuBudget(20, 868, 20, 168, 20, 100, 20, 100, "SavedInputFlags")]
@@ -4072,7 +4078,7 @@ public sealed partial class M68kLoadedCopyTests
         a.EmitBranch(M68kCondition.Equal, exit);
         a.Mark(loop);
         if (shape == "SavedEntry") a.Mark("alternate_count");
-        if (shape == "SavedInputReused") a.EmitWord(0x2001);
+        if (shape is "SavedInputReused" or "SavedInputDead") a.EmitWord(0x2001);
         EmitSequence(a, "D2845384");
         a.EmitBranch(M68kCondition.NotEqual, loop);
         a.Mark(exit);
@@ -4080,8 +4086,9 @@ public sealed partial class M68kLoadedCopyTests
         var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
             shape == "SavedInputFlags" ? M68kConditionCodeSet.All : M68kConditionCodeSet.None,
             shape == "SavedInputFlags" ? 31 : 0,
-            deadData: shape == "SavedArgumentLive" ? 0 : 1, keepLiteral: shape != "SavedArgument");
-        if (shape == "SavedArgument") Assert.Contains("D280538066", Convert.ToHexString(code));
+            deadData: shape is "SavedArgumentLive" or "SavedInputReused" ? 0 : 1,
+            keepLiteral: shape is not ("SavedArgument" or "SavedInputDead"));
+        if (shape is "SavedArgument" or "SavedInputDead") Assert.Contains("D280538066", Convert.ToHexString(code));
     }
 
     [Theory]

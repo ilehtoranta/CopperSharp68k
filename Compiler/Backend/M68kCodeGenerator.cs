@@ -582,6 +582,22 @@ internal sealed partial class M68kCodeGenerator
 				!optimizerRoots.Contains(method.Identity))
 				.Select(method => (MethodLabel(method), MethodEndLabel(method))).ToArray();
 		}
+		// Replacing a pure call with an induction step is a form of
+		// inlining. Every managed alias must permit it.
+		if (!_usesExceptionRuntime && _request.ExceptionMode == M68kExceptionMode.Yolo &&
+			_memoryManagement is M68kMemoryManagement.None or M68kMemoryManagement.ExternalAllocator)
+		{
+			foreach (var group in methods.GroupBy(MethodLabel, StringComparer.Ordinal))
+				if (group.All(method =>
+					(method.Attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Private &&
+					(method.ImplAttributes & MethodImplAttributes.NoInlining) == 0 &&
+					!optimizerRoots.Contains(method.Identity) &&
+					rawFunctions.TryGetValue(method.Identity, out var function) &&
+					!function.HasExceptionHandlers && !function.HasDynamicStackAllocation &&
+					!function.Values.Values.Any(value => value.IsGcReference)))
+					_assembler.InductionHelpers.Add(group.Key);
+		}
+
 		// Shared tails use only exact, self-contained terminal blocks. Managed
 		// memory, exception-runtime and dynamic-stack methods retain their exits.
 		_assembler.EnableMethodLocalTerminalReuse =

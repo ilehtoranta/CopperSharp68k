@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Amiga;
+using Copper68k;
 using CopperSharp.Compiler;
 using CopperSharp.Targets.Amiga;
 
@@ -24,7 +25,8 @@ public sealed partial class CopperBarsAssemblyTests
 		var buildCopperList = MethodBody(result, "CopperBarsExample.Program::BuildCopperList");
 		var copperWait = MethodBody(result, "CopperBarsExample.Program::CopperWait");
 
-		var wrap = HexImmediateIndex(buildCopperList, value: 0xFFDF);
+		// MOVEQ sign-extends -33. The word write observes $FFDF.
+		var wrap = buildCopperList.IndexOf("moveq\t#-33,d0", StringComparison.Ordinal);
 		var physicalLine280 = HexImmediateIndex(buildCopperList, value: 280);
 		var interruptRequest = HexImmediateIndex(buildCopperList, value: 0x8010);
 
@@ -32,8 +34,7 @@ public sealed partial class CopperBarsAssemblyTests
 		Assert.True(physicalLine280 > wrap, "The low eight bits of line 280 must follow the wrap WAIT.");
 		Assert.True(interruptRequest > physicalLine280, "The Copper INTREQ move must follow the line-280 WAIT.");
 		Assert.Contains("lsl.w\t#8", copperWait, StringComparison.Ordinal);
-		Assert.Contains("moveq\t#1", copperWait, StringComparison.Ordinal);
-		Assert.Contains("or.w", copperWait, StringComparison.Ordinal);
+		Assert.Contains("addq.w\t#1,d0", copperWait, StringComparison.Ordinal);
 	}
 
 	[Fact]
@@ -123,41 +124,49 @@ public sealed partial class CopperBarsAssemblyTests
 		Assert.DoesNotContain("neg.l\td0", mouse, StringComparison.Ordinal);
 	}
 
-	[Fact]
-	public void WaitUpdateLoopsCoverFourBarsAndNineWaitsAtExactStrides()
+	[Theory]
+	[InlineData(M68kCpuTarget.M68000)]
+	[InlineData(M68kCpuTarget.M68020)]
+	[InlineData(M68kCpuTarget.M68040)]
+	[InlineData(M68kCpuTarget.M68060)]
+	public void WaitUpdateLoopsCoverFourBarsAndNineWaitsAtExactStrides(M68kCpuTarget cpu)
 	{
-		var result = Compile(M68kOutputFormat.Assembly);
+		var result = Compile(M68kOutputFormat.Assembly, cpu);
 		var bars = MethodBody(result, "CopperBarsExample.Program::UpdateCopperWaits");
 		var waits = MethodBody(result, "CopperBarsExample.Program::UpdateBarWaits");
 
 		Assert.Matches(@"\tmoveq\t#8,d[0-7]", bars);
-		AssertWaitLoop(bars, 4, "blt");
+		AssertWaitLoop(bars, 4, calls: true);
 		Assert.Matches(@"\tmoveq\t#72,d[0-7]", bars);
 		Assert.Matches(@"\tmoveq\t#24,d[0-7]", bars);
-		AssertWaitLoop(waits, 8, "ble");
-		Assert.Matches(@"\tlsl\.l\t#3,d[0-7]", waits);
+		AssertWaitLoop(waits, 9, calls: false);
+		Assert.Matches(@"\tadda\.l\td[0-7],a0", waits);
+		Assert.Matches(@"\tlsl\.w\t#8,d1\r?\n\taddq\.w\t#1,d1", waits);
+		Assert.Matches(@"\tmove\.w\td1,\(a0\)\r?\n\taddi\.w\t#\$0100,d1\r?\n\taddq\.l\t#8,a0", waits);
+		Assert.DoesNotContain("(a7)", waits, StringComparison.Ordinal);
 	}
 
-	private static void AssertWaitLoop(string body, int limit, string branch)
+	private static void AssertWaitLoop(string body, int count, bool calls)
 	{
-		var call = Assert.Single(CallInstruction().Matches(body).Cast<Match>());
-		var latch = Regex.Match(body,
-			$@"\taddq\.l\t#1,(?<index>d[0-7])\r?\n\tmoveq\t#{limit},(?<bound>d[0-7])\r?\n" +
-			$@"\tcmp\.l\t\k<bound>,\k<index>\r?\n\t{branch}\.s\t(?<header>\w+)");
+		var latch = Regex.Match(body, @"\tdbra\t(?<index>d[0-7]),(?<header>\w+)");
 		Assert.True(latch.Success, body);
 		string index = latch.Groups["index"].Value;
-		int start = body.IndexOf($"\tmoveq\t#0,{index}", StringComparison.Ordinal);
+		int start = body.IndexOf($"\tmoveq\t#{count - 1},{index}", StringComparison.Ordinal);
 		int header = body.IndexOf(latch.Groups["header"].Value + ":", StringComparison.Ordinal);
-		Assert.True(start >= 0 && start < header && header < call.Index && call.Index < latch.Index, body);
+		Assert.True(start >= 0 && start < header && header < latch.Index, body);
+		var sites = CallInstruction().Matches(body).Cast<Match>();
+		if (calls) Assert.InRange(Assert.Single(sites).Index, header, latch.Index);
+		else Assert.Empty(sites);
 		Assert.DoesNotContain("\tbra.", body, StringComparison.Ordinal);
 	}
 
-	private static M68kCompilationResult Compile(M68kOutputFormat outputFormat) =>
+	internal static M68kCompilationResult Compile(M68kOutputFormat outputFormat,
+		M68kCpuTarget cpu = M68kCpuTarget.M68000) =>
 		AmigaM68kCompiler.Compile(new M68kCompilationRequest
 		{
 			AssemblyPath = typeof(CopperBarsExample.Program).Assembly.Location,
 			EntryPoint = EntryPoint,
-			Cpu = M68kCpuTarget.M68000,
+			Cpu = cpu,
 			OutputFormat = outputFormat,
 			RuntimeProfile = M68kRuntimeProfile.Application,
 			ExceptionMode = M68kExceptionMode.Yolo,
@@ -219,4 +228,109 @@ public sealed partial class CopperBarsAssemblyTests
 
 	[GeneratedRegex("andi\\.l\\t#\\$0000FFFF")]
 	private static partial Regex WordZeroExtension();
+}
+
+public sealed partial class CompilerExecutionTests
+{
+	[Theory]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 1016, 1168, 1832, 24296, 112, 1, 1, 4)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 1048, 1200, 505, 5901, 112, 1, 1, 4)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 1034, 1188, 207, 2189, 112, 1, 1, 4)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 1034, 1188, 207, 2189, 112, 1, 1, 4)]
+	public void CopperWaitUpdatesPreserveStridesAndWrap(M68kCpuTarget target, M68kCpuModel model,
+		int bytes, int hunkBytes, long cycles, long buildCycles, int saved, int spills, int reloads, int frame)
+	{
+		var image = CopperBarsAssemblyTests.Compile(M68kOutputFormat.Hunk, target);
+		M68kBudgetChecks.AssertAllocation(image, saved, spills, frame, reloads);
+		Assert.InRange(image.Code.Length, 1, bytes);
+		Assert.InRange(image.Image.Length, 1, hunkBytes);
+		var build = image.Symbols.Single(s => s.Name == "CopperBarsExample.Program::BuildCopperList");
+		var pair = image.Symbols.Single(s => s.Name == "CopperBarsExample.Program::WriteCopperInstruction");
+		var update = image.Symbols.Single(s => s.Name == "CopperBarsExample.Program::UpdateCopperWaits");
+		var bus = CreateHunkBus(image);
+		const uint list = 0x30000;
+		const ushort untouched = 0xA55A;
+		foreach (uint top in new uint[] { 0, 128, 245, 0x7FFFFFF7, uint.MaxValue })
+		{
+			bus.WriteLong(list - 4, 0xC0FFEE00);
+			bus.WriteLong(list + 312, 0xDEADBEEF);
+			Execute(bus, model, HunkLoadAddress + build.Address,
+				initialize: state =>
+				{
+					state.A[0] = list;
+					state.D[0] = top;
+					for (int n = 2; n < 8; n++) state.D[n] = 0xACED0000u + (uint)n;
+					for (int n = 2; n < 7; n++) state.A[n] = 0xBEEF0000u + (uint)n;
+				},
+				afterReturn: state =>
+				{
+					Assert.InRange(state.Cycles, 1, buildCycles);
+					for (int n = 2; n < 8; n++) Assert.Equal(0xACED0000u + (uint)n, state.D[n]);
+					for (int n = 2; n < 7; n++) Assert.Equal(0xBEEF0000u + (uint)n, state.A[n]);
+				});
+			Assert.Equal(0xC0FFEE00u, bus.ReadLong(list - 4));
+			Assert.Equal(0x01000000u, bus.ReadLong(list));
+			Assert.Equal(0x01800001u, bus.ReadLong(list + 4));
+			uint[] levels = [3, 7, 11, 15, 15, 11, 7, 3];
+			uint[] channels = [0x100, 0x110, 0x10, 1];
+			for (uint bar = 0; bar < 4; bar++)
+			for (uint line = 0; line < 9; line++)
+			{
+				uint at = list + 8 + 72 * bar + 8 * line;
+				uint y = unchecked(top + 24 * bar + line);
+				uint color = line == 8 ? 1 : levels[line] * channels[bar];
+				Assert.Equal((y << 24) | 0x0001FFFEu, bus.ReadLong(at));
+				Assert.Equal(0x01800000u | color, bus.ReadLong(at + 4));
+			}
+			Assert.Equal(0xFFDFFFFEu, bus.ReadLong(list + 296));
+			Assert.Equal(0x1801FFFEu, bus.ReadLong(list + 300));
+			Assert.Equal(0x009C8010u, bus.ReadLong(list + 304));
+			Assert.Equal(0xFFFFFFFEu, bus.ReadLong(list + 308));
+			Assert.Equal(0xDEADBEEFu, bus.ReadLong(list + 312));
+
+			for (uint offset = 0; offset < 312; offset += 2)
+				bus.WriteWord(list + offset, untouched);
+			Execute(bus, model, HunkLoadAddress + update.Address,
+				initialize: state =>
+				{
+					state.A[0] = list;
+					state.D[0] = top;
+					for (int n = 2; n < 8; n++) state.D[n] = 0xACED0000u + (uint)n;
+				},
+				afterReturn: state =>
+				{
+					Assert.InRange(state.Cycles, 1, cycles);
+					for (int n = 2; n < 8; n++) Assert.Equal(0xACED0000u + (uint)n, state.D[n]);
+				});
+
+			// Four bars, nine waits each. Check the gaps between waits
+			// and both ends of the list as well as the vertical positions.
+			for (uint offset = 0; offset < 312; offset += 2)
+			{
+				ushort expected = untouched;
+				if (offset is >= 8 and < 296 && offset % 8 == 0)
+				{
+					uint wait = offset / 8 - 1;
+					uint line = unchecked(top + 24 * (wait / 9) + wait % 9);
+					expected = unchecked((ushort)((line << 8) | 1));
+				}
+				Assert.Equal(expected, bus.ReadWord(list + offset));
+			}
+		}
+		// The list can overlap its cursor. First update the low half
+		// of the cursor, then use that new offset for the second store.
+		bus.WriteLong(list, 0);
+		for (uint offset = 4; offset < 16; offset += 4) bus.WriteLong(list + offset, 0xCAFECAFE);
+		Execute(bus, model, HunkLoadAddress + pair.Address, initialize: state =>
+		{
+			state.A[0] = list + 2;
+			state.A[1] = list;
+			state.D[0] = 6;
+			state.D[1] = 0x4567;
+		});
+		Assert.Equal(10u, bus.ReadLong(list));
+		Assert.Equal(0xCAFECAFEu, bus.ReadLong(list + 4));
+		Assert.Equal(0xCAFE4567u, bus.ReadLong(list + 8));
+		Assert.Equal(0xCAFECAFEu, bus.ReadLong(list + 12));
+	}
 }

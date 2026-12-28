@@ -54,6 +54,7 @@ internal enum M68kFpuOperation : byte
 internal sealed partial class M68kAssembler
 {
 	internal HashSet<string> VolatileMethodLabels { get; } = new(StringComparer.Ordinal);
+	internal HashSet<string> InductionHelpers { get; } = new(StringComparer.Ordinal);
 	// A bare assembler sequence uses A0 as scratch. Generated methods and
 	// export adapters can instead have an address result, even if an RTS
 	// has no explicit instruction effects (for example after tail sharing).
@@ -3769,9 +3770,9 @@ internal sealed partial class M68kAssembler
 		int op = context.Opcode;
 		bool multiply = (op & 0xFFF8) == 0x4C00 || op == 0x4C3C;
 		bool immediate = op is 0x4C3C or 0x4C7C;
-		if ((multiply || op is 0x4C41 or 0x4C7C) &&
+		if ((multiply || (op & 0xFFF8) == 0x4C40 || op == 0x4C7C) &&
 			TryReadWord(context.Offset + 2, out var extension) &&
-			(multiply ? (extension & 0x87FF) == 0 : (extension & 0xF7FF) <= 2))
+			(multiply ? (extension & 0x87FF) == 0 : (extension & 0x87F8) == 0))
 		{
 			uint value = 0;
 			if (!immediate || TryReadLong(context.Offset + 4, out value))
@@ -3781,10 +3782,11 @@ internal sealed partial class M68kAssembler
 				{
 					string source = immediate ? $"#${value:X8}" : $"d{op & 7}";
 					bool signed = (extension & 0x0800) != 0;
-					bool pair = !multiply && (extension & 7) != 0;
+					bool pair = !multiply && (extension & 7) != extension >> 12;
 					string operation = multiply ? (signed ? "muls.l" : "mulu.l") :
 						pair ? (signed ? "divsl.l" : "divul.l") : (signed ? "divs.l" : "divu.l");
-					text = pair ? $"{operation}\t{source},d{extension & 7}:d0" : $"{operation}\t{source},d{extension >> 12}";
+					text = pair ? $"{operation}\t{source},d{extension & 7}:d{extension >> 12}" :
+						$"{operation}\t{source},d{extension >> 12}";
 				}
 				instruction = new(text, immediate ? 8 : 4);
 				return true;

@@ -7211,14 +7211,17 @@ internal sealed partial class M68kCodeGenerator
 	private void AnnotateAllocatedInternalRegisterCallEffects(int offset, CilMethod method,
 		M68kAllocatedFunction allocated, CilMethod? tailCaller = null)
 	{
-		// Register-only calls have explicit inputs and no hidden GC or
-		// exception state. Keep opaque conventions conservative.
-		if (_usesExceptionRuntime || _memoryManagement != M68kMemoryManagement.None) return;
+		// Application code without hidden managed or exception state uses
+		// the same register arguments and scratch set for direct calls and tail transfers.
+		bool application = _request.RuntimeProfile == M68kRuntimeProfile.Application &&
+			_request.ExceptionMode == M68kExceptionMode.Yolo &&
+			_memoryManagement is M68kMemoryManagement.None or M68kMemoryManagement.ExternalAllocator;
+		if (_usesExceptionRuntime || _memoryManagement != M68kMemoryManagement.None && !application) return;
 		bool keepsD1 = _d1PreservingLeaves.Contains(method.Identity);
 		var abi = GetInternalCallAbi(method);
-		if ((tailCaller != null || !keepsD1 && method.InternalRegisterAbi is null) &&
-			(_request.RuntimeProfile != M68kRuntimeProfile.Freestanding || !abi.IsRegisterOnly ||
-			 method.PreserveScratchRegisters)) return;
+		if ((application || tailCaller != null || !keepsD1 && method.InternalRegisterAbi is null) &&
+			(_request.RuntimeProfile != M68kRuntimeProfile.Freestanding && !application ||
+			 !abi.IsRegisterOnly || method.PreserveScratchRegisters)) return;
 		var reserved = allocated.Function.ReservedRegisters.Bits;
 		ushort data = (ushort)(reserved & 3), address = (ushort)(0xFC | (reserved >> 8 & 3));
 		if (tailCaller != null)

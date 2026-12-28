@@ -20,7 +20,8 @@ internal sealed class M68kIntegerTestProgram : IDisposable
     public M68kCompilationResult Image { get; }
 
     public M68kIntegerTestProgram(Type fixture, string entry, M68kCpuTarget target,
-        M68kPeepholeOptimizationMode mode = M68kPeepholeOptimizationMode.Bounded, bool freestanding = false)
+        M68kPeepholeOptimizationMode mode = M68kPeepholeOptimizationMode.Bounded, bool freestanding = false,
+        M68kExceptionMode exceptionMode = M68kExceptionMode.Full)
     {
         Image = M68kCompiler.Compile(new()
         {
@@ -31,7 +32,7 @@ internal sealed class M68kIntegerTestProgram : IDisposable
             Cpu = target, OutputFormat = M68kOutputFormat.Hunk, PeepholeOptimization = mode,
             RuntimeProfile = freestanding ? M68kRuntimeProfile.Freestanding : M68kRuntimeProfile.Application,
             MemoryManagement = M68kMemoryManagement.None,
-            ExceptionMode = freestanding ? M68kExceptionMode.Yolo : M68kExceptionMode.Full
+            ExceptionMode = freestanding ? M68kExceptionMode.Yolo : exceptionMode
         });
         Image.Code.CopyTo(bus.Memory.AsSpan((int)Address));
         foreach (var relocation in Image.Relocations)

@@ -72,6 +72,26 @@ internal sealed partial class M68kCodeGenerator
 				SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.ShareArithmeticCores &&
 				!function.HasExceptionHandlers &&
 				!function.HasDynamicStackAllocation, optimizeDivisions);
+			// Compare scratch masks on the same instruction selection.
+			// A different division plan or local promotion can otherwise
+			// hide extra spills, reloads or callee saves.
+			var originalMask = optimizeDivisions
+				? M68kMachineArithmeticOptimizer.ReleaseDivisionScratchUnderPressure(function, _request.Cpu, arithmetic)
+				: null;
+			var allocated = ColorSelected(function);
+			if (originalMask != null && !NoPressure(allocated))
+			{
+				var fallback = ColorSelected(originalMask);
+				if (AddsPressure(allocated, fallback) ||
+					!AddsPressure(fallback, allocated) &&
+					allocated.Statistics.BankTransfers > fallback.Statistics.BankTransfers)
+					allocated = fallback;
+			}
+			return (allocated, arithmetic);
+		}
+
+		M68kAllocatedFunction ColorSelected(M68kMachineFunction function)
+		{
 			// Compare the two affinities on identical selected instructions.
 			// Recolor only if there is an affected conversion and a cost to beat.
 			var alternative = HasNarrowArithmeticCopy(function) ? function.CopyForAllocation() : null;
@@ -82,7 +102,7 @@ internal sealed partial class M68kCodeGenerator
 				var fallback = Color(alternative);
 				if (AddsPressure(allocated, fallback)) allocated = fallback;
 			}
-			return (allocated, arithmetic);
+			return allocated;
 		}
 
 		M68kAllocatedFunction Color(M68kMachineFunction function) =>

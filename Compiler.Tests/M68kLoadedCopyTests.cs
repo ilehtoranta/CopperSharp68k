@@ -2663,12 +2663,14 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
 
     private byte[] CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false, bool sameSize = false,
-        bool keepLiteral = false, int deadData = 0, IReadOnlyDictionary<string, uint>? symbols = null, uint[]? extra = null)
+        bool keepLiteral = false, int deadData = 0, IReadOnlyDictionary<string, uint>? symbols = null, uint[]? extra = null,
+        string? method = null)
     {
         if (scratch) deadData |= 2;
         a.SetInstructionEffects(a.Offset, new((ushort)(255 & ~deadData), 0, (ushort)(deadBase ? 125 : 127), 128, live,
             M68kConditionCodeSet.None, M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
         a.EmitWord(0x4E75);
+        if (method != null) a.Mark(method + ":end");
         symbols ??= new Dictionary<string, uint>();
         var before = a.Link(0x10000, symbols).Bytes;
         a.OptimizeForCpu(target);

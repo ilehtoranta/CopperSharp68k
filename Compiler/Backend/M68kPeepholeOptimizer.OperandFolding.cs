@@ -1628,6 +1628,81 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // Two adjacent values written at a memory-held offset. The first
+    // write may alias the offset itself, so keep both reads and both
+    // writes in order. Only redirect the staging registers and fold
+    // the second displacement into its brief index extension.
+    private bool TryFoldPairedIndexedStores(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 7 >= code.Count) return false;
+        int hold = code[i].Opcode, copy = code[i + 1].Opcode;
+        int temp = hold >> 9 & 7, second = hold & 7, first = copy & 7;
+        if ((hold & 0xF1F8) != 0x2000 || (copy & 0xFFF8) != (0x2000 | second << 9) ||
+            !RunBody.Distinct(temp, first, second)) return false;
+
+        int next = i + 2, baseCopy = code[next].Opcode;
+        bool expanded = (baseCopy & 0xF1F8) == 0x2008; // MOVE.L An,Dn
+        int address = baseCopy & 7, saved = baseCopy >> 9 & 7;
+        int data = 1 << first | 1 << second | 1 << temp;
+        if (expanded)
+        {
+            if (i + 12 >= code.Count || (data & (1 << saved)) != 0) return false;
+            data |= 1 << saved;
+            next++;
+        }
+        int read = code[next++].Opcode, cursor = read & 7;
+        if ((read & 0xFFF8) != (0x2010 | first << 9) || cursor == 7) return false;
+        if (expanded)
+        {
+            if (code[next++].Opcode != (0x2040 | address << 9 | saved) ||
+                code[next++].Opcode != (0xD1C0 | address << 9 | first)) return false;
+        }
+        var write = code[next++];
+        int size = write.Opcode & 0xF000;
+        address = write.Opcode >> 9 & 7;
+        if (address == cursor || address == 7 || size is not (0x1000 or 0x2000 or 0x3000) ||
+            (write.Opcode & 0x1FF) != ((expanded ? 0x80 : 0x180) | second) ||
+            (expanded ? address != (baseCopy & 7) :
+                write.Length != 4 || write.ExtensionWord != (first << 12 | 0x800))) return false;
+
+        int index = expanded ? second : first;
+        if (code[next++].Opcode != (0x2010 | index << 9 | cursor)) return false;
+        int step = code[next++].Opcode;
+        if ((step & 0xF0FF) != (0x5080 | index)) return false;
+        int bias = (step >> 9 & 7) is 0 ? 8 : step >> 9 & 7;
+        if ((step & 0x100) != 0) bias = -bias;
+        if (expanded && (code[next++].Opcode != (0x2040 | address << 9 | saved) ||
+            code[next++].Opcode != (0x2000 | first << 9 | second))) return false;
+        // A previous copy fold may already have selected the saved
+        // value as the source of the final store.
+        int source = temp;
+        if (code[next].Opcode == (size | second << 9 | temp))
+        {
+            source = second;
+            next++;
+        }
+        if (next + 1 >= code.Count || code[next++].Opcode != (0xD1C0 | address << 9 | first) ||
+            code[next].Opcode != (size | 0x80 | address << 9 | source) ||
+            !flow.TryGetFacts(code[next].Offset, out var output) || (output.LiveDataAfter & data) != 0 ||
+            (output.LiveAddressAfter & (1 << address)) != 0 ||
+            (output.LiveConditionsAfter & M68kConditionCodeSet.Extend) != 0 ||
+            !CanRewriteRegisterWindow(code, i, next, flow)) return false;
+
+        int at = code[i].Offset, end = code[next].Offset + 2;
+        if (RisksLoopPadding(end, end - at - 12)) return false;
+        int store = size | address << 9 | 0x180;
+        _buffer.WriteWord(at, 0x2010 | temp << 9 | cursor);
+        _buffer.WriteWord(at + 2, store | first);
+        _buffer.WriteWord(at + 4, temp << 12 | 0x800);
+        _buffer.WriteWord(at + 6, read);
+        _buffer.WriteWord(at + 8, store | second);
+        _buffer.WriteWord(at + 10, first << 12 | 0x800 | (bias & 255));
+        MoveLabelsToOffset(at + 2, end, end);
+        _buffer.RemoveBytes(at + 12, end - at - 12);
+        return true;
+    }
+
     private bool PlainOperand(M68kEmittedInstruction op) =>
         op.IsDecoded && op.Kind == M68kInstructionKind.Normal && !HasAddressFixup(op) &&
         !HasInternalLabel(op) && !_assembler.TryGetInstructionEffects(op.Offset, out _);

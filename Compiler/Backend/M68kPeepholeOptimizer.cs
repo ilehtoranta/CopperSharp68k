@@ -105,6 +105,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		RewriteCount = 0;
 		var rewrites = 0;
 		var budgetRewrites = 0;
+		var savedCopiesPending = _rewriteBudget != int.MaxValue;
+		var leafUpdatesPending = true;
 		var wordComparisonsPending = true;
 		var memoryChecksPending = true;
 		var additionChecksPending = true;
@@ -136,7 +138,25 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 					M68kInstructionDataflow.Analyze(_assembler, _addressFixupOffsets, "dataflow.caller.peephole");
 				// A successful rewrite always starts a fresh analysis next round.
 				initialAnalysis = null;
-				if (wordComparisonsPending)
+				if (savedCopiesPending)
+				{
+					savedCopiesPending = false;
+					var code = dataflow.Instructions;
+					for (int i = 0; i + 2 < code.Count; i++)
+						if (TryFoldSavedMaskOperand(code, i, dataflow) || TryBypassAddressTemporary(code, i, dataflow))
+						{
+							appliedRewrites = 1;
+							foldedNewChecks = true;
+							break;
+						}
+				}
+				if (appliedRewrites == 0 && leafUpdatesPending)
+				{
+					leafUpdatesPending = false;
+					appliedRewrites = FoldLeafRegisterUpdates(dataflow);
+					foldedNewChecks = appliedRewrites != 0;
+				}
+				if (appliedRewrites == 0 && wordComparisonsPending)
 				{
 					wordComparisonsPending = false;
 					appliedRewrites = FoldWordMemoryComparisons(dataflow);
@@ -361,7 +381,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			{
 				var completedRewrites = Math.Max(1, appliedRewrites);
 				rewrites += completedRewrites;
-				// The additional check batches each run once outside this budget.
+				// The additional batches each run once outside this budget.
 				if (!foldedNewChecks) budgetRewrites += completedRewrites;
 				if (budgetRewrites >= _rewriteBudget)
 				{
@@ -3214,6 +3234,105 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		}
 
 		return false;
+	}
+
+	// A root tail transfer can pass a load directly in D0/D1. In a
+	// whole-image analysis MOVEM in the callee can look like a use of
+	// the incoming temporary. The explicit ABI includes every argument,
+	// reserved register and caller-owned value that must survive.
+	private bool TryLoadTailArgument(IReadOnlyList<M68kEmittedInstruction> code, int i,
+		M68kInstructionDataflow flow)
+	{
+		var copy = code[i];
+		var tail = code[i + 1];
+		int reg = copy.Opcode >> 9 & 7, temp = copy.Opcode & 7;
+		if (reg > 1 || temp < 2 || copy.Offset + 2 != tail.Offset ||
+			tail.Kind != M68kInstructionKind.UnconditionalBranch || tail.ExternalTarget ||
+			tail.TargetOffset == null || HasControlTransferAddend(tail) ||
+			!_assembler.TryGetInstructionEffects(tail.Offset, out var abi) || !abi.IsRegisterTailCall ||
+			(abi.UsesData & (1 << reg | 1 << temp)) != 1 << reg ||
+			abi.ReadsConditions != M68kConditionCodeSet.None || RisksLoopPadding(tail.Offset, 2)) return false;
+
+		for (int j = i - 1; j >= 0 && j >= i - 6; j--)
+		{
+			var op = code[j];
+			if (!PlainOperand(op) || !flow.TryGetFacts(op.Offset, out var f) || f.Effects.IsBarrier) return false;
+			if ((op.Opcode & 0xFFC0) == (0x2000 | temp << 9) && ((op.Opcode & 0x38) is 0x10 or 0x28 || (op.Opcode & 0x3F) is 0x38 or 0x39))
+			{
+				if (!CanRewriteRegisterWindow(code, j, i, flow)) return false;
+				_buffer.WriteWord(op.Offset, (op.Opcode & 0xF1FF) | reg << 9);
+				MoveLabelsToOffset(copy.Offset, tail.Offset, tail.Offset);
+				_buffer.RemoveBytes(copy.Offset, 2);
+				return true;
+			}
+			if (((f.Effects.UsesData | f.Effects.DefinesData) & (1 << reg | 1 << temp)) != 0) break;
+		}
+		return false;
+	}
+
+	// Several direct calls can share these tiny leaves. Recognize
+	// independent copy/update/return sequences in a single backwards
+	// sweep so they never displace a rewrite in a hotter caller.
+	private int FoldLeafRegisterUpdates(M68kInstructionDataflow flow)
+	{
+		var code = flow.Instructions;
+		int count = 0;
+		for (int i = code.Count - 2; i >= 0; i--)
+		{
+			var copy = code[i];
+			if ((copy.Opcode & 0xF1F8) != 0x2000) continue;
+			if (TryLoadTailArgument(code, i, flow))
+			{
+				count++;
+				continue;
+			}
+			if (i + 3 >= code.Count || code[i + 3].Opcode != 0x4E75 ||
+				i != 0 && _buffer.Labels.MethodEndAtOrBefore(copy.Offset) != copy.Offset) continue;
+			int source = copy.Opcode & 7, temp = copy.Opcode >> 9 & 7;
+			var back = code[i + 2];
+			if (source != temp && back.Opcode == (0x2000 | source << 9 | temp) &&
+				flow.TryGetFacts(back.Offset, out var output) &&
+				TryRedirectUnaryUpdate(code, i, flow, output, source, temp))
+			{
+				count++;
+				i -= 3;
+			}
+		}
+		return count;
+	}
+
+	// A full copy out and back around a single-register operation
+	// updates the source in place, even for a byte or word change.
+	// Retain the final full-width MOVE if its flags or copy are needed.
+	private bool TryRedirectUnaryUpdate(IReadOnlyList<M68kEmittedInstruction> code, int i,
+		M68kInstructionDataflow flow, M68kInstructionDataflowFacts output, int source, int temp)
+	{
+		var operation = code[i + 1];
+		int op = operation.Opcode, size = op >> 6 & 3;
+		bool unary = (op & 0xFFF8) is 0x4840 or 0x4880 or 0x48C0 or 0x49C0; // SWAP, EXT
+		if ((op & 7) != temp || !unary && (size == 3 ||
+			(op & 0xF038) != 0x5000 && (op & 0xF020) != 0xE000 &&
+			(op & 0xFF38) is not (0x4400 or 0x4600 or 0x0000 or 0x0200 or 0x0400 or 0x0600 or 0x0A00)) ||
+			!CanRewriteRegisterWindow(code, i, i + 2, flow) ||
+			!flow.TryGetFacts(operation.Offset, out var facts) || facts.Effects.IsBarrier ||
+			facts.Effects.DefinesData != 1 << temp || (facts.Effects.UsesData & ~(1 << temp)) != 0)
+			return false;
+		var live = output.LiveConditionsAfter;
+		bool keep = (output.LiveDataAfter & (1 << temp)) != 0 ||
+			(live & (M68kConditionCodeSet.Carry | M68kConditionCodeSet.Overflow)) != 0 ||
+			(size != 2 || unary) && (live & (M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero)) != 0;
+		int last = code[i + 2].Offset, start = code[i].Offset;
+		if (keep && RisksLoopPadding(last + 2, 2)) return false;
+		_buffer.WriteWord(operation.Offset, (op & ~7) | source);
+		if (keep) _buffer.WriteWord(last, 0x2000 | temp << 9 | source);
+		else
+		{
+			MoveLabelsToOffset(last, last + 2, last + 2);
+			_buffer.RemoveBytes(last, 2);
+		}
+		MoveLabelsToOffset(start, start + 2, start + 2);
+		_buffer.RemoveBytes(start, 2);
+		return true;
 	}
 
 	private bool TryFoldDataRegisterCopyUpdate(M68kInstructionDataflow dataflow)

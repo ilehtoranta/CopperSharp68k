@@ -579,7 +579,14 @@ internal sealed partial class M68kPeepholeOptimizer
 
 	private bool CanTailCallWithSharedReturn(string label)
 	{
-		if (!_buffer.Labels.TryGetValue(label, out var targetOffset)) return false;
+		return _buffer.Labels.TryGetValue(label, out var targetOffset) && HasNoStackAccess(targetOffset);
+	}
+
+	private bool HasNoStackAccess(int targetOffset) => CalleeAvoidsAddress(targetOffset, 128, 128);
+
+	private bool CalleeAvoidsAddress(int targetOffset, int reads, int writes, int depth = 0)
+	{
+		bool ordinaryAddress = ((reads | writes) & 0x80) == 0;
 		var instructions = GetCallTargetInstructions(targetOffset, out var end);
 		if (instructions is null) return false;
 		var pending = new Stack<int>();
@@ -593,7 +600,30 @@ internal sealed partial class M68kPeepholeOptimizer
 				return false;
 			var instruction = instructions[index];
 			if (!instruction.IsDecoded) return false;
+			if (ordinaryAddress && visited.Count > 96) return false;
 			if (instruction.Opcode == 0x4E75) continue;
+			// A direct wrapper can forward the same address through a
+			// nested call or tail jump. Keep the stack-layout proof local.
+			if (ordinaryAddress && depth < 2 && instruction.TargetOffset is int child)
+			{
+				if (instruction.Kind == M68kInstructionKind.Call)
+				{
+					if (!TryGetRegisterCallEffects(instruction, out _) ||
+						!CalleeAvoidsAddress(child, reads, writes, depth + 1)) return false;
+					pending.Push(offset + instruction.Length);
+					continue;
+				}
+				if (instruction.Kind == M68kInstructionKind.UnconditionalBranch &&
+					(child < targetOffset || child >= end) &&
+					((instruction.Opcode & 0xFF00) == 0x6000 && TryGetBranch(offset, out var tail) &&
+					 tail.Target.StartsWith("method:", StringComparison.Ordinal) ||
+					 instruction.Opcode == 0x4EF9 && _buffer.Addresses.Any(a => a.Offset == offset + 2 &&
+						!a.External && a.Addend == 0 && a.Target.StartsWith("method:", StringComparison.Ordinal))))
+				{
+					if (!CalleeAvoidsAddress(child, reads, writes, depth + 1)) return false;
+					continue;
+				}
+			}
 			if (instruction.Kind is M68kInstructionKind.Call or M68kInstructionKind.Return ||
 				instruction.IsNonReturning) return false;
 			// TargetOffset identifies the label, not an absolute relocation's
@@ -601,10 +631,11 @@ internal sealed partial class M68kPeepholeOptimizer
 			// reads the incoming stack, invalidating the tail-call proof.
 			if (HasControlTransferAddend(instruction)) return false;
 			var effects = M68kInstructionDataflow.GetEffects(instruction);
-			// The omitted JSR return address changes the incoming stack layout.
-			// Only extend the fold to shared returns when the known callee never
-			// inspects or changes A7 (including copying it into another register).
-			if (effects.IsBarrier || ((effects.UsesAddress | effects.DefinesAddress) & 0x80) != 0)
+			// A shared return forbids all stack accesses. Other callers
+			// can test individual address reads and writes independently.
+			if (effects.IsBarrier || (effects.UsesAddress & reads) != 0 ||
+				(effects.DefinesAddress & writes) != 0 ||
+				ordinaryAddress && _assembler.TryGetInstructionEffects(offset, out _))
 				return false;
 			if (instruction.Kind is M68kInstructionKind.UnconditionalBranch or
 				M68kInstructionKind.ConditionalBranch or M68kInstructionKind.Dbcc)

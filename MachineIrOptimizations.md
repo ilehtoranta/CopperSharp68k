@@ -901,6 +901,52 @@ reloads. Each target runs on its own CPU model.
 | 68040 | 2,338 / 1,352 → 2,226 / 1,287 | 3,666 / 2,683 → 3,004 / 2,215 | 4,564 / 2,216 → 4,304 / 1,586 | 4,564 / 1,251 → 4,304 / 814 |
 | 68060 | 2,338 / 1,352 → 2,226 / 1,287 | 3,666 / 2,683 → 3,004 / 2,215 | 4,564 / 2,216 → 4,304 / 1,586 | 4,564 / 1,251 → 4,304 / 814 |
 
+## Induction across calls, division under pressure and packed output
+
+A private loop can keep its base and counter across an internal call
+when both the register ABI and the callee instructions prove they
+survive. The backend checks the incoming edges, frame accesses, live
+flags and final counter use. It can advance an address by a constant
+stride, use a spare saved register for an inner `DBRA`, or start an
+affine word result once and increment it at the store. Every alias of
+a helper must permit inlining before the last rewrite can remove a
+call. Stack observations, extra entries and unknown calls block the
+corresponding rewrites.
+
+The allocator can release unused scratch registers for an isolated
+integer division with values live across it and a call in the same
+function. It compares both clobber masks using the same instruction
+selection and rejects an increase in saved registers, spills, reloads
+or frame size. The tests exercise both bounded and fixed-point
+optimization with three and five values under pressure. Late rewrites
+also keep the original widths of memory accesses in packed output,
+preserve live condition codes and leave the native RAM update option
+in control of memory read-modify-write instructions.
+
+The 68000 can continue a second shift from the first result, avoiding
+repeated steps without adding a word. The 68020, 68040 and 68060
+can replace a complete unsigned decimal quotient estimate and its
+correction with the 32-bit dividend form of `DIVUL.L`. The match
+requires the exact quotient and remainder calculation, its correction
+and dead scratch registers and flags. This form returns a 32-bit remainder and quotient, as listed
+in the [MC68060 instruction summary](https://www.nxp.com/docs/en/data-sheet/MC68060UM.pdf#page=41).
+The loop can put the first dividend in the quotient register and start
+each subsequent iteration there directly.
+
+The following measurements compare `2cef60110` with this revision.
+Each pair gives **HUNK code bytes / modeled cycles**. The first two
+columns measure separate routines in the same CopperBars image. The
+tests check all 36 WAIT positions, the vertical wrap, neighboring data
+and saved registers. FileStats uses the six-byte report input. Its
+68000 allocation drops from three spills and three reloads to zero.
+
+| CPU | UpdateCopperWaits | BuildCopperList | FileStats | 32-bit integer output | 64-bit integer output |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 68000 | 1,154 / 7,370 → 1,016 / 1,832 | 1,154 / 34,160 → 1,016 / 24,296 | 888 / 3,284 → 848 / 3,182 | 3,178 / 23,290 → 3,144 / 20,442 | 3,904 / 59,564 → 3,846 / 51,794 |
+| 68020 | 1,182 / 1,615 → 1,048 / 505 | 1,182 / 7,822 → 1,048 / 5,901 | 822 / 774 → 800 / 761 | 3,236 / 5,673 → 3,144 / 4,339 | 3,942 / 14,318 → 3,886 / 11,822 |
+| 68040 | 1,184 / 847 → 1,034 / 207 | 1,184 / 3,554 → 1,034 / 2,189 | 818 / 332 → 798 / 323 | 3,150 / 1,995 → 3,068 / 1,253 | 3,884 / 4,821 → 3,826 / 4,109 |
+| 68060 | 1,182 / 887 → 1,034 / 207 | 1,182 / 3,554 → 1,034 / 2,189 | 818 / 332 → 798 / 323 | 3,150 / 1,995 → 3,068 / 1,253 | 3,884 / 4,821 → 3,826 / 4,109 |
+
 ## Multiple accumulators, normalized returns and known bits
 
 For a loop with two accumulators feeding a final reduction, the allocator

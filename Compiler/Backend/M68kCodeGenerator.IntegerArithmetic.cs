@@ -683,7 +683,8 @@ internal sealed partial class M68kCodeGenerator
 		{
 			if (!immediate && divisor < 0) _assembler.EmitWord(0x4481); // NEG.L D1
 			var positive = UniqueLabel("dividend_positive");
-			_assembler.EmitWord(0x2C00); // MOVE.L D0,D6, also sets N
+			// Match the variable-divisor scratch mask for a single result.
+			_assembler.EmitWord(remainder ? (ushort)0x2C00 : (ushort)0x2A00); // MOVE.L D0,D6 or D5
 			_assembler.EmitBranch(M68kCondition.Plus, positive);
 			_assembler.EmitWord(0x4480); // NEG.L D0, INT_MIN becomes unsigned 2^31
 			_assembler.Mark(positive);
@@ -762,7 +763,7 @@ internal sealed partial class M68kCodeGenerator
 			// the quotient alone needs the opposite sign.
 			if (quotient && remainder && divisor < 0) _assembler.EmitWord(0x4480); // NEG.L D0
 			var done = UniqueLabel("div_sign_done");
-			_assembler.EmitWord(0x4A86); // TST.L D6
+			_assembler.EmitWord(remainder ? (ushort)0x4A86 : (ushort)0x4A85); // TST.L D6 or D5
 			_assembler.EmitBranch(!remainder && divisor < 0 ? M68kCondition.Minus : M68kCondition.Plus, done);
 			_assembler.EmitWord(0x4480); // NEG.L D0 (primary result)
 			if (quotient && remainder) _assembler.EmitWord(0x4483); // NEG.L D3

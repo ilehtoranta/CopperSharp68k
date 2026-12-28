@@ -10546,7 +10546,12 @@ public sealed partial class CompilerExecutionTests
 			"\\tlea\\t\\d+\\(a7\\),a[0-6]\\r?\\n" +
 			"\\tmove\\.[bwl]\\t\\(a[0-6]\\),d[0-7]",
 			result.Text);
-		Assert.Contains("\tmove.l\t12(a7),d0", result.Text, StringComparison.Ordinal);
+		// The root must remain published across the guard. The null
+		// test can use the returned address directly.
+		foreach (int offset in new[] { 8, 12 })
+			Assert.Matches(
+				$@"\tmove\.l\ta0,{offset}\(a7\)\r?\n" +
+				@"\tmove\.l\ta0,d0\r?\n\tbne\.", result.Text);
 		Assert.DoesNotMatch(
 			@"\tmove\.l\td[0-7],(?<register>d[0-7])\r?\n" +
 			@"\ttst\.l\t\k<register>",
@@ -11351,10 +11356,10 @@ public sealed partial class CompilerExecutionTests
 
 	[Theory]
 	[Trait("Category", "Benchmark")]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 4316, 184, 20192, 1756, 10162, 916)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 4376, 180, 4569, 1674, 2275, 867)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 4304, 180, 1586, 1586, 814, 814)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 4304, 180, 1586, 1586, 814, 814)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 4284, 184, 20080, 1746, 10162, 916)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 4284, 180, 4512, 1641, 2275, 867)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 4220, 180, 1555, 1555, 814, 814)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 4220, 180, 1555, 1555, 814, 814)]
 	public void ConsoleIoInputAndEofPathsHavePinnedCosts(M68kCpuTarget target, M68kCpuModel model,
 		int bytes, int saved, long inputCycles, int inputInstructions, long eofCycles, int eofInstructions)
 	{
@@ -11571,10 +11576,13 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[MemberData(nameof(CpuTargets))]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 864, 92, 1, 0, 0, 2810)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 848, 92, 1, 0, 0, 620)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 848, 92, 1, 0, 0, 203)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 848, 92, 1, 0, 0, 203)]
 	public void MuiSunflowerExecutesExactVectorsAndOwnsMuiLibrary(
-		M68kCpuTarget target,
-		M68kCpuModel model)
+		M68kCpuTarget target, M68kCpuModel model, int bytes, int saved, int spills, int reloads, int frame,
+		long cycles)
 	{
 		const uint execBase = 0x0000_3000;
 		const uint muiBase = 0x0000_3800;
@@ -11718,7 +11726,10 @@ public sealed partial class CompilerExecutionTests
 		});
 		bus.RegisterGateway(muiBase - 36, state => disposed = state.A[0]);
 
-		Assert.Equal(runResult, Execute(bus, model, HunkLoadAddress + result.EntryPoint));
+		M68kBudgetChecks.AssertAllocation(result, saved, spills, frame, reloads);
+		Assert.InRange(result.Code.Length, 1, bytes);
+		Assert.Equal(runResult, Execute(bus, model, HunkLoadAddress + result.EntryPoint,
+			afterReturn: state => Assert.InRange(state.Cycles, 1, cycles)));
 		Assert.Equal(1, opens);
 		Assert.Equal(1, closes);
 		Assert.Equal(4, newObjects);
@@ -12178,14 +12189,30 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[MemberData(nameof(CpuTargets))]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 848, 76, 0, 0, 0, 1234, 1714, 3182)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 800, 76, 0, 0, 0, 277, 388, 761)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 798, 76, 0, 0, 0, 97, 136, 323)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 798, 76, 0, 0, 0, 97, 136, 323)]
 	public void FileStatsExecutesRealReportAndForwardsEveryPrintfArgument(
-		M68kCpuTarget target,
-		M68kCpuModel model)
-		=> ExecuteFileStatsReport(target, model);
+		M68kCpuTarget target, M68kCpuModel model, int bytes, int saved, int spills, int reloads, int frame,
+		long emptyCycles, long oneByteCycles, long reportCycles)
+	{
+		ExecuteFileStatsReport(target, model, check: (image, length, cycles) =>
+		{
+			M68kBudgetChecks.AssertAllocation(image, saved, spills, frame, reloads);
+			Assert.InRange(image.Code.Length, 1, bytes);
+			Assert.InRange(cycles, 1, length switch
+			{
+				0 => emptyCycles,
+				1 => oneByteCycles,
+				6 => reportCycles,
+				_ => throw new ArgumentOutOfRangeException(nameof(length))
+			});
+		});
+	}
 
 	private void ExecuteFileStatsReport(M68kCpuTarget target, M68kCpuModel model,
-		M68kCodeSizeOptions? sizeOptions = null)
+		M68kCodeSizeOptions? sizeOptions = null, Action<M68kCompilationResult, int, long>? check = null)
 	{
 		const uint execBase = 0x0000_3000;
 		const uint dosBase = 0x0000_3800;
@@ -12270,6 +12297,7 @@ public sealed partial class CompilerExecutionTests
 						state.D[0] = (uint)path.Length;
 						state.A[0] = pathAddress;
 					},
+					afterReturn: state => check?.Invoke(result, input.Length, state.Cycles),
 					maxInstructions: 500_000));
 
 			byte byteChecksum = 0;
@@ -19686,10 +19714,14 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[MemberData(nameof(CpuTargets))]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3144, 188, 20442)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3144, 184, 4339)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 3068, 184, 1253)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 3068, 184, 1253)]
 	public void PortableConsoleIntegerOutputReusesFormattingAndCachedResources(
 		M68kCpuTarget target,
-		M68kCpuModel model)
+		M68kCpuModel model,
+		int maxBytes, int savedBytes, long maxCycles)
 	{
 		const uint execBase = 0x0000_3000;
 		const uint dosBase = 0x0000_5000;
@@ -19699,6 +19731,8 @@ public sealed partial class CompilerExecutionTests
 			target,
 			M68kOutputFormat.Hunk,
 			"CopperSharp.Compiler.Tests.CompilerFixtures::PortableConsolePrimitiveEntry");
+		M68kBudgetChecks.AssertAllocation(result, savedBytes: savedBytes);
+		Assert.InRange(result.Code.Length, 1, maxBytes);
 		var bus = CreateHunkBus(result);
 		bus.WriteLong(4, execBase);
 		var nativeAllocationSizes = new List<uint>();
@@ -19733,7 +19767,8 @@ public sealed partial class CompilerExecutionTests
 
 		Assert.Equal(
 			42u,
-			Execute(bus, model, HunkLoadAddress + result.EntryPoint));
+			Execute(bus, model, HunkLoadAddress + result.EntryPoint,
+				afterReturn: state => Assert.InRange((long)state.Cycles, 1, maxCycles)));
 		Assert.Equal(
 			"-2147483648|4294967295\n-42\n42",
 			System.Text.Encoding.Latin1.GetString(bytes.ToArray()));
@@ -19745,10 +19780,14 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[MemberData(nameof(CpuTargets))]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3846, 328, 51794)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3886, 328, 11822)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 3826, 328, 4109)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 3826, 328, 4109)]
 	public void PortableConsoleInt64OutputUsesPackedLaneFormatting(
 		M68kCpuTarget target,
-		M68kCpuModel model)
+		M68kCpuModel model,
+		int maxBytes, int savedBytes, long maxCycles)
 	{
 		const uint execBase = 0x0000_3000;
 		const uint dosBase = 0x0000_5000;
@@ -19758,6 +19797,8 @@ public sealed partial class CompilerExecutionTests
 			target,
 			M68kOutputFormat.Hunk,
 			"CopperSharp.Compiler.Tests.CompilerFixtures::PortableConsoleInt64Entry");
+		M68kBudgetChecks.AssertAllocation(result, savedBytes: savedBytes);
+		Assert.InRange(result.Code.Length, 1, maxBytes);
 		var bus = CreateHunkBus(result);
 		bus.WriteLong(4, execBase);
 		var nativeAllocationSizes = new List<uint>();
@@ -19792,7 +19833,8 @@ public sealed partial class CompilerExecutionTests
 
 		Assert.Equal(
 			42u,
-			Execute(bus, model, HunkLoadAddress + result.EntryPoint));
+			Execute(bus, model, HunkLoadAddress + result.EntryPoint,
+				afterReturn: state => Assert.InRange((long)state.Cycles, 1, maxCycles)));
 		Assert.Equal(
 			"-9223372036854775808|18446744073709551615\n-42\n42",
 			System.Text.Encoding.Latin1.GetString(bytes.ToArray()));
@@ -23528,8 +23570,7 @@ public sealed partial class CompilerExecutionTests
 			M68kOutputFormat.Assembly,
 			"CopperSharp.Compiler.Tests.CompilerFixtures::ManagedArrayEntry");
 
-		Assert.Matches(@"move\.w\t12\(a[0-6],d[0-7]\.l\),d[0-7]", m68000.Text);
-		Assert.Contains("lsl.l\t#1", m68000.Text, StringComparison.Ordinal);
+		Assert.Matches(@"add\.l\t(?<index>d[0-7]),\k<index>\r?\n\tmove\.w\t12\(a[0-6],\k<index>\.l\),d[0-7]", m68000.Text);
 		Assert.Matches(@"move\.w\t12\(a[0-6],d[0-7]\.l\*2\),d[0-7]", m68020.Text);
 		Assert.Matches(@"(?:move|add)\.l\t12\(a[0-6],d[0-7]\.l\*4\),d[0-7]", m68040.Text);
 	}

@@ -776,6 +776,53 @@ internal sealed partial class M68kPeepholeOptimizer
 
     // Do this after ordinary store forwarding and address folding.
     // Consuming a copy earlier can block a larger rewrite in bounded mode.
+    // Inserting a small tag into known zero bits cannot carry out
+    // of any column. ADDQ therefore agrees with OR/EOR on the value
+    // and NZVC. It clears X, which must be dead.
+    private bool TryAddDisjointTag(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        int producer = code[i].Opcode, dest = producer & 7;
+        uint zero;
+        if ((producer & 0xF130) == 0xE100 && (producer & 0xC0) != 0xC0)
+        {
+            int amount = producer >> 9 & 7;
+            zero = (1u << (amount == 0 ? 8 : amount)) - 1;
+        }
+        else if ((producer & 0xFF38) == 0x0200 &&
+            DecodeImmediate(code[i], out _, out uint mask))
+            zero = ~mask;
+        else return false;
+
+        int start = i + 1, last = start, temp = -1;
+        uint literal;
+        var load = code[start];
+        if ((load.Opcode & 0xF100) == 0x7000)
+        {
+            if (++last >= code.Count) return false;
+            temp = load.Opcode >> 9 & 7;
+            literal = (uint)(load.Opcode & 255);
+            int kind = code[last].Opcode & 0xFF3F;
+            if (temp == dest || (code[last].Opcode & 0xC0) == 0xC0 ||
+                kind != (0x8000 | dest << 9 | temp) && kind != (0xB100 | temp << 9 | dest)) return false;
+        }
+        else if (load.Length < 4 || (load.Opcode & 7) != dest ||
+            !DecodeImmediate(load, out int operation, out literal) || operation is not (0 or 0xA00)) return false;
+
+        var combine = code[last];
+        int end = combine.Offset + combine.Length;
+        if (literal is 0 or > 8 || (zero & literal) != literal ||
+            !flow.TryGetFacts(combine.Offset, out var facts) ||
+            temp >= 0 && (facts.LiveDataAfter & (1 << temp)) != 0 ||
+            (facts.LiveConditionsAfter & M68kConditionCodeSet.Extend) != 0 ||
+            RisksLoopPadding(end, end - load.Offset - 2) ||
+            !CanRewriteRegisterWindow(code, i, last, flow)) return false;
+        _buffer.WriteWord(load.Offset, 0x5000 | ((int)literal & 7) << 9 | (combine.Opcode & 0xC0) | dest);
+        MoveLabelsToOffset(load.Offset + 1, end, load.Offset);
+        _buffer.RemoveBytes(load.Offset + 2, end - load.Offset - 2);
+        return true;
+    }
+
     private bool TryFoldLateRegisterUses(M68kInstructionDataflow flow)
     {
         var code = ExecutableCandidates(flow);
@@ -784,13 +831,165 @@ internal sealed partial class M68kPeepholeOptimizer
             var op = code[i];
             if (op.Length == 2 && (op.Opcode & 0xF1F8) == 0x2040 &&
                 (TryFoldSignedWordSum(code, i, flow) || TryRemoveAddressCopyBack(code, i, flow))) return true;
-            if (TryCompareStoredCopy(code, i, flow) || TryForwardGuardedFrameStore(code, i, flow) ||
+            if (TryStartInQuotientRegister(code, i, flow) ||
+                TryFoldDecimalDivision(code, i, flow) || TryFoldByteFunnel(code, i, flow) ||
+                TryFoldSavedMaskOperand(code, i, flow) || TryBypassAddressTemporary(code, i, flow) ||
+                TryKeepLeafPointers(code, i, flow) || TryRemoveReturnedMask(code, i, flow) ||
+                TryAddDisjointTag(code, i, flow) ||
+                TryAdvanceShiftedResult(code, i, flow)) return true;
+            if (TryAdvanceScaledOffset(code, i, flow) || TryCountCallArguments(code, i, flow) ||
+                TryCarryStoreAddress(code, i, flow)) return true;
+            if (TryFoldPairedIndexedStores(code, i, flow) ||
+                TryCompareStoredCopy(code, i, flow) || TryForwardGuardedFrameStore(code, i, flow) ||
                 TryCancelNegationBias(code, i, flow) || TryFoldByteExtraction(code, i, flow) ||
                 TryFoldStagedIndexStore(code, i, flow) || TryFoldStagedComparison(code, i, flow) ||
                 TryForwardRangeCheckedValue(code, i, flow) || TryReuseStoredFlags(code, i, flow) ||
-                TryFoldGuardedCopyBack(code, i, flow) || TryUseUpdatedIndex(code, i, flow)) return true;
+                TryContinueShift(code, i, flow) || TryPushAddressLiteral(code, i, flow) ||
+                TryUseMoveResultFlags(code, i, flow) || TryFoldGuardedCopyBack(code, i, flow) ||
+                i + 2 < code.Count && code[i + 2].Length == 4 && TryUseUpdatedIndex(code, i, flow) ||
+                TryFoldLastAddressAdd(code, i, flow) || TryRemoveLoopArgumentCopy(code, i, flow)) return true;
+        }
+        // First let a staged data copy fold into its destination. Changing
+        // the address too early can hide that independent saving.
+        for (int i = 0; i + 2 < code.Count; i++)
+            if (TryUseUpdatedIndex(code, i, flow)) return true;
+        // Let induction take the loop base first. A local reload can
+        // be part of a larger address recurrence across a private call.
+        for (int i = 0; i + 1 < code.Count; i++)
+            if (TryReuseCallAddress(code, i, flow) || TryRemoveUnusedFrameAddress(code, i, flow)) return true;
+        for (int i = 0; i + 7 < code.Count; i++)
+            if (TryCountDetachedLoop(code, i, flow)) return true;
+        for (int i = 0; i + 5 < code.Count; i++)
+            if (TryRotateSplitLoop(code, i)) return true;
+        return false;
+    }
+
+    // ADDA does not set flags. A brief index sign-extends exactly
+    // the same word or uses the same long, with no extra code bytes.
+    private bool TryFoldLastAddressAdd(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        // A separate ADDA is cheaper on the 020. Use its indexed
+        // form there only if it also removes the old index copy.
+        if (_cpu == M68kCpuTarget.M68020 || i == 0 || (code[i].Opcode & 0xF0F8) != 0xD0C0 ||
+            (code[i - 1].Opcode & 0xFFF8) != (0x2040 | (code[i].Opcode & 0xE00)) ||
+            !CanRewriteRegisterWindow(code, i - 1, i, flow) ||
+            !TrySelectBriefIndex(code, i, flow, out int move, out int ext))
+            return false;
+        int at = code[i].Offset;
+        MoveLabelsToOffset(at + 2, at + 4, at);
+        _buffer.WriteWord(at, move);
+        _buffer.WriteWord(at + 2, ext);
+        return true;
+    }
+
+    private bool TrySelectBriefIndex(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow, out int move, out int extension)
+    {
+        move = extension = 0;
+        int add = code[i].Opcode, address = add >> 9 & 7;
+        if ((add & 0xF0F8) != 0xD0C0 || address == 7) return false;
+        var access = code[i + 1];
+        move = access.Opcode;
+        if ((move >> 12) is not (1 or 2 or 3) || access.Length != 2) return false;
+        bool load = (move & 0x1FF) == (0x10 | address);
+        bool store = (move & 0xFF8) == (0x80 | address << 9);
+        if (!load && !store || !flow.TryGetFacts(access.Offset, out var facts) ||
+            (facts.LiveAddressAfter & (1 << address)) != 0 ||
+            !CanRewriteRegisterWindow(code, i, i + 1, flow)) return false;
+        move |= load ? 0x20 : 0x100;
+        extension = (add & 7) << 12 | (add & 0x100) << 3;
+        return true;
+    }
+
+    // Argument staging can leave a copy at the loop header even
+    // when the call needs only the other scratch register. Preserve
+    // the header itself and every incoming edge at the same offset.
+    private bool TryRemoveLoopArgumentCopy(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var move = code[i];
+        if ((move.Opcode & 0xFDF8) != 0x2000 || move.Length != 2 || !PlainOperand(move) ||
+            !flow.TryGetFacts(move.Offset, out var facts) ||
+            (facts.LiveDataAfter & (1 << (move.Opcode >> 9 & 7))) != 0 ||
+            (facts.LiveConditionsAfter & facts.Effects.WritesConditions) != 0) return false;
+        var incoming = flow.PredecessorsOf(i);
+        if (!incoming.Any(p => p > i && code[p].TargetOffset == move.Offset) ||
+            !HasOnlyLocalEntries(move, code, incoming) || RisksLoopPadding(move.Offset + 2, 2)) return false;
+        _buffer.RemoveBytes(move.Offset, 2);
+        return true;
+    }
+
+    // A materialized pointer used only as a stack argument can be
+    // pushed directly. Keep the relocation (including the addend) on
+    // the PEA operand so the assembler can still choose d16(PC).
+    private bool TryPushAddressLiteral(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var load = code[i];
+        int reg = load.Opcode >> 9 & 7, bit = 1 << reg;
+        if ((load.Opcode & 0xF1FF) != 0x207C || reg == 7 || load.Length != 6 ||
+            !load.IsDecoded || !HasAddressFixup(load) || HasInternalLabel(load) ||
+            _assembler.TryGetInstructionEffects(load.Offset, out _)) return false;
+        int fix = _buffer.Addresses.FindIndex(a => a.Offset == load.Offset + 2);
+        if (fix < 0 || (_addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer))
+            .BlocksReplacement(load.Offset, load.Offset + load.Length)) return false;
+        var address = _buffer.Addresses[fix];
+        if (address.StoreAddressScratchRegister != null || address.NativeTailRestore) return false;
+        for (int j = i + 1; j < code.Count && j <= i + 24; j++)
+        {
+            var op = code[j];
+            if (op.Offset != code[j - 1].Offset + code[j - 1].Length ||
+                !op.IsDecoded || op.Kind != M68kInstructionKind.Normal || HasInternalLabel(op) ||
+                _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                flow.PredecessorsOf(j) is not [var prior] || prior != j - 1 ||
+                !HasOnlyLocalEntries(op, code, flow.PredecessorsOf(j)) ||
+                !flow.TryGetFacts(op.Offset, out var facts)) return false;
+            if (op.Opcode != (0x2F08 | reg))
+            {
+                if (facts.Effects.IsBarrier ||
+                    ((facts.Effects.UsesAddress | facts.Effects.DefinesAddress) & bit) != 0) return false;
+                continue;
+            }
+
+            int end = op.Offset + 2;
+            if (op.Length != 2 || HasAddressFixup(op) || (facts.LiveAddressAfter & bit) != 0 ||
+                (facts.LiveConditionsAfter & facts.Effects.WritesConditions) != 0 ||
+                _assembler.HasRequestedAlignmentInRange(load.Offset + 1, end) || RisksLoopPadding(end, 2))
+                return false;
+            int at = op.Offset - load.Length;
+            MoveLabelsToOffset(load.Offset, load.Offset + load.Length, load.Offset + load.Length);
+            _buffer.RemoveBytes(load.Offset, load.Length);
+            _buffer.InsertBytes(at, 4);
+            MoveLabelsToOffset(at + 4, at + 6, at);
+            _buffer.WriteWord(at, 0x4879);
+            _buffer.WriteWord(at + 2, 0);
+            _buffer.WriteWord(at + 4, 0);
+            _buffer.Addresses.Add(address with { Offset = at + 2 });
+            return true;
         }
         return false;
+    }
+
+    // Copying a MOVE result into a dead data register purely to test it
+    // produces the same N/Z/V/C and preserves X at the original width.
+    private bool TryUseMoveResultFlags(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        int move = code[i].Opcode, width = move & 0xF000;
+        var copy = code[i + 1];
+        if (width is not (0x1000 or 0x2000 or 0x3000) || (move & 0x01C0) != 0 ||
+            (copy.Opcode & 0xF1FF) != (width | (move >> 9 & 7)) ||
+            !CanRewriteRegisterWindow(code, i, i + 1, flow) ||
+            !flow.TryGetFacts(copy.Offset, out var facts) ||
+            (facts.LiveDataAfter & (1 << (copy.Opcode >> 9 & 7))) != 0 ||
+            RisksLoopPadding(copy.Offset + 2, 2)) return false;
+        if (_assembler.GeneratedTransportRegistersOnly &&
+            (_assembler.GeneratedCodeSizeOptions?.RemoveRedundantTransport != true ||
+             !GeneratedSizeEligible(code[i].Offset, code[i + 1].Offset + 2))) return false;
+        _buffer.RemoveBytes(copy.Offset, 2);
+        if (_assembler.GeneratedTransportRegistersOnly) RecordGeneratedTransportRewrite(2);
+        return true;
     }
 
     // MOVE of a register sets N/Z and clears V/C at the moved width.
@@ -833,11 +1032,44 @@ internal sealed partial class M68kPeepholeOptimizer
         if ((copy & 0xF1F8) != 0x2000 || counter == index || i + 2 >= code.Count) return false;
         int update = code[i + 1].Opcode;
         if ((update & 0xF0FF) != (0x5080 | counter)) return false;
-        var access = code[i + 2];
-        int op = access.Opcode, extension = access.ExtensionWord;
-        if (access.Length != 4 || (extension & 0xF900) != (index << 12 | 0x800) ||
-            _cpu == M68kCpuTarget.M68000 && (extension & 0x600) != 0 ||
-            !flow.TryGetFacts(access.Offset, out var facts)) return false;
+        if (!CanRewriteRegisterWindow(code, i, i + 1, flow)) return false;
+        int last = i + 2, op, extension;
+        bool combined = false;
+        for (;; last++)
+        {
+            if (last > i + 8 || last >= code.Count) return false;
+            var next = code[last];
+            if (code[last - 1].Offset + code[last - 1].Length != next.Offset ||
+                flow.PredecessorsOf(last) is not [var prior] || prior != last - 1 ||
+                !HasOnlyLocalEntries(next, code, flow.PredecessorsOf(last)) ||
+                !flow.TryGetFacts(next.Offset, out var step)) return false;
+            if (!TryGetInductionEffects(next, step, out var effects)) return false;
+            if (next.Kind != M68kInstructionKind.Call)
+            {
+                if (next.Length == 4 && (next.ExtensionWord & 0xF900) == (index << 12 | 0x800))
+                {
+                    op = next.Opcode;
+                    extension = next.ExtensionWord;
+                    break;
+                }
+                if ((next.Opcode & 0xF1FF) == (0xD1C0 | index) && last + 1 < code.Count &&
+                    TrySelectBriefIndex(code, last, flow, out op, out extension))
+                {
+                    combined = true;
+                    break;
+                }
+                if (effects.ReadsMemory != M68kMemorySet.None || effects.WritesMemory != M68kMemorySet.None)
+                    return false;
+            }
+            // The old index is used only by the eventual access. The
+            // updated counter may be read, but must not be changed.
+            if (((effects.UsesData | effects.DefinesData) & (1 << index)) != 0 ||
+                (effects.DefinesData & (1 << counter)) != 0) return false;
+        }
+        var access = code[last];
+        if (combined) last++;
+        if (_cpu == M68kCpuTarget.M68000 && (extension & 0x600) != 0 ||
+            !flow.TryGetFacts(code[last].Offset, out var facts)) return false;
         int width = DataMoveWidth(op);
         bool load = width != 0 && (op & 0x38) == 0x30;
         bool store = (op & 0xF000) is 0x1000 or 0x2000 or 0x3000 &&
@@ -847,16 +1079,21 @@ internal sealed partial class M68kPeepholeOptimizer
         if ((facts.LiveDataAfter & (1 << index)) != 0)
         {
             if (!load || (op >> 9 & 7) != index) return false;
-            if (width < 4 && (i + 3 >= code.Count || code[i + 3].Offset != access.Offset + 4 ||
-                code[i + 3].Opcode != (0x0280 | index) || code[i + 3].ExtensionLong > WidthMask(width) ||
-                !PlainOperand(code[i + 3]))) return false;
+            if (width < 4 && (last + 1 >= code.Count || code[last + 1].Offset != access.Offset + 4 ||
+                code[last + 1].Opcode != (0x0280 | index) || code[last + 1].ExtensionLong > WidthMask(width) ||
+                !PlainOperand(code[last + 1]))) return false;
         }
 
         int delta = (update >> 9 & 7) is 0 ? 8 : update >> 9 & 7;
         if ((update & 0x100) != 0) delta = -delta;
         int displacement = unchecked((sbyte)extension) - (delta << (extension >> 9 & 3));
         if (displacement is < -128 or > 127 || RisksLoopPadding(access.Offset + 4, 2) ||
-            !CanRewriteRegisterWindow(code, i, i + 2, flow)) return false;
+            _assembler.HasRequestedAlignmentInRange(code[i].Offset + 1, access.Offset + 4)) return false;
+        if (combined)
+        {
+            MoveLabelsToOffset(access.Offset + 2, access.Offset + 4, access.Offset);
+            _buffer.WriteWord(access.Offset, op);
+        }
         _buffer.WriteWord(access.Offset + 2, counter << 12 | (extension & 0xE00) | (displacement & 255));
         MoveLabelsToOffset(code[i].Offset, code[i + 1].Offset, code[i + 1].Offset);
         _buffer.RemoveBytes(code[i].Offset, 2);
@@ -1055,7 +1292,8 @@ internal sealed partial class M68kPeepholeOptimizer
         if (width == 0 || (copy & 0x38) != 0) return false;
         int source = copy & 7, data = copy >> 9 & 7;
         int j = i + 1, setup = code[j].Opcode;
-        bool expanded = (setup & 0xF1F8) == 0x2048;
+        bool dataBase = (setup & 0xF1F8) == 0x2040;
+        bool expanded = dataBase || (setup & 0xF1F8) == 0x2048;
         if (source == data || expanded && j + 2 >= code.Count) return false;
         if (expanded) j++;
         int indexCopy = code[j].Opcode;
@@ -1075,7 +1313,8 @@ internal sealed partial class M68kPeepholeOptimizer
         if (expanded)
         {
             basis = setup & 7;
-            if (basis == 7 || basis == address || (setup >> 9 & 7) != address ||
+            if ((dataBase ? basis == data : basis == 7 || basis == address) ||
+                (setup >> 9 & 7) != address ||
                 (code[j].Opcode & 0xFFF8) != (0xD1C0 | address << 9)) return false;
             ext = (code[j].Opcode & 7) << 12 | 0x0800;
         }
@@ -1093,7 +1332,7 @@ internal sealed partial class M68kPeepholeOptimizer
 
         // Keep address formation if its result is still live. Drop a
         // preceding zero extension only when loop alignment permits.
-        bool keepAddress = expanded && (facts.LiveAddressAfter & (1 << address)) != 0;
+        bool keepAddress = dataBase || expanded && (facts.LiveAddressAfter & (1 << address)) != 0;
         int kept = keepAddress ? 6 : 4, end = store.Offset + store.Length;
         if (i > 0 && code[i - 1].Opcode == (0x7000 | data << 9) &&
             !RisksLoopPadding(end, end - code[i - 1].Offset - kept) &&

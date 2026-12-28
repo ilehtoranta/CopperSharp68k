@@ -182,6 +182,111 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // A scratch MOVEQ can force the dividend or another live operand
+    // out of its data register. Fold the low mask into ORI/EORI.W (or
+    // the inverted mask into ANDI.W) when a full MOVE restores N and Z.
+    private bool TryFoldSavedMaskOperand(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        int quick = code[i].Opcode;
+        if ((quick & 0xF100) != 0x7000 || i == 0 || i + 2 >= code.Count) return false;
+        int data = quick >> 9 & 7, mask = (sbyte)quick;
+        var back = code[i + 2];
+        if ((back.Opcode & 0xFFF0) != (0x2000 | data << 9) ||
+            !TryGetImmediateDataOperation(code[i + 1].Opcode, data, out ushort op, out int width) ||
+            width != 4 || (op & 0xFFF8) is not (0x0080 or 0x0280 or 0x0A80) ||
+            (mask < 0) != ((op & 0xFFF8) == 0x0280)) return false;
+        int saved = back.Opcode & 15, bit = 1 << (saved & 7);
+        bool address = saved >= 8;
+        if (saved == 15 || saved == data || saved == (op & 7) ||
+            !flow.TryGetFacts(back.Offset, out var output) ||
+            ((address ? output.LiveAddressAfter : output.LiveDataAfter) & bit) != 0) return false;
+        int setup = (address ? 0x2040 : 0x2000) | (saved & 7) << 9 | data;
+        int start = i - 1;
+        for (; start >= 0 && start + 20 >= i; start--)
+        {
+            var prior = code[start];
+            if (!flow.TryGetFacts(prior.Offset, out var f) || f.Effects.IsBarrier) return false;
+            if (prior.Opcode == setup)
+            {
+                if ((f.LiveConditionsAfter & f.Effects.WritesConditions) != 0) return false;
+                break;
+            }
+            if ((f.Effects.DefinesData & (1 << data)) != 0 ||
+                ((address ? f.Effects.DefinesAddress : f.Effects.DefinesData) & bit) != 0 ||
+                ((address ? f.Effects.UsesAddress : f.Effects.UsesData) & bit) != 0 &&
+                    (prior.Opcode & 0xF1FF) != (0x2000 | saved)) return false;
+        }
+        bool flags = (output.LiveConditionsAfter & output.Effects.WritesConditions) != 0;
+        if (start < 0 || start + 20 < i || !CanRewriteRegisterWindow(code, start, i + 2, flow) ||
+            RisksLoopPadding(back.Offset + 2, flags ? 2 : 4)) return false;
+
+        for (int j = start + 1; j < i; j++)
+            if ((code[j].Opcode & 0xF1FF) == (0x2000 | saved))
+                _buffer.WriteWord(code[j].Offset, (code[j].Opcode & 0xFFF0) | data);
+        MoveLabelsToOffset(code[i + 1].Offset, back.Offset, code[i].Offset);
+        _buffer.WriteWord(code[i].Offset, (op & 0xFF3F) | 0x40);
+        _buffer.WriteWord(code[i + 1].Offset, (ushort)mask);
+        if (flags) _buffer.WriteWord(back.Offset, 0x4A80 | data);
+        else
+        {
+            MoveLabelsToOffset(back.Offset, back.Offset + 2, back.Offset + 2);
+            _buffer.RemoveBytes(back.Offset, 2);
+        }
+        int first = code[start].Offset;
+        MoveLabelsToOffset(first, first + 2, first + 2);
+        _buffer.RemoveBytes(first, 2);
+        return true;
+    }
+
+    // Allocation may park an integer in An while independent copies
+    // are updated. Feed each full-width read from the original Dn if it
+    // still holds that value throughout the straight-line region.
+    private bool TryBypassAddressTemporary(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var setup = code[i];
+        if ((setup.Opcode & 0xF1F8) != 0x2040 || !PlainOperand(setup)) return false;
+        int temp = setup.Opcode >> 9 & 7, source = setup.Opcode & 7;
+        if (temp == 7) return false;
+        int copies = 0, drop = 0;
+        for (int j = i + 1; j < code.Count && j <= i + 20; j++)
+        {
+            var op = code[j];
+            if (!PlainOperand(op) || !flow.TryGetFacts(op.Offset, out var facts)) break;
+            var effects = facts.Effects;
+            if (effects.IsBarrier || (effects.DefinesAddress & (1 << temp)) != 0) break;
+            if ((op.Opcode & 0xF1FF) == (0x2008 | temp))
+            {
+                copies++;
+                if ((op.Opcode >> 9 & 7) == source &&
+                    (facts.LiveConditionsAfter & effects.WritesConditions) == 0) drop |= 1 << (j - i);
+            }
+            else if ((effects.UsesAddress & (1 << temp)) != 0 || (effects.DefinesData & (1 << source)) != 0)
+                break;
+            if ((facts.LiveAddressAfter & (1 << temp)) != 0) continue;
+            if (copies < 2 || !CanRewriteRegisterWindow(code, i, j, flow) ||
+                RisksLoopPadding(op.Offset + op.Length, 2 + 2 * System.Numerics.BitOperations.PopCount((uint)drop)))
+                break;
+            for (int n = j; n > i; n--)
+            {
+                var move = code[n];
+                if ((move.Opcode & 0xF1FF) != (0x2008 | temp)) continue;
+                if ((drop & (1 << (n - i))) == 0)
+                    _buffer.WriteWord(move.Offset, (move.Opcode & 0xFFF0) | source);
+                else
+                {
+                    MoveLabelsToOffset(move.Offset, move.Offset + 2, move.Offset + 2);
+                    _buffer.RemoveBytes(move.Offset, 2);
+                }
+            }
+            MoveLabelsToOffset(setup.Offset, setup.Offset + 2, setup.Offset + 2);
+            _buffer.RemoveBytes(setup.Offset, 2);
+            return true;
+        }
+        return false;
+    }
+
     private bool CanRewriteRegisterWindow(IReadOnlyList<M68kEmittedInstruction> code, int first,
         int last, M68kInstructionDataflow flow)
     {

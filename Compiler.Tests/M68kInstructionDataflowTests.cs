@@ -7099,7 +7099,11 @@ public sealed class M68kInstructionDataflowTests
 	[InlineData(0x4C41, 0x0801, "divsl.l\td1,d1:d0")]
 	[InlineData(0x4C7C, 0x0001, "divul.l\t#$00002710,d1:d0")]
 	[InlineData(0x4C7C, 0x0801, "divsl.l\t#$00002710,d1:d0")]
-	public void LongQuotientLeavesD2Available(int opcode, int extension, string mnemonic)
+	[InlineData(0x4C41, 0x4006, "divul.l\td1,d6:d4")]
+	[InlineData(0x4C43, 0x2800, "divsl.l\td3,d0:d2")]
+	[InlineData(0x4C47, 0x3003, "divu.l\td7,d3")]
+	[InlineData(0x4C7C, 0x3805, "divsl.l\t#$00002710,d5:d3")]
+	public void LongDivisionUsesOnlyTheEncodedRegisters(int opcode, int extension, string mnemonic)
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord((ushort)opcode);
@@ -7110,9 +7114,10 @@ public sealed class M68kInstructionDataflowTests
 		Assert.True(op.IsDecoded);
 		Assert.Equal(immediate ? 8 : 4, op.Length);
 		var effects = M68kInstructionDataflow.GetEffects(op);
-		bool pair = (extension & 7) == 1;
-		Assert.Equal(immediate && !pair ? 1 : 3, effects.UsesData);
-		Assert.Equal(pair ? 3 : 1, effects.DefinesData);
+		int quotient = extension >> 12, remainder = extension & 7;
+		int outputs = (1 << quotient) | (1 << remainder);
+		Assert.Equal(outputs | (immediate ? 0 : 1 << (opcode & 7)), effects.UsesData);
+		Assert.Equal(outputs, effects.DefinesData);
 		Assert.True(effects.IsBarrier);
 		Assert.False(effects.CanRemoveWhenOutputsDead);
 		Assert.Contains(mnemonic, assembler.RenderAssembly(M68kCpuTarget.M68020), StringComparison.Ordinal);

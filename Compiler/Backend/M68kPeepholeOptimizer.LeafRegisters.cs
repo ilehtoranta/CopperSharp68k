@@ -384,9 +384,8 @@ internal sealed partial class M68kPeepholeOptimizer
         static int Quick(int op) => ((((op >> 9) - 1) & 7) + 1) * ((op & 0x100) == 0 ? 1 : -1);
     }
 
-    // Late folds can leave an entire save pair around a leaf,
-    // or remove the last write of one saved register. No calls, stack
-    // references, alternate entries or exceptional exits may cross it.
+    // Remove unused saves after late folds. Across calls or indirect
+    // accesses, retain the existing assignments and adjust only the mask.
     private bool TryPruneLeafSaves(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow)
     {
@@ -399,13 +398,32 @@ internal sealed partial class M68kPeepholeOptimizer
         // a single exit. A completely unused save can remove all.
         Span<int> earlier = stackalloc int[8];
         int exits = 0;
+        bool maskOnly = false, calls = false;
         int n = i + 1, written = 0, lastTarget = -1;
         for (; n + 1 < code.Count && n <= i + 40; n++)
         {
             var op = code[n];
             if (code[n - 1].Offset + code[n - 1].Length != op.Offset ||
-                !op.IsDecoded || HasInternalLabel(op) || HasAddressFixup(op) ||
-                _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+                !op.IsDecoded || HasInternalLabel(op)) return false;
+            if (!single && op.Kind == M68kInstructionKind.Call)
+            {
+                if (op.IsNonReturning || !IsInternalLoopCall(op) ||
+                    !_assembler.TryGetInstructionEffects(op.Offset, out var call) ||
+                    call.StackDelta != 0 || call.IndirectBranchTargets != null ||
+                    op.TargetOffset is not int destination || !HasNoStackAccess(destination)) return false;
+                written |= call.DefinesData | call.DefinesAddress << 8;
+                maskOnly = calls = true;
+                continue;
+            }
+            if (HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+            if (!single && op.Kind == M68kInstructionKind.Dbcc && (op.Opcode & 0xFFF8) == 0x51C8)
+            {
+                if (op.TargetOffset is not int head || head <= push.Offset || head >= op.Offset ||
+                    !TryGetBranch(op.Offset, out _)) return false;
+                written |= 1 << (op.Opcode & 7);
+                maskOnly = true;
+                continue;
+            }
             if (op.Opcode == pop)
             {
                 if (lastTarget <= op.Offset) break;
@@ -429,12 +447,18 @@ internal sealed partial class M68kPeepholeOptimizer
             // An absolute addend neither uses the stack nor clobbers
             // another register. Keep its exact position and bus width.
             bool fixedRead = (op.Opcode & 0xF1FE) is 0xD0B8 or 0x90B8;
-            if (op.Kind != M68kInstructionKind.Normal || !fixedRead && !IsPureRegisterWord(op.Opcode) ||
+            bool move = (op.Opcode >> 12) is 1 or 2 or 3;
+            bool read = move && (op.Opcode & 0x1F8) == 0x10;
+            bool store = move && ((op.Opcode & 0x1F8) == 0x80 ||
+                (op.Opcode & 0x1F8) == 0x180 && op.Length == 4 && (op.ExtensionWord & 0x8100) == 0);
+            if (op.Kind != M68kInstructionKind.Normal || !fixedRead && !read && !store && !IsPureRegisterWord(op.Opcode) ||
                 !flow.TryGetFacts(op.Offset, out var facts)) return false;
             var effects = facts.Effects;
             if (effects.IsBarrier || (effects.UsesAddress & 128) != 0 || (effects.DefinesAddress & 128) != 0 ||
-                effects.WritesMemory != M68kMemorySet.None ||
-                effects.ReadsMemory != (fixedRead ? M68kMemorySet.Known : M68kMemorySet.None)) return false;
+                effects.WritesMemory != (store ? M68kMemorySet.Indirect : M68kMemorySet.None) ||
+                effects.ReadsMemory != (fixedRead ? M68kMemorySet.Known :
+                    read ? M68kMemorySet.Indirect : M68kMemorySet.None)) return false;
+            maskOnly |= read || store;
             written |= effects.DefinesData | effects.DefinesAddress << 8;
         }
         if (n + 1 >= code.Count || n > i + 40 || code[n].Opcode != pop ||
@@ -456,6 +480,15 @@ internal sealed partial class M68kPeepholeOptimizer
             !CanFoldAcrossUnreferencedIlLabels(code[n].Offset, end) ||
             (_addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer)).BlocksReplacement(push.Offset, end))
             return false;
+        // Keep a MOVEM pair around a call in place. Only change the
+        // mask after proving the callee never observes the caller's stack.
+        if (maskOnly && (calls || used != 0))
+        {
+            if (used == 0 || used == saved) return false;
+            _buffer.WriteWord(push.Offset + 2, Reverse(used));
+            _buffer.WriteWord(code[n].Offset + 2, used);
+            return true;
+        }
         bool canChangeMove = flow.TryGetFacts(push.Offset, out var before) &&
             flow.TryGetFacts(code[n].Offset, out var after) &&
             ((before.LiveConditionsAfter | after.LiveConditionsAfter) & ~M68kConditionCodeSet.Extend) == 0 &&
@@ -508,6 +541,6 @@ internal sealed partial class M68kPeepholeOptimizer
             (op & 0xF1F8) is 0xC148 or 0xC188 ||
             (op & 0xF1F8) is 0xD088 or 0x9088 or 0xD1C0 or 0x91C0 or 0x91C8 || (op & 0xF1FF) == 0x307C ||
             (op & 0xF000) == 0xE000 && (op & 0xC0) != 0xC0 ||
-            (op & 0xF0F8) == 0x5080 || (op & 0xFFF8) is 0x4A80 or 0x0800;
+            (op & 0xF0F8) is 0x5040 or 0x5080 or 0x5088 || (op & 0xFFF8) is 0x4A80 or 0x0800 or 0x0640;
     }
 }

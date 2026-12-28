@@ -332,6 +332,75 @@ public sealed class M68kVariableDivisionTests(ITestOutputHelper output)
             (nameof(Fixture.BothInputsAcrossCall),
                 new(540, 1840, 1066, 1076, 1292, 28), new(486, 92, 92, 92, 271, 8), new(486, 21, 21, 21, 101, 8), new(486, 21, 21, 21, 101, 8)),
         ];
+        return Rows(cases);
+    }
+
+    public static IEnumerable<object[]> PressureCases()
+    {
+        foreach (var row in Rows(
+            [
+                (nameof(Fixture.SignedQuotientWithThree),
+                    new(118, 536, 1760, 1892, 536, 24, 0, 0, 0), new(56, 98, 98, 98, 98, 16, 0, 0, 0),
+                    new(56, 22, 22, 22, 22, 16, 0, 0, 0), new(56, 22, 22, 22, 22, 16, 0, 0, 0)),
+                (nameof(Fixture.SignedQuotientWithFive),
+                    new(156, 684, 1908, 2040, 684, 24, 2, 2, 8), new(78, 113, 113, 113, 113, 20, 0, 0, 0),
+                    new(78, 34, 34, 34, 34, 20, 0, 0, 0), new(78, 34, 34, 34, 34, 20, 0, 0, 0)),
+                (nameof(Fixture.SignedRemainderWithThree),
+                    new(112, 528, 1748, 1824, 528, 24, 0, 0, 0), new(60, 100, 100, 100, 100, 16, 0, 0, 0),
+                    new(60, 25, 25, 25, 25, 16, 0, 0, 0), new(60, 25, 25, 25, 25, 16, 0, 0, 0)),
+                (nameof(Fixture.UnsignedQuotientWithFive),
+                    new(128, 602, 1818, 1958, 602, 24, 1, 1, 4), new(78, 110, 110, 110, 110, 20, 0, 0, 0),
+                    new(78, 34, 34, 34, 34, 20, 0, 0, 0), new(78, 34, 34, 34, 34, 20, 0, 0, 0)),
+                (nameof(Fixture.UnsignedRemainderWithThree),
+                    new(94, 470, 1682, 1766, 470, 20, 0, 0, 0), new(60, 97, 97, 97, 97, 16, 0, 0, 0),
+                    new(60, 25, 25, 25, 25, 16, 0, 0, 0), new(60, 25, 25, 25, 25, 16, 0, 0, 0)),
+                (nameof(Fixture.DecimalDivisorWithFive),
+                    new(122, 1078, 1166, 1158, 1078, 24, 2, 2, 8), new(76, 110, 110, 110, 110, 20, 0, 0, 0),
+                    new(76, 31, 31, 31, 31, 20, 0, 0, 0), new(76, 31, 31, 31, 31, 20, 0, 0, 0)),
+                (nameof(Fixture.HighDivisorWithFive),
+                    new(92, 430, 430, 430, 430, 24, 1, 1, 4), new(76, 107, 107, 107, 107, 20, 0, 0, 0),
+                    new(76, 31, 31, 31, 31, 20, 0, 0, 0), new(76, 31, 31, 31, 31, 20, 0, 0, 0)),
+                (nameof(Fixture.RemainderBy31WithThree),
+                    new(88, 492, 636, 628, 492, 24, 0, 0, 0), new(58, 99, 99, 99, 99, 16, 0, 0, 0),
+                    new(58, 24, 24, 24, 24, 16, 0, 0, 0), new(58, 24, 24, 24, 24, 16, 0, 0, 0)),
+                (nameof(Fixture.WordDivisorWithFive),
+                    new(104, 572, 568, 570, 572, 24, 1, 1, 4), new(76, 107, 107, 107, 107, 20, 0, 0, 0),
+                    new(76, 31, 31, 31, 31, 20, 0, 0, 0), new(76, 31, 31, 31, 31, 20, 0, 0, 0)),
+            ])) yield return [M68kPeepholeOptimizationMode.Bounded, ..row];
+        foreach (var row in Rows(
+            [
+                (nameof(Fixture.SignedQuotientWithThree),
+                    new(118, 536, 1760, 1892, 536, 24, 0, 0, 0), new(56, 98, 98, 98, 98, 16, 0, 0, 0),
+                    new(56, 22, 22, 22, 22, 16, 0, 0, 0), new(56, 22, 22, 22, 22, 16, 0, 0, 0)),
+                (nameof(Fixture.SignedQuotientWithFive),
+                    new(156, 684, 1908, 2040, 684, 24, 2, 2, 8), new(78, 113, 113, 113, 113, 20, 0, 0, 0),
+                    new(78, 34, 34, 34, 34, 20, 0, 0, 0), new(78, 34, 34, 34, 34, 20, 0, 0, 0)),
+                (nameof(Fixture.SignedRemainderWithThree),
+                    new(112, 528, 1748, 1824, 528, 24, 0, 0, 0), new(60, 100, 100, 100, 100, 16, 0, 0, 0),
+                    new(60, 25, 25, 25, 25, 16, 0, 0, 0), new(60, 25, 25, 25, 25, 16, 0, 0, 0)),
+                (nameof(Fixture.UnsignedQuotientWithFive),
+                    new(128, 602, 1818, 1958, 602, 24, 1, 1, 4), new(78, 110, 110, 110, 110, 20, 0, 0, 0),
+                    new(78, 34, 34, 34, 34, 20, 0, 0, 0), new(78, 34, 34, 34, 34, 20, 0, 0, 0)),
+                (nameof(Fixture.UnsignedRemainderWithThree),
+                    new(94, 470, 1682, 1766, 470, 20, 0, 0, 0), new(60, 97, 97, 97, 97, 16, 0, 0, 0),
+                    new(60, 25, 25, 25, 25, 16, 0, 0, 0), new(60, 25, 25, 25, 25, 16, 0, 0, 0)),
+                (nameof(Fixture.DecimalDivisorWithFive),
+                    new(122, 1078, 1166, 1158, 1078, 24, 2, 2, 8), new(74, 109, 109, 109, 109, 20, 0, 0, 0),
+                    new(74, 30, 30, 30, 30, 20, 0, 0, 0), new(74, 30, 30, 30, 30, 20, 0, 0, 0)),
+                (nameof(Fixture.HighDivisorWithFive),
+                    new(92, 430, 430, 430, 430, 24, 1, 1, 4), new(74, 106, 106, 106, 106, 20, 0, 0, 0),
+                    new(74, 30, 30, 30, 30, 20, 0, 0, 0), new(74, 30, 30, 30, 30, 20, 0, 0, 0)),
+                (nameof(Fixture.RemainderBy31WithThree),
+                    new(88, 492, 636, 628, 492, 24, 0, 0, 0), new(58, 99, 99, 99, 99, 16, 0, 0, 0),
+                    new(58, 24, 24, 24, 24, 16, 0, 0, 0), new(58, 24, 24, 24, 24, 16, 0, 0, 0)),
+                (nameof(Fixture.WordDivisorWithFive),
+                    new(104, 572, 568, 570, 572, 24, 1, 1, 4), new(74, 106, 106, 106, 106, 20, 0, 0, 0),
+                    new(74, 30, 30, 30, 30, 20, 0, 0, 0), new(74, 30, 30, 30, 30, 20, 0, 0, 0)),
+            ])) yield return [M68kPeepholeOptimizationMode.FixedPoint, ..row];
+    }
+
+    private static IEnumerable<object[]> Rows((string Name, Cost M00, Cost M20, Cost M40, Cost M60)[] cases)
+    {
         foreach (var (name, m00, m20, m40, m60) in cases)
         {
             yield return Row(name, M68kCpuTarget.M68000, m00);
@@ -367,6 +436,38 @@ public sealed class M68kVariableDivisionTests(ITestOutputHelper output)
 
         foreach (var (x, y) in Inputs()) Check(x, y);
         long Check(int x, int y) => program.Execute(x, y, Fixture.Expected(name, x, y));
+    }
+
+    [Theory]
+    [MemberData(nameof(PressureCases))]
+    public void LiveAcrossDivisionAndCall(M68kPeepholeOptimizationMode mode, string name,
+        M68kCpuTarget target, int bytes, int normal, int minimum, int wide, int zero, int saved, int spills, int reloads, int frame)
+    {
+        using var program = new M68kIntegerTestProgram(typeof(Fixture), name, target, mode,
+            exceptionMode: M68kExceptionMode.Yolo);
+        long ordinary = Check(7, 13);
+        long limit = Check(int.MinValue, 1);
+        long high = Check(int.MaxValue, 2);
+        long low = Check(0, 0);
+        output.WriteLine($"BENCH {target} Div{mode}{name} {program.Image.Code.Length} {ordinary} {limit} {high} {low}");
+        M68kBudgetChecks.AssertAllocation(program.Image, saved, spills, frame, reloads);
+        Assert.InRange(program.Image.Code.Length, 1, bytes);
+        Assert.InRange(ordinary, 1, normal);
+        Assert.InRange(limit, 1, minimum);
+        Assert.InRange(high, 1, wide);
+        Assert.InRange(low, 1, zero);
+
+        foreach (var (left, right) in Inputs())
+        {
+            // The input divisor is odd. Avoid signed division overflow
+            // for signed quotients and remainders.
+            if (left == int.MinValue && (right | 1) == -1 &&
+                name is nameof(Fixture.SignedQuotientWithThree) or nameof(Fixture.SignedQuotientWithFive)
+                    or nameof(Fixture.SignedRemainderWithThree)) continue;
+            Check(left, right);
+        }
+
+        long Check(int x, int y) => program.Execute(x, y, Fixture.ExpectedUnderPressure(name, x, y));
     }
 
     private static IEnumerable<(int, int)> Inputs()

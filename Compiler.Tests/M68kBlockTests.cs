@@ -33,8 +33,10 @@ public sealed class M68kBlockTests(ITestOutputHelper output)
         a.EmitWord(0x4E75);
         a.OptimizeForCpu(target);
         var code = M68kInstructionDataflow.Analyze(a).Instructions;
-        Assert.Equal(!carry && !temporary, code.Any(i => i.Opcode == 0xE28A));
-        if (carry) Assert.Contains(code, i => i.Opcode == 0x2400);
+        // Shifting D2 directly preserves X. A final MOVE.L restores
+        // the live copy in D0 and clears carry without changing X.
+        Assert.Equal(carry || temporary ? new[] { 0xE28A, 0x2002, 0x4E75 } : new[] { 0xE28A, 0x4E75 },
+            code.Select(i => (int)i.Opcode).ToArray());
     }
 
     [Theory]

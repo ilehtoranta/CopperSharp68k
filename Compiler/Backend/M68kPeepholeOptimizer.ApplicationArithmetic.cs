@@ -145,11 +145,13 @@ internal sealed partial class M68kPeepholeOptimizer
 				if ((facts.LiveDataBefore & (1 << register)) != 0) return false;
 				continue;
 			}
+			if (!generatedOnly && instruction.Kind == M68kInstructionKind.Call &&
+				LeafIgnoresInputBits(instruction, facts, register, state.Bits)) continue;
 			if (generatedOnly ? !GeneratedSizeEligible(instruction.Offset, end) :
 				HasInternalLabel(instruction) || HasAddressFixup(instruction) ||
 				_assembler.TryGetInstructionEffects(instruction.Offset, out _)) return false;
-			// Calls, including collector/native calls, are boundaries. Do not infer
-			// a callee's upper-bit behavior from its ABI or walk into another method.
+			// All other calls, including native calls and collector transitions,
+			// remain boundaries for the caller's dataflow.
 			if (instruction.Kind == M68kInstructionKind.Call || instruction.IsNonReturning) return false;
 			bool branch = instruction.Kind is M68kInstructionKind.ConditionalBranch or
 				M68kInstructionKind.UnconditionalBranch or M68kInstructionKind.Dbcc;
@@ -191,6 +193,46 @@ internal sealed partial class M68kPeepholeOptimizer
 		return true;
 	}
 
+	// Inspect the exact private entry. An ABI declaration alone cannot
+	// prove a narrow use. Stop at control flow, a barrier or a full-width
+	// read, and require every changed bit to be overwritten or dead.
+	private bool LeafIgnoresInputBits(M68kEmittedInstruction call, M68kInstructionDataflowFacts facts,
+		int register, uint bits)
+	{
+		int bit = 1 << register;
+		if (register > 1 || (bits & 255) != 0 || !TryGetInductionEffects(call, facts, out var abi) ||
+			(abi.UsesData & bit) == 0 || call.TargetOffset is not int target || !IsPrivateHelperCall(call))
+			return false;
+		return IgnoresInputBits(target, register, bits, (facts.LiveDataAfter & bit) == 0);
+	}
+
+	private bool IgnoresInputBits(int target, int register, uint bits, bool deadAtReturn, int depth = 0)
+	{
+		int bit = 1 << register;
+		var ops = GetCallTargetInstructions(target, out int end);
+		if (ops == null || !TryGetInstructionIndex(ops, target, out int first)) return false;
+		for (int n = first; n < ops.Count && n - first < 16; n++)
+		{
+			var op = ops[n];
+			if (!op.IsDecoded || op.Offset != target || target + op.Length > end) break;
+			if (op.Opcode == 0x4E75) return deadAtReturn;
+			// A nested helper must actually overwrite the changed bits.
+			if (op.Kind == M68kInstructionKind.Call && depth == 0 && op.TargetOffset is int child &&
+				TryGetRegisterCallEffects(op, out var abi) && (abi.UsesData & bit) != 0 && IsPrivateHelperCall(op))
+				return IgnoresInputBits(child, register, bits, false, depth + 1);
+			if (!PlainOperand(op)) break;
+			var effects = M68kInstructionDataflow.GetEffects(op);
+			if (effects.IsBarrier) break;
+			uint reads = (effects.UsesData & bit) != 0 ? uint.MaxValue : 0, writes = 0;
+			ApplicationRegisterBitEffects(op, register, ref reads, ref writes);
+			if ((reads & bits) != 0) break;
+			bits &= ~writes;
+			if (bits == 0) return true;
+			target += op.Length;
+		}
+		return false;
+	}
+
 	private static bool ApplicationPreservesLowBits(M68kEmittedInstruction instruction, int register)
 	{
 		var opcode = instruction.Opcode;
@@ -217,11 +259,13 @@ internal sealed partial class M68kPeepholeOptimizer
 			bool indexed = mode == 6 || (opcode & 0x3F) == 0x3B || destinationMode == 6;
 			if (!indexed)
 				reads = mode == 0 && source == register ? width : 0;
-			else if (instruction.Length == 4 && (instruction.ExtensionWord & 0xF900) == register << 12)
+			else if (instruction.Length == 4 && (instruction.ExtensionWord & 0x100) == 0)
 			{
-				// A single brief Dn.W index ignores the high word. Include
-				// the data source too if the store uses that same register.
-				reads = mode == 0 && source == register ? width | 0xFFFFu : 0xFFFFu;
+				// With one brief extension the data operand and the index
+				// have independent widths. Count both if they share Dn.
+				reads = mode == 0 && source == register ? width : 0;
+				if (instruction.ExtensionWord >> 12 == register)
+					reads |= (instruction.ExtensionWord & 0x800) == 0 ? 0xFFFFu : uint.MaxValue;
 			}
 			if (destinationMode == 0 && destination == register) writes = width;
 			return;

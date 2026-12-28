@@ -115,7 +115,13 @@ public sealed class M68kTraversalTests(ITestOutputHelper output)
         Return(a, variant == "live-index" ? 3 : 1, variant == "live-address" ? 129 : 128,
             variant == "live-flags");
         a.OptimizeForCpu(M68kCpuTarget.M68000);
-        Assert.Equal(folded, M68kInstructionDataflow.Analyze(a).Instructions.Any(i => i.Opcode == 0x2030));
+        var code = M68kInstructionDataflow.Analyze(a).Instructions;
+        // Folding the final ADDA alone leaves the original increment and
+        // shift visible. Only a full fold can absorb the twelve-byte bias.
+        Assert.Equal(folded, code.Any(i => i.Opcode == 0x2030 && i.ExtensionWord == 0x180C));
+        Assert.Equal(!folded, code.Any(i => i.Opcode == 0x5681));
+        Assert.Contains(code, i => i.Opcode == 0xE589);
+        if (variant == "live-address") Assert.Contains(code, i => i.Opcode == 0xD1C1);
     }
 
     [Theory]

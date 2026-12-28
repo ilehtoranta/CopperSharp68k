@@ -292,6 +292,56 @@ internal static partial class M68kMachineArithmeticOptimizer
 		return plans;
 	}
 
+	// The general clobber mask also accommodates a paired result and
+	// both signed corrections. In a caller this can leave only D7 for
+	// values that span a single 68000 division. Avoid disturbing the
+	// allocation of adjacent divisions or small save sets.
+	internal static M68kMachineFunction? ReleaseDivisionScratchUnderPressure(M68kMachineFunction function, M68kCpuTarget cpu,
+		IReadOnlyDictionary<int, M68kIntegerArithmeticPlan> plans)
+	{
+		if (function.HasExceptionHandlers) return null;
+		M68kMachineBlock? owner = null;
+		int at = -1;
+		bool caller = false;
+		foreach (var block in function.Blocks)
+			for (int i = 0; i < block.Instructions.Count; i++)
+			{
+				var op = block.Instructions[i].Operation;
+				if (op == M68kMachineOperation.Call) caller = true;
+				if (op is not (M68kMachineOperation.Divide or M68kMachineOperation.Remainder)) continue;
+				if (owner != null) return null;
+				owner = block;
+				at = i;
+			}
+		if (owner == null || !caller) return null;
+		var division = owner.Instructions[at];
+		if (division.Definitions is not [var result] || function.Values[result].Kind != CilStackValueKind.Int32 ||
+			plans.ContainsKey(division.Id) || division.Clobbers.IsEmpty ||
+			cpu != M68kCpuTarget.M68000 && division.Operation != M68kMachineOperation.Divide) return null;
+
+		var live = M68kLivenessAnalysis.AnalyzeInstructions(function, M68kLivenessAnalysis.Analyze(function));
+		int pressure = live.LiveAfter[division.Id].Count(id => live.LiveBefore[division.Id].Contains(id) &&
+			function.Values[id].AllowedRegisters.Overlaps(M68kRegisterSet.Data));
+		if (pressure < (cpu == M68kCpuTarget.M68000 ? 2 : 4)) return null;
+
+		// Native DIVx.L discards the remainder when Dr == Dq. The
+		// software divide needs D3/D4 plus at most one saved sign.
+		// Use D5 for signed quotients and D6 for signed remainders.
+		var clobbers = division.Clobbers.Remove(M68kRegister.D2);
+		if (cpu == M68kCpuTarget.M68000)
+		{
+			bool unsigned = IsUnsigned(division);
+			if (unsigned || division.Operation == M68kMachineOperation.Divide)
+				clobbers = clobbers.Remove(M68kRegister.D6);
+			if (unsigned || division.Operation == M68kMachineOperation.Remainder)
+				clobbers = clobbers.Remove(M68kRegister.D5);
+		}
+		if (clobbers == division.Clobbers) return null;
+		var original = function.CopyForAllocation();
+		owner.Instructions[at] = division with { Clobbers = clobbers };
+		return original;
+	}
+
 	private static bool IsPrivateOperandCopy(M68kMachineFunction function, int value, int operationId)
 	{
 		bool copied = false;
