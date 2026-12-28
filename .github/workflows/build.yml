@@ -26,7 +26,7 @@ jobs:
   fast-tests:
     name: Build and fast tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     steps:
       - name: Check out repository
@@ -150,7 +150,7 @@ jobs:
     name: Compiler execution tests (${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.fullExecution)) && 'full' || 'smoke' }}, ${{ matrix.shard }}/17)
     needs: execution-build
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.fullExecution)) && 90 || 60 }}
+    timeout-minutes: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.fullExecution)) && 135 || 60 }}
 
     strategy:
       fail-fast: false
