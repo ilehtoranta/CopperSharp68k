@@ -920,8 +920,7 @@ internal sealed partial class M68kCodeGenerator
 		// Only exceptional finally actions can resume a cursor. Registering suffixes
 		// below can expose a parent group, so check the entire chain.
 		if (hasStateActions &&
-			(_request.CodeSizeOptimizations?.CompactApplicationExceptionRuntime == false ||
-			 _assembler.ReferencesTarget(RuntimeExceptionResumeLabel) ||
+			(_assembler.ReferencesTarget(RuntimeExceptionResumeLabel) ||
 			 _exceptionStates.Values.Any(static state => state.Groups.Any(static group =>
 				 group.Regions.Any(static entry => entry.Region.IsFinally)))))
 		{

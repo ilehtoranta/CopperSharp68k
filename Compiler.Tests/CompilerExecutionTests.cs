@@ -10535,7 +10535,9 @@ public sealed partial class CompilerExecutionTests
 			@"\k<hit>:\r?\n" +
 			@"\tmove\.l\t\(a1\)\+,16\(a6\)\r?\n" +
 			@"\tmove\.l\t\(a1\),d0\r?\n" +
-			@"\tmovea\.l\td0,a1",
+			@"\tbeq(?:\.s)?\t__c68k_exception_unwind_frame\r?\n" +
+			@"\tmovea\.l\td0,a1\r?\n" +
+			@"__c68k_exception_jump_state:\r?\n\tjmp\t\(a1\)",
 			result.Text);
 		Assert.DoesNotMatch(
 			@"\tmove\.l\t12\(a1\),d0\r?\n" +
