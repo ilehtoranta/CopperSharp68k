@@ -89,6 +89,13 @@ internal enum M68kMachineOperation
 	Throw,
 	Other,
 	RotateImmediate,
+	ShiftLeftLow32,
+	ExtractUpperLong,
+	ExtractShiftWindow,
+	MultiplyPairByConstant,
+	MultiplyWordPair,
+	MultiplyLongPair,
+	MultiplyFullPair,
 	MultiplyWordHalves,
 	ShiftQuotient,
 	ShiftRemainder

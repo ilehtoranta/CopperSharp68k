@@ -24,9 +24,11 @@ internal sealed partial class M68kCodeGenerator
 		SelectProtectedLocals(machineFunction, ref beforePromotion);
 		M68kMachineFunction? beforeLengths = null;
 		SelectRepeatedLengths(method, machineFunction, ref beforeLengths);
+		var beforeWideArithmetic = M68kMachineOptimizer.SelectWideArithmetic(machineFunction, _request.Cpu);
 		var (allocatedFunction, plans) = Allocate(machineFunction, true);
 		// Compare promotion against the same zero-test and division
 		// choices. A pre-selection fallback alone can hide a new save.
+		PreferLowerPressure(beforeWideArithmetic, true);
 		PreferLowerPressure(beforeLengths, true);
 		PreferLowerPressure(beforePromotion, true);
 		PreferLowerPressure(original, false);

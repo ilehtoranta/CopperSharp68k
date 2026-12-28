@@ -7822,7 +7822,7 @@ internal static class CilMachineIrBuilder
 
 	private static M68kMachineMemoryEffect MemoryEffectFor(OpCode op)
 	{
-		if (IsIntegerConstant(op) ||
+		if (IsIntegerConstant(op) || op == OpCodes.Ldc_I8 ||
 			op == OpCodes.Ldnull ||
 			op == OpCodes.Ldstr ||
 			op.Name?.StartsWith("ldloc", StringComparison.Ordinal) == true ||

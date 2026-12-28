@@ -393,16 +393,17 @@ internal static partial class M68kMachineArithmeticOptimizer
 		foreach (var block in function.Blocks)
 		{
 			var ops = block.Instructions;
-			if (!ops.Any(static i => i.Operation == M68kMachineOperation.Shift && i.Immediate == null)) continue;
+			if (!ops.Any(static i => IsShift(i) && i.Immediate == null)) continue;
 			uses ??= M68kConditionFlowOptimizer.BuildUseCounts(function);
 			var definitions = new Dictionary<int, int>();
 			for (int index = 0; index < ops.Count; index++)
 			{
 				var shift = ops[index];
 				foreach (var id in shift.Definitions) definitions[id] = index;
-				if (shift is not { Operation: M68kMachineOperation.Shift, Immediate: null,
-						Uses: [_, var count], Definitions: [var result] }) continue;
-				int mask = function.Values[result].Kind == CilStackValueKind.Int64 ? 63 : 31;
+				if (!IsShift(shift) || shift is not { Immediate: null, Uses: [_, var count], Definitions: [var result] }) continue;
+				// A truncated wide shift still uses all six count bits.
+				int mask = shift.Operation != M68kMachineOperation.Shift ||
+					function.Values[result].Kind == CilStackValueKind.Int64 ? 63 : 31;
 				int before = index;
 				while (uses.GetValueOrDefault(count) == 1 && definitions.TryGetValue(count, out int i) && i < before)
 				{
@@ -432,6 +433,9 @@ internal static partial class M68kMachineArithmeticOptimizer
 			}
 		}
 		if (changed) M68kMachineOptimizer.CleanAfterModuleRewrite(function);
+
+		static bool IsShift(M68kMachineInstruction op) => op.Operation is M68kMachineOperation.Shift or
+			M68kMachineOperation.ShiftLeftLow32 or M68kMachineOperation.ExtractShiftWindow;
 	}
 
 	private static bool IsUnsigned(M68kMachineInstruction instruction) =>

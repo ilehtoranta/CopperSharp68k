@@ -7088,6 +7088,69 @@ public sealed class M68kInstructionDataflowTests
 	}
 
 	[Theory]
+	[InlineData(0x4C00, 0x1C00, "muls.l\td0,d0:d1")]
+	[InlineData(0x4C03, 0x1400, "mulu.l\td3,d0:d1")]
+	[InlineData(0x4C06, 0x0C07, "muls.l\td6,d7:d0")]
+	[InlineData(0x4C3C, 0x3405, "mulu.l\t#$DEADBEEF,d5:d3")]
+	public void WideProductReadsTheLowHalfAndWritesBothHalves(int opcode, int extension, string mnemonic)
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitWord((ushort)opcode);
+		assembler.EmitWord((ushort)extension);
+		bool immediate = opcode == 0x4C3C;
+		if (immediate) assembler.EmitLong(0xDEADBEEF);
+		var op = Assert.Single(assembler.GetInstructionStream());
+		Assert.True(op.IsDecoded);
+		Assert.Equal(immediate ? 8 : 4, op.Length);
+		var effects = M68kInstructionDataflow.GetEffects(op);
+		int low = 1 << (extension >> 12), high = 1 << (extension & 7);
+		Assert.Equal(low | (immediate ? 0 : 1 << (opcode & 7)), effects.UsesData);
+		Assert.Equal(low | high, effects.DefinesData);
+		Assert.Equal(0, effects.UsesAddress | effects.DefinesAddress);
+		Assert.Equal(M68kMemorySet.None, effects.ReadsMemory | effects.WritesMemory);
+		Assert.Equal(M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend, effects.WritesConditions);
+		Assert.Equal(M68kConditionCodeSet.None, effects.ReadsConditions);
+		Assert.False(effects.IsBarrier);
+		Assert.True(effects.CanRemoveWhenOutputsDead);
+		Assert.Contains(mnemonic, assembler.RenderAssembly(M68kCpuTarget.M68040), StringComparison.Ordinal);
+	}
+
+	[Theory]
+	[InlineData(0x0400)] // D0:D0
+	[InlineData(0x1C01)] // D1:D1
+	[InlineData(0x1408)] // reserved bits
+	[InlineData(0x9400)]
+	[InlineData(0x1002)] // high half without double width
+	public void AmbiguousLongMultiplyEncodingsStayOpaque(int extension)
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitWord(0x4C03);
+		assembler.EmitWord((ushort)extension);
+		Assert.False(assembler.GetInstructionStream().First().IsDecoded);
+	}
+
+	[Theory]
+	[InlineData(0x1400, 0)] // D0:D1, no saved register written
+	[InlineData(0x1402, 4)] // D2:D1, keep D2
+	[InlineData(0x2404, 20)] // D4:D2, keep D2 and D4
+	public void PruneOnlyUntouchedRegistersAroundAWideMultiply(int extension, int saved)
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitWord(0x48E7); assembler.EmitWord(0x3800); // MOVEM.L D2-D4,-(SP)
+		assembler.EmitWord(0x4C03); assembler.EmitWord((ushort)extension); // MULU.L D3,Dh:Dl
+		assembler.EmitWord((ushort)(0x2000 | (extension >> 12))); // MOVE.L Dl,D0
+		assembler.EmitWord(0x4CDF); assembler.EmitWord(0x001C); // MOVEM.L (SP)+,D2-D4
+		assembler.EmitWord(0x4E75);
+		assembler.OptimizeForCpu(M68kCpuTarget.M68020);
+		var code = assembler.GetInstructionStream();
+		Assert.Contains(code, x => x.Opcode == 0x4C03 && x.ExtensionWord == extension);
+		if (saved == 0)
+			Assert.DoesNotContain(code, x => x.Opcode is 0x48E7 or 0x4CDF);
+		else
+			Assert.Equal(saved, (int)Assert.Single(code, x => x.Opcode == 0x4CDF).ExtensionWord);
+	}
+
+	[Theory]
 	[InlineData(0x4C01, 0x0000, false)]
 	[InlineData(0x4C01, 0x0800, false)]
 	[InlineData(0x4C41, 0x0800, true)]

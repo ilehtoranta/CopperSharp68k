@@ -18,6 +18,8 @@ public sealed class M68kWideShiftEmitterTests
 	[InlineData(M68kCpuModel.M68020, true)]
 	[InlineData(M68kCpuModel.M68040, false)]
 	[InlineData(M68kCpuModel.M68040, true)]
+	[InlineData(M68kCpuModel.M68060, false)]
+	[InlineData(M68kCpuModel.M68060, true)]
 	public void EveryBitAndCountMatchesClrWithinBoundedInstructionBudget(M68kCpuModel model, bool immediate)
 	{
 		var values = Enumerable.Range(0, 64).Select(bit => 1UL << bit)

@@ -12,7 +12,7 @@ namespace CopperSharp.Compiler.Backend;
 internal static class M68kWideShiftEmitter
 {
 	internal static void Emit(M68kAssembler assembler, OpCode operation, int? immediate,
-		Func<string, string> uniqueLabel)
+		Func<string, string> uniqueLabel, bool lowOnly = false)
 	{
 		if (operation != OpCodes.Shl && operation != OpCodes.Shr && operation != OpCodes.Shr_Un)
 			throw new ArgumentOutOfRangeException(nameof(operation));
@@ -69,22 +69,37 @@ internal static class M68kWideShiftEmitter
 		assembler.Mark(general);
 		assembler.EmitWord(0x0C42); assembler.EmitWord(32); // CMPI.W #32,D2
 		assembler.EmitBranch(M68kCondition.CarryClear, wide);
-		assembler.EmitWord(left ? (ushort)0x2601 : (ushort)0x2600); // MOVE.L D1/D0,D3
-		HalfRegister(left ? OpCodes.Shl : operation, 0);
-		HalfRegister(left ? OpCodes.Shl : OpCodes.Shr_Un, 1);
-		assembler.EmitWord(0x4442); // NEG.W D2
-		assembler.EmitWord(0x0642); assembler.EmitWord(32); // ADDI.W #32,D2
-		HalfRegister(left ? OpCodes.Shr_Un : OpCodes.Shl, 3);
-		assembler.EmitWord(left ? (ushort)0x8083 : (ushort)0x8283); // OR.L D3,D0/D1
+		if (lowOnly)
+		{
+			// The upper input itself can supply the cross term.
+			HalfRegister(OpCodes.Shr_Un, 1);
+			Complement();
+			HalfRegister(OpCodes.Shl, 0);
+			assembler.EmitWord(0x8280); // OR.L D0,D1
+		}
+		else
+		{
+			assembler.EmitWord(left ? (ushort)0x2601 : (ushort)0x2600); // MOVE.L D1/D0,D3
+			HalfRegister(operation, 0);
+			HalfRegister(left ? operation : OpCodes.Shr_Un, 1);
+			Complement();
+			HalfRegister(left ? OpCodes.Shr_Un : OpCodes.Shl, 3);
+			assembler.EmitWord(left ? (ushort)0x8083 : (ushort)0x8283); // OR.L D3,D0/D1
+		}
 		assembler.EmitBranch(M68kCondition.True, done);
 		assembler.Mark(wide);
 		assembler.EmitWord(0x0442); assembler.EmitWord(32); // SUBI.W #32,D2
 		assembler.EmitWord(left ? (ushort)0x2001 : (ushort)0x2200);
 		HalfRegister(left ? OpCodes.Shl : operation, left ? 0 : 1);
 		if (left) assembler.EmitWord(0x4281);
-		else FillHigh();
+		else if (!lowOnly) FillHigh();
 		assembler.Mark(done);
 
+		void Complement()
+		{
+			assembler.EmitWord(0x4442); // NEG.W D2
+			assembler.EmitWord(0x0642); assembler.EmitWord(32); // ADDI.W #32,D2
+		}
 		void FillHigh()
 		{
 			if (!arithmetic) assembler.EmitWord(0x4280); // CLR.L D0

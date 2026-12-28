@@ -1128,6 +1128,42 @@ and 68060. The 64-bit console output test saves 16 bytes and 2160,
 540, 180 and 180 modeled cycles respectively. The tests cap code size,
 modeled cycles and saved bytes per CPU and require zero spills.
 
+## Wide integer arithmetic and fixed-point shifts
+
+Before allocation, the compiler follows a single-use tree from a
+truncating conversion back through unchecked arithmetic. A sum, product,
+left shift or bitwise operation observed only through its low 32 bits
+can be computed modulo 2^32. Wide inputs still come from the original
+loads. Checked arithmetic, exception boundaries, byref owners and
+observable memory operations keep their semantics. A variable wide shift
+retains six count bits even when its result fits in one register.
+
+For full products, the compiler tracks how each operand was extended.
+A pair of word-sized operands can use a word multiply. For a signed
+word times an unsigned word it biases the unsigned operand and adds
+back the correction. A signed digit expansion for a constant must fit
+in the 24 bytes occupied by the general multiplication loop and its
+setup. Power-of-two products use shifts. Repeated products can share
+a pair that is still live in the same basic block.
+
+The 68020 and 68040 can use a long multiply with distinct high and low
+result registers. For two unrestricted 64-bit inputs, the low product
+needs both halves and each cross term contributes only its low half.
+The 68000 and 68060 use a 32-step loop for widened longwords, correcting
+the high half for signed inputs. The 68060 would trap on the two-register
+multiply. See the [M68000 family programmer's reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf#page=241)
+and the [MC68060 exception description](https://www.nxp.com/docs/en/data-sheet/MC68060UM.pdf#page=240).
+
+When a shift selects a 32-bit window, the code generator can read the
+upper register directly or combine the two halves. An aligned 16-bit
+window needs a word transfer and a swap. A variable right shift can omit
+the unused upper result while keeping the zero and small count paths.
+
+Allocation is compared with the original function for spills, reloads,
+frame bytes and saved registers. The wide arithmetic tests compare
+execution with the CLR and limit bytes and modeled cycles separately
+for each CPU, including the code and saved registers of called helpers.
+
 ## Multiple accumulators, normalized returns and known bits
 
 For a loop with two accumulators feeding a final reduction, the allocator

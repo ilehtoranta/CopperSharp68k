@@ -1630,6 +1630,13 @@ internal sealed partial class M68kCodeGenerator
 			M68kMachineOperation.Multiply or
 			M68kMachineOperation.Divide or
 			M68kMachineOperation.Remainder or
+			M68kMachineOperation.MultiplyWordPair or
+			M68kMachineOperation.MultiplyLongPair or
+			M68kMachineOperation.MultiplyFullPair or
+			M68kMachineOperation.MultiplyPairByConstant or
+			M68kMachineOperation.ExtractShiftWindow or
+			M68kMachineOperation.ExtractUpperLong or
+			M68kMachineOperation.ShiftLeftLow32 or
 			M68kMachineOperation.ShiftQuotient or
 			M68kMachineOperation.ShiftRemainder or
 			M68kMachineOperation.And or
@@ -2697,6 +2704,33 @@ internal sealed partial class M68kCodeGenerator
 					M68kRegister.D0);
 				return;
 
+			case M68kMachineOperation.MultiplyWordPair:
+				EmitWordPairProduct(instruction.Immediate!.Value);
+				return;
+			case M68kMachineOperation.MultiplyLongPair:
+				EmitLongPairProduct(instruction.Immediate!.Value);
+				return;
+			case M68kMachineOperation.MultiplyFullPair:
+				EmitFullPairProduct();
+				return;
+			case M68kMachineOperation.MultiplyPairByConstant:
+				M68kWideScale.Emit(_assembler, instruction.Immediate!.Value);
+				return;
+			case M68kMachineOperation.ExtractShiftWindow:
+				EmitShiftWindow(instruction.SourceInstruction!.OpCode, instruction.Immediate);
+				return;
+			case M68kMachineOperation.ExtractUpperLong:
+				// The first register of a pair contains its upper half.
+				var upper = Location(instruction.Definitions[0]).Register;
+				EmitAllocatedMove(Location(instruction.Uses[0]).Register, upper, M68kMachineValueWidth.Long);
+				if (instruction.Immediate is > 0)
+					EmitImmediateShift(instruction.SourceInstruction!.OpCode, 4, instruction.Immediate.Value, upper);
+				return;
+			case M68kMachineOperation.ShiftLeftLow32:
+				// The native register count uses six bits. Counts 32..63
+				// clear the low half, as required by a wide left shift.
+				_assembler.EmitWord(0xE5A8); // LSL.L D2,D0
+				return;
 			case M68kMachineOperation.ShiftQuotient:
 			case M68kMachineOperation.ShiftRemainder:
 				EmitBitPartition(instruction);

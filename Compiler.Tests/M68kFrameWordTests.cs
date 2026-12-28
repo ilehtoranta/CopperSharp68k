@@ -29,6 +29,7 @@ public sealed class M68kFrameWordTests(ITestOutputHelper output)
     [CpuBudget(128, 632, 128, 137, 128, 55, 128, 55, "FrameWordsMixed", 16, 16, 16, 16)]
     [CpuBudget(118, 592, 120, 130, 118, 50, 118, 50, "FrameWordsWrapperAlias", 12, 12, 12, 12)]
     [CpuBudget(130, 610, 132, 139, 130, 58, 130, 58, "FrameWordsUnknownAlias", 12, 12, 12, 12)]
+    [CpuBudget(130, 610, 132, 139, 130, 58, 130, 58, "FrameWordsUnsignedAlias", 12, 12, 12, 12)]
     public void PreservePossiblyOverlappingWords(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape, int saved00, int saved20, int saved40, int saved60)
     {
@@ -45,7 +46,7 @@ public sealed class M68kFrameWordTests(ITestOutputHelper output)
             int second = entry switch
             {
                 "LowAlias" or "Same" or "PairAlias" or "WrapperAlias" => 0,
-                "OneAlias" or "UnknownAlias" when (a & 1) != 0 => 0,
+                "OneAlias" or "UnknownAlias" or "UnsignedAlias" when (a & 1) != 0 => 0,
                 _ => 1
             };
             int third = entry switch { "HighAlias" or "ThroughAlias" => 1, "Same" => 0, _ => 2 };
@@ -284,6 +285,14 @@ public static unsafe class FrameWordFixture
         uint* p = (uint*)0x4000;
         uint c = p[0] ^ p[1];
         Prepend(p[0] + 9, 1, ref p[0], ref p[1 - (int)(p[0] & 1)], ref c);
+        return (int)(p[0] ^ (p[1] + c * 3));
+    }
+
+    public static int UnsignedAlias()
+    {
+        uint* p = (uint*)0x4000;
+        uint c = p[0] ^ p[1];
+        Prepend(p[0] + 9, 1, ref p[0], ref p[1 - (p[0] & 1)], ref c);
         return (int)(p[0] ^ (p[1] + c * 3));
     }
 }

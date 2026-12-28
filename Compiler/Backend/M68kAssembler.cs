@@ -3842,6 +3842,10 @@ internal sealed partial class M68kAssembler
 		return false;
 	}
 
+	// Only canonical encodings, with distinct halves for a wide result.
+	internal static bool IsLongMultiplyExtension(int extension) =>
+		(extension & 0x87FF) == 0 || (extension & 0x87F8) == 0x0400 && (extension & 7) != extension >> 12;
+
 	private bool TryRenderLongMultiplyOrDivide(in InstructionRenderContext context, out RenderedInstruction instruction)
 	{
 		int op = context.Opcode;
@@ -3849,7 +3853,7 @@ internal sealed partial class M68kAssembler
 		bool immediate = op is 0x4C3C or 0x4C7C;
 		if ((multiply || (op & 0xFFF8) == 0x4C40 || op == 0x4C7C) &&
 			TryReadWord(context.Offset + 2, out var extension) &&
-			(multiply ? (extension & 0x87FF) == 0 : (extension & 0x87F8) == 0))
+			(multiply ? IsLongMultiplyExtension(extension) : (extension & 0x87F8) == 0))
 		{
 			uint value = 0;
 			if (!immediate || TryReadLong(context.Offset + 4, out value))
@@ -3859,7 +3863,7 @@ internal sealed partial class M68kAssembler
 				{
 					string source = immediate ? $"#${value:X8}" : $"d{op & 7}";
 					bool signed = (extension & 0x0800) != 0;
-					bool pair = !multiply && (extension & 7) != extension >> 12;
+					bool pair = multiply ? (extension & 0x0400) != 0 : (extension & 7) != extension >> 12;
 					string operation = multiply ? (signed ? "muls.l" : "mulu.l") :
 						pair ? (signed ? "divsl.l" : "divul.l") : (signed ? "divs.l" : "divu.l");
 					text = pair ? $"{operation}\t{source},d{extension & 7}:d{extension >> 12}" :

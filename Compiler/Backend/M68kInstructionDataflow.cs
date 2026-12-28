@@ -940,13 +940,14 @@ internal sealed class M68kInstructionDataflow
 			}
 
 			// Only the operands decoded by TryRenderLongMultiplyOrDivide.
-			// A single-register 32-bit product leaves X alone. Reject the
-			// two-register result and noncanonical extension words.
-			if (((opcode & 0xFFF8) == 0x4C00 || opcode == 0x4C3C) && (extensionWord & 0x87FF) == 0)
+			// The low register is both input and output. A distinct high
+			// register receives the upper half without reading its old value.
+			if (((opcode & 0xFFF8) == 0x4C00 || opcode == 0x4C3C) && M68kAssembler.IsLongMultiplyExtension(extensionWord))
 			{
 				if (opcode != 0x4C3C) UseData(opcode & 7);
 				UseData(extensionWord >> 12);
 				DefineData(extensionWord >> 12);
+				if ((extensionWord & 0x0400) != 0) DefineData(extensionWord & 7);
 				WriteMoveConditions();
 				_canRemoveWhenOutputsDead = true;
 				return;

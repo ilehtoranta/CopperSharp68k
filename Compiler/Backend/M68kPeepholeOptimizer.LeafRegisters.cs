@@ -451,14 +451,19 @@ internal sealed partial class M68kPeepholeOptimizer
             bool read = move && (op.Opcode & 0x1F8) == 0x10;
             bool store = move && ((op.Opcode & 0x1F8) == 0x80 ||
                 (op.Opcode & 0x1F8) == 0x180 && op.Length == 4 && (op.ExtensionWord & 0x8100) == 0);
-            if (op.Kind != M68kInstructionKind.Normal || !fixedRead && !read && !store && !IsPureRegisterWord(op.Opcode) ||
+            // A long multiply can leave either or both halves live.
+            // Account for its definitions without reassigning registers
+            // encoded in the extension word.
+            bool multiply = ((op.Opcode & 0xFFF8) == 0x4C00 || op.Opcode == 0x4C3C) &&
+                M68kAssembler.IsLongMultiplyExtension(op.ExtensionWord);
+            if (op.Kind != M68kInstructionKind.Normal || !fixedRead && !read && !store && !multiply && !IsPureRegisterWord(op.Opcode) ||
                 !flow.TryGetFacts(op.Offset, out var facts)) return false;
             var effects = facts.Effects;
             if (effects.IsBarrier || (effects.UsesAddress & 128) != 0 || (effects.DefinesAddress & 128) != 0 ||
                 effects.WritesMemory != (store ? M68kMemorySet.Indirect : M68kMemorySet.None) ||
                 effects.ReadsMemory != (fixedRead ? M68kMemorySet.Known :
                     read ? M68kMemorySet.Indirect : M68kMemorySet.None)) return false;
-            maskOnly |= read || store;
+            maskOnly |= read || store || multiply;
             written |= effects.DefinesData | effects.DefinesAddress << 8;
         }
         if (n + 1 >= code.Count || n > i + 40 || code[n].Opcode != pop ||
