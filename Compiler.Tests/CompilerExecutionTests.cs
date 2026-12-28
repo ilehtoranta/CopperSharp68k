@@ -1136,10 +1136,10 @@ public sealed partial class CompilerExecutionTests
 
 	[Theory]
 	[Trait("Category", "Benchmark")]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 1736, 68, 2022, 167)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 1756, 68, 487, 163)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 1728, 68, 159, 159)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 1728, 68, 159, 159)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 1716, 68, 2010, 167)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 1732, 68, 484, 163)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 1708, 68, 159, 159)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 1708, 68, 159, 159)]
 	public void PortableStopwatchTimestampFastPathHasPinnedCosts(M68kCpuTarget target, M68kCpuModel model,
 		int bytes, int saved, long expectedCycles, int expectedInstructions)
 	{
@@ -10944,10 +10944,10 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 534, 48, 2792)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 538, 48, 752)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 534, 48, 228)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 534, 48, 228)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 500, 48, 2744)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 504, 48, 740)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 500, 48, 228)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 500, 48, 228)]
 	public void DosSampleExecutesDirectoryTraversalAndExactPrintfVector(
 		M68kCpuTarget target,
 		M68kCpuModel model, int bytes, int saved, long cycles)
@@ -11080,10 +11080,10 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, true, 184)]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, false, 2148)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, true, 37)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, false, 606)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, true, 176)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, false, 2116)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, true, 35)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, false, 599)]
 	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, true, 15)]
 	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, false, 183)]
 	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, true, 15)]
@@ -11379,10 +11379,10 @@ public sealed partial class CompilerExecutionTests
 
 	[Theory]
 	[Trait("Category", "Benchmark")]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 4228, 160, 19296, 1662, 9834, 871)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 4212, 156, 4216, 1499, 2120, 780)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 4172, 156, 1470, 1470, 767, 767)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 4172, 156, 1470, 1470, 767, 767)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 4172, 160, 19160, 1662, 9762, 871)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 4160, 156, 4187, 1499, 2106, 780)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 4116, 156, 1470, 1470, 767, 767)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 4116, 156, 1470, 1470, 767, 767)]
 	public void ConsoleIoInputAndEofPathsHavePinnedCosts(M68kCpuTarget target, M68kCpuModel model,
 		int bytes, int saved, long inputCycles, int inputInstructions, long eofCycles, int eofInstructions)
 	{
@@ -11468,10 +11468,10 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 1996, 124, 13, 0, 0, 3770)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 1972, 124, 13, 0, 0, 808)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 1976, 124, 13, 0, 0, 262)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 1976, 124, 13, 0, 0, 262)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 1916, 124, 13, 0, 0, 3618)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 1892, 124, 13, 0, 0, 770)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 1896, 124, 13, 0, 0, 262)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 1896, 124, 13, 0, 0, 262)]
 	public void MuiTaskListExecutesInitialListTagVector(
 		M68kCpuTarget target, M68kCpuModel model, int bytes, int saved, int spills, int reloads, int frame,
 		long cycles)
@@ -11627,10 +11627,10 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 860, 92, 1, 0, 0, 2798)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 836, 92, 1, 0, 0, 601)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 844, 92, 1, 0, 0, 202)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 844, 92, 1, 0, 0, 202)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 820, 92, 1, 0, 0, 2718)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 800, 92, 1, 0, 0, 583)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 804, 92, 1, 0, 0, 202)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 804, 92, 1, 0, 0, 202)]
 	public void MuiSunflowerExecutesExactVectorsAndOwnsMuiLibrary(
 		M68kCpuTarget target, M68kCpuModel model, int bytes, int saved, int spills, int reloads, int frame,
 		long cycles)
@@ -12240,10 +12240,10 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 848, 76, 0, 0, 0, 1234, 1714, 3182)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 800, 76, 0, 0, 0, 274, 385, 758)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 798, 76, 0, 0, 0, 97, 136, 323)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 798, 76, 0, 0, 0, 97, 136, 323)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 812, 76, 0, 0, 0, 1202, 1678, 3126)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 766, 76, 0, 0, 0, 266, 376, 744)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 762, 76, 0, 0, 0, 97, 136, 323)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 762, 76, 0, 0, 0, 97, 136, 323)]
 	public void FileStatsExecutesRealReportAndForwardsEveryPrintfArgument(
 		M68kCpuTarget target, M68kCpuModel model, int bytes, int saved, int spills, int reloads, int frame,
 		long emptyCycles, long oneByteCycles, long reportCycles)
@@ -19765,10 +19765,10 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3078, 164, 19754)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3060, 160, 4168)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 3010, 160, 1213)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 3010, 160, 1213)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3036, 164, 19622)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3020, 160, 4129)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 2968, 160, 1213)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 2968, 160, 1213)]
 	public void PortableConsoleIntegerOutputReusesFormattingAndCachedResources(
 		M68kCpuTarget target,
 		M68kCpuModel model,
@@ -19831,10 +19831,10 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3726, 296, 50802)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3756, 296, 11567)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 3712, 296, 4045)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 3712, 296, 4045)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3684, 296, 50670)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3716, 296, 11535)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 3670, 296, 4045)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 3670, 296, 4045)]
 	public void PortableConsoleInt64OutputUsesPackedLaneFormatting(
 		M68kCpuTarget target,
 		M68kCpuModel model,

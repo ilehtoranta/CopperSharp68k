@@ -229,6 +229,15 @@ internal sealed partial class M68kCodeGenerator
 			request.CodeSizeOptimizations!.CompactApplicationAddresses;
 		_assembler.CompactApplicationStatics = _assembler.CompactApplicationAddresses &&
 			request.CodeSizeOptimizations!.CompactApplicationStatics;
+		_assembler.PreferPcRelativeLoads = request.OutputFormat == M68kOutputFormat.Hunk &&
+			request.PeepholeOptimization != M68kPeepholeOptimizationMode.Disabled &&
+			!request.Imports.ContainsKey(M68kRuntimeImports.GcCollect) &&
+			(request.RuntimeProfile switch
+			{
+				M68kRuntimeProfile.Application => request.CodeSizeOptimizations?.CompactApplicationAddresses != false,
+				M68kRuntimeProfile.Freestanding => request.CodeSizeOptimizations?.CompactHunkAddresses != false,
+				_ => false
+			});
 		_exports = exports;
 		_memoryManagement = M68kCompiler.GetEffectiveMemoryManagement(request);
 		_managedPoolRuntime = managedPoolRuntime;
@@ -11382,9 +11391,8 @@ internal sealed partial class M68kCodeGenerator
 		{
 			if (deferZeroInitializedStorage && platformBase.Binding.InitialValue == 0)
 			{
-				if (!UsesApplicationSizeOptimizations ||
-					!_request.CodeSizeOptimizations!.CompactApplicationPlatformBases ||
-					!_request.CodeSizeOptimizations.CompactApplicationAddresses ||
+				if (!(_assembler.CompactApplicationAddresses || _assembler.PreferPcRelativeLoads) ||
+					_request.CodeSizeOptimizations?.CompactApplicationPlatformBases == false ||
 					_assembler.CountPcRelativeReadCandidates(platformBase.Label!, _assembler.Offset) < 2)
 					continue;
 				// Four initialized bytes replace a BSS slot. Each in-range read saves

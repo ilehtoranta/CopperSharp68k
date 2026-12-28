@@ -664,22 +664,25 @@ execute on 68000/68020/68040. Existing pinned cycle budgets were not changed.
 
 ### Repeated platform-base loads
 
-`CompactApplicationPlatformBases` defaults on within the opt-in MC68000
-application HUNK size policy and requires `CompactApplicationAddresses`.
-Frequently read, zero-initialized writable base slots are placed alongside
-initialized data when at least two exact longword reads can reach them with a
-signed 16-bit PC displacement. Each relaxed read saves two instruction bytes
-and removes a four-byte absolute relocation, covering the four initialized
-bytes and alignment cost. Infrequent slots remain eligible for BSS; the HUNK
-writer still chooses the smaller container layout. Other CPUs, ROM/resident
-output, and caller-supplied cached-register conventions retain their layout.
+On the 68000, 68020, 68040 and 68060, the optimizing linker selects
+PC-relative loads for in-range addresses and initialized storage in the
+same HUNK. This works by default for application and freestanding images.
+It excludes external collectors, separate BSS, external symbols and
+address addends. On the 68020, two loads can shorten together before an
+aligned loop without adding a NOP.
 
-This reduces the encoding cost of the reads while preserving their values and
-ordering. The audit found 66 absolute slot-to-A6 loads in the nine previous
-images, but no safe repeated same-slot reads within a straight-line region
-without intervening calls, writes or clobbers. Caching across native calls would
-need a stronger stability contract: a callee can retain a callback from an
-earlier call and invoke it later, changing a writable base slot.
+An explicit size policy controls eligibility through
+`CompactApplicationAddresses` for applications and `CompactHunkAddresses`
+for freestanding output. `CompactApplicationPlatformBases` controls the
+placement of frequently read writable library bases. The compiler can
+place a zero-initialized slot next to initialized data if at least two
+eligible longword reads can reach the slot. Each short read saves two
+instruction bytes and removes one absolute relocation. The HUNK writer
+still compares container sizes for remaining BSS.
+
+Each native call reads the current value. A library may retain a callback
+and invoke it on a later call, changing the slot. The regression test
+checks this case and an explicit write at two different load addresses.
 
 The investigation also corrected two existing assumptions independently of the
 size option. Memory promotion now treats opaque calls as possible observers and

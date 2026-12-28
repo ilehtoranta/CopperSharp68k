@@ -1067,6 +1067,42 @@ saves, spills, reloads and spill-frame bytes.
 | 68040 | 32 / 10 → 26 / 8 | 846 / 202 → 844 / 202 | 1,984 / 264 → 1,976 / 262 |
 | 68060 | 32 / 10 → 26 / 8 | 846 / 202 → 844 / 202 | 1,984 / 264 → 1,976 / 262 |
 
+## PC-relative HUNK loads
+
+The linker can turn a local immediate MOVEA into LEA and use a signed
+PC-relative displacement for longword reads from initialized storage.
+Each form saves two code bytes and a relocation. An Amiga library call
+still reads its base from memory every time, including after callbacks
+that change the slot.
+
+This selection runs for optimized application and freestanding HUNKs.
+An explicit size policy can disable the respective address option.
+The default selection leaves resident images and the external collector
+ABI unchanged. The linker checks the decoded instruction boundary,
+labels, address addends, overrides, and final displacement. Separate BSS
+and imported addresses keep their relocations. For an aligned 68020
+loop, two loads in one alignment region can shorten together. A single
+load may consume existing padding, but cannot add an executed NOP.
+
+A frequently read compiler-owned platform slot can use four initialized
+bytes when two short reads cover that cost. The compiler reserves space
+for intervening alignment and checks the original reads before placing
+the slot. The tests execute relocated images at two bases and change a
+library slot both through a callback and with an explicit store.
+
+The first three columns of measurements sum ConsoleIO, CopperBars, DOS,
+FileStats, IFFInspect, MUISunflower, MUITaskList, Polymorphism and
+StopwatchBenchmark. The last column measures the initial MUITaskList
+tag-vector path. Register saves, spills, reloads and spill frames held
+steady in all 36 builds.
+
+| CPU | Linked code bytes | Image bytes | Relocations | MUITaskList modeled cycles |
+| --- | ---: | ---: | ---: | ---: |
+| 68000 | 21,710 → 21,298 | 25,984 → 24,628 | 950 → 743 | 3,770 → 3,618 |
+| 68020 | 21,770 → 21,372 | 26,036 → 24,724 | 949 → 748 | 808 → 770 |
+| 68040 | 21,448 → 21,036 | 25,720 → 24,372 | 950 → 743 | 262 → 262 |
+| 68060 | 21,448 → 21,036 | 25,720 → 24,372 | 950 → 743 | 262 → 262 |
+
 ## Multiple accumulators, normalized returns and known bits
 
 For a loop with two accumulators feeding a final reduction, the allocator

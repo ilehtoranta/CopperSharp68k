@@ -24,9 +24,10 @@ dotnet publish -c Release -p:CopperSharpSymbols=off
 ```
 
 Set `CopperSharpCodeSizeOptimizations=on` to enable the opt-in code-size policy
-for build and publish (default: `off`). MC68000 application HUNKs use shorter
-local address loads, shared immutable unwind/GC records and smaller unwind
-routines. Applications without a collector also use compact relative exception
+for build and publish (default: `off`). The optimizing linker can shorten local
+address loads in application and freestanding HUNKs on all four CPUs by
+default. The MC68000 application size policy also shares immutable unwind
+and GC records and reduces the size of unwind routines. Applications without a collector also use compact relative exception
 tables, with 16-bit fields when every final offset fits and automatic 32-bit
 fallback otherwise. Unreferenced unwind records are omitted; restore routines
 can share code across frame sizes without changing the descriptor or GC ABI.

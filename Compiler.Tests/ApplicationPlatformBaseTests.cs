@@ -6,8 +6,10 @@ namespace CopperSharp.Compiler.Tests;
 
 public sealed partial class CompilerExecutionTests
 {
-	[Fact]
-	public void ApplicationPlatformBaseObservesCallbackAndExplicitSlotWrites()
+	[Theory]
+	[CpuBudget(94, 342, 94, 64, 94, 26, 94, 26)]
+	public void ApplicationPlatformBaseObservesCallbackAndExplicitSlotWrites(
+		M68kCpuTarget target, M68kCpuModel native, int bytes, int cycles)
 	{
 		const uint baseA = 0x5000;
 		const uint baseB = 0x6000;
@@ -18,7 +20,7 @@ public sealed partial class CompilerExecutionTests
 			{
 				AssemblyPath = typeof(ApplicationPlatformBaseFixtures).Assembly.Location,
 				EntryPoint = typeof(ApplicationPlatformBaseFixtures).FullName + "::Entry",
-				Cpu = M68kCpuTarget.M68000,
+				Cpu = target,
 				OutputFormat = M68kOutputFormat.Hunk,
 				RuntimeProfile = M68kRuntimeProfile.Application,
 				ExceptionMode = M68kExceptionMode.Full,
@@ -26,14 +28,16 @@ public sealed partial class CompilerExecutionTests
 				Hunk = new() { IncludeSymbols = false },
 				CodeSizeOptimizations = new()
 				{
+					CompactApplicationAddresses = compact,
 					CompactApplicationPlatformBases = compact
 				},
 				ExternalCallResolvers = [new ApplicationPlatformBaseResolver()]
 			});
 			var slot = Assert.Single(result.Symbols, symbol =>
 				symbol.Name == "_DOSLibraryBase");
-			foreach (var model in new[]
-				{ M68kCpuModel.M68000, M68kCpuModel.M68020, M68kCpuModel.M68040 })
+			foreach (var model in target == M68kCpuTarget.M68000
+				? new[] { M68kCpuModel.M68000, M68kCpuModel.M68020, M68kCpuModel.M68040, M68kCpuModel.M68060 }
+				: new[] { native })
 			foreach (var codeBase in new uint[] { 0x10000, 0x20000 })
 			{
 				const uint bssBase = 0x40000;
@@ -78,7 +82,15 @@ public sealed partial class CompilerExecutionTests
 					state.D[0] = 30;
 				});
 
-				Assert.Equal(60u, Execute(bus, model, codeBase + result.EntryPoint));
+				long actual = 0;
+				Assert.Equal(60u, Execute(bus, model, codeBase + result.EntryPoint,
+					afterReturn: state => actual = state.Cycles));
+				if (compact && model == native)
+				{
+					M68kBudgetChecks.AssertAllocation(result);
+					Assert.InRange(result.Code.Length, 1, bytes);
+					Assert.InRange(actual, 1, cycles);
+				}
 				Assert.Equal(3, reads);
 				Assert.Equal(1, registrations);
 				Assert.Equal(1, mutations);

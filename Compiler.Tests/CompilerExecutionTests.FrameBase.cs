@@ -10,10 +10,10 @@ namespace CopperSharp.Compiler.Tests;
 public sealed partial class CompilerExecutionTests
 {
     [Theory]
-    [InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 1812, 60, 6460)]
-    [InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 1820, 60, 1381)]
-    [InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 1812, 60, 547)]
-    [InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 1812, 60, 547)]
+    [InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 1778, 60, 6408)]
+    [InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 1788, 60, 1371)]
+    [InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 1778, 60, 547)]
+    [InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 1778, 60, 547)]
     public void RebuildFramePointerAfterEachNativeWrite(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int saved, int cycles)
     {

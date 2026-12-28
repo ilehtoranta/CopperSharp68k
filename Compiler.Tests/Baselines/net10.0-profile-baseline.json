@@ -61,7 +61,7 @@
   },
   {
     "Name": "fixture:StringLiteralEntry",
-    "ImageBytes": 348,
+    "ImageBytes": 340,
     "CodeBytes": 118,
     "CompiledMethods": 2,
     "SpilledValues": 0,
@@ -87,7 +87,7 @@
   },
   {
     "Name": "example:ConsoleIO",
-    "ImageBytes": 5208,
+    "ImageBytes": 5024,
     "CodeBytes": 4228,
     "AssemblyTextBytes": 72474,
     "CompiledMethods": 22,
@@ -153,7 +153,7 @@
   },
   {
     "Name": "example:CopperBars",
-    "ImageBytes": 1152,
+    "ImageBytes": 1012,
     "CodeBytes": 1000,
     "AssemblyTextBytes": 10669,
     "CompiledMethods": 15,
@@ -194,7 +194,7 @@
   },
   {
     "Name": "example:DOS",
-    "ImageBytes": 668,
+    "ImageBytes": 572,
     "CodeBytes": 528,
     "AssemblyTextBytes": 5043,
     "CompiledMethods": 3,
@@ -235,7 +235,7 @@
   },
   {
     "Name": "example:FileStats",
-    "ImageBytes": 1000,
+    "ImageBytes": 892,
     "CodeBytes": 852,
     "AssemblyTextBytes": 8014,
     "CompiledMethods": 4,
@@ -276,7 +276,7 @@
   },
   {
     "Name": "example:IFFInspect",
-    "ImageBytes": 6168,
+    "ImageBytes": 5988,
     "CodeBytes": 5084,
     "AssemblyTextBytes": 81337,
     "CompiledMethods": 26,
@@ -343,7 +343,7 @@
   },
   {
     "Name": "example:MUISunflower",
-    "ImageBytes": 980,
+    "ImageBytes": 864,
     "CodeBytes": 844,
     "AssemblyTextBytes": 7791,
     "CompiledMethods": 10,
@@ -386,7 +386,7 @@
   },
   {
     "Name": "example:MUITaskList",
-    "ImageBytes": 2308,
+    "ImageBytes": 2060,
     "CodeBytes": 1976,
     "AssemblyTextBytes": 16487,
     "CompiledMethods": 14,
@@ -430,7 +430,7 @@
   },
   {
     "Name": "example:Polymorphism",
-    "ImageBytes": 732,
+    "ImageBytes": 724,
     "CodeBytes": 586,
     "AssemblyTextBytes": 6773,
     "CompiledMethods": 8,
@@ -473,7 +473,7 @@
   },
   {
     "Name": "example:StopwatchBenchmark",
-    "ImageBytes": 7768,
+    "ImageBytes": 7492,
     "CodeBytes": 6620,
     "AssemblyTextBytes": 99694,
     "CompiledMethods": 37,

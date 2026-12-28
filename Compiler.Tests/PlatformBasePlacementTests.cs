@@ -36,9 +36,11 @@ public sealed class PlatformBasePlacementTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, true)]
-	[InlineData(M68kCpuTarget.M68020, false)]
-	public void FrequentSlotsShrinkCodeAndRelocationsOnlyForEligibleApplications(M68kCpuTarget cpu, bool eligible)
+	[InlineData(M68kCpuTarget.M68000)]
+	[InlineData(M68kCpuTarget.M68020)]
+	[InlineData(M68kCpuTarget.M68040)]
+	[InlineData(M68kCpuTarget.M68060)]
+	public void FrequentSlotsShrinkApplicationCodeAndRelocations(M68kCpuTarget cpu)
 	{
 		var request = new M68kCompilationRequest {
 			AssemblyPath = Path.Combine(AppContext.BaseDirectory, "ConsoleIO.dll"),
@@ -50,7 +52,12 @@ public sealed class PlatformBasePlacementTests
 		};
 		var before = AmigaM68kCompiler.Compile(request);
 		var after = AmigaM68kCompiler.Compile(request with { CodeSizeOptimizations = new() });
-		if (!eligible) { Assert.Equal(before.Image, after.Image); return; }
+		Assert.True(after.Code.Length < before.Code.Length);
+		M68kBudgetChecks.AssertAllocation(after,
+			before.AllocationStatistics.Sum(m => m.SavedBytes),
+			before.AllocationStatistics.Sum(m => m.SpilledValues),
+			before.AllocationStatistics.Sum(m => m.SpillFrameBytes),
+			before.AllocationStatistics.Sum(m => m.Reloads));
 		Assert.True(after.Image.Length < before.Image.Length);
 		Assert.True(after.Relocations.Count < before.Relocations.Count);
 		foreach (var name in new[] { "_ExecBase", "_DOSLibraryBase" })

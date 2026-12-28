@@ -656,7 +656,7 @@ public sealed record M68kCodeSizeOptions
 	/// <summary>Inline small stack-independent leaves at remaining absolute calls when the copy fits in the call's original space.</summary>
 	public bool InlineFarLeafCalls { get; init; }
 
-	/// <summary>Use PC-relative address loads and reads of same-hunk writable storage in eligible MC68000 HUNKs.</summary>
+	/// <summary>Use PC-relative loads of local addresses and initialized data in eligible freestanding HUNKs and MC68000 resident HUNKs.</summary>
 	public bool CompactHunkAddresses { get; init; }
 
 	/// <summary>Move a function-address lookup and its table behind the HUNK entry jump when more relocations can use short offsets without changing instruction widths.</summary>
@@ -713,7 +713,7 @@ public sealed record M68kCodeSizeOptions
 	public bool ShareApplicationUnwindRestores { get; init; } = true;
 	/// <summary>Remove redundant register-only moves in MC68000 application methods without handlers or dynamic frames. When a collector can run, methods with GC references or managed byrefs are excluded.</summary>
 	public bool RemoveApplicationRegisterMoves { get; init; } = true;
-	/// <summary>Use short PC-relative address loads in MC68000 application HUNKs when the target remains in the initialized hunk and is in range.</summary>
+	/// <summary>Use short PC-relative loads in application HUNKs when the target remains in the initialized hunk and is in range.</summary>
 	public bool CompactApplicationAddresses { get; init; } = true;
 	/// <summary>Share identical private unwind descriptors, restore routines and GC root maps in MC68000 application HUNKs without changing their runtime format.</summary>
 	public bool ShareApplicationRuntimeMetadata { get; init; } = true;

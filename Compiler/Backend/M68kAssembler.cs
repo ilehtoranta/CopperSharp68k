@@ -61,6 +61,8 @@ internal sealed partial class M68kAssembler
 	internal bool ImplicitReturnMayUseA0 { get; init; }
 	internal bool CompactApplicationAddresses { get; set; }
 	internal bool CompactHunkAddresses { get; set; }
+	// Enable individual loads without opting into HUNK repacking or static-store scratch allocation.
+	internal bool PreferPcRelativeLoads { get; set; }
 	private bool CompactSameHunkAddresses => CompactApplicationAddresses || CompactHunkAddresses;
 	internal bool CompactApplicationStatics { get; set; }
 	private readonly M68kAssemblyBuffer _buffer = new();
@@ -396,14 +398,40 @@ internal sealed partial class M68kAssembler
 				_buffer.ReadWord(address.Offset - 2),
 				out _));
 
-	internal int CountPcRelativeReadCandidates(string target, int targetOffset) =>
-		_addresses.Count(address =>
-			!address.External && address.CanRelaxToPcRelative && address.Addend == 0 &&
-			StringComparer.Ordinal.Equals(address.Target, target) && address.Offset >= 2 &&
-			(_buffer.DataStartOffset is not { } dataStart || address.Offset - 2 < dataStart) &&
-			targetOffset - (long)address.Offset is >= short.MinValue and <= short.MaxValue &&
-			// Count actual longword reads, not LEA or immediate address materialization.
-			(_buffer.ReadWord(address.Offset - 2) & 0xF1BF) == 0x2039);
+	internal int CountPcRelativeReadCandidates(string target, int targetOffset)
+	{
+		int count = 0;
+		bool checkLayout = PreferPcRelativeLoads && !CompactSameHunkAddresses;
+		var alignments = checkLayout ? GetSortedAlignmentOffsets() : [];
+		M68kPeepholeOptimizer.AddressEntryBoundaryIndex? entries = null;
+		HashSet<int>? unpaired = null;
+		foreach (var address in _addresses)
+		{
+			// Count longword reads, excluding LEA and address materialization.
+			if (address.External || !address.CanRelaxToPcRelative || address.Addend != 0 ||
+				!StringComparer.Ordinal.Equals(address.Target, target) || address.Offset < 2 ||
+				_buffer.DataStartOffset is { } dataStart && address.Offset - 2 >= dataStart ||
+				targetOffset - (long)address.Offset is < short.MinValue or > short.MaxValue ||
+				(_buffer.ReadWord(address.Offset - 2) & 0xF1BF) != 0x2039) continue;
+
+			if (checkLayout && !CanShortenHunkLoad(address.Offset - 2, ref entries)) continue;
+			int region = GetAlignmentRegion(address.Offset - 2, alignments);
+			if (region < alignments.Length)
+			{
+				// Reserve a word at every intervening header. Only count
+				// pairs that pay for their share of an initialized slot
+				// even if no padding is left at final layout.
+				if (targetOffset - (long)address.Offset + 2L * (alignments.Length - region) > short.MaxValue)
+					continue;
+				unpaired ??= [];
+				if (unpaired.Add(region)) continue;
+				unpaired.Remove(region);
+				count += 2;
+			}
+			else count++;
+		}
+		return count;
+	}
 
 	// After operand folding, a single absolute longword load has space
 	// for the entire constant. Keep the existing instruction width and
@@ -448,7 +476,7 @@ internal sealed partial class M68kAssembler
 
 	internal void ValidateStaticAddressInstructionBoundaries()
 	{
-		if (!CompactApplicationStatics) return;
+		if (!CompactApplicationStatics && !PreferPcRelativeLoads) return;
 		var starts = GetExecutableInstructionStream().Where(instruction => instruction.IsDecoded)
 			.Select(instruction => instruction.Offset).ToHashSet();
 		for (var index = 0; index < _addresses.Count; index++)
@@ -1305,6 +1333,8 @@ internal sealed partial class M68kAssembler
 	private bool TryRelaxLocalAbsoluteLoad(AbsoluteTransferWorklist? absoluteTransfers = null)
 	{
 		var alignmentOffsets = GetSortedAlignmentOffsets();
+		Dictionary<int, (int Index, ushort Opcode)>? pending = null;
+		M68kPeepholeOptimizer.AddressEntryBoundaryIndex? entries = null;
 		for (var index = 0; index < _addresses.Count; index++)
 		{
 			var address = _addresses[index];
@@ -1315,7 +1345,7 @@ internal sealed partial class M68kAssembler
 				opcodeOffset < 0 ||
 				_buffer.DataStartOffset is { } dataStartOffset && opcodeOffset >= dataStartOffset ||
 				!_labels.TryGetValue(address.Target, out var targetOffset) ||
-				(CompactSameHunkAddresses ? _buffer.BssStartOffset : _buffer.WritableDataStartOffset)
+				(CompactSameHunkAddresses || PreferPcRelativeLoads ? _buffer.BssStartOffset : _buffer.WritableDataStartOffset)
 					is { } separateDataStartOffset && targetOffset >= separateDataStartOffset ||
 				!TryGetPcRelativeAddressingOpcode(
 					_buffer.ReadWord(opcodeOffset),
@@ -1335,15 +1365,52 @@ internal sealed partial class M68kAssembler
 			{
 				continue;
 			}
-			_buffer.WriteWord(opcodeOffset, pcRelativeOpcode);
-			_addresses.RemoveAt(index);
-			absoluteTransfers?.Removed(index);
-			_buffer.RemoveBytes(opcodeOffset + 4, 2);
-			_pcRelative.Add(new PcRelativeFixup(opcodeOffset + 2, address.Target));
+			if (PreferPcRelativeLoads && !CompactSameHunkAddresses &&
+				(targetOffset >= _buffer.WritableDataStartOffset ||
+					(_buffer.ReadWord(opcodeOffset) & 0xF1FF) == 0x207C))
+			{
+				if (!CanShortenHunkLoad(opcodeOffset, ref entries)) continue;
+
+				// A lone shortening before an aligned header can turn into an
+				// executed NOP. Consume existing padding or shorten two loads
+				// in the same region. Remove the higher fixup index first.
+				int region = GetAlignmentRegion(opcodeOffset, alignmentOffsets);
+				if (region < alignmentOffsets.Length && !HasAlignmentPaddingAt(alignmentOffsets[region]))
+				{
+					pending ??= [];
+					if (pending.TryAdd(region, (index, pcRelativeOpcode))) continue;
+					var prior = pending[region];
+					Shorten(index, pcRelativeOpcode);
+					Shorten(prior.Index, prior.Opcode);
+					return true;
+				}
+			}
+			Shorten(index, pcRelativeOpcode);
 			return true;
 		}
 
 		return false;
+
+		void Shorten(int index, ushort opcode)
+		{
+			var address = _addresses[index];
+			_buffer.WriteWord(address.Offset - 2, opcode);
+			_addresses.RemoveAt(index);
+			absoluteTransfers?.Removed(index);
+			_buffer.RemoveBytes(address.Offset + 2, 2);
+			_pcRelative.Add(new PcRelativeFixup(address.Offset, address.Target));
+		}
+	}
+
+	private bool CanShortenHunkLoad(int at, ref M68kPeepholeOptimizer.AddressEntryBoundaryIndex? entries)
+	{
+		if (_buffer.InstructionEffectOverrides.ContainsKey(at) ||
+			HasReturnAddressInRange(at + 1, at + 6) ||
+			HasRequestedAlignmentInRange(at + 1, at + 6) ||
+			_relativeDataLongs.Any(data => data.Addend != 0)) return false;
+		for (int pos = at + 1; pos < at + 6; pos++)
+			if (_buffer.HasLabelAt(pos)) return false;
+		return !(entries ??= new(_buffer, addendsOnly: true)).BlocksReplacement(at, at + 6);
 	}
 
 	private bool TryGetStaticStoreScratch(AddressFixup address, ushort opcode, out int scratch)
@@ -1386,7 +1453,7 @@ internal sealed partial class M68kAssembler
 	{
 		// MOVEA immediate and LEA both preserve every condition code and perform
 		// no data-memory access. The label is resolved only after final layout.
-		if (CompactSameHunkAddresses && (opcode & 0xF1FF) == 0x207C)
+		if ((CompactSameHunkAddresses || PreferPcRelativeLoads) && (opcode & 0xF1FF) == 0x207C)
 		{
 			pcRelativeOpcode = (ushort)(0x41FA | (opcode & 0x0E00));
 			return true;
