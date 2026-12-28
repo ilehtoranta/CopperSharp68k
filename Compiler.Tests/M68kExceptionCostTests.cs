@@ -206,8 +206,8 @@ public sealed class M68kExceptionCostTests(ITestOutputHelper output)
     [Theory]
     [CpuBudget(2, 16, 2, 4, 2, 1, 2, 1, 0x000, 0, false)]
     [CpuBudget(8, 44, 8, 10, 8, 3, 8, 3, 0x001, 0, false)]
-    [CpuBudget(12, 68, 14, 16, 12, 4, 12, 4, 0x003, 0, false)]
-    [CpuBudget(16, 76, 18, 16, 16, 4, 16, 4, 0x060, 16, false)]
+    [CpuBudget(12, 68, 14, 16, 12, 3, 12, 3, 0x003, 0, false)]
+    [CpuBudget(16, 76, 18, 16, 14, 3, 14, 3, 0x060, 16, false)]
     [CpuBudget(12, 88, 20, 22, 12, 3, 12, 3, 0x007, 0, false)]
     [CpuBudget(20, 104, 26, 22, 20, 5, 20, 5, 0x015, 16, false)]
     [CpuBudget(12, 104, 16, 27, 12, 3, 12, 3, 0x00F, 0, false)]
@@ -218,20 +218,20 @@ public sealed class M68kExceptionCostTests(ITestOutputHelper output)
     [CpuBudget(34, 180, 52, 41, 34, 9, 34, 9, 0x555, 16, false)]
     [CpuBudget(14, 220, 14, 55, 14, 4, 14, 4, 0x7FF, 0, false)]
     [CpuBudget(16, 224, 16, 56, 16, 4, 16, 4, 0x7FF, 32720, false)]
-    [CpuBudget(18, 98, 20, 22, 18, 6, 18, 6, 0x003, 65_536, true)]
+    [CpuBudget(18, 98, 20, 22, 18, 5, 18, 5, 0x003, 65_536, true)]
     [CpuBudget(36, 234, 46, 57, 36, 9, 36, 9, 0x5B7, 65_536, true)]
     [CpuBudget(20, 250, 20, 61, 20, 6, 20, 6, 0x7FF, 65_536, true)]
     [CpuBudget(12, 52, 12, 11, 12, 4, 12, 4, 0x400, 16, false)]
-    [CpuBudget(20, 84, 20, 17, 20, 6, 20, 6, 0x401, 16, false)]
-    [CpuBudget(16, 76, 18, 18, 16, 5, 16, 5, 0x003, 32_764, false)]
+    [CpuBudget(20, 84, 20, 17, 18, 5, 18, 5, 0x401, 16, false)]
+    [CpuBudget(16, 76, 18, 18, 14, 3, 14, 3, 0x003, 32_764, false)]
     [CpuBudget(14, 140, 16, 38, 14, 3, 14, 3, 0x03F, 32_764, false)]
     [CpuBudget(20, 236, 20, 58, 20, 5, 20, 5, 0x7FF, 65_536, false)]
     [CpuBudget(24, 130, 26, 28, 24, 7, 24, 7, 0x015, 0, true)]
-    [CpuBudget(18, 84, 20, 19, 18, 5, 18, 5, 0x003, 65_536, false)]
-    [CpuBudget(14, 76, 18, 16, 16, 4, 16, 4, 0x003, 4, false)]
-    [CpuBudget(14, 76, 18, 16, 16, 4, 16, 4, 0x060, 8, false)]
-    [CpuBudget(18, 84, 20, 17, 20, 6, 20, 6, 0x401, 4, false)]
-    [CpuBudget(18, 80, 18, 16, 18, 5, 18, 5, 0x005, 12, false)]
+    [CpuBudget(18, 84, 20, 19, 18, 4, 18, 4, 0x003, 65_536, false)]
+    [CpuBudget(14, 76, 18, 16, 14, 3, 14, 3, 0x003, 4, false)]
+    [CpuBudget(14, 76, 18, 16, 14, 3, 14, 3, 0x060, 8, false)]
+    [CpuBudget(18, 84, 20, 17, 18, 5, 18, 5, 0x401, 4, false)]
+    [CpuBudget(18, 80, 18, 16, 16, 4, 16, 4, 0x005, 12, false)]
     public void RestoreRegisters(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
         int mask, int frameBytes, bool variable)
     {
@@ -266,7 +266,9 @@ public sealed class M68kExceptionCostTests(ITestOutputHelper output)
             cpu.State.A[6] = context;
             for (int i = 0; i < saved.Length; i++)
             {
-                int slot = saved.Length < 3 ? saved.Length - 1 - i : i;
+                // The early CPUs push a pair individually, most recent first in memory.
+                bool reverse = saved.Length == 2 && target is M68kCpuTarget.M68000 or M68kCpuTarget.M68020;
+                int slot = reverse ? 1 - i : i;
                 bus.WriteLong(frame + (uint)(frameBytes + slot * 4), 0x2200_0000u + (uint)saved[i]);
             }
             long start = cpu.State.Cycles;
@@ -284,6 +286,8 @@ public sealed class M68kExceptionCostTests(ITestOutputHelper output)
                 Assert.Equal(restored ? 0x2200_0000u + (uint)i : initial,
                     i < 6 ? cpu.State.D[i + 2] : cpu.State.A[i - 4]);
             }
+            if (extend == 0)
+                output.WriteLine($"BENCH {target} Restore{mask:X3}F{frameBytes}V{variable} {code.Length} {cpu.State.Cycles - start}");
             Assert.InRange(cpu.State.Cycles - start, 1, cycles);
         }
     }

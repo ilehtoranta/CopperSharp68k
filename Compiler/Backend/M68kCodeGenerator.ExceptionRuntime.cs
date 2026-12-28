@@ -226,7 +226,7 @@ internal sealed partial class M68kCodeGenerator
 			savedFrameAnchorOffset);
 	}
 
-	private static int? SavedRegisterOffset(
+	private int? SavedRegisterOffset(
 		M68kAllocatedFramePlan frame,
 		M68kRegister register)
 	{
@@ -245,7 +245,7 @@ internal sealed partial class M68kCodeGenerator
 		{
 			return null;
 		}
-		var savedIndex = frame.CalleeSavedRegisters.Count < 3
+		var savedIndex = frame.CalleeSavedRegisters.Count < 3 && !UseMovemForPair(_request.Cpu)
 			? frame.CalleeSavedRegisters.Count - 1 - index
 			: index;
 		return checked(frame.FrameBytes + (savedIndex * 4));

@@ -8207,35 +8207,47 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(22, 86, 22, 17, 22, 7, 22, 7, "GuardSlotFlags")]
     [CpuBudget(28, 110, 28, 21, 28, 9, 28, 9, "GuardSlotEffects")]
     [CpuBudget(26, 116, 26, 21, 26, 10, 26, 10, "GuardSlotJoin")]
+    [CpuBudget(24, 94, 24, 18, 24, 8, 24, 8, "GuardSlotNewReg")]
+    [CpuBudget(22, 90, 22, 18, 22, 8, 22, 8, "GuardSlotNewBase")]
+    [CpuBudget(22, 90, 22, 18, 22, 8, 22, 8, "GuardSlotNewZero")]
+    [CpuBudget(26, 94, 26, 18, 26, 8, 26, 8, "GuardSlotNewFall")]
+    [CpuBudget(28, 110, 28, 21, 28, 9, 28, 9, "GuardSlotNewLive")]
     public void GuardedFrameReload(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
     {
-        bool direct = shape == "GuardSlotBase";
-        bool fall = shape == "GuardSlotFall";
+        bool direct = shape is "GuardSlotBase" or "GuardSlotNewBase";
+        bool retarget = shape.StartsWith("GuardSlotNew", StringComparison.Ordinal);
+        int dead = !retarget ? 0 : shape == "GuardSlotNewLive" ? 8 : 24;
+        bool fall = shape is "GuardSlotFall" or "GuardSlotNewFall";
         bool join = shape == "GuardSlotJoin";
         int data = shape == "GuardSlotAlternate" ? 6 : 3;
         const string alt = "method:reload:BB2";
         var a = new M68kAssembler();
-        EmitSequence(a, direct ? "518F2E802F470004" : "518F2F4000042E87");
+        bool zero = shape == "GuardSlotNewZero";
+        EmitSequence(a, direct || zero ? "518F2E802F470004" : "518F2F4000042E87");
         var flags = M68kConditionCodeSet.All;
         void Load(bool next)
         {
             if (next && shape == "GuardSlotEffects")
                 a.SetInstructionEffects(a.Offset, new(0, 8, 128, 0, M68kConditionCodeSet.None,
                     flags, M68kMemorySet.Stack, M68kMemorySet.None, 0, false, false));
-            int d = next && shape == "GuardSlotReg" ? 4 : data;
+            int d = next && (retarget || shape == "GuardSlotReg") ? 4 : data;
             a.EmitWord((ushort)(d << 9 | (direct ? 0x2017 : shape == "GuardSlotOther" ? 0x2028 : 0x202F)));
-            if (!direct) a.EmitWord(next && shape == "GuardSlotOffset" ? (ushort)2 : (ushort)4);
+            if (!direct) a.EmitWord(zero ? (ushort)0 : next && shape == "GuardSlotOffset" ? (ushort)2 : (ushort)4);
         }
         Load(false);
         if (shape == "GuardSlotBranch") a.Mark("public:branch");
         int cc = shape switch { "GuardSlotFalse" => 7, "GuardSlotSign" => 11, _ => 6 };
         a.EmitBranch((M68kCondition)cc, alt);
-        if (fall) Load(true);
+        if (fall)
+        {
+            Load(true);
+            if (retarget) a.EmitWord(0xD084); // ADD.L D4,D0
+        }
         if (join) a.EmitWord(0x5282);
         else
         {
             a.EmitWord(0x508F);
-            a.SetInstructionEffects(a.Offset, new(255, 0, 127, 128, flags, M68kConditionCodeSet.None,
+            a.SetInstructionEffects(a.Offset, new((ushort)(255 & ~dead), 0, 127, 128, flags, M68kConditionCodeSet.None,
                 M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
             a.EmitWord(0x4E75);
         }
@@ -8243,11 +8255,12 @@ public sealed partial class M68kLoadedCopyTests
         if (shape == "GuardSlotPublic") a.Mark("public:target");
         if (shape == "GuardSlotEntry") a.Mark("method:entry");
         if (!fall) Load(true);
-        if (shape != "GuardSlotFlags") a.EmitWord((ushort)(0xD080 | data));
+        int operand = !retarget ? data : fall ? 2 : 4;
+        if (shape != "GuardSlotFlags") a.EmitWord((ushort)(0xD080 | operand));
         a.EmitWord(0x508F);
         bool keep = shape is "GuardSlotEntry" or "GuardSlotPublic" or "GuardSlotOffset" or "GuardSlotReg" or
-            "GuardSlotOther" or "GuardSlotBranch" or "GuardSlotEffects" or "GuardSlotJoin";
-        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, flags, 31, keepLiteral: keep);
+            "GuardSlotOther" or "GuardSlotBranch" or "GuardSlotEffects" or "GuardSlotJoin" or "GuardSlotNewLive";
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, flags, 31, keepLiteral: keep, deadData: dead);
     }
 
     [Theory]
@@ -10988,9 +11001,10 @@ public sealed partial class M68kLoadedCopyTests
     [InlineData(0xEBC0, -1)]
     [InlineData(0xEBC1, 0x8000)]
     [InlineData(0xEBC1, 0x0800)]
-    [InlineData(0xE9C3, 0x0020)]
+    [InlineData(0xE9C3, 0x0028)] // Reserved bit in register width
+    [InlineData(0xECC0, 0x1001)] // BFCLR cannot encode a second destination
     [InlineData(0xEBD0, 0x1008)]
-    public void LeaveDynamicOrTruncatedFieldUndecoded(int opcode, int extension)
+    public void LeaveInvalidOrTruncatedFieldUndecoded(int opcode, int extension)
     {
         var a = new M68kAssembler();
         a.EmitWord((ushort)opcode);

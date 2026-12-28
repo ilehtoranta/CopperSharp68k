@@ -38,6 +38,7 @@ internal sealed partial class M68kCodeGenerator
 		_memoryManagement == M68kMemoryManagement.None && !_usesExceptionRuntime;
 	private readonly IReadOnlyList<CilExport> _exports;
 	private readonly M68kAssembler _assembler = new() { ImplicitReturnMayUseA0 = true };
+	private readonly List<(string Start, string End, bool AfterReturn)> _isolatedCatchReturns = [];
 	private const string SharedDivisionCoreLabel = "generated-size:unsigned-division-core";
 	private int _sharedDivisionCoreCalls;
 	private readonly List<(string Start, string End)> _sharedDivisionCallRanges = [];
@@ -463,6 +464,7 @@ internal sealed partial class M68kCodeGenerator
 			// no exception-runtime entry reference, the runtime and metadata are dead.
 			_usesExceptionRuntime = false;
 		}
+		if (!_usesExceptionRuntime) _assembler.RemoveUnusedCatchReturns(_isolatedCatchReturns);
 		EmitExceptionRuntime();
 		if (!_usesExceptionRuntime &&
 			_assembler.ReferencesTarget(RuntimeInitialStackLabel))
@@ -1904,23 +1906,52 @@ internal sealed partial class M68kCodeGenerator
 		M68kCallAbiLowering.FinalizeLogicalCalls(machineFunction);
 		FoldNativeMemoryLogicalOperands(method, machineFunction);
 		SelectLiveBitBranch(method, machineFunction);
-		_integerArithmeticPlans = M68kMachineArithmeticOptimizer.Run(machineFunction, _request.Cpu, _module,
-			SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.NarrowOperations,
-			SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.ShareArithmeticCores &&
-			!machineFunction.HasExceptionHandlers &&
-			!machineFunction.HasDynamicStackAllocation);
-		var allocatedFunction = M68kRegisterAllocatorPipeline.Run(
-			machineFunction,
-			!M68kCompiler.IsManagedRuntime(_request) ||
-			(_managedPoolRuntime is { Initialize: var runtimeEntry } &&
-			 method.ModuleName == runtimeEntry.ModuleName &&
-			 method.DeclaringType == runtimeEntry.DeclaringType),
-			_callerBorrowedByrefMethods.Contains(method.Identity),
-			method.Signature.ReturnType.Kind == CilTypeKind.ManagedPointer &&
-			!CilManagedByrefSummary.TryGetBorrowedParameterReturn(method, out _),
-			argumentRegisters: internalAbi.Arguments
-				.Select(static argument => argument.Register).ToArray(),
-			cpu: _request.Cpu);
+		// Division selection and zero tests can change register lifetimes.
+		// Compare allocations before accepting any new spills or saves.
+		bool mayChange = machineFunction.Blocks.Any(b => b.Instructions.Any(i =>
+			i.Operation is M68kMachineOperation.Divide or M68kMachineOperation.Remainder &&
+			i.Definitions is [var result] && machineFunction.Values[result].Kind == CilStackValueKind.Int32));
+		var original = mayChange ? machineFunction.CopyForAllocation() : null;
+		SelectZeroBranch(machineFunction, ref original);
+		var (allocatedFunction, plans) = Allocate(machineFunction, true);
+		if (original != null && (allocatedFunction.Frame.CalleeSavedRegisters.Count != 0 ||
+			allocatedFunction.Statistics is { SpilledValues: > 0 } or { Reloads: > 0 } or { SpillFrameBytes: > 0 }))
+		{
+			var (fallback, fallbackPlans) = Allocate(original, false);
+			if (allocatedFunction.Frame.CalleeSavedRegisters.Count > fallback.Frame.CalleeSavedRegisters.Count ||
+				allocatedFunction.Statistics.SpilledValues > fallback.Statistics.SpilledValues ||
+				allocatedFunction.Statistics.Reloads > fallback.Statistics.Reloads ||
+				allocatedFunction.Statistics.SpillFrameBytes > fallback.Statistics.SpillFrameBytes)
+			{
+				allocatedFunction = fallback;
+				plans = fallbackPlans;
+			}
+		}
+		_integerArithmeticPlans = plans;
+
+		(M68kAllocatedFunction, IReadOnlyDictionary<int, M68kIntegerArithmeticPlan>) Allocate(
+			M68kMachineFunction function, bool optimizeDivisions)
+		{
+			var arithmetic = M68kMachineArithmeticOptimizer.Run(function, _request.Cpu, _module,
+				SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.NarrowOperations,
+				SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.ShareArithmeticCores &&
+				!function.HasExceptionHandlers &&
+				!function.HasDynamicStackAllocation, optimizeDivisions);
+			var allocated = M68kRegisterAllocatorPipeline.Run(
+				function,
+				!M68kCompiler.IsManagedRuntime(_request) ||
+				(_managedPoolRuntime is { Initialize: var runtimeEntry } &&
+				 method.ModuleName == runtimeEntry.ModuleName &&
+				 method.DeclaringType == runtimeEntry.DeclaringType),
+				_callerBorrowedByrefMethods.Contains(method.Identity),
+				method.Signature.ReturnType.Kind == CilTypeKind.ManagedPointer &&
+				!CilManagedByrefSummary.TryGetBorrowedParameterReturn(method, out _),
+				argumentRegisters: internalAbi.Arguments
+					.Select(static argument => argument.Register).ToArray(),
+				cpu: _request.Cpu);
+			return (allocated, arithmetic);
+		}
+
 		var reachableStackStates = CilStackAnalyzer.AnalyzeTypes(
 			method,
 			_module,
@@ -5458,18 +5489,20 @@ internal sealed partial class M68kCodeGenerator
 		bool signed,
 		bool remainder,
 		bool divisorKnownNonZero = false,
-		bool paired = false)
+		bool paired = false,
+		bool reuseDivisor = false)
 	{
 		if (!divisorKnownNonZero) EmitDivisorGuard();
 
 		if (_request.Cpu != M68kCpuTarget.M68000)
 		{
 			// Equal quotient and remainder fields discard the remainder.
-			_assembler.EmitWord(0x4C41); // DIV[SU].L D1,D0 or D1,D2:D0
-			_assembler.EmitWord((ushort)((signed ? 0x0800 : 0) | (remainder || paired ? 2 : 0)));
+			int dr = reuseDivisor ? 1 : 2;
+			_assembler.EmitWord(0x4C41); // 32-bit dividend in D0
+			_assembler.EmitWord((ushort)((signed ? 0x0800 : 0) | (remainder || paired ? dr : 0)));
 			if (remainder)
 			{
-				_assembler.EmitWord(0x2002); // MOVE.L D2,D0
+				_assembler.EmitWord((ushort)(0x2000 | dr)); // MOVE.L Dr,D0
 			}
 
 			return;
@@ -10489,12 +10522,12 @@ internal sealed partial class M68kCodeGenerator
 			snapshotBase = 0;
 		}
 
-		// Scalar saves push in reverse order. Three or more saves are in
-		// ascending MOVEM order. The 68020 needs a longer run to amortize
-		// MOVEM, especially when its effective address has a displacement.
+		// Scalar pushes reverse the saved order. MOVEM places registers
+		// in ascending order, including pairs on the 68040 and 68060.
+		// On the 68020 a displacement raises the MOVEM break-even count.
 		int frame = frameBytes.GetValueOrDefault();
 		bool cpu20 = cpu == M68kCpuTarget.M68020;
-		int minLoads = cpu20 ? (frame == 0 ? 6 : 7) : 3;
+		int minLoads = cpu20 ? (frame == 0 ? 6 : 7) : UseMovemForPair(cpu) ? 2 : 3;
 		bool ordered = true;
 		for (int i = 1; i < count; i++)
 			ordered &= registers[i] > registers[i - 1];
@@ -10522,7 +10555,7 @@ internal sealed partial class M68kCodeGenerator
 				assembler.EmitLong(checked((uint)frame));
 			}
 			frame = 0;
-			minLoads = cpu20 ? 6 : 3;
+			minLoads = cpu20 ? 6 : UseMovemForPair(cpu) ? 2 : 3;
 		}
 		if (ordered && count >= minLoads)
 		{
@@ -10534,7 +10567,7 @@ internal sealed partial class M68kCodeGenerator
 		{
 			for (int i = 0; i < count; i++)
 			{
-				int index = count < 3 ? count - 1 - i : i;
+				int index = count < 3 && !UseMovemForPair(cpu) ? count - 1 - i : i;
 				int reg = (int)registers[index];
 				int load = (reg < 8 ? 0x2000 : 0x2040) | ((reg & 7) << 9);
 				if (frame == 0)
@@ -11573,10 +11606,16 @@ internal sealed partial class M68kCodeGenerator
 		EmitPushByteRegister(M68kRegister.D0);
 	}
 
-	private void EmitPushRegisters(ReadOnlySpan<M68kRegister> registers)
+	private static bool UseMovemForPair(M68kCpuTarget cpu) =>
+		cpu is M68kCpuTarget.M68040 or M68kCpuTarget.M68060;
+
+	private bool UseRegisterGroup(int length, bool frame) =>
+		length >= 3 || length == 2 && (frame && UseMovemForPair(_request.Cpu) ||
+			SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.RemoveRedundantTransport);
+
+	private void EmitPushRegisters(ReadOnlySpan<M68kRegister> registers, bool frame = false)
 	{
-		if (registers.Length < 3 && !(registers.Length == 2 && SupportsGeneratedCodeSizeProfile &&
-            _request.CodeSizeOptimizations!.RemoveRedundantTransport))
+		if (!UseRegisterGroup(registers.Length, frame))
 		{
 			foreach (var register in registers)
 			{
@@ -11648,10 +11687,9 @@ internal sealed partial class M68kCodeGenerator
 		EmitStoreByteToFrame(M68kRegister.D0, displacement);
 	}
 
-	private void EmitPopRegisters(ReadOnlySpan<M68kRegister> registers)
+	private void EmitPopRegisters(ReadOnlySpan<M68kRegister> registers, bool frame = false)
 	{
-		if (registers.Length < 3 && !(registers.Length == 2 && SupportsGeneratedCodeSizeProfile &&
-            _request.CodeSizeOptimizations!.RemoveRedundantTransport))
+		if (!UseRegisterGroup(registers.Length, frame))
 		{
 			for (var index = registers.Length - 1; index >= 0; index--)
 			{

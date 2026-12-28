@@ -90,6 +90,30 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // Retarget an extraction instead of copying its result. BFEXTU
+    // tests the top bit of the field, while MOVE.L tests bit 31.
+    private bool TryForwardFieldResult(M68kInstructionDataflow flow)
+    {
+        if (_cpu == M68kCpuTarget.M68000) return false;
+        var code = ExecutableCandidates(flow);
+        for (int i = 0; i + 1 < code.Count; i++)
+        {
+            var field = code[i];
+            var copy = code[i + 1];
+            if ((field.Opcode & 0xFDF8) != 0xE9C0 ||
+                field.Length != 4 || !M68kAssembler.IsRegisterField(field.Opcode, field.ExtensionWord) ||
+                (copy.Opcode & 0xF1F8) != 0x2000 || copy.Length != 2) continue;
+            int source = field.ExtensionWord >> 12, dest = copy.Opcode >> 9 & 7, end = copy.Offset + 2;
+            if ((copy.Opcode & 7) != source || dest == source || !CanFoldOperands(field, copy) ||
+                !flow.TryGetFacts(copy.Offset, out var output) || (output.LiveDataAfter & (1 << source)) != 0 ||
+                (field.Opcode & 0x0200) == 0 && (output.LiveConditionsAfter & M68kConditionCodeSet.Negative) != 0 ||
+                _assembler.HasRequestedAlignmentInRange(field.Offset + 1, end) || RisksLoopPadding(end, 2)) continue;
+            return ReplaceRegisterSequence(field.Offset, end,
+                [field.Opcode, dest << 12 | (field.ExtensionWord & 0xFFF)], null);
+        }
+        return false;
+    }
+
     // The 020 can extract a shifted word or byte, or perform a wide
     // constant right shift without a separate count register. Short
     // register sequences are preferable to bit fields on the 040/060.
@@ -156,6 +180,39 @@ internal sealed partial class M68kPeepholeOptimizer
             if (!CanFoldOperands(code[j], code[j + 1])) return false;
         return ReplaceRegisterSequence(first.Offset, end,
             [(signed ? 0xEBC0 : 0xE9C0) | reg, reg << 12 | offset << 6 | width], null, allowEqualSize: true);
+    }
+
+    // In a register concatenation, overwrite the vacated half instead
+    // of clearing it and masking the low operand in a separate register.
+    private bool TryJoinWords(IReadOnlyList<M68kEmittedInstruction> code, int i, M68kInstructionDataflow flow)
+    {
+        if (i + 3 >= code.Count) return false;
+        int first = code[i].Opcode, second = code[i + 1].Opcode;
+        bool swapped = (first & 0xFFF8) == 0x4840 && second == (0x4240 | (first & 7));
+        bool counted = (first & 0xF1FF) == 0x7010 &&
+            (second & 0xFFF0) == (0xE1A0 | (first & 0xE00));
+        if (!swapped && !counted && ((first & 0xFFF0) != 0xE180 || second != first)) return false;
+        int high = second & 7, count = first >> 9 & 7;
+        var mask = code[i + 2];
+        int low = mask.Opcode & 7;
+        if ((mask.Opcode & 0xFFF8) != 0x0280 || mask.ExtensionLong != 65535 ||
+            high == low || counted && (count == high || count == low)) return false;
+        var merge = code[i + 3];
+        bool add = merge.Opcode == (0xD080 | high << 9 | low);
+        if (!add && merge.Opcode != (0x8080 | high << 9 | low) &&
+            merge.Opcode != (0xB180 | low << 9 | high)) return false;
+        if (!flow.TryGetFacts(merge.Offset, out var output) || (output.LiveDataAfter & (1 << low)) != 0 ||
+            ((!swapped || add) && (output.LiveConditionsAfter & M68kConditionCodeSet.Extend) != 0)) return false;
+        for (int j = i; j < i + 3; j++)
+            if (!CanFoldOperands(code[j], code[j + 1])) return false;
+        int start = counted && (output.LiveDataAfter & (1 << count)) != 0 ? code[i + 1].Offset : code[i].Offset;
+        int end = merge.Offset + merge.Length;
+        var words = new List<int> { 0x4840 | high, 0x3000 | high << 9 | low };
+        if ((output.LiveConditionsAfter & (M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero)) != 0)
+            words.Add(0x4A80 | high);
+        if (_assembler.HasRequestedAlignmentInRange(start + 1, end) || RisksLoopPadding(end, end - start - words.Count * 2))
+            return false;
+        return ReplaceRegisterSequence(start, end, words, null);
     }
 
     // A shifted high word and an unsigned low word occupy disjoint bits.
@@ -411,11 +468,23 @@ internal sealed partial class M68kPeepholeOptimizer
         M68kInstructionDataflow flow)
     {
         if (!TryGetNarrowMask(code, i, out int use, out int move)) return false;
-        int result = code[i].Opcode >> 9 & 7, source = code[use].Opcode & 7;
+        int mask = code[i].Opcode >> 9 & 7, source = code[use].Opcode & 7;
+        int result = mask;
+        if ((code[use].Opcode & 0xF1F8) == 0x2000)
+        {
+            // MOVE.L Ds,Dr followed by AND.L Dmask,Dr leaves the
+            // original source intact. The literal must die at the AND.
+            result = code[use].Opcode >> 9 & 7;
+            if (mask == result || mask == source || use + 1 >= code.Count ||
+                code[use + 1].Opcode != (0xC080 | result << 9 | mask) ||
+                !CanFoldOperands(code[use], code[use + 1])) return false;
+            use++;
+        }
+        else if (code[use].Opcode != (0xC080 | result << 9 | source)) return false;
         int begin = code[i].Offset, end = code[use].Offset + 2;
-        if (result == source || code[use].Opcode != (0xC080 | result << 9 | source) ||
-            _assembler.HasRequestedAlignmentInRange(begin + 1, end) || RisksLoopPadding(end, end - begin - 4) ||
-            !flow.TryGetFacts(code[use].Offset, out var output) ||
+        if (result == source || _assembler.HasRequestedAlignmentInRange(begin + 1, end) ||
+            RisksLoopPadding(end, end - begin - 4) || !flow.TryGetFacts(code[use].Offset, out var output) ||
+            (result != mask && (output.LiveDataAfter & (1 << mask)) != 0) ||
             (output.LiveConditionsAfter & M68kConditionCodeSet.Negative) != 0) return false;
         _buffer.WriteWord(begin, 0x7000 | result << 9);
         _buffer.WriteWord(begin + 2, move | result << 9 | source);

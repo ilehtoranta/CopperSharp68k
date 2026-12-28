@@ -290,7 +290,6 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				TryNarrowCompareAddressImmediate() ||
 				TryNarrowZeroExtendedRegisterAnd(dataflow) ||
 				TryFoldWordConstantRegisterUse(dataflow) ||
-				TryRemoveRedundantLogicalImmediate() ||
 				TryRemoveRepeatedMaskAcrossUntouchedRegister(dataflow) ||
 				TryCombineBitUpdate(dataflow) ||
 				TryUseSingleBitLogicalImmediate(dataflow) ||
@@ -325,7 +324,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				TryRemoveRedundantRegisterSpill(dataflow) ||
 				TryRemoveUnusedRegisterStackPreservation() ||
 				TryFoldAdjacentStackReleases() ||
-					TryCanonicalizeZeroDisplacementEffectiveAddress();
+					TryCanonicalizeZeroDisplacementEffectiveAddress(dataflow);
 				if (!changed)
 				{
 					changed = TryCleanupApplicationArithmetic(dataflow) ||
@@ -337,7 +336,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 						// Keep the full index expression until stream and loop
 						// recognition have exhausted their opportunities.
 						TryFoldIndexExpressions(dataflow) ||
-						TryFoldAllocatedOperands(dataflow);
+						TryFoldAllocatedOperands(dataflow) ||
+						TryForwardFieldResult(dataflow);
 				}
 			}
 			finally
@@ -709,10 +709,12 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		}
 	}
 
-	private bool TryCanonicalizeZeroDisplacementEffectiveAddress()
+	private bool TryCanonicalizeZeroDisplacementEffectiveAddress(M68kInstructionDataflow flow)
 	{
-		foreach (var instruction in _assembler.GetInstructionStream())
+		var code = _assembler.GetInstructionStream();
+		for (int i = 0; i < code.Count; i++)
 		{
+			var instruction = code[i];
 			if (!instruction.IsDecoded ||
 				instruction.Length < 4 ||
 				HasInternalLabel(instruction))
@@ -730,6 +732,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				if (((opcode >> 3) & 7) == 5 &&
 					_buffer.ReadWord(instruction.Offset + 2) == 0)
 				{
+					if (i > 0 && TryFoldZeroOffsetLong(code, i - 1, flow)) return true;
 					_buffer.WriteWord(
 						instruction.Offset,
 						(ushort)((opcode & 0xFFC7) | 0x0010)); // 0(An) -> (An)
@@ -926,11 +929,39 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		return false;
 	}
 
+	// Use a single bounded rewrite for a longword read via a literal
+	// address and a zero displacement. An address still live after the
+	// read needs MOVEA.W. A disposable one can use absolute short.
+	private bool TryFoldZeroOffsetLong(IReadOnlyList<M68kEmittedInstruction> code, int i,
+		M68kInstructionDataflow flow, bool shortenLiveAddress = false)
+	{
+		var address = code[i];
+		var read = code[i + 1];
+		int temp = read.Opcode & 7;
+		if (temp == 7 || read.Length != 4 || (read.Opcode & 0xF1F8) != 0x2028 ||
+			read.ExtensionWord != 0 || address.Length != 6 || address.Opcode != (0x207C | temp << 9) ||
+			!IsSignedWord(address.ExtensionLong) || HasAddressFixup(address) ||
+			!flow.TryGetFacts(read.Offset, out var facts) || !CanForwardLoadedRegister(code, i, flow))
+			return false;
+		if ((facts.LiveAddressAfter & (1 << temp)) == 0)
+		{
+			if (RisksLoopPadding(read.Offset + read.Length, 6)) return false;
+			ApplyShortAddressLoad(address, read);
+			return true;
+		}
+		if (!shortenLiveAddress) return false;
+		_buffer.WriteWord(read.Offset, (read.Opcode & 0xFFC7) | 0x10);
+		_buffer.RemoveBytes(read.Offset + 2, 2);
+		_buffer.WriteWord(address.Offset, address.Opcode | 0x1000);
+		_buffer.RemoveBytes(address.Offset + 2, 2);
+		return true;
+	}
+
 	private bool TryOptimizeSmallAddressImmediate(
 		M68kInstructionDataflow dataflow)
 	{
 		var instructions = dataflow.Instructions;
-		M68kEmittedInstruction? narrowCandidate = null;
+		int narrowCandidate = -1;
 		for (var index = 0; index < instructions.Count; index++)
 		{
 			var instruction = instructions[index];
@@ -948,7 +979,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			{
 				if (IsSignedWord(value))
 				{
-					narrowCandidate ??= instruction;
+					if (narrowCandidate < 0) narrowCandidate = index;
 				}
 				continue;
 			}
@@ -1013,14 +1044,18 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 
 			if (IsSignedWord(value))
 			{
-				narrowCandidate ??= instruction;
+				if (narrowCandidate < 0) narrowCandidate = index;
 			}
 		}
 
-		if (narrowCandidate is not { } candidate)
+		if (narrowCandidate < 0)
 		{
 			return false;
 		}
+
+		var candidate = instructions[narrowCandidate];
+		if (_cpu == M68kCpuTarget.M68000 && narrowCandidate + 1 < instructions.Count &&
+			TryFoldZeroOffsetLong(instructions, narrowCandidate, dataflow, shortenLiveAddress: true)) return true;
 
 		_buffer.WriteWord(
 			candidate.Offset,
@@ -9763,44 +9798,6 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		_ => throw new ArgumentOutOfRangeException()
 	};
 
-	private bool TryRemoveRedundantLogicalImmediate()
-	{
-		var instructions = _assembler.GetInstructionStream();
-		for (var index = 0; index + 1 < instructions.Count; index++)
-		{
-			var first = instructions[index];
-			var second = instructions[index + 1];
-			if (first.Length != 6 ||
-				second.Length != first.Length ||
-				IsReferencedLabelAt(second.Offset))
-			{
-				continue;
-			}
-
-			var firstOperation = first.Opcode & 0xFFF8;
-			if (firstOperation != 0x0280 && firstOperation != 0x0080 ||
-				second.Opcode != first.Opcode)
-			{
-				continue;
-			}
-
-			var firstImmediate = _buffer.ReadLong(first.Offset + 2);
-			var secondImmediate = _buffer.ReadLong(second.Offset + 2);
-			var secondIsRedundant = firstOperation == 0x0280
-				? (firstImmediate & secondImmediate) == secondImmediate
-				: (firstImmediate | secondImmediate) == firstImmediate;
-			if (!secondIsRedundant)
-			{
-				continue;
-			}
-
-			_buffer.RemoveBytes(second.Offset, second.Length);
-			return true;
-		}
-
-		return false;
-	}
-
 	private bool TryRemoveRepeatedMaskAcrossUntouchedRegister(
 		M68kInstructionDataflow dataflow)
 	{
@@ -9840,6 +9837,11 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 
 	private bool TryFoldTailReturn()
 	{
+		bool CanRemoveReturn(int at) => !HasLabelAt(at) ||
+			_assembler.IsOmittedCatchReturn(at) && !IsReferencedLabelAt(at) &&
+			CanFoldAcrossUnreferencedIlLabels(at - 1, at + 2, allowUnreferencedMarkers: true) &&
+			!RisksLoopPadding(at + 2, 2);
+
 		var codeEnd = _buffer.DataStartOffset ?? _buffer.Bytes.Count;
 		for (var index = _buffer.Branches.Count - 1; index >= 0; index--)
 		{
@@ -9857,7 +9859,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			_buffer.InstructionEffectOverrides.Remove(branch.OpcodeOffset);
 			_buffer.Branches.RemoveAt(index);
 			_buffer.Branches.Insert(index, branch);
-			if (!HasLabelAt(branch.OpcodeOffset + 4))
+			if (CanRemoveReturn(branch.OpcodeOffset + 4))
 			{
 				_buffer.RemoveBytes(branch.OpcodeOffset + 4, 2);
 			}
@@ -9881,9 +9883,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 
 			_buffer.WriteWord(opcodeOffset, 0x4EF9); // JSR -> JMP
 			_buffer.InstructionEffectOverrides.Remove(opcodeOffset);
-			// A conditional caller can share this RTS with a path that skipped
-			// the call. Keep every labeled return entry while tail-folding the call.
-			if (!HasLabelAt(opcodeOffset + 6))
+			// A conditional caller can share this RTS with a path that skipped the call.
+			if (CanRemoveReturn(opcodeOffset + 6))
 			{
 				_buffer.RemoveBytes(opcodeOffset + 6, 2);
 			}

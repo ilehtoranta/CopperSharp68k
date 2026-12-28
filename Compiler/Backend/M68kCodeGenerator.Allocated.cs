@@ -320,19 +320,27 @@ internal sealed partial class M68kCodeGenerator
 			EmitConditionalSaveBlockEntry(block.Id);
 			// An eliminated fault can leave a final, isolated catch behind.
 			// No more instructions in the try can introduce an incoming
-			// edge, and neither a direct guard nor the unwinder names it.
+			// edge. A direct guard must keep its target.
 			if (_exceptionFrameKind == M68kExceptionFrameKind.Discard && block.IsExceptionEntry &&
 				blockIndex > 0 && nextBlockId == null && block.Predecessors.Count == 0 &&
-				layoutBlocks[blockIndex - 1].Instructions.LastOrDefault()?.Operation == M68kMachineOperation.Return &&
+				layoutBlocks[blockIndex - 1].Instructions.LastOrDefault()?.Operation is
+					(M68kMachineOperation.Return or M68kMachineOperation.Branch) &&
 				method.ExceptionRegions is [var handler] && handler.HandlerOffset == block.StartIlOffset &&
 				block.Instructions is [{ Operation: M68kMachineOperation.Other }, { SourceInstruction.OpCode: var pop },
 					{ Operation: M68kMachineOperation.Constant }, { Operation: M68kMachineOperation.LocalStore },
 					{ Operation: M68kMachineOperation.Branch }] && pop == OpCodes.Pop &&
-				!_exceptionStates.Values.Any(state => state.Method.Identity == method.Identity) &&
 				!_assembler.ReferencesTarget(ControlFlowTargetLabel(method, handler.HandlerOffset)))
 			{
-				_assembler.MarkAnalysisAnchor(AllocatedBlockEndLabel(method, block.Id));
-				continue;
+				var end = AllocatedBlockEndLabel(method, block.Id);
+				bool afterReturn = layoutBlocks[blockIndex - 1].Instructions[^1].Operation == M68kMachineOperation.Return;
+				if (afterReturn && !_exceptionStates.Values.Any(state => state.Method.Identity == method.Identity))
+				{
+					_assembler.MarkAnalysisAnchor(end);
+					continue;
+				}
+				// Wait for any provisional unwind sites and verify that
+				// a preceding branch really prevents fallthrough.
+				_isolatedCatchReturns.Add((AllocatedBlockLabel(method, block.Id), end, afterReturn));
 			}
 			foreach (var instruction in block.Instructions)
 			{
@@ -1610,6 +1618,8 @@ internal sealed partial class M68kCodeGenerator
 			M68kMachineOperation.Multiply or
 			M68kMachineOperation.Divide or
 			M68kMachineOperation.Remainder or
+			M68kMachineOperation.ShiftQuotient or
+			M68kMachineOperation.ShiftRemainder or
 			M68kMachineOperation.And or
 			M68kMachineOperation.Or or
 			M68kMachineOperation.Xor or
@@ -2675,6 +2685,11 @@ internal sealed partial class M68kCodeGenerator
 					M68kRegister.D0);
 				return;
 
+			case M68kMachineOperation.ShiftQuotient:
+			case M68kMachineOperation.ShiftRemainder:
+				EmitBitPartition(instruction);
+				return;
+
 			case M68kMachineOperation.Divide:
 			case M68kMachineOperation.Remainder:
 				if (allocated.Function.Values[instruction.Definitions[0]].Kind == CilStackValueKind.Int64)
@@ -2699,10 +2714,11 @@ internal sealed partial class M68kCodeGenerator
 						allocated.Function.Values[instruction.Definitions[0]].Kind);
 					return;
 				}
-				if (TryEmitAllocatedIntegerDivide(instruction)) return;
+				if (TryEmitAllocatedIntegerDivide(allocated, instruction)) return;
 				bool constantDivisor = TryGetAllocatedConstant(allocated.Function, instruction.Uses[1], out var divisor);
 				EmitAllocatedGeneralDivide(instruction,
-					_allocatedKnownNonNullValues.Contains(instruction.Uses[1]) || constantDivisor && divisor != 0,
+					instruction.DivisorKnownNonZero || _allocatedKnownNonNullValues.Contains(instruction.Uses[1]) ||
+					constantDivisor && divisor != 0,
 					constantDivisor ? divisor : null);
 				return;
 
@@ -14339,7 +14355,7 @@ internal sealed partial class M68kCodeGenerator
 	private void EmitAllocatedCalleeSaves(
 		IReadOnlyList<M68kRegister> registers)
 	{
-		EmitPushRegisters(registers.ToArray());
+		EmitPushRegisters(registers.ToArray(), frame: _conditionalSave == null);
 	}
 
 	private void EmitAllocatedCalleeRestores(
@@ -14350,7 +14366,7 @@ internal sealed partial class M68kCodeGenerator
         if (_conditionalSave is { } plan) {
             if (plan.Active.Contains(_conditionalSaveBlock)) EmitPopRegisters(plan.Registers);
             EmitPopRegisters(plan.Unconditional);
-        } else EmitPopRegisters(registers.ToArray());
+        } else EmitPopRegisters(registers.ToArray(), frame: true);
 	}
 
 	private static int AllocatedRegisterEa(M68kRegister register) =>
@@ -14514,6 +14530,65 @@ internal sealed partial class M68kCodeGenerator
 			return BitConverter.DoubleToInt64Bits(Convert.ToDouble(instruction.Operand));
 		}
 		return GetAllocatedIntConstant(instruction);
+	}
+
+	// An isolated comparison with zero can use TST.L without allocating
+	// the literal. Keep loop guards and compound range checks available
+	// to their specialized lowerings. On the 68000 changing the register
+	// assignment of a multiply can exchange its variable-time operand.
+	private void SelectZeroBranch(M68kMachineFunction function, ref M68kMachineFunction? original)
+	{
+		M68kMachineBlock? block = null;
+		foreach (var candidate in function.Blocks)
+		{
+			if (candidate.LoopDepth != 0) return;
+			if (candidate.Instructions.LastOrDefault()?.Operation != M68kMachineOperation.ConditionalBranch)
+				continue;
+			if (block != null) return;
+			block = candidate;
+		}
+		if (block == null || block.Instructions[^1] is not
+			{ Operation: M68kMachineOperation.ConditionalBranch, Uses: [var left, var right],
+				BranchCondition: null, ConsumesConditionCodes: false, Immediate: null,
+				SourceInstruction.OpCode: var branch } op || left == right ||
+			branch.FlowControl != FlowControl.Cond_Branch || branch == OpCodes.Switch) return;
+
+		int at = block.Instructions.FindLastIndex(i => i is { Operation: M68kMachineOperation.Constant,
+			ConstantValue: { Kind: M68kMachineConstantKind.Int32, Bits: 0 }, Definitions: [var id] } &&
+			(id == left || id == right));
+		if (at < 0 || !M68kMachineOptimizer.IsPlainInteger(function, block.Instructions[at]) ||
+			_request.Cpu == M68kCpuTarget.M68000 &&
+			block.Instructions.Any(i => i.Operation == M68kMachineOperation.Multiply)) return;
+		int zero = block.Instructions[at].Definitions[0];
+		int value = zero == left ? right : left;
+		if (function.Values[value] is not { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long,
+				IsGcReference: false, IsSpillTemporary: false } input || function.ManagedByrefTypes.ContainsKey(value) ||
+			input.AllowedRegisters.Overlaps(M68kRegisterSet.Address)) return;
+		if (function.Blocks.Any(b => b.Phis.Any(p => p.Inputs.Values.Contains(zero)) ||
+			b.Instructions.Any(i => i.Id != op.Id && i.Uses.Contains(zero)))) return;
+
+		var condition = AllocatedRelationalBranchCondition(branch);
+		if (zero == left)
+			condition = condition switch
+			{
+				M68kCondition.GreaterThan => M68kCondition.LessThan,
+				M68kCondition.GreaterOrEqual => M68kCondition.LessOrEqual,
+				M68kCondition.LessThan => M68kCondition.GreaterThan,
+				M68kCondition.LessOrEqual => M68kCondition.GreaterOrEqual,
+				M68kCondition.Higher => M68kCondition.CarrySet,
+				M68kCondition.CarryClear => M68kCondition.LowerOrSame,
+				M68kCondition.CarrySet => M68kCondition.Higher,
+				M68kCondition.LowerOrSame => M68kCondition.CarryClear,
+				_ => condition
+			};
+		original ??= function.CopyForAllocation();
+		block.Instructions[^1] = op with
+		{
+			Uses = [value],
+			BranchCondition = new(M68kMachineConditionSourceKind.Test, condition)
+		};
+		block.Instructions.RemoveAt(at);
+		function.Values.Remove(zero);
 	}
 
 	private static M68kCondition AllocatedRelationalBranchCondition(OpCode op) =>

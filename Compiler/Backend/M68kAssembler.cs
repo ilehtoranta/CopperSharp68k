@@ -804,6 +804,46 @@ internal sealed partial class M68kAssembler
 		EmitJmp(target, external: false);
 	}
 
+	// The generator has proved that the only possible entry to each
+	// isolated catch was via the omitted exception runtime. Check final
+	// label references too, including aliases and fixed addends. Keep
+	// the IL labels at the end of the shortened method.
+	internal void RemoveUnusedCatchReturns(IReadOnlyList<(string Start, string End, bool AfterReturn)> candidates)
+	{
+		if (candidates.Count == 0 || _relativeDataLongs.Count != 0 || _hunkFunctionTables.Count != 0) return;
+		var entries = new M68kPeepholeOptimizer.AddressEntryBoundaryIndex(_buffer);
+		var targets = _branches.Select(b => b.Target).Concat(_pcRelative.Select(p => p.Target))
+			.Where(_labels.ContainsKey).Select(name => _labels[name]).ToHashSet();
+		var cuts = new List<(int Offset, int Count)>();
+		foreach (var (label, anchor, afterReturn) in candidates)
+		{
+			if (!_labels.TryGetValue(label, out int start) ||
+				!_buffer.AnalysisAnchors.TryGetValue(anchor, out int end) ||
+				start < 2 || end <= start ||
+				HasReturnAddressInRange(start, end) || HasRequestedAlignmentInRange(start, end) ||
+				entries.BlocksReplacement(start - 1, end) ||
+				targets.Any(at => at >= start && at < end)) continue;
+			if (afterReturn && _buffer.ReadWord(start - 2) != 0x4E75) continue;
+			if (!afterReturn && (start < 4 || _buffer.ReadWord(start - 4) != 0x6000 ||
+				!_branches.Any(b => b.OpcodeOffset == start - 4))) continue;
+			if (afterReturn && HasReturnAddressInRange(start - 2, start) &&
+				!HasRequestedAlignmentInRange(start - 2, start))
+				_omittedCatchEnds.Add(anchor);
+			_labels.MoveOffsets(start, end, start);
+			cuts.Add((start, end - start));
+		}
+		_buffer.RemoveByteRanges(cuts);
+	}
+
+	// Keep the anchor as surrounding instructions shrink. The caller
+	// may remove this RTS only when folding a tail call and only if
+	// no remaining edge needs the return.
+	private readonly List<string> _omittedCatchEnds = [];
+
+	internal bool IsOmittedCatchReturn(int at) =>
+		_omittedCatchEnds.Any(name => _buffer.AnalysisAnchors[name] == at + 2) &&
+		HasReturnAddressInRange(at, at + 2);
+
 	internal void CompactLocalFaults()
 	{
 		// Work backwards so deleting a JMP preserves all earlier indices.
@@ -1511,7 +1551,16 @@ internal sealed partial class M68kAssembler
 			_branches.Add(new BranchFixup(
 				opcodeOffset,
 				address.Target,
-				CanRelaxToShort: opcode == 0x4EB9));
+				// A late tail call can replace a JSR that would itself
+				// have relaxed to BSR.S. Keep the same short range when
+				// no following loop alignment or table placement can move.
+				CanRelaxToShort: opcode == 0x4EB9 ||
+					address.Addend == 0 && !address.NativeTailRestore && !address.RelaxAfterLayout &&
+					address.Target.StartsWith("method:", StringComparison.Ordinal) &&
+					!address.Target.Contains(":BB", StringComparison.Ordinal) &&
+					!address.Target.Contains(":IL_", StringComparison.Ordinal) &&
+					_hunkFunctionTables.Count == 0 &&
+					(alignmentOffsets.Length == 0 || alignmentOffsets[^1] <= opcodeOffset)));
 			wordBranches?.Appended();
 			return true;
 		}
@@ -3476,7 +3525,7 @@ internal sealed partial class M68kAssembler
 
 		if (TryRenderBitOperation(context, out instruction) ||
 			TryRenderShift(context, out instruction) ||
-			TryRenderFieldExtract(context, out instruction) ||
+			TryRenderRegisterField(context, out instruction) ||
 			TryRenderLongMultiplyOrDivide(context, out instruction))
 		{
 			return true;
@@ -3517,19 +3566,34 @@ internal sealed partial class M68kAssembler
 		return true;
 	}
 
-	private bool TryRenderFieldExtract(in InstructionRenderContext context, out RenderedInstruction instruction)
+	// Register fields with static offsets. A register width is selected
+	// by bit 5. Bits 4 and 3 must then be zero.
+	internal static bool IsRegisterField(ushort opcode, ushort field)
+	{
+		bool clear = (opcode & 0xFFF8) == 0xECC0;
+		return (clear || (opcode & 0xFDF8) == 0xE9C0) &&
+			(field & (clear ? 0xF800 : 0x8800)) == 0 &&
+			((field & 0x20) == 0 || (field & 0x18) == 0);
+	}
+
+	private bool TryRenderRegisterField(in InstructionRenderContext context, out RenderedInstruction instruction)
 	{
 		instruction = default;
-		// Dn source and static offset and width only. Dynamic operands
-		// would introduce additional input registers into the dataflow.
-		if ((context.Opcode & 0xFDF8) != 0xE9C0 || !TryReadWord(context.Offset + 2, out var field) ||
-			(field & 0x8820) != 0) return false;
+		if ((context.Opcode & 0xF0C0) != 0xE0C0 || !TryReadWord(context.Offset + 2, out var field) ||
+			!IsRegisterField(context.Opcode, field)) return false;
 		string text = string.Empty;
 		if (context.RenderText)
 		{
-			string mnemonic = (context.Opcode & 0x0200) != 0 ? "bfexts" : "bfextu";
 			int width = field & 31;
-			text = $"{mnemonic}\td{context.Opcode & 7}{{{field >> 6 & 31}:{(width == 0 ? 32 : width)}}},d{field >> 12}";
+			string length = (field & 0x20) != 0 ? $"d{width}" : (width == 0 ? 32 : width).ToString();
+			string operand = $"d{context.Opcode & 7}{{{field >> 6 & 31}:{length}}}";
+			if ((context.Opcode & 0xFFF8) == 0xECC0)
+				text = $"bfclr\t{operand}";
+			else
+			{
+				string mnemonic = (context.Opcode & 0x0200) != 0 ? "bfexts" : "bfextu";
+				text = $"{mnemonic}\t{operand},d{field >> 12}";
+			}
 		}
 		instruction = new(text, 4);
 		return true;
@@ -3582,7 +3646,7 @@ internal sealed partial class M68kAssembler
 		bool immediate = op is 0x4C3C or 0x4C7C;
 		if ((multiply || op is 0x4C41 or 0x4C7C) &&
 			TryReadWord(context.Offset + 2, out var extension) &&
-			(multiply ? (extension & 0x87FF) == 0 : (extension & 0xF7FD) == 0))
+			(multiply ? (extension & 0x87FF) == 0 : (extension & 0xF7FF) <= 2))
 		{
 			uint value = 0;
 			if (!immediate || TryReadLong(context.Offset + 4, out value))
@@ -3592,9 +3656,10 @@ internal sealed partial class M68kAssembler
 				{
 					string source = immediate ? $"#${value:X8}" : $"d{op & 7}";
 					bool signed = (extension & 0x0800) != 0;
-					string operation = multiply ? (signed ? "muls.l" : "mulu.l") : (signed ? "divs.l" : "divu.l");
-					text = multiply || (extension & 2) == 0
-						? $"{operation}\t{source},d{extension >> 12}" : $"{operation}\t{source},d2:d0";
+					bool pair = !multiply && (extension & 7) != 0;
+					string operation = multiply ? (signed ? "muls.l" : "mulu.l") :
+						pair ? (signed ? "divsl.l" : "divul.l") : (signed ? "divs.l" : "divu.l");
+					text = pair ? $"{operation}\t{source},d{extension & 7}:d0" : $"{operation}\t{source},d{extension >> 12}";
 				}
 				instruction = new(text, immediate ? 8 : 4);
 				return true;

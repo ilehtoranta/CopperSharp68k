@@ -111,13 +111,54 @@ internal sealed partial class M68kCodeGenerator
 		}
 	}
 
-	private bool TryEmitAllocatedIntegerDivide(M68kMachineInstruction instruction)
+	private void EmitBitPartition(M68kMachineInstruction op)
+	{
+		bool remainder = op.Operation == M68kMachineOperation.ShiftRemainder;
+		bool paired = op.Definitions.Length == 2;
+		bool reverse = op.Immediate == 1;
+		bool bounded = _integerArithmeticPlans.GetValueOrDefault(op.Id)?.Kind == M68kIntegerArithmeticKind.BoundedShiftCount;
+		if (_request.Cpu != M68kCpuTarget.M68000 && (remainder || !bounded))
+		{
+			// Clear the top 32-k bits. A width of zero means 32,
+			// exactly the x % 1 case.
+			_assembler.EmitWord(reverse ? (ushort)0x5201 : (ushort)0x4401); // ADDQ.B #1 / NEG.B D1
+			if (!remainder || paired)
+			{
+				_assembler.EmitWord(0xE9C0); // BFEXTU D0{0:D1},D2/D0
+				_assembler.EmitWord(paired ? (ushort)0x2021 : (ushort)0x0021);
+			}
+			if (remainder || paired)
+			{
+				_assembler.EmitWord(0xECC0); // BFCLR D0{0:D1}
+				_assembler.EmitWord(0x0021);
+				if (!remainder) _assembler.EmitWord(0xC142); // EXG D0,D2
+			}
+			return;
+		}
+		if (reverse) _assembler.EmitWord(0x4601); // NOT.B D1, low five bits are 31 - k
+		if (remainder || paired)
+		{
+			int low = !remainder && _request.Cpu == M68kCpuTarget.M68000 ? 3 : 2;
+			_assembler.EmitWord((ushort)(0x7000 | low << 9));
+			_assembler.EmitWord((ushort)(0x03C0 | low)); // BSET D1,Dn
+			_assembler.EmitWord((ushort)(0x5380 | low)); // SUBQ.L #1,Dn
+			_assembler.EmitWord((ushort)(paired ? 0xC080 | low << 9 : 0xC080 | low));
+		}
+		if (!remainder || paired)
+		{
+			EmitShift(OpCodes.Shr_Un, CilStackValueKind.Int32, boundedCount: bounded);
+			if (remainder) _assembler.EmitWord(0xC142); // EXG D0,D2
+		}
+	}
+
+	private bool TryEmitAllocatedIntegerDivide(M68kAllocatedFunction allocated, M68kMachineInstruction instruction)
 	{
 		if (!_integerArithmeticPlans.TryGetValue(instruction.Id, out var plan)) return false;
-		if (plan.GuardDivisor && !_allocatedKnownNonNullValues.Contains(instruction.Uses[1]))
+		if (plan.GuardDivisor && !instruction.DivisorKnownNonZero && !_allocatedKnownNonNullValues.Contains(instruction.Uses[1]))
 			EmitDivisorGuard(plan.UsesWordDivisor);
 		var remainder = instruction.Operation == M68kMachineOperation.Remainder;
 		var paired = instruction.Definitions.Length == 2;
+		var other = paired ? allocated.Function.Values[instruction.Definitions[1]].PrecoloredRegister!.Value : M68kRegister.D0;
 		if (plan.Constant == 1 && plan.Kind is M68kIntegerArithmeticKind.SignedPowerOfTwoDivision or
 			M68kIntegerArithmeticKind.UnsignedPowerOfTwoDivision)
 		{
@@ -125,10 +166,10 @@ internal sealed partial class M68kCodeGenerator
 			// is already in D0. Honor the precolored secondary result on
 			// each CPU, including a remainder-first pair.
 			if (paired && remainder)
-				EmitAllocatedMove(M68kRegister.D0, M68kRegister.D2, M68kMachineValueWidth.Long);
+				EmitAllocatedMove(M68kRegister.D0, other, M68kMachineValueWidth.Long);
 			if (remainder) EmitAllocatedImmediate(0, M68kRegister.D0);
 			else if (paired)
-				EmitAllocatedImmediate(0, _request.Cpu == M68kCpuTarget.M68000 ? M68kRegister.D3 : M68kRegister.D2);
+				EmitAllocatedImmediate(0, other);
 			return true;
 		}
 		switch (plan.Kind)
@@ -191,27 +232,54 @@ internal sealed partial class M68kCodeGenerator
 			case M68kIntegerArithmeticKind.SignedPowerOfTwoDivision:
 				if (plan.Constant == int.MinValue) EmitMinimumDivision(remainder, paired);
 				else if (paired) EmitSignedPowerPair(plan.Constant, remainder);
-				else EmitSignedPowerOfTwo(plan.Constant, remainder);
+				else EmitSignedPowerOfTwo(plan.Constant, remainder, instruction.Clobbers.Contains(M68kRegister.D1));
 				return true;
 			case M68kIntegerArithmeticKind.UnsignedPowerOfTwoDivision:
 				var shift = BitOperations.TrailingZeroCount(unchecked((uint)plan.Constant));
 				var mask = unchecked((uint)plan.Constant) - 1;
-				if (paired && shift == 16 && _request.Cpu == M68kCpuTarget.M68000)
+				if (paired && shift <= 8 && (_request.Cpu == M68kCpuTarget.M68020 ||
+					_request.Cpu == M68kCpuTarget.M68000 && (!remainder || other == M68kRegister.D1)))
 				{
-					EmitUnsignedHalves(remainder ? M68kRegister.D2 : M68kRegister.D3, highInD0: !remainder);
+					int low = (int)other;
+					if (shift == 8)
+					{
+						_assembler.EmitWord((ushort)(0x7000 | low << 9)); // MOVEQ #0,Dn
+						_assembler.EmitWord((ushort)(0x1000 | low << 9)); // MOVE.B D0,Dn
+					}
+					else
+					{
+						_assembler.EmitWord((ushort)(0x7000 | low << 9 | (int)mask)); // MOVEQ #mask,Dn
+						_assembler.EmitWord((ushort)(0xC080 | low << 9)); // AND.L D0,Dn
+					}
+					EmitLogicalShift(M68kRegister.D0, shift);
+					if (remainder) _assembler.EmitWord((ushort)(0xC140 | low)); // EXG D0,Dn
 				}
+				else if (_request.Cpu != M68kCpuTarget.M68000 && !plan.PreferMask &&
+					(paired || remainder || shift > 8))
+				{
+					int high = 32 - shift;
+					int low = high << 6 | shift;
+					if (paired)
+					{
+						_assembler.EmitWord(0xE9C0); // BFEXTU D0{offset:width},Dn
+						_assembler.EmitWord((ushort)((int)other << 12 | (remainder ? high : low)));
+					}
+					_assembler.EmitWord(0xE9C0); // BFEXTU D0{offset:width},D0
+					_assembler.EmitWord((ushort)(remainder ? low : high));
+				}
+				else if (paired && shift == 16)
+					EmitUnsignedHalves(other, highInD0: !remainder);
 				else if (paired)
 				{
+					EmitAllocatedMove(M68kRegister.D0, other, M68kMachineValueWidth.Long);
 					if (remainder)
 					{
-						EmitAllocatedMove(M68kRegister.D0, M68kRegister.D2, M68kMachineValueWidth.Long);
-						EmitLogicalShift(M68kRegister.D2, shift);
+						EmitLogicalShift(other, shift);
 						EmitMask(M68kRegister.D0, mask);
 					}
 					else
 					{
-						EmitAllocatedMove(M68kRegister.D0, M68kRegister.D3, M68kMachineValueWidth.Long);
-						EmitMask(M68kRegister.D3, mask);
+						EmitMask(other, mask);
 						EmitLogicalShift(M68kRegister.D0, shift);
 					}
 				}
@@ -233,7 +301,8 @@ internal sealed partial class M68kCodeGenerator
 					_assembler.EmitWord(signed ? (ushort)0x81FC : (ushort)0x80FC);
 					_assembler.EmitWord(unchecked((ushort)plan.Constant));
 				}
-				if (signed) EmitSignedHalves(remainder, paired);
+				if (signed) EmitSignedHalves(remainder, paired, other);
+				else if (paired) EmitUnsignedHalves(other, highInD0: remainder);
 				else if (!paired && !remainder && plan.Constant != 0)
 					// The quotient bound can fold this mask into MOVEA.W.
 					EmitMask(M68kRegister.D0, ushort.MaxValue);
@@ -276,11 +345,11 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.EmitWord(0x4840); // SWAP D0
 	}
 
-	private void EmitSignedHalves(bool remainder, bool paired)
+	private void EmitSignedHalves(bool remainder, bool paired, M68kRegister? secondary = null)
 	{
 		if (paired)
 		{
-			var other = remainder ? M68kRegister.D2 : M68kRegister.D3;
+			var other = secondary ?? (remainder ? M68kRegister.D2 : M68kRegister.D3);
 			EmitAllocatedMove(M68kRegister.D0, other, M68kMachineValueWidth.Long);
 			// Keep both extensions next to their users for word consumers.
 			_assembler.EmitWord((ushort)(0x4840 | (remainder ? 0 : (int)other))); // SWAP D0/D3
@@ -545,7 +614,7 @@ internal sealed partial class M68kCodeGenerator
 		if (divisor < 0) _assembler.EmitWord((ushort)(0x4480 | (int)quotient));
 	}
 
-	private void EmitSignedPowerOfTwo(int divisor, bool remainder)
+	private void EmitSignedPowerOfTwo(int divisor, bool remainder, bool quickMask)
 	{
 		uint magnitude = (uint)Math.Abs((long)divisor);
 		uint mask = magnitude - 1;
@@ -559,8 +628,16 @@ internal sealed partial class M68kCodeGenerator
 			_assembler.EmitLong(0x80000000u | mask);
 			_assembler.EmitBranch(M68kCondition.Plus, done);
 			_assembler.EmitWord(0x5380); // SUBQ.L #1
-			_assembler.EmitWord(0x0080); // ORI.L
-			_assembler.EmitLong(~mask);
+			if (quickMask)
+			{
+				EmitAllocatedImmediate(unchecked((int)~mask), M68kRegister.D1);
+				_assembler.EmitWord(0x8081); // OR.L D1,D0
+			}
+			else
+			{
+				_assembler.EmitWord(0x0080); // ORI.L
+				_assembler.EmitLong(~mask);
+			}
 			_assembler.EmitWord(0x5280); // ADDQ.L #1
 			_assembler.Mark(done);
 			return;
@@ -572,6 +649,11 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.EmitWord(0x4A80);
 		_assembler.EmitBranch(M68kCondition.Plus, shift);
 		if (mask <= 8) _assembler.EmitWord((ushort)(0x5080 | ((int)mask & 7) << 9));
+		else if (quickMask)
+		{
+			EmitAllocatedImmediate((int)mask, M68kRegister.D1);
+			_assembler.EmitWord(0xD081); // ADD.L D1,D0
+		}
 		else
 		{
 			_assembler.EmitWord(0x0680); // ADDI.L
@@ -729,13 +811,15 @@ internal sealed partial class M68kCodeGenerator
 		int? constant)
 	{
 		var signed = IsSignedDivision(instruction);
+		bool reuse = _integerArithmeticPlans.GetValueOrDefault(instruction.Id)?.Kind ==
+			M68kIntegerArithmeticKind.NativeDivisorRemainder;
 		var remainder = instruction.Operation == M68kMachineOperation.Remainder;
 		var paired = instruction.Definitions.Length == 2;
 		if (constant is int divisor && CanEmitConstantDivision(divisor, signed))
 			EmitConstantDivision(divisor, signed, !remainder || paired, remainder || paired,
 				_allocatedDivisorImmediates.Contains(instruction.Id));
 		else
-			EmitDivide(signed, remainder && !paired, divisorKnownNonZero, paired);
+			EmitDivide(signed, remainder && !paired, divisorKnownNonZero, paired, reuse);
 		if (paired && remainder)
 		{
 			if (_request.Cpu == M68kCpuTarget.M68000)
@@ -743,7 +827,7 @@ internal sealed partial class M68kCodeGenerator
 				_assembler.EmitWord(0x2400); // MOVE.L D0,D2; preserve quotient for the second definition
 				_assembler.EmitWord(0x2003); // MOVE.L D3,D0; primary remainder result
 			}
-			else _assembler.EmitWord(0xC142); // EXG D0,D2; native quotient/remainder become secondary/primary
+			else _assembler.EmitWord(reuse ? (ushort)0xC141 : (ushort)0xC142); // EXG D0,Dr
 		}
 	}
 }

@@ -109,13 +109,16 @@ internal sealed partial class M68kPeepholeOptimizer
     // ADDA and SUBA preserve the CCR, so each replaced definition must
     // have dead flags. A data/address EXG preserves the original exchange.
     private bool TryUseLeafAddress(IReadOnlyList<M68kEmittedInstruction> code, int push, int pop,
-        M68kInstructionDataflow flow)
+        int saved, M68kInstructionDataflow flow)
     {
         if (push + 2 >= pop || flow.PredecessorsOf(push + 1) is not [var prior] || prior != push)
             return false;
-        int reg = code[push].Opcode & 7;
         var seed = code[push + 1];
-        if ((seed.Opcode & 0xFF00) != (0x7000 | reg << 9) ||
+        int reg = seed.Opcode >> 9 & 7;
+        int other = saved ^ (1 << reg);
+        if ((seed.Opcode & 0xF100) != 0x7000 || (saved & (1 << reg)) == 0 ||
+            other != 0 && (_cpu is not (M68kCpuTarget.M68040 or M68kCpuTarget.M68060) ||
+                other > 0x80 || (other & (other - 1)) != 0) ||
             !HasOnlyLocalEntries(seed, code, flow.PredecessorsOf(push + 1)) ||
             !CanFoldAcrossUnreferencedIlLabels(code[push].Offset, seed.Offset + 2, allowUnreferencedMarkers: true) ||
             _assembler.HasRequestedAlignmentInRange(seed.Offset, seed.Offset + 2) ||
@@ -158,16 +161,26 @@ internal sealed partial class M68kPeepholeOptimizer
             !_assembler.HasRequestedAlignmentInRange(seed.Offset + 2, code[pop].Offset));
         if (!quick && RisksLoopPadding(code[pop].Offset + 2, 2)) return false;
         for (int n = push + 2; n < pop; n++) _buffer.WriteWord(code[n].Offset, words[n - push]);
-        MoveLabelsToOffset(seed.Offset, seed.Offset + 2, code[push].Offset);
-        _buffer.RemoveBytes(code[pop].Offset, 2);
+        int start = code[push].Offset;
+        if (other != 0)
+        {
+            // A two-register MOVEM leaves one scalar save after promotion.
+            // Reuse its mask word for the new accumulator seed.
+            int keep = System.Numerics.BitOperations.TrailingZeroCount((uint)other);
+            _buffer.WriteWord(start, 0x2F00 | keep);
+            _buffer.WriteWord(code[pop].Offset, 0x201F | keep << 9);
+            start += 2;
+        }
+        MoveLabelsToOffset(seed.Offset, seed.Offset + 2, start);
+        _buffer.RemoveBytes(code[pop].Offset + (other == 0 ? 0 : 2), 2);
         if (quick)
         {
-            _buffer.WriteWord(code[push].Offset, 0x91C8 | address << 9 | address);
+            _buffer.WriteWord(start, 0x91C8 | address << 9 | address);
             _buffer.RemoveBytes(seed.Offset, 2);
         }
         else
         {
-            _buffer.WriteWord(code[push].Offset, 0x307C | address << 9);
+            _buffer.WriteWord(start, 0x307C | address << 9);
             _buffer.WriteWord(seed.Offset, literal & 0xFFFF);
         }
         return true;
@@ -457,7 +470,9 @@ internal sealed partial class M68kPeepholeOptimizer
         if (saved == used)
             return TryKeepSavedArgument(code, i, n, saved, flow) ||
                 TryUseFreeLeafRegister(code, i, n, saved, flow) ||
-                single && (TryUseLeafAddress(code, i, n, flow) || TryUseLeafBound(code, i, n, flow));
+                canChangeMove && (single || push.Length == 4 && saved != 0 && (saved & (saved - 1)) != 0) &&
+                    TryUseLeafAddress(code, i, n, saved, flow) ||
+                single && TryUseLeafBound(code, i, n, flow);
         if (used != 0 && (used & (used - 1)) == 0 && canChangeMove)
         {
             int reg = System.Numerics.BitOperations.TrailingZeroCount((uint)used);

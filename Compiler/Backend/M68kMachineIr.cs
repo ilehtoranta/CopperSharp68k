@@ -89,7 +89,9 @@ internal enum M68kMachineOperation
 	Throw,
 	Other,
 	RotateImmediate,
-	MultiplyWordHalves
+	MultiplyWordHalves,
+	ShiftQuotient,
+	ShiftRemainder
 }
 
 internal enum M68kMachineValueWidth
@@ -449,6 +451,7 @@ internal sealed record M68kMachineInstruction(
 
 	// Proven on the normal path before register allocation and spill rewriting.
 	public bool ArrayBoundsProven { get; init; }
+	public bool DivisorKnownNonZero { get; init; }
 
 	// A long native memory load can use MOVEA without changing its memory
 	// operation. Eligibility still checks every consumer before widening it.
@@ -652,6 +655,54 @@ internal sealed class M68kMachineFunction
 
 	public Dictionary<(int Size, string GcOffsets), int>
 		ReusableAggregateReturnHomes { get; } = new();
+
+	// Instruction selection and allocation both mutate the graph. Keep the
+	// original ids (including gaps), edges and frame information for a
+	// second allocation. Instructions and values are immutable records.
+	public M68kMachineFunction CopyForAllocation()
+	{
+		var copy = new M68kMachineFunction(DisplayName, EntryBlockId, SourceMethod)
+		{
+			_nextValueId = _nextValueId,
+			_nextInstructionId = _nextInstructionId,
+			OptimizationStatistics = OptimizationStatistics,
+			ReservedRegisters = ReservedRegisters,
+			PreserveCalleeSavedRegisters = PreserveCalleeSavedRegisters,
+			HasDynamicStackAllocation = HasDynamicStackAllocation,
+			HasExceptionHandlers = HasExceptionHandlers,
+			ExceptionFrameKind = ExceptionFrameKind,
+			SimplifyLoopPhis = SimplifyLoopPhis,
+			CompactIndirectAggregateCopies = CompactIndirectAggregateCopies,
+			OptimizeRegisterCopies = OptimizeRegisterCopies,
+			PreferInPlaceImmediateShifts = PreferInPlaceImmediateShifts,
+			PreferLoopCallRegisters = PreferLoopCallRegisters,
+			DeferLoopQuickConstants = DeferLoopQuickConstants,
+			OptimizeCallArguments = OptimizeCallArguments
+		};
+		foreach (var (id, value) in Values) copy.Values.Add(id, value);
+		foreach (var (id, type) in ManagedByrefTypes) copy.ManagedByrefTypes.Add(id, type);
+		foreach (var (id, home) in LocalHomes) copy.LocalHomes.Add(id, home);
+		foreach (var (id, home) in ArgumentHomes) copy.ArgumentHomes.Add(id, home);
+		foreach (var (key, home) in ReusableAggregateReturnHomes) copy.ReusableAggregateReturnHomes.Add(key, home);
+		copy.ExceptionRegions.AddRange(ExceptionRegions);
+		copy.GcSpillSlots.UnionWith(GcSpillSlots);
+		foreach (var block in Blocks)
+		{
+			var next = new M68kMachineBlock(block.Id, block.StartIlOffset)
+			{
+				LoopDepth = block.LoopDepth, IsExceptionEntry = block.IsExceptionEntry
+			};
+			next.Phis.AddRange(block.Phis.Select(phi => phi with { Inputs = new Dictionary<int, int>(phi.Inputs) }));
+			next.Instructions.AddRange(block.Instructions);
+			next.Predecessors.AddRange(block.Predecessors);
+			next.Successors.AddRange(block.Successors);
+			next.PredecessorEdges.AddRange(block.PredecessorEdges);
+			next.SuccessorEdges.AddRange(block.SuccessorEdges);
+			next.ActiveExceptionRegionIds.AddRange(block.ActiveExceptionRegionIds);
+			copy.Blocks.Add(next);
+		}
+		return copy;
+	}
 
 	public M68kMachineValue CreateValue(
 		CilStackValueKind kind,

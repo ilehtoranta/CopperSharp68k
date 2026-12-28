@@ -4644,24 +4644,26 @@ public sealed class M68kInstructionDataflowTests
 		Assert.Contains("andi.l\t#$0000FFFF,d0", assembly, StringComparison.Ordinal);
 	}
 
-	[Fact]
-	public void RemovesSubsumedAndImmediateMask()
+	[Theory]
+	[InlineData(0xFF, 0x7F)]
+	[InlineData(0x7F, 0xFF)]
+	public void KeepsTheTighterAndMaskInEitherOrder(int first, int second)
 	{
 		var assembler = new M68kAssembler();
-		assembler.EmitWord(0x0280); // ANDI.L #$000000FF,D0
-		assembler.EmitLong(0x000000FF);
-		assembler.EmitWord(0x0280); // ANDI.L #$0000007F,D0
-		assembler.EmitLong(0x0000007F);
+		assembler.EmitWord(0x0280);
+		assembler.EmitLong((uint)first);
+		assembler.EmitWord(0x0280);
+		assembler.EmitLong((uint)second);
 		assembler.EmitBranch(M68kCondition.Equal, "done");
-		assembler.EmitWord(0x4E75); // RTS
+		assembler.EmitWord(0x4E75);
 		assembler.Mark("done");
-		assembler.EmitWord(0x4E75); // RTS
+		assembler.EmitWord(0x4E75);
 
 		assembler.OptimizeForM68000();
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
-		Assert.Contains("andi.l\t#$000000FF,d0", assembly, StringComparison.Ordinal);
-		Assert.DoesNotContain("andi.l\t#$0000007F,d0", assembly, StringComparison.Ordinal);
+		Assert.Contains("andi.l\t#$0000007F,d0", assembly, StringComparison.Ordinal);
+		Assert.DoesNotContain("andi.l\t#$000000FF,d0", assembly, StringComparison.Ordinal);
 	}
 
 	[Fact]
@@ -7021,6 +7023,8 @@ public sealed class M68kInstructionDataflowTests
 	[InlineData(0x4C01, 0x0800, false)]
 	[InlineData(0x4C41, 0x0800, true)]
 	[InlineData(0x4C41, 0x0000, true)]
+	[InlineData(0x4C41, 0x0001, true)]
+	[InlineData(0x4C41, 0x0801, true)]
 	[InlineData(0x4C41, 0x0802, true)]
 	[InlineData(0x4C41, 0x0002, true)]
 	public void LongArithmeticHasExplicitDataOperands(int opcode, int extension, bool divide)
@@ -7031,9 +7035,9 @@ public sealed class M68kInstructionDataflowTests
 		var op = Assert.Single(assembler.GetInstructionStream());
 		Assert.True(op.IsDecoded);
 		var effects = M68kInstructionDataflow.GetEffects(op);
-		bool paired = divide && (extension & 2) != 0;
-		Assert.Equal(paired ? 7 : 3, effects.UsesData);
-		Assert.Equal(paired ? 5 : 1, effects.DefinesData);
+		int outputs = divide ? 1 | (1 << (extension & 7)) : 1;
+		Assert.Equal(outputs | 2, effects.UsesData);
+		Assert.Equal(outputs, effects.DefinesData);
 		Assert.Equal(0, effects.UsesAddress | effects.DefinesAddress);
 		Assert.Equal(M68kMemorySet.None, effects.ReadsMemory | effects.WritesMemory);
 		Assert.Equal(M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend, effects.WritesConditions);
@@ -7048,6 +7052,10 @@ public sealed class M68kInstructionDataflowTests
 	[InlineData(0x4C41, 0x0800, "divs.l\td1,d0")]
 	[InlineData(0x4C7C, 0x0000, "divu.l\t#$00002710,d0")]
 	[InlineData(0x4C7C, 0x0800, "divs.l\t#$00002710,d0")]
+	[InlineData(0x4C41, 0x0001, "divul.l\td1,d1:d0")]
+	[InlineData(0x4C41, 0x0801, "divsl.l\td1,d1:d0")]
+	[InlineData(0x4C7C, 0x0001, "divul.l\t#$00002710,d1:d0")]
+	[InlineData(0x4C7C, 0x0801, "divsl.l\t#$00002710,d1:d0")]
 	public void LongQuotientLeavesD2Available(int opcode, int extension, string mnemonic)
 	{
 		var assembler = new M68kAssembler();
@@ -7059,8 +7067,9 @@ public sealed class M68kInstructionDataflowTests
 		Assert.True(op.IsDecoded);
 		Assert.Equal(immediate ? 8 : 4, op.Length);
 		var effects = M68kInstructionDataflow.GetEffects(op);
-		Assert.Equal(immediate ? 1 : 3, effects.UsesData);
-		Assert.Equal(1, effects.DefinesData);
+		bool pair = (extension & 7) == 1;
+		Assert.Equal(immediate && !pair ? 1 : 3, effects.UsesData);
+		Assert.Equal(pair ? 3 : 1, effects.DefinesData);
 		Assert.True(effects.IsBarrier);
 		Assert.False(effects.CanRemoveWhenOutputsDead);
 		Assert.Contains(mnemonic, assembler.RenderAssembly(M68kCpuTarget.M68020), StringComparison.Ordinal);
@@ -7123,23 +7132,76 @@ public sealed class M68kInstructionDataflowTests
 		if (named) Assert.Equal(assembler.Labels["other"], assembler.Labels["first"]);
 	}
 
+	[Theory]
+	[InlineData(0x0001, 65537, true)]
+	[InlineData(0x0801, 65537, true)]
+	[InlineData(0x0801, -1, false)]
+	[InlineData(0x0801, 0, false)]
+	[InlineData(0x0800, 65537, false)]
+	[InlineData(0x0802, 65537, false)]
+	public void ImmediateDivisorReplacesOnlyAnOverwrittenLiveRegister(int extension, int divisor, bool fold)
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitWord(0x223C); // MOVE.L #divisor,D1
+		assembler.EmitLong(unchecked((uint)divisor));
+		assembler.EmitWord(0x4C41);
+		assembler.EmitWord((ushort)extension);
+		assembler.EmitWord(0xD081); // ADD.L D1,D0
+		assembler.EmitWord(0x4E75);
+		assembler.OptimizeForCpu(M68kCpuTarget.M68020);
+		var op = Assert.Single(assembler.GetInstructionStream().Where(i => i.Opcode is 0x4C41 or 0x4C7C));
+		Assert.Equal(fold ? 0x4C7C : 0x4C41, op.Opcode);
+		Assert.Equal(extension, op.ExtensionWord);
+	}
+
+	[Theory]
+	[InlineData(0xE9C3, 0x0020, 9, 1, "bfextu\td3{0:d0},d0")]
+	[InlineData(0xE9C0, 0x0021, 3, 1, "bfextu\td0{0:d1},d0")]
+	[InlineData(0xE9C0, 0x2021, 3, 4, "bfextu\td0{0:d1},d2")]
+	[InlineData(0xECC0, 0x0021, 3, 1, "bfclr\td0{0:d1}")]
+	[InlineData(0xECC2, 0x0025, 36, 4, "bfclr\td2{0:d5}")]
+	[InlineData(0xE9C0, 0x1000, 1, 2, "bfextu\td0{0:32},d1")]
+	[InlineData(0xE9C0, 0x158A, 1, 2, "bfextu\td0{22:10},d1")]
+	public void RegisterFieldsTrackTheirWidthAndResult(int opcode, int extension, int read, int written, string text)
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitWord((ushort)opcode);
+		assembler.EmitWord((ushort)extension);
+		var op = Assert.Single(assembler.GetInstructionStream());
+		Assert.True(op.IsDecoded);
+		Assert.Equal(4, op.Length);
+		var effects = M68kInstructionDataflow.GetEffects(op);
+		Assert.Equal(read, effects.UsesData);
+		Assert.Equal(written, effects.DefinesData);
+		Assert.Equal(M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend, effects.WritesConditions);
+		Assert.Contains(text, assembler.RenderAssembly(M68kCpuTarget.M68020), StringComparison.Ordinal);
+	}
+
+	[Theory]
+	[InlineData(0xE9C0, 0x0028)] // Reserved bit in a dynamic width
+	[InlineData(0xECC0, 0x1001)] // BFCLR has no destination register field
+	[InlineData(0xECC0, 0x0801)] // Dynamic offset
+	[InlineData(0xECD0, 0x0021)] // Memory field
+	public void UnmodeledFieldsDoNotDecodeAsRegisterOperations(int opcode, int extension) =>
+		Assert.False(M68kAssembler.IsRegisterField((ushort)opcode, (ushort)extension));
+
 	[Fact]
 	public void RendersM68020LongMultiplyAndDivideWithoutLeakingExtensions()
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x4C01); // MULS.L D1,D0
 		assembler.EmitWord(0x0800);
-		assembler.EmitWord(0x4C41); // DIVS.L D1,D2:D0
+		assembler.EmitWord(0x4C41); // DIVSL.L D1,D2:D0
 		assembler.EmitWord(0x0802);
-		assembler.EmitWord(0x4C41); // DIVU.L D1,D2:D0
+		assembler.EmitWord(0x4C41); // DIVUL.L D1,D2:D0
 		assembler.EmitWord(0x0002);
 		assembler.EmitWord(0x4E75); // RTS
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68020);
 
 		Assert.Contains("muls.l\td1,d0", assembly, StringComparison.Ordinal);
-		Assert.Contains("divs.l\td1,d2:d0", assembly, StringComparison.Ordinal);
-		Assert.Contains("divu.l\td1,d2:d0", assembly, StringComparison.Ordinal);
+		Assert.Contains("divsl.l\td1,d2:d0", assembly, StringComparison.Ordinal);
+		Assert.Contains("divul.l\td1,d2:d0", assembly, StringComparison.Ordinal);
 		Assert.DoesNotContain("dc.w\t$0800", assembly, StringComparison.Ordinal);
 		Assert.DoesNotContain("dc.w\t$0802", assembly, StringComparison.Ordinal);
 		Assert.DoesNotContain("dc.w\t$0002", assembly, StringComparison.Ordinal);

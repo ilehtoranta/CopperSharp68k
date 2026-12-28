@@ -642,7 +642,7 @@ internal sealed partial class M68kPeepholeOptimizer
     {
         var load = code[i];
         var copy = code[i + 1];
-        int end = copy.Offset + 2;
+        int end = copy.Offset + copy.Length;
         return load.IsDecoded && load.Kind == M68kInstructionKind.Normal &&
             load.Offset + load.Length == copy.Offset && PlainOperand(copy) && !HasInternalLabel(load) &&
             !_assembler.TryGetInstructionEffects(load.Offset, out _) &&

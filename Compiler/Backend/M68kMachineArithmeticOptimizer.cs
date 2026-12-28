@@ -3,7 +3,6 @@
 - SPDX-License-Identifier: MIT
  */
 
-using System.Collections.Immutable;
 using System.Numerics;
 using System.Reflection.Emit;
 using CopperSharp.Compiler.Metadata;
@@ -33,7 +32,8 @@ internal enum M68kIntegerArithmeticKind
 	SignedWordMultiply,
 	UnsignedWordMultiply,
 	FactoredWordMultiply,
-	LogicalMaskImmediate
+	LogicalMaskImmediate,
+	NativeDivisorRemainder
 }
 
 internal sealed record M68kIntegerArithmeticPlan(
@@ -42,7 +42,8 @@ internal sealed record M68kIntegerArithmeticPlan(
 	int SourceOperand = 0,
 	int WordFactor = 0,
 	int RemainingFactor = 0,
-	bool GuardDivisor = false)
+	bool GuardDivisor = false,
+	bool PreferMask = false)
 {
 	public bool UsesWordDivisor => Kind is
 		M68kIntegerArithmeticKind.SignedRegisterWordDivision or M68kIntegerArithmeticKind.UnsignedRegisterWordDivision or
@@ -55,16 +56,22 @@ internal sealed record M68kIntegerArithmeticPlan(
 /// their lifetimes are visible to the allocator. This pass does not move memory
 /// operations or speculate a division onto a path where it did not execute.
 /// </summary>
-internal static class M68kMachineArithmeticOptimizer
+internal static partial class M68kMachineArithmeticOptimizer
 {
 	public static IReadOnlyDictionary<int, M68kIntegerArithmeticPlan> Run(
 		M68kMachineFunction function, M68kCpuTarget cpu, CompilationModule? module = null,
-		bool narrowOperations = false, bool shareCore = false)
+		bool narrowOperations = false, bool shareCore = false, bool optimizeDivisions = true)
 	{
 		var plans = new Dictionary<int, M68kIntegerArithmeticPlan>();
 		// Pairing is also useful for native long division on 68020 and later.
-		CombineDivisions(function, cpu, module);
+		if (optimizeDivisions)
+		{
+			RecoverRemainders(function, cpu);
+			SimplifyBoundedDivisions(function);
+		}
+		CombineDivisions(function, cpu, module, optimizeDivisions);
 		FoldShiftCountMasks(function);
+		SelectBitPartitions(function, cpu, optimizeDivisions);
 		if (cpu != M68kCpuTarget.M68000 && function.Blocks is [var leaf] && leaf.LoopDepth == 0)
 			ReleaseQuotientScratch(function, leaf, cpu);
 		if (module != null) M68kMachineLoopOptimizer.HoistLoopLoads(function, module);
@@ -72,6 +79,7 @@ internal static class M68kMachineArithmeticOptimizer
 		M68kMachineOptimizer.FoldTerminalProgression(function);
 		var ranges = new M68kIntegerRangeAnalysis(function);
 		ranges.ProveArrayAccesses();
+		M68kKnownBits? known = null;
 		foreach (var block in function.Blocks)
 		{
 			for (var index = 0; index < block.Instructions.Count; index++)
@@ -97,12 +105,27 @@ internal static class M68kMachineArithmeticOptimizer
 						CilStackValueKind.Float32 or CilStackValueKind.Float64 ||
 					function.Values[instruction.Definitions[0]].Width == M68kMachineValueWidth.LongPair)
 					continue;
-				if (instruction.Operation == M68kMachineOperation.Shift && instruction.Immediate is null &&
+				if ((instruction.Operation == M68kMachineOperation.Shift && instruction.Immediate is null ||
+					 instruction.Operation == M68kMachineOperation.ShiftQuotient && instruction.Immediate == 0) &&
 					ranges.Get(right) is { Minimum: >= 0, Maximum: <= 31 })
 				{
 					plans.Add(instruction.Id, new(M68kIntegerArithmeticKind.BoundedShiftCount));
 					continue;
 				}
+				M68kIntegerRangeAnalysis.Bounds? denominator = null;
+				if (instruction.Operation is M68kMachineOperation.Divide or M68kMachineOperation.Remainder)
+				{
+					known ??= new M68kKnownBits(function);
+					denominator = DivisionBounds(known.Get(right), ranges.Get(right), out bool nonzero);
+					// Keep the fast out-of-range path when a short dividend
+					// already avoids a hardware divide for large divisors.
+					if (!optimizeDivisions || cpu == M68kCpuTarget.M68000 &&
+						 ranges.Get(left) is { Minimum: >= -65535, Maximum: <= 65535 })
+						denominator = ranges.Get(right);
+					if (nonzero && !instruction.DivisorKnownNonZero)
+						block.Instructions[index] = instruction = instruction with { DivisorKnownNonZero = true };
+				}
+
 				M68kIntegerArithmeticPlan? plan = null;
 				if (instruction.Operation is M68kMachineOperation.Divide or M68kMachineOperation.Remainder &&
 					ranges.TryGetConstant(right, out var divisor) && divisor != 0)
@@ -111,10 +134,20 @@ internal static class M68kMachineArithmeticOptimizer
 					if (divisor == 1)
 						plan = new(unsigned ? M68kIntegerArithmeticKind.UnsignedPowerOfTwoDivision :
 							M68kIntegerArithmeticKind.SignedPowerOfTwoDivision, divisor);
-					else if (unsigned && BitOperations.IsPow2(unchecked((uint)divisor)))
-						plan = new(M68kIntegerArithmeticKind.UnsignedPowerOfTwoDivision, divisor);
+					else if ((unsigned || optimizeDivisions && divisor > 0 && ranges.Get(left) is { Minimum: >= 0 }) &&
+						BitOperations.IsPow2(unchecked((uint)divisor)))
+					{
+						// A low mask can share a constant or absorb a preceding
+						// extension. Leave the mask visible on combined operands.
+						bool mask = instruction.Operation == M68kMachineOperation.Remainder &&
+							instruction.Definitions.Length == 1 && divisor is > 1 and <= 65536 &&
+							Producer(function, known!, left) is { Uses.Length: 2 };
+						plan = new(M68kIntegerArithmeticKind.UnsignedPowerOfTwoDivision, divisor, PreferMask: mask);
+					}
 					else if (ranges.Get(left) is { } dividend &&
-						CanUseWordDivision(dividend, new(divisor, divisor), unsigned))
+						CanUseWordDivision(dividend, new(divisor, divisor), unsigned) ||
+						optimizeDivisions && cpu == M68kCpuTarget.M68000 && unsigned &&
+						divisor is > 0 and <= ushort.MaxValue && FitsWordQuotient(function, left, divisor, ranges, known!))
 						plan = new(unsigned ? M68kIntegerArithmeticKind.UnsignedWordDivision :
 							M68kIntegerArithmeticKind.SignedWordDivision, divisor);
 					// Prefer a proven single DIVS.W where available. Otherwise
@@ -124,13 +157,13 @@ internal static class M68kMachineArithmeticOptimizer
 						plan = new(M68kIntegerArithmeticKind.SignedPowerOfTwoDivision, divisor);
 				}
 				else if (instruction.Operation is M68kMachineOperation.Divide or M68kMachineOperation.Remainder &&
-					ranges.Get(left) is { } numerator && ranges.Get(right) is { } denominator &&
-					CanUseWordDivision(numerator, denominator, IsUnsigned(instruction)))
+					ranges.Get(left) is { } numerator && denominator is { } bound &&
+					CanUseWordDivision(numerator, bound, IsUnsigned(instruction)))
 					plan = new(IsUnsigned(instruction) ? M68kIntegerArithmeticKind.UnsignedRegisterWordDivision :
 						M68kIntegerArithmeticKind.SignedRegisterWordDivision);
 				else if (instruction.Operation is M68kMachineOperation.Divide or M68kMachineOperation.Remainder &&
 					!ranges.TryGetConstant(right, out _))
-					plan = SelectVariableDivision(cpu, instruction, ranges.Get(left), ranges.Get(right), shareCore);
+					plan = SelectVariableDivision(cpu, instruction, ranges.Get(left), denominator, shareCore);
 				else if (instruction.Operation == M68kMachineOperation.Multiply &&
 					instruction.SourceInstruction?.OpCode != OpCodes.Mul_Ovf &&
 					instruction.SourceInstruction?.OpCode != OpCodes.Mul_Ovf_Un)
@@ -205,7 +238,14 @@ internal static class M68kMachineArithmeticOptimizer
 				bool minimumDivisor = cpu == M68kCpuTarget.M68020 &&
 					plan is { Constant: int.MinValue, Kind: M68kIntegerArithmeticKind.SignedPowerOfTwoDivision } &&
 					(instruction.Definitions.Length == 1 || instruction.Operation == M68kMachineOperation.Remainder);
-				if (plan is null || cpu != M68kCpuTarget.M68000 && !unitDivisor && !minimumDivisor &&
+				// On the 020 a pair of bit-field extractions replaces the
+				// native divide and its immediate. Small low fields can
+				// use a quick mask when the quotient occupies D0.
+				bool unsignedFields = optimizeDivisions && (cpu == M68kCpuTarget.M68020 ||
+					cpu is M68kCpuTarget.M68040 or M68kCpuTarget.M68060 && function.Blocks.Count == 1 &&
+					instruction.Operation == M68kMachineOperation.Remainder) &&
+					plan is { Kind: M68kIntegerArithmeticKind.UnsignedPowerOfTwoDivision };
+				if (plan is null || cpu != M68kCpuTarget.M68000 && !unitDivisor && !minimumDivisor && !unsignedFields &&
 					plan.Kind != M68kIntegerArithmeticKind.ZeroDividend &&
 					(instruction.Definitions.Length == 2 || plan.Kind is M68kIntegerArithmeticKind.SignedPowerOfTwoDivision
 						or M68kIntegerArithmeticKind.FactoredWordMultiply
@@ -232,6 +272,11 @@ internal static class M68kMachineArithmeticOptimizer
 					{
 						M68kIntegerArithmeticKind.FactoredWordMultiply or M68kIntegerArithmeticKind.ShiftSubtractMultiply =>
 							M68kRegisterSet.From(M68kRegister.D2),
+						M68kIntegerArithmeticKind.SignedPowerOfTwoDivision when optimizeDivisions &&
+							cpu == M68kCpuTarget.M68000 && instruction.Definitions.Length == 1 &&
+							Math.Abs((long)plan.Constant) <= 128 &&
+							(instruction.Operation == M68kMachineOperation.Remainder || Math.Abs((long)plan.Constant) > 8) &&
+							IsPrivateOperandCopy(function, right, instruction.Id) => M68kRegisterSet.From(M68kRegister.D1),
 						M68kIntegerArithmeticKind.MixedShortDividend => M68kRegisterSet.From(M68kRegister.D3, M68kRegister.D4),
 						M68kIntegerArithmeticKind.SignedByUnsignedWord => M68kRegisterSet.From(M68kRegister.D4),
 						M68kIntegerArithmeticKind.SignedShortDividend or M68kIntegerArithmeticKind.UnsignedWordDivisor
@@ -241,48 +286,10 @@ internal static class M68kMachineArithmeticOptimizer
 				};
 			}
 		}
+		if (optimizeDivisions) ReuseDivisor(function, cpu, plans, ranges);
 		M68kMachineOptimizer.ScheduleIntegerExpressions(function);
 		M68kMachineIrVerifier.Verify(function);
 		return plans;
-	}
-
-	private static M68kIntegerArithmeticPlan? SelectVariableDivision(
-		M68kCpuTarget cpu, M68kMachineInstruction op,
-		M68kIntegerRangeAnalysis.Bounds? input, M68kIntegerRangeAnalysis.Bounds? divisor, bool shareCore)
-	{
-		bool guard = divisor is not { Minimum: > 0 } and not { Maximum: < 0 };
-		if (input is { Minimum: 0, Maximum: 0 })
-			return new(M68kIntegerArithmeticKind.ZeroDividend, GuardDivisor: guard);
-		if (op.Definitions.Length == 2 && cpu != M68kCpuTarget.M68000) return null;
-		if (cpu is M68kCpuTarget.M68040 or M68kCpuTarget.M68060 || shareCore) return null;
-		bool unsigned = IsUnsigned(op);
-		if (input is { IsUnsignedWord: true } && divisor is { IsUnsignedWord: true })
-		{
-			if (cpu == M68kCpuTarget.M68000 || op.Operation == M68kMachineOperation.Remainder)
-				return new(M68kIntegerArithmeticKind.UnsignedRegisterWordDivision, GuardDivisor: guard);
-		}
-		if (!unsigned && input is { IsSignedWord: true } value && divisor is { IsSignedWord: true } bound)
-		{
-			if (value.Minimum > short.MinValue || bound.Minimum >= 0)
-				return new(M68kIntegerArithmeticKind.SignedRegisterWordDivision, GuardDivisor: guard);
-			if (cpu == M68kCpuTarget.M68000)
-				return new(M68kIntegerArithmeticKind.SignedWordOverflow, GuardDivisor: guard);
-		}
-		if (cpu != M68kCpuTarget.M68000) return null;
-		if (input is { Minimum: 1, Maximum: 1 })
-			return new(unsigned ? M68kIntegerArithmeticKind.UnsignedUnitDividend :
-				M68kIntegerArithmeticKind.SignedUnitDividend, GuardDivisor: guard);
-		if (unsigned && divisor is { IsUnsignedWord: true })
-			return new(M68kIntegerArithmeticKind.UnsignedWordDivisor, GuardDivisor: guard);
-		if (unsigned && input is { IsUnsignedWord: true })
-			return new(M68kIntegerArithmeticKind.UnsignedShortDividend, GuardDivisor: guard);
-		if (!unsigned && input is { Minimum: >= -65535, Maximum: <= 65535 } && divisor is { IsUnsignedWord: true })
-			return new(M68kIntegerArithmeticKind.SignedByUnsignedWord, GuardDivisor: guard);
-		if (!unsigned && input is { Minimum: > short.MinValue, Maximum: <= short.MaxValue })
-			return new(M68kIntegerArithmeticKind.SignedShortDividend, GuardDivisor: guard);
-		if (!unsigned && input is { Minimum: >= -65535, Maximum: <= 65535 })
-			return new(M68kIntegerArithmeticKind.MixedShortDividend, GuardDivisor: guard);
-		return null;
 	}
 
 	private static bool IsPrivateOperandCopy(M68kMachineFunction function, int value, int operationId)
@@ -305,22 +312,6 @@ internal static class M68kMachineArithmeticOptimizer
 	}
 
 	private static bool FitsSignedWord(long value) => value is >= short.MinValue and <= short.MaxValue;
-
-	internal static bool CanUseWordDivision(M68kIntegerRangeAnalysis.Bounds dividend,
-		M68kIntegerRangeAnalysis.Bounds divisor, bool unsigned)
-	{
-		// DIVx.W takes a long dividend but packs the quotient and remainder
-		// into two words. Even a remainder-only use needs a fitting quotient.
-		if (unsigned)
-			return divisor.IsUnsignedWord && divisor.Minimum > 0 && dividend.Minimum >= 0 &&
-				dividend.Maximum / divisor.Minimum <= ushort.MaxValue;
-		if (!divisor.IsSignedWord || divisor.Minimum <= 0 && divisor.Maximum >= 0 ||
-			dividend.Minimum < int.MinValue || dividend.Maximum > int.MaxValue) return false;
-		// The divisor closest to zero maximizes the quotient magnitude.
-		// Use long arithmetic so MinValue / -1 fails the fit test safely.
-		long closest = divisor.Minimum > 0 ? divisor.Minimum : divisor.Maximum;
-		return FitsSignedWord(dividend.Minimum / closest) && FitsSignedWord(dividend.Maximum / closest);
-	}
 
 	private static bool TryFactorWordMultiply(int factor, M68kIntegerRangeAnalysis.Bounds bounds,
 		out int wordFactor, out int remaining)
@@ -392,283 +383,6 @@ internal static class M68kMachineArithmeticOptimizer
 		}
 		if (changed) M68kMachineOptimizer.CleanAfterModuleRewrite(function);
 	}
-
-	// Native DIVx.L can discard the remainder. Release D2 only for an
-	// isolated quotient after pairing so other divisions keep their ABI.
-	private static void ReleaseQuotientScratch(M68kMachineFunction function, M68kMachineBlock block, M68kCpuTarget cpu)
-	{
-		int at = block.Instructions.FindIndex(static i => i.Operation == M68kMachineOperation.Divide);
-		if (at < 0 || block.Instructions[at] is not { Definitions: [var result] } divide ||
-			function.Values[result].Kind != CilStackValueKind.Int32 ||
-			block.Instructions.Any(i => i.Id != divide.Id && i.Operation is
-				M68kMachineOperation.Divide or M68kMachineOperation.Remainder or M68kMachineOperation.Call)) return;
-
-		// On the 040/060 replacing a three-register MOVEM with two
-		// individual saves can increase modeled cost. Keep the existing
-		// allocation if more than one value spans the division.
-		if (cpu != M68kCpuTarget.M68020 && function.PreserveCalleeSavedRegisters)
-		{
-			var before = block.Instructions.Take(at).SelectMany(static i => i.Definitions).ToHashSet();
-			if (block.Instructions.Skip(at + 1).SelectMany(static i => i.Uses)
-				.Where(before.Contains).Distinct().Skip(1).Any()) return;
-		}
-		// D0 is the explicit output and native DIVx.L leaves D1 intact.
-		block.Instructions[at] = divide with { Clobbers = M68kRegisterSet.None };
-	}
-
-	private readonly record struct DivisionKey(int Left, int Right, bool Unsigned);
-
-	private static void CombineDivisions(M68kMachineFunction function, M68kCpuTarget cpu, CompilationModule? module)
-	{
-		if (!function.Blocks.SelectMany(static block => block.Instructions).Where(static i =>
-			i.Operation is M68kMachineOperation.Divide or M68kMachineOperation.Remainder).Skip(1).Any()) return;
-		var definitions = function.Blocks.SelectMany(static block => block.Instructions)
-			.SelectMany(instruction => instruction.Definitions.Select(value => (value, instruction)))
-			.ToDictionary(static pair => pair.value, static pair => pair.instruction);
-		var constants = new Dictionary<(CilStackValueKind, M68kMachineValueWidth, ulong), int>();
-		var frameMemory = module is null ? null : new M68kArithmeticFrameMemory(function, module, definitions);
-		var nextIdentity = -1;
-		var available = new Dictionary<(int Block, DivisionKey Key), (M68kMachineInstruction First, int? Other)>();
-		var blocks = function.Blocks.ToDictionary(b => b.Id);
-		M68kIntegerRangeAnalysis? ranges = null;
-		bool combinedAny = false, registerDivisor = false, combinedExpression = false;
-		foreach (var block in function.Blocks)
-		{
-			// Repeated pure integer expressions share a value number only
-			// within the block. The operation, width, signedness and exact
-			// input versions distinguish truncations and different masks.
-			var expressions = new Dictionary<(M68kMachineOperation Operation, OpCode Code, CilStackValueKind Kind,
-				M68kMachineValueWidth Width, int? Immediate, int X, int? Y), int>();
-			var repeated = new HashSet<int>();
-			var aliases = new Dictionary<int, int>();
-			var memory = new Dictionary<M68kMemoryObject, int>();
-			for (var index = 0; index < block.Instructions.Count; index++)
-			{
-				var instruction = block.Instructions[index];
-				TrackFrameValues(instruction);
-				TrackExpression(instruction);
-				if (instruction.Operation is not (M68kMachineOperation.Divide or M68kMachineOperation.Remainder) ||
-					instruction.Uses is not [var left, var right] ||
-					instruction.Definitions is not [var result] ||
-					function.Values[result].Kind is CilStackValueKind.Float32 or CilStackValueKind.Float64 ||
-					function.Values[result].Width != M68kMachineValueWidth.Long)
-					continue;
-				var key = new DivisionKey(Canonical(left), Canonical(right), IsUnsigned(instruction));
-				var owner = block;
-				if (!available.TryGetValue((block.Id, key), out var previous))
-				{
-					// Only inherit a matching computation on a unique incoming
-					// edge. Never hoist the first divide or speculate a fault.
-					if (function.HasExceptionHandlers || block.LoopDepth != 0 ||
-						block.Predecessors is not [var parent] || blocks[parent].LoopDepth != 0 ||
-						!available.TryGetValue((parent, key), out previous) ||
-						previous.First.Operation == instruction.Operation ||
-						!ProfitablePair(blocks[parent], previous.First, instruction, index))
-					{
-						available.Add((block.Id, key), (instruction, null));
-						continue;
-					}
-					owner = blocks[parent];
-				}
-				var first = previous.First;
-				int reused;
-				if (first.Operation == instruction.Operation)
-				{
-					// Its output is fixed to D0; keep an ordinary SSA copy if it must
-					// survive another operation rather than extending that fixed live range.
-					reused = PreserveResult(owner, first, first.Definitions[0]);
-				}
-				else if (previous.Other is { } saved) reused = saved;
-				else
-				{
-					// The software core returns its remainder in D3; native long
-					// division returns it in D2. Remainder-first pairs keep D0 as
-					// the primary result and preserve their quotient in D2.
-					var secondaryRegister = first.Operation == M68kMachineOperation.Divide && cpu == M68kCpuTarget.M68000
-						? M68kRegister.D3 : M68kRegister.D2;
-					var secondary = function.CreateValue(CilStackValueKind.Int32,
-						M68kMachineValueWidth.Long, M68kRegisterSet.From(secondaryRegister), secondaryRegister);
-					var combined = first with { Definitions = first.Definitions.Add(secondary.Id) };
-					var firstIndex = owner.Instructions.FindIndex(candidate => candidate.Id == first.Id);
-					owner.Instructions[firstIndex] = combined;
-					definitions[secondary.Id] = combined;
-					reused = PreserveResult(owner, combined, secondary.Id);
-					available[(owner.Id, key)] = (combined, reused);
-				}
-				// PreserveResult inserts before the current position, so locate the
-				// consumer again. The operand-evaluation instructions stay in place.
-				index = block.Instructions.FindIndex(candidate => candidate.Id == instruction.Id);
-				block.Instructions[index] = instruction with
-				{
-					Operation = M68kMachineOperation.Copy,
-					Uses = ImmutableArray.Create(reused),
-					Clobbers = M68kRegisterSet.None,
-					MayThrow = false,
-					SourceInstruction = null,
-					ProducesConditionCodes = false
-				};
-				definitions[result] = block.Instructions[index];
-				combinedAny = true;
-				combinedExpression |= repeated.Contains(key.Left) || repeated.Contains(key.Right);
-				registerDivisor |= !constants.ContainsValue(key.Right);
-			}
-
-			bool ProfitablePair(M68kMachineBlock parent, M68kMachineInstruction first, M68kMachineInstruction second, int at)
-			{
-				static bool Barrier(M68kMachineInstruction i) => i.IsSafepoint || i.LogicalCall != null ||
-					i.Operation == M68kMachineOperation.Call;
-				if (parent.Instructions.SkipWhile(i => i.Id != first.Id).Skip(1).Any(Barrier) ||
-					block.Instructions.Take(at).Any(Barrier) ||
-					first.MemoryEffect != M68kMachineMemoryEffect.None || second.MemoryEffect != M68kMachineMemoryEffect.None ||
-					first.IsSafepoint || second.IsSafepoint) return false;
-				ranges ??= new M68kIntegerRangeAnalysis(function);
-				return ranges.Get(first.Uses[0]) is { } dividend && ranges.Get(first.Uses[1]) is { } divisor &&
-					CanUseWordDivision(dividend, divisor, IsUnsigned(first)) &&
-					(divisor.Minimum != divisor.Maximum || !BitOperations.IsPow2((uint)Math.Abs(divisor.Minimum)));
-			}
-
-			int PreserveResult(M68kMachineBlock owner, M68kMachineInstruction producer, int output)
-			{
-				var saved = function.CreateValue(CilStackValueKind.Int32, M68kMachineValueWidth.Long,
-					M68kRegisterSet.DataOrAddress);
-				var copy = function.CreateInstruction(M68kMachineOperation.Copy, producer.IlOffset,
-					uses: [output], definitions: [saved.Id], origin: producer.Origin);
-				var producerIndex = owner.Instructions.FindIndex(candidate => candidate.Id == producer.Id);
-				owner.Instructions.Insert(producerIndex + 1, copy);
-				definitions[saved.Id] = copy;
-				return saved.Id;
-			}
-
-			int Canonical(int value)
-			{
-				var visited = new HashSet<int>();
-				while (value >= 0 && visited.Add(value))
-				{
-					if (aliases.TryGetValue(value, out var alias)) { value = alias; continue; }
-					if (!definitions.TryGetValue(value, out var definition)) break;
-					var kind = function.Values[value];
-					if (definition.Operation == M68kMachineOperation.Constant && definition.ConstantValue is { } constant)
-					{
-						var constantKey = (kind.Kind, kind.Width, constant.Bits);
-						if (!constants.TryGetValue(constantKey, out var identity))
-							constants.Add(constantKey, identity = nextIdentity--);
-						return identity;
-					}
-					if (definition is { Operation: M68kMachineOperation.Copy, Uses: [var source] } &&
-						function.Values[source].Kind == kind.Kind && function.Values[source].Width == kind.Width)
-					{
-						value = source;
-						continue;
-					}
-					break;
-				}
-				return value;
-			}
-
-			void TrackExpression(M68kMachineInstruction i)
-			{
-				if (i.IsSafepoint || i.Operation == M68kMachineOperation.Call ||
-					(i.MemoryEffect & M68kMachineMemoryEffect.Volatile) != 0)
-				{
-					expressions.Clear();
-					return;
-				}
-				if (i is not { Definitions: [var result], SourceInstruction.OpCode: var op,
-						MemoryEffect: M68kMachineMemoryEffect.None, MayThrow: false } ||
-					i.Uses.Length is < 1 or > 2 || !Integer(result) || !i.Uses.All(Integer)) return;
-
-				var type = function.Values[result];
-				var first = function.Values[i.Uses[0]];
-				bool supported = i.Operation switch
-				{
-					M68kMachineOperation.Copy => type.Kind != first.Kind || type.Width != first.Width,
-					M68kMachineOperation.Convert => op == OpCodes.Conv_U1 || op == OpCodes.Conv_I1 ||
-						op == OpCodes.Conv_U2 || op == OpCodes.Conv_I2 || op == OpCodes.Conv_U4 || op == OpCodes.Conv_I4,
-					M68kMachineOperation.Negate => op == OpCodes.Neg,
-					M68kMachineOperation.Not => op == OpCodes.Not,
-					M68kMachineOperation.Shift => op == OpCodes.Shl || op == OpCodes.Shr || op == OpCodes.Shr_Un,
-					M68kMachineOperation.And => op == OpCodes.And,
-					M68kMachineOperation.Or => op == OpCodes.Or,
-					M68kMachineOperation.Xor => op == OpCodes.Xor,
-					M68kMachineOperation.Add => op == OpCodes.Add,
-					M68kMachineOperation.Subtract => op == OpCodes.Sub,
-					M68kMachineOperation.Multiply => op == OpCodes.Mul,
-					_ => false
-				};
-				if (!supported) return;
-				int? rhs = i.Uses.Length == 2 ? Canonical(i.Uses[1]) : null;
-				var key = (i.Operation, op, type.Kind, type.Width, i.Immediate, Canonical(i.Uses[0]), rhs);
-				if (!expressions.TryGetValue(key, out var identity))
-					expressions.Add(key, identity = nextIdentity--);
-				else repeated.Add(identity);
-				aliases[result] = identity;
-
-				bool Integer(int value) => function.Values[value].Kind == CilStackValueKind.Int32 ||
-					CilStackValueLayout.IsSmall(function.Values[value].Kind);
-			}
-
-			void TrackFrameValues(M68kMachineInstruction instruction)
-			{
-				if (instruction.Operation == M68kMachineOperation.Call || instruction.IsSafepoint ||
-					(instruction.MemoryEffect & M68kMachineMemoryEffect.Volatile) != 0)
-				{
-					memory.Clear();
-					return;
-				}
-				var accesses = frameMemory?.AccessesFor(instruction) ??
-					(instruction.ExactMemoryAccesses.IsDefault ? [] : instruction.ExactMemoryAccesses);
-				var reads = accesses.Where(static access => access.Kind == M68kExactMemoryAccessKind.Read).ToArray();
-				var writes = accesses.Where(static access => access.Writes).ToArray();
-				if ((instruction.MemoryEffect & M68kMachineMemoryEffect.Write) != 0 && writes.Length == 0)
-				{
-					memory.Clear();
-					return;
-				}
-				var copied = new List<(M68kMemoryObject Destination, int Identity)>();
-				if (reads is [var read] && writes is [var write] &&
-					IsPrivateFrame(read.Object) && IsPrivateFrame(write.Object) &&
-					read.Object.Size == write.Object.Size && read.Object.Size % 4 == 0 &&
-					instruction.Operation is M68kMachineOperation.AggregateIndirectLoad or
-						M68kMachineOperation.AggregateIndirectStore or M68kMachineOperation.AggregateIndirectCopy or
-						M68kMachineOperation.LocalLoad or M68kMachineOperation.LocalStore or
-						M68kMachineOperation.ArgumentLoad or M68kMachineOperation.ArgumentStore or
-						M68kMachineOperation.AggregateFieldLoad)
-				{
-					for (var offset = 0; offset < read.Object.Size; offset += 4)
-						copied.Add((write.Object with { Offset = write.Object.Offset + offset, Size = 4 },
-							MemoryIdentity(read.Object with { Offset = read.Object.Offset + offset, Size = 4 })));
-				}
-				foreach (var written in writes)
-					foreach (var old in memory.Keys.Where(written.Object.Overlaps).ToArray()) memory.Remove(old);
-				foreach (var copy in copied) memory[copy.Destination] = copy.Identity;
-				if (reads is [var scalarRead] && writes.Length == 0 &&
-					IsPrivateFrame(scalarRead.Object) && instruction.Definitions is [var loaded] &&
-					function.Values[loaded].Width == M68kMachineValueWidth.Long && scalarRead.Object.Size == 4 &&
-					instruction.Operation is M68kMachineOperation.Load or M68kMachineOperation.LocalLoad or
-						M68kMachineOperation.ArgumentLoad)
-					aliases[loaded] = MemoryIdentity(scalarRead.Object);
-				if (writes is [var scalarWrite] && reads.Length == 0 &&
-					IsPrivateFrame(scalarWrite.Object) && scalarWrite.Object.Size == 4 && scalarWrite.ValueId is { } stored)
-					memory[scalarWrite.Object] = Canonical(stored);
-			}
-
-			int MemoryIdentity(M68kMemoryObject location)
-			{
-				if (!memory.TryGetValue(location, out var identity)) memory[location] = identity = nextIdentity--;
-				return identity;
-			}
-		}
-		// Dead fixed-register input copies would otherwise overwrite a live
-		// result and force the allocator to save and restore it.
-		// With a register divisor the extra input constraint can instead
-		// help coalesce D0 with the primary result on the 68000. Repeated
-		// expressions leave additional fixed inputs and must be cleaned.
-		if (combinedAny && (cpu != M68kCpuTarget.M68000 || !registerDivisor || combinedExpression))
-			M68kMachineOptimizer.CleanAfterModuleRewrite(function);
-	}
-
-	private static bool IsPrivateFrame(M68kMemoryObject memory) =>
-		memory.Kind is M68kMemoryObjectKind.FrameSlot or M68kMemoryObjectKind.ArgumentHome && memory.Size > 0;
 
 	private static bool IsUnsigned(M68kMachineInstruction instruction) =>
 		instruction.SourceInstruction?.OpCode == OpCodes.Div_Un || instruction.SourceInstruction?.OpCode == OpCodes.Rem_Un;

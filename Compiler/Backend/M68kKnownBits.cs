@@ -77,13 +77,38 @@ internal sealed class M68kKnownBits
 	private Bits Read(int id, int depth)
 	{
 		if (facts.TryGetValue(id, out var known)) return known;
-		if (depth >= 48 || f.Values[id] is not { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long })
-			return default;
-		if (seeds != null && seeds.TryGetValue(id, out var seed)) return seed;
-		if (inputs != null && inputs.TryGetValue(id, out var phi)) return phi;
+		if (depth >= 48) return default;
+		var value = f.Values[id];
+		uint mask = uint.MaxValue;
+		if (value is not { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long })
+		{
+			if (value.IsGcReference || f.ManagedByrefTypes.ContainsKey(id)) return default;
+			mask = value.Kind switch
+			{
+				CilStackValueKind.SignedByte or CilStackValueKind.UnsignedByte => byte.MaxValue,
+				CilStackValueKind.SignedWord or CilStackValueKind.UnsignedWord => ushort.MaxValue,
+				CilStackValueKind.Int32 => uint.MaxValue,
+				_ => 0u
+			};
+			mask &= value.Width switch
+			{
+				M68kMachineValueWidth.Byte => byte.MaxValue,
+				M68kMachineValueWidth.Word => ushort.MaxValue,
+				M68kMachineValueWidth.Long => uint.MaxValue,
+				_ => 0u
+			};
+			if (mask == 0) return default;
+		}
+		if (seeds != null && seeds.TryGetValue(id, out var seed)) return Retain(seed, mask);
+		if (inputs != null && inputs.TryGetValue(id, out var phi)) return Retain(phi, mask);
 		facts[id] = default;
-		return facts[id] = Compute(id, depth + 1);
+		return facts[id] = Retain(Compute(id, depth + 1), mask);
 	}
+
+	// Narrow operations may defer extension. Only propagate facts
+	// about the bits present before and after the conversion.
+	private static Bits Retain(Bits value, uint mask) =>
+		value == Pending || mask == uint.MaxValue ? value : new(value.Zero & mask, value.One & mask);
 
 	private Bits Compute(int id, int depth)
 	{
@@ -128,7 +153,15 @@ internal sealed class M68kKnownBits
 			op.SpillSlotIndex == null && op.LogicalCall == null && op.Clobbers.IsEmpty &&
 			(op.MemoryEffect & M68kMachineMemoryEffect.Read) == 0)
 			return Read(input, depth);
-		if (!M68kMachineOptimizer.IsPlainInteger(f, op)) return default;
+		if (op is { Operation: Op.Convert, Uses: [var source], MayThrow: false,
+			SourceInstruction.OpCode: var conversion })
+		{
+			uint mask = conversion == OpCodes.Conv_U1 || conversion == OpCodes.Conv_I1 ? byte.MaxValue :
+				conversion == OpCodes.Conv_U2 || conversion == OpCodes.Conv_I2 ? ushort.MaxValue :
+				conversion == OpCodes.Conv_U4 || conversion == OpCodes.Conv_I4 ? uint.MaxValue : 0u;
+			if (mask != 0) return Retain(Read(source, depth), mask);
+		}
+		if (!M68kMachineOptimizer.IsPlainInteger(f, op, allowNarrow: true)) return default;
 		if (op.Operation == Op.Constant && op.ConstantValue is { } literal)
 		{
 			uint value = unchecked((uint)literal.Bits);
@@ -159,7 +192,9 @@ internal sealed class M68kKnownBits
 	}
 
 	private bool Scalar(int id) => f.Values[id] is
-		{ Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long, IsGcReference: false };
+		{ Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long, IsGcReference: false } ||
+		f.Values[id] is { Kind: CilStackValueKind.SignedByte or CilStackValueKind.UnsignedByte or
+			CilStackValueKind.SignedWord or CilStackValueKind.UnsignedWord, IsGcReference: false };
 
 	private static int Precision(Bits a, Bits b) =>
 		BitOperations.TrailingZeroCount(~(a.Zero | a.One)) + BitOperations.TrailingZeroCount(~b.Zero);

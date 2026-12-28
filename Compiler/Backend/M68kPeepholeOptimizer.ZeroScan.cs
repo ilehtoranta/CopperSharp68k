@@ -119,11 +119,12 @@ internal sealed partial class M68kPeepholeOptimizer
         int shift = width == 2 ? 0xE280 : 0xE480;
         int end = code[i + 8].Offset;
         bool native = _cpu != M68kCpuTarget.M68000 && first.Opcode == (0x7200 | width) &&
-            second.Opcode == 0x4C41 && second.ExtensionWord is 0x0800 or 0x0802;
+            second.Opcode == 0x4C41 && second.ExtensionWord is 0x0800 or 0x0801 or 0x0802;
         if (native)
         {
-            // DIVS.L D1,D2:D0 also writes the remainder.
-            if (!flow.TryGetFacts(second.Offset, out var result) || (result.LiveDataAfter & (second.ExtensionWord == 0x0800 ? 2 : 6)) != 0 ||
+            // DIVSL.L D1,Dr:D0 can also write a live remainder.
+            int discarded = second.ExtensionWord == 0x0802 ? 6 : 2;
+            if (!flow.TryGetFacts(second.Offset, out var result) || (result.LiveDataAfter & discarded) != 0 ||
                 result.LiveConditionsAfter != M68kConditionCodeSet.None) return false;
         }
         else

@@ -215,16 +215,57 @@ internal sealed partial class M68kPeepholeOptimizer
 					setup != index) return false;
 				next = read;
 			}
-			else if (next.Opcode != load.Opcode || next.Length != load.Length ||
+			else if ((next.Opcode & 0xF1FF) != (load.Opcode & 0xF1FF) || next.Length != load.Length ||
 				next.Length == 4 && next.ExtensionWord != load.ExtensionWord) return false;
 
 			int end = next.Offset + next.Length;
 			if (next.Offset == branch.Offset + branch.Length && end == target && branch.Length == 2 ||
 				_assembler.HasRequestedAlignmentInRange(next.Offset, end) || RisksLoopPadding(end, next.Length))
 				return false;
+			// A zero comparison may leave the guarded value in a
+			// different register. Load directly into the reload's
+			// destination only if both old values die on both edges.
+			int source = load.Opcode >> 9 & 7, destination = next.Opcode >> 9 & 7;
+			bool compact = source != destination && load.Length == 4 && load.ExtensionWord == 0;
+			int storeAt = -1;
+			if (source != destination)
+			{
+				if (compact && (HasInternalLabel(load) ||
+						_assembler.HasRequestedAlignmentInRange(load.Offset, branch.Offset) ||
+						RisksLoopPadding(branch.Offset, 2)) ||
+					!flow.TryGetFacts(load.Offset, out var facts) ||
+					(facts.LiveDataAfter & (1 << source | 1 << destination)) != 0) return false;
+				if (compact) storeAt = FindStackStore();
+				_buffer.WriteWord(load.Offset, (compact ? 0x2017 : load.Opcode & 0xF1FF) | destination << 9);
+			}
 			MoveLabelsToOffset(next.Offset, end, end);
 			_buffer.RemoveBytes(next.Offset, next.Length);
+			// Encode the new load in its shortest form in the same rewrite.
+			if (compact) _buffer.RemoveBytes(load.Offset + 2, 2);
+			if (storeAt >= 0)
+			{
+				_buffer.WriteWord(storeAt, 0x2E80 | (_buffer.ReadWord(storeAt) & 7));
+				_buffer.RemoveBytes(storeAt + 2, 2);
+			}
 			return true;
+		}
+
+		// Compact the matching store as well so the branch that
+		// skips the reload also benefits in bounded mode.
+		int FindStackStore()
+		{
+			for (int j = i - 1; j >= 0 && j >= i - 8; j--)
+			{
+				var store = code[j];
+				if (store.Kind != M68kInstructionKind.Normal ||
+					store.Offset + store.Length != code[j + 1].Offset ||
+					!flow.TryGetFacts(store.Offset, out var before) ||
+					(before.Effects.DefinesAddress & 0x80) != 0) break;
+				if (store.Length == 4 && (store.Opcode & 0xFFF8) == 0x2F40 && store.ExtensionWord == 0)
+					return PlainFrameAccess(store) && !HasInternalLabel(store) &&
+						!_assembler.HasRequestedAlignmentInRange(store.Offset, load.Offset) ? store.Offset : -1;
+			}
+			return -1;
 		}
 
 		static bool FrameRead(M68kEmittedInstruction op) =>

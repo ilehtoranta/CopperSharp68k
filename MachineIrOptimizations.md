@@ -767,6 +767,66 @@ Each test checks its target's code size and cycles independently.
 | 68040 | 502 → 430 | 34 → 16 | 78 → 70 | 132 → 96 | 40 → 32 |
 | 68060 | 502 → 430 | 34 → 16 | 78 → 70 | 132 → 96 | 40 → 32 |
 
+## Bounded division, packed integers and terminal counters
+
+For a 32-bit quotient `q = x / y`, both `x - q * y` and `x - y * q`
+can use the remainder of the original divide. The proof checks the
+operand versions, signedness and uses of the product. Evaluation of the
+operands and the first fault stay in place. A preceding successful divide in the block
+by the same value proves that a later divisor is nonzero. When the divisor
+is strictly larger in magnitude than the dividend, the quotient is zero
+and the remainder is the dividend. Input loads, calls and possible faults
+still execute.
+
+On the 68000, a range proof on the high word can select a single
+`DIVU.W`. This also works when a decimal conversion carries the preceding
+remainder into the next limb. On later CPUs, an isolated register divisor
+can double as the remainder destination. The assembly listing uses
+`DIVSL.L` or `DIVUL.L` for the two-result form with a 32-bit dividend
+([Motorola programmer’s reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf#page=196)).
+The allocator compares candidates against the original allocation and
+rejects additional callee saves, spills, reloads or spill-frame growth.
+
+An unsigned divisor of the form `1u << k` cannot be zero. The quotient
+and remainder partition the high and low bits of the dividend. The
+68000 uses shifts and masks. The 68020, 68040 and 68060 can use register
+bit fields with a dynamic width. A width field of zero represents 32
+bits, including when the masked shift count is zero
+([Motorola bit-field reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf#page=140)).
+The backend tracks both register inputs, including the width register.
+For packed arithmetic, known low bits survive narrowing. Consecutive
+AND masks retain their intersection in either order. The peephole pass
+checks live flags before folding a register transfer or a partial write.
+
+When only the counter or its previous value survives a loop, the
+optimizer proves termination and checks that the last step cannot wrap.
+It keeps the empty-loop result separate. Calls, observable stores and
+possible faults prevent removal. An isolated comparison with zero can
+use a test without allocating the zero literal. Compound comparisons
+and loop guards retain their specialized lowering. A near tail jump can
+use a short branch when its target and layout are stable. On the 68040
+and 68060 a pair of unconditional frame saves uses `MOVEM`, with the
+same register order used for exception restoration.
+
+The table compares bounded output with revision `4c08e4ad5`. Each cell
+contains code bytes and Copper68k cycles for inputs 7 and 13, before
+and after optimization. `RecoveredPair` combines the quotient and the
+reconstructed remainder. `DynamicPair` uses a variable power of two.
+`DecimalPair` divides four consecutive 16-bit limbs by 10,000. `DeadSum`
+returns the original argument after an unused accumulation.
+
+| CPU | RecoveredPair | DynamicPair | DecimalPair | DeadSum |
+| --- | ---: | ---: | ---: | ---: |
+| 68000 | 512 / 620 → 474 / 414 | 508 / 524 → 38 / 190 | 344 / 1,852 → 164 / 1,038 | 60 / 862 → 12 / 52 |
+| 68020 | 444 / 102 → 392 / 64 | 436 / 77 → 36 / 34 | 218 / 382 → 138 / 272 | 58 / 186 → 12 / 11 |
+| 68040 | 448 / 21 → 392 / 11 | 436 / 20 → 36 / 14 | 218 / 71 → 130 / 47 | 58 / 111 → 12 / 4 |
+| 68060 | 448 / 21 → 392 / 11 | 436 / 20 → 36 / 14 | 218 / 71 → 130 / 47 | 58 / 111 → 12 / 4 |
+
+For `DecimalPair` on the 68000, the four spills and five reloads disappear
+and the saved-register area shrinks from 24 to 16 bytes. The regression
+tests keep separate code-size and cycle limits for each CPU, including
+the zero-divisor and signed boundary cases.
+
 ## Multiple accumulators, normalized returns and known bits
 
 For a loop with two accumulators feeding a final reduction, the allocator

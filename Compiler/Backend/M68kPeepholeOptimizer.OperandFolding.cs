@@ -353,6 +353,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryCopyMaskedValue(code, i, flow) ||
                 TryMaskInPlace(code, i, flow) ||
                 TryUseWordQuotient(code, i, flow) ||
+                TryJoinWords(code, i, flow) ||
                 TryPackWordPair(code, i, flow) ||
                 TryDropSplitSwap(code, i, flow) ||
                 TryNarrowMaskResult(code, i, flow) ||
@@ -1597,10 +1598,10 @@ internal sealed partial class M68kPeepholeOptimizer
     {
         // Absolute short and MOVEA.W sign-extend the same 16 bits. Retain
         // the memory width and destination, including a self-overwriting base.
-        MoveLabelsToOffset(read.Offset, read.Offset + 2, address.Offset);
+        MoveLabelsToOffset(read.Offset, read.Offset + read.Length, address.Offset);
         _buffer.WriteWord(address.Offset, (read.Opcode & 0xFFC0) | 0x38);
         _buffer.WriteWord(address.Offset + 2, address.Length == 4 ? address.ExtensionWord : (ushort)address.ExtensionLong);
-        _buffer.RemoveBytes(address.Offset + 4, address.Length - 2);
+        _buffer.RemoveBytes(address.Offset + 4, address.Length + read.Length - 4);
     }
 
     // Constant materialization may straddle an IL marker. Preserve the

@@ -205,11 +205,12 @@ internal sealed partial class M68kPeepholeOptimizer
                 !flow.TryGetFacts(last.Offset, out var facts)) break;
             if (size != finalSize)
             {
-                // Earlier narrowing can leave a word operation before a
-                // long one. Extend the first mask with identity bits.
-                if (size != 1 || finalSize != 2 || kind == 0x600 || other == 0x600) break;
-                left = kind == 0x200 ? left | 0xFFFF0000u : left & 0xFFFF;
-                mask = uint.MaxValue;
+                // A narrower logical operation leaves higher bits alone.
+                // Extend its mask with the identity for those bits before
+                // combining at the final width, including byte to word.
+                if (size > finalSize || kind == 0x600 || other == 0x600) break;
+                left = kind == 0x200 ? left | ~firstMask : left & firstMask;
+                mask = finalSize == 1 ? ushort.MaxValue : uint.MaxValue;
                 size = finalSize;
             }
 

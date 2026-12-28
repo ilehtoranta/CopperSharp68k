@@ -120,7 +120,8 @@ internal static partial class M68kMachineOptimizer
 		UnswitchGuardedLoop(function, statistics);
 		bool fastMultiply = cpu is M68kCpuTarget.M68040 or M68kCpuTarget.M68060;
 		var foldedCount = FoldGuardedCount(function, statistics, fastMultiply) ||
-			FoldCountedReturn(function, statistics, fastMultiply: fastMultiply);
+			FoldCountedReturn(function, statistics, fastMultiply: fastMultiply) ||
+			FoldTerminalCounter(function, statistics);
 		var packedProducts = FoldPackedWordProducts(function);
 		if (foldedCount) ExposeUnusedCounterCopies(function);
 		if (statistics.LoopInstructionsHoisted != 0 || packedProducts || foldedCount)
@@ -940,6 +941,15 @@ internal static partial class M68kMachineOptimizer
 			region.TryBlockIds.Contains(blockId) ||
 			region.HandlerBlockIds.Contains(blockId));
 
+	internal static void CleanAfterDivisionFold(M68kMachineFunction function)
+	{
+		var statistics = new MutableStatistics();
+		SimplifyCopiesAndPhis(function, statistics);
+		FoldConstantsAndIdentities(function, statistics);
+		SimplifyCopiesAndPhis(function, statistics);
+		CleanAfterModuleRewrite(function);
+	}
+
 	internal static void CleanAfterModuleRewrite(M68kMachineFunction function)
 	{
 		RemoveDeadInstructions(function, new MutableStatistics());
@@ -1409,8 +1419,19 @@ internal static partial class M68kMachineOptimizer
 		return true;
 	}
 
+	// Promoted assignments have no frame home. Keep their source
+	// provenance for loop recognition, but do not root an unused SSA
+	// copy (or the computations feeding it) in dead code elimination.
+	private static bool IsPromotedAssignment(M68kMachineInstruction instruction) =>
+		instruction is { Operation: M68kMachineOperation.Copy, Uses.Length: 1, Definitions.Length: 1,
+			ArgumentIndex: null, SpillSlotIndex: null, LogicalCall: null, Clobbers.IsEmpty: true,
+			MemoryEffect: M68kMachineMemoryEffect.Write, ExactMemoryAccesses.IsDefaultOrEmpty: true,
+			SourceInstruction: { IsVolatile: false, OpCode: var op } } &&
+		((op.Value >= OpCodes.Stloc_0.Value && op.Value <= OpCodes.Stloc_3.Value) ||
+		 op == OpCodes.Stloc || op == OpCodes.Stloc_S || op == OpCodes.Starg || op == OpCodes.Starg_S);
+
 	private static bool IsDeadRemovable(M68kMachineInstruction instruction) =>
-		instruction.MemoryEffect == M68kMachineMemoryEffect.None &&
+		(instruction.MemoryEffect == M68kMachineMemoryEffect.None || IsPromotedAssignment(instruction)) &&
 		!instruction.IsSafepoint &&
 		!instruction.MayThrow &&
 		!instruction.ProducesConditionCodes &&
@@ -1453,7 +1474,7 @@ internal static partial class M68kMachineOptimizer
 			MemorySize = 0
 		};
 
-	private static M68kMachineInstruction AsCopy(
+	internal static M68kMachineInstruction AsCopy(
 		M68kMachineInstruction instruction,
 		int source) =>
 		instruction with

@@ -108,6 +108,217 @@ internal static partial class M68kMachineOptimizer
 			};
 	}
 
+	// A proven finite counter can remain after propagation removes the
+	// work it controlled. Keep the preheader and exit, including any
+	// effects there. Only bypass a pure two-block loop with a counter
+	// and optionally a copy of its last value.
+	private static bool FoldTerminalCounter(M68kMachineFunction f, MutableStatistics stats)
+	{
+		if (f.Blocks is not [var entry, var body, var head, var exit] || !CanFoldCount(f) ||
+			entry.Id != f.EntryBlockId || entry.Predecessors.Count != 0 ||
+			entry.Successors is not [var first] || first != head.Id ||
+			entry.Instructions.LastOrDefault() is not { Operation: Op.Branch } jump ||
+			body.Predecessors is not [var from] || from != head.Id ||
+			body.Successors is not [var next] || next != head.Id ||
+			head.Phis.Count is not (1 or 2) ||
+			head.Successors is not [var taken, var other] || taken != body.Id || other != exit.Id ||
+			head.Instructions.LastOrDefault() is not { Operation: Op.ConditionalBranch, BranchCondition: null,
+				Uses: [var test, var bound], SourceInstruction.OpCode: var branch } condition ||
+			exit.Predecessors is not [var prior] || prior != head.Id || exit.Successors.Count != 0 ||
+			exit.Instructions.LastOrDefault() is not { Operation: Op.Return } ret ||
+			!PlainBranch(jump) || !PlainBranch(condition))
+			return false;
+
+		bool up = branch == OpCodes.Blt || branch == OpCodes.Blt_S ||
+			branch == OpCodes.Blt_Un || branch == OpCodes.Blt_Un_S;
+		bool down = branch == OpCodes.Bgt || branch == OpCodes.Bgt_S ||
+			branch == OpCodes.Bgt_Un || branch == OpCodes.Bgt_Un_S;
+		bool unequal = branch == OpCodes.Bne_Un || branch == OpCodes.Bne_Un_S;
+		bool unsigned = unequal || branch == OpCodes.Blt_Un || branch == OpCodes.Blt_Un_S ||
+			branch == OpCodes.Bgt_Un || branch == OpCodes.Bgt_Un_S;
+		if (!up && !down && !unequal || !Int32(test) || !Int32(bound)) return false;
+
+		var aliases = new Dictionary<int, int>();
+		foreach (var phi in body.Phis.Concat(exit.Phis))
+		{
+			if (phi.Inputs.Count != 1 || !phi.Inputs.TryGetValue(head.Id, out int id) ||
+				!Int32(id) || !Int32(phi.Definition)) return false;
+			aliases[phi.Definition] = id;
+		}
+		var dependent = head.Phis.Select(p => p.Definition).ToHashSet();
+		foreach (var op in head.Instructions.SkipLast(1))
+		{
+			if (!Pure(op)) return false;
+			if (op.Uses.Any(dependent.Contains)) dependent.UnionWith(op.Definitions);
+		}
+		int index = Root(test);
+		if (dependent.Contains(bound) || head.Phis.Find(p => p.Definition == index) is not { } counter ||
+			!Inputs(counter, out int seed, out int back)) return false;
+		foreach (var op in body.Instructions)
+		{
+			if (op.Operation == Op.Branch && op == body.Instructions[^1] && PlainBranch(op)) continue;
+			if (!Pure(op)) return false;
+		}
+		int update = Root(back);
+		if (body.Instructions.Find(op => op.Definitions is [var d] && d == update) is not
+			{ Uses: [var left, var right], Operation: var arithmetic } ||
+			arithmetic != (down ? Op.Subtract : Op.Add) || !Int32(update) ||
+			Root(left) != index || !Int32(right)) return false;
+
+		var ranges = new M68kIntegerRangeAnalysis(f);
+		if (!ranges.TryGetConstant(right, out int step) || step <= 0 ||
+			unequal && (step != 1 || !ranges.TryGetConstant(seed, out int origin) || origin != 0))
+			return false;
+		// With unit stride a strict comparison always reaches its limit.
+		// Larger steps can skip it and wrap back into the loop.
+		var limit = ranges.Get(bound);
+		if (step > 1 && (limit is not { } edge || unsigned && edge.Minimum < 0 ||
+			up && edge.Maximum + step - 1 > (unsigned ? uint.MaxValue : int.MaxValue) ||
+			down && edge.Minimum - step + 1 < (unsigned ? 0 : int.MinValue))) return false;
+
+		// If another phi carries the old counter to the exit, its entry
+		// value is the result on a zero-trip path. No other recurrence
+		// or exit computation may be dropped.
+		int empty = seed;
+		var priorValue = head.Phis.Find(p => p != counter);
+		bool previous = priorValue != null;
+		if (previous && (!Inputs(priorValue!, out empty, out int carried) || Root(carried) != index))
+			return false;
+		bool live = previous || exit.Phis.Count != 0 || exit.Instructions.Any(op => op.Uses.Any(dependent.Contains));
+		bool guarded = false;
+		int? literal = null;
+		int result = bound;
+		if (live)
+		{
+			if (ret.Uses is not [var output] || !Int32(output) ||
+				exit.Instructions.SkipLast(1).Any(op => op.Operation != Op.Copy || !Pure(op)) ||
+				Root(output) != (priorValue?.Definition ?? index)) return false;
+			if (ranges.TryGetConstant(seed, out int start) && ranges.TryGetConstant(bound, out int end))
+			{
+				long a = unsigned ? unchecked((uint)start) : start;
+				long b = unsigned ? unchecked((uint)end) : end;
+				long distance = Math.Max(0, down ? a - b : b - a);
+				if (distance == 0) result = empty;
+				else
+				{
+					long trips = (distance + step - 1) / step;
+					long delta = (trips - (previous ? 1 : 0)) * step;
+					literal = unchecked((int)(down ? a - delta : a + delta));
+				}
+			}
+			else
+			{
+				if (step != 1) return false;
+				guarded = previous || !(unequal || up && ranges.TryGetConstant(seed, out int initial) &&
+					initial == 0 && (unsigned || limit is { Minimum: >= 0 }));
+			}
+		}
+
+		int before = f.Blocks.Sum(b => b.Instructions.Count);
+		stats.PhisRemoved += f.Blocks.Sum(b => b.Phis.Count);
+		entry.Instructions.RemoveAt(entry.Instructions.Count - 1);
+		entry.Instructions.AddRange(head.Instructions.SkipLast(1).Where(op => !op.Definitions.Any(dependent.Contains)));
+		if (guarded)
+		{
+			// Execute the original entry comparison once. On a taken
+			// edge the loop reaches the bound exactly, so the preceding
+			// value is one step back from it.
+			f.RemoveBlocks(new HashSet<int> { head.Id });
+			stats.BlocksRemoved++;
+			body.Phis.Clear();
+			body.Instructions.Clear();
+			exit.Phis.Clear();
+			exit.Instructions.Clear();
+			f.AddEdge(entry, exit);
+			f.AddEdge(entry, body);
+			// A zero comparison needs no register for the zero operand.
+			// Branch over the update, keeping the return path shared.
+			bool testLimit = !down && ranges.TryGetConstant(seed, out int fromValue) && fromValue == 0;
+			bool testSeed = down && ranges.TryGetConstant(bound, out int toValue) && toValue == 0;
+			var (skip, opcode) = (testLimit || testSeed, unsigned, down) switch
+			{
+				(true, true, _) => (M68kCondition.Equal, OpCodes.Brfalse),
+				(true, false, _) or (false, false, true) => (M68kCondition.LessOrEqual, OpCodes.Ble),
+				(false, true, true) => (M68kCondition.LowerOrSame, OpCodes.Ble_Un),
+				(false, true, false) => (M68kCondition.CarryClear, OpCodes.Bge_Un),
+				_ => (M68kCondition.GreaterOrEqual, OpCodes.Bge)
+			};
+			entry.Instructions.Add(condition with
+			{
+				Uses = testLimit || testSeed ? [testLimit ? bound : seed] : [seed, bound],
+				BranchCondition = new(testLimit || testSeed ?
+					M68kMachineConditionSourceKind.Test : M68kMachineConditionSourceKind.Compare, skip),
+				SourceInstruction = condition.SourceInstruction with { OpCode = opcode, Operand = exit.StartIlOffset }
+			});
+			f.AddEdge(body, exit);
+			if (testSeed) result = Number(body, previous ? 1 : 0);
+			else if (previous)
+			{
+				int one = Number(body, 1);
+				result = NewData();
+				body.Instructions.Add(f.CreateInstruction(down ? Op.Add : Op.Subtract,
+					condition.IlOffset, [bound, one], [result], sourceInstruction: new CilInstruction(
+						condition.IlOffset, down ? OpCodes.Add : OpCodes.Sub, null, condition.IlOffset)));
+			}
+			int selected = NewData();
+			exit.Phis.Add(new M68kMachinePhi(selected, new Dictionary<int, int>
+			{
+				[entry.Id] = empty,
+				[body.Id] = result
+			}));
+			exit.Instructions.Add(ret with { Uses = [selected] });
+		}
+		else
+		{
+			if (live)
+			{
+				if (literal.HasValue) result = Number(entry, literal.Value);
+				entry.Instructions.Add(ret with { Uses = [result] });
+			}
+			else entry.Instructions.AddRange(exit.Instructions);
+			f.RemoveBlocks(new HashSet<int> { body.Id, head.Id, exit.Id });
+			stats.BlocksRemoved += 3;
+			stats.BranchesFolded++;
+		}
+		stats.InstructionsRemoved += before - f.Blocks.Sum(b => b.Instructions.Count);
+		return true;
+
+		bool Inputs(M68kMachinePhi phi, out int start, out int update)
+		{
+			start = update = 0;
+			return phi.Inputs.Count == 2 && phi.Inputs.TryGetValue(entry.Id, out start) &&
+				phi.Inputs.TryGetValue(body.Id, out update) && Int32(phi.Definition) && Int32(start) && Int32(update);
+		}
+		int NewData() => f.CreateValue(CilStackValueKind.Int32, M68kMachineValueWidth.Long, M68kRegisterSet.Data).Id;
+		int Number(M68kMachineBlock block, int value)
+		{
+			int id = NewData();
+			block.Instructions.Add(AsConstant(f.CreateInstruction(Op.Constant, condition.IlOffset, definitions: [id]),
+				M68kMachineConstant.Int32(value)));
+			return id;
+		}
+		bool Pure(M68kMachineInstruction op)
+		{
+			if (!IsDeadRemovable(op) || !op.Clobbers.IsEmpty || op.SourceInstruction?.IsVolatile == true ||
+				op.LogicalCall != null || !op.ExactMemoryAccesses.IsDefaultOrEmpty ||
+				op.Definitions is not [var id] || op.Operation is not
+				(Op.Constant or Op.Copy or Op.Convert or Op.And or Op.Or or Op.Xor or Op.Add or Op.Subtract)) return false;
+			if (op.Operation == Op.Copy && op.Uses is [var input] && Int32(id) && Int32(input)) aliases[id] = input;
+			return true;
+		}
+		int Root(int id)
+		{
+			while (aliases.TryGetValue(id, out int input)) id = input;
+			return id;
+		}
+		bool Int32(int id) => f.Values[id] is { Kind: CilStackValueKind.Int32,
+			Width: M68kMachineValueWidth.Long, IsGcReference: false, PrecoloredRegister: null };
+		static bool PlainBranch(M68kMachineInstruction op) => !op.MayThrow && !op.IsSafepoint &&
+			!op.ProducesConditionCodes && !op.ConsumesConditionCodes && !op.RequiresLiveCallerFrame &&
+			!op.TransportsManagedByrefOwner && op.LogicalCall == null && op.Clobbers.IsEmpty &&
+			op.MemoryEffect == M68kMachineMemoryEffect.None && op.ExactMemoryAccesses.IsDefaultOrEmpty;
+	}
+
 	// A straight-line loop that overwrites its only live result needs
 	// at most the last iteration. For i in [0,n) the final index is
 	// n-1. Retain the seed on the empty path, including any result test.

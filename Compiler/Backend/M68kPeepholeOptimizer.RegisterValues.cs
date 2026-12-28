@@ -28,7 +28,7 @@ internal sealed partial class M68kPeepholeOptimizer
             int size = word >> 6 & 3;
             if (size > 1) return false;
             width = 1 << size;
-            if ((word & 0xFF38) is 0x0000 or 0x0200 or 0x0400 or 0x0600 or 0x0A00 ||
+            if ((word & 0xFF38) is 0x0000 or 0x0200 or 0x0400 or 0x0600 or 0x0A00 or 0x4200 ||
                 (word & 0xF138) == 0xB100 || (word & 0xF038) == 0x5000) reg = word & 7;
             else if ((word & 0xF138) is not (0xD000 or 0x9000 or 0x8000 or 0xC000)) return false;
         }
@@ -68,6 +68,11 @@ internal sealed partial class M68kPeepholeOptimizer
                 uint written = WidthMask(DataMoveWidth(w));
                 if ((w & 63) == reg && (remaining & written) != 0) return false;
                 remaining &= ~written;
+                if (remaining == 0) return true;
+            }
+            else if ((w & 0xFF3F) == (0x4200 | reg) && (w & 0xC0) != 0xC0)
+            {
+                remaining &= ~WidthMask(1 << (w >> 6 & 3));
                 if (remaining == 0) return true;
             }
             else if ((f.Effects.UsesData & bit) != 0) return false;

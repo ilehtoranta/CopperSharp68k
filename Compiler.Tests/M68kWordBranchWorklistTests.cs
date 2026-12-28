@@ -125,6 +125,52 @@ public sealed class M68kWordBranchWorklistTests
 		Assert.Equal(0x6102, BinaryPrimitives.ReadUInt16BigEndian(linked.Bytes.AsSpan(4)));
 	}
 
+	[Theory]
+	[InlineData("method:callee", 2, false, 0x6002)]
+	[InlineData("method:callee", 126, false, 0x607E)]
+	[InlineData("method:callee", 128, false, 0x6000)]
+	// A branch to the following instruction disappears entirely.
+	[InlineData("method:callee", 0, false, 0x4E75)]
+	[InlineData("method:callee", 2, true, 0x6000)]
+	[InlineData("method:callee:BB0002", 2, false, 0x6000)]
+	[InlineData("method:callee:IL_0004", 2, false, 0x6000)]
+	public void NearbyMethodTailJumpsRespectShortDisplacementsAndLayout(string target,
+		int gap, bool alignNext, int opcode)
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitJmp(target, external: false);
+		for (int i = 0; i < gap; i += 2) assembler.EmitWord(0x4E71);
+		assembler.Mark(target);
+		assembler.EmitWord(0x4E75);
+		if (alignNext)
+		{
+			assembler.Mark("next");
+			assembler.RequestLongAlignment("next");
+			assembler.EmitWord(0x4E75);
+		}
+
+		var code = assembler.Link(0x10000, Imports).Bytes;
+		Assert.Equal(opcode, BinaryPrimitives.ReadUInt16BigEndian(code));
+		if (opcode == 0x6000)
+			Assert.Equal(gap + 2, BinaryPrimitives.ReadInt16BigEndian(code.AsSpan(2)));
+		if (gap == 0) Assert.Equal(2, code.Length);
+		if (alignNext) Assert.Equal(0, (code.Length - 2) % 4);
+	}
+
+	[Fact]
+	public void BackwardMethodTailJumpCanReachTheNegativeShortLimit()
+	{
+		var assembler = new M68kAssembler();
+		assembler.Mark("method:callee");
+		assembler.EmitWord(0x4E75);
+		for (int i = 0; i < 62; i++) assembler.EmitWord(0x4E71);
+		assembler.EmitJmp("method:callee", external: false);
+
+		var code = assembler.Link(0x10000, Imports).Bytes;
+		Assert.Equal(128, code.Length);
+		Assert.Equal(0x6080, BinaryPrimitives.ReadUInt16BigEndian(code.AsSpan(126)));
+	}
+
 	[Fact]
 	public void UndefinedTargetCanBeDefinedAfterAFailedLinkAndRelaxedOnRetry()
 	{

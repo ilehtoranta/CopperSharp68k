@@ -21,10 +21,11 @@ internal sealed partial class M68kPeepholeOptimizer
         if ((op.Opcode & 0xFFF8) == 0x4C00 && dest == temp && TryFoldLeftProduct(code, i, flow))
             return true;
         bool multiply = op.Opcode == (0x4C00 | temp) && (op.ExtensionWord & 0x8FFF) == 0x0800;
-        bool divide = temp == 1 && op.Opcode == 0x4C41 && (op.ExtensionWord & 0xF7FD) == 0;
+        bool divide = temp == 1 && op.Opcode == 0x4C41 && (op.ExtensionWord & 0xF7FF) <= 2;
         if ((!multiply && !divide) || op.Length != 4 || dest == temp ||
             !CanFoldOperands(load, op) || _assembler.HasRequestedAlignmentInRange(load.Offset + 1, op.Offset + 4) ||
-            !flow.TryGetFacts(op.Offset, out var output) || (output.LiveDataAfter & (1 << temp)) != 0)
+            !flow.TryGetFacts(op.Offset, out var output) ||
+            ((output.LiveDataAfter & (1 << temp)) != 0 && !(divide && (op.ExtensionWord & 7) == temp)))
             return false;
 
         int start = load.Offset, end = op.Offset + 4;

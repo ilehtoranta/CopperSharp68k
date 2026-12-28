@@ -733,6 +733,19 @@ internal static class M68kInterferenceBuilder
 					// as an affinity, not an equivalent-copy interference exception.
 					graph.AddCopyPreference(stagedDestination, stagedSource);
 				}
+				// A byte or word conversion followed by a widening conversion
+				// needs only the low part of its input. Prefer leaving the
+				// dying narrow value in place for the widening instruction.
+				if (instruction.Operation == M68kMachineOperation.Convert &&
+					instruction.Uses is [var narrowInput] && instruction.Definitions is [var narrowResult] &&
+					!liveAfter.Contains(narrowInput) && function.Values[narrowInput] is
+						{ Width: M68kMachineValueWidth.Byte or M68kMachineValueWidth.Word } narrow &&
+					function.Values[narrowResult].Kind == narrow.Kind &&
+					function.Values[narrowResult].Width == narrow.Width &&
+					index + 1 < block.Instructions.Count && block.Instructions[index + 1] is
+						{ Operation: M68kMachineOperation.Convert, Uses: [var valueToWiden] } &&
+					valueToWiden == narrowResult)
+					graph.AddCopyPreference(narrowResult, narrowInput);
 				if (instruction.Operation == M68kMachineOperation.Subtract &&
 					instruction.Uses.Length == 2 &&
 					instruction.Definitions.Length == 1 &&
