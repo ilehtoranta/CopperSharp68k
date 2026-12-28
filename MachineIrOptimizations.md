@@ -947,6 +947,53 @@ and saved registers. FileStats uses the six-byte report input. Its
 | 68040 | 1,184 / 847 → 1,034 / 207 | 1,184 / 3,554 → 1,034 / 2,189 | 818 / 332 → 798 / 323 | 3,150 / 1,995 → 3,068 / 1,253 | 3,884 / 4,821 → 3,826 / 4,109 |
 | 68060 | 1,182 / 887 → 1,034 / 207 | 1,182 / 3,554 → 1,034 / 2,189 | 818 / 332 → 798 / 323 | 3,150 / 1,995 → 3,068 / 1,253 | 3,884 / 4,821 → 3,826 / 4,109 |
 
+## Frame arguments, stack addresses and character conversion
+
+A private buffer filled from consecutive longword arguments can take its
+first fields directly from D0/D1/A0/A1 with MOVEM. Stack arguments follow
+the final save area, and a byte-sized Boolean comes from the low byte of
+its slot. The compiler tracks copies through the allocated block, checks
+every field and the final pointer, length and flag, and recomputes the
+save set before emitting unwind information. This requires fewer saves
+and a spill-free frame. A read before the call, a narrow write, reordered
+fields, a volatile operation or a GC root keeps the original preparation.
+
+For other frames, consecutive longword stores can advance a register to
+the address required by a later LEA. The original access widths, order and
+flags are preserved. A private aggregate initialized after a call can omit
+its entry clear only for bytes overwritten on all paths before observation.
+The DOS example keeps four bytes of trailing padding. Its execution test
+starts with a dirty stack and covers directory traversal, library failure
+and lock failure.
+
+PEA records a four-byte push, including when a literal address has a
+relocation. A frame address held through balanced pushes and annotated
+calls can replace a second SP calculation if both the alias and the
+reaching LEA agree and X, V and C are dead. Unreferenced block markers
+on a fallthrough allow stack forwarding. A named entry, return address
+or pointer into the replacement prevents it.
+
+Character conversion can put the sample before its fallback and shared
+store. The original entry still checks for zero iterations. A 68020
+selector can use a word displacement to keep the latch aligned. In the
+optional shared exception restore, only a two-register scalar save needs
+backward traversal. Comparing its byte count in place reduces the helper
+from 52 to 48 bytes. The budgets cover all twelve register counts and
+both initial X states.
+
+Each cell gives Hunk code bytes / modeled cycles before and after the
+changes. ConsoleIO uses the input path. EOF has an independent limit.
+The console program saves 20 fewer bytes of registers and the 64-bit
+formatter saves 28 fewer on every target. The tests also cap spill
+stores, reloads and spill-frame bytes.
+
+| CPU | ConsoleIO | DOS traversal | 32-bit integer output | 64-bit integer output |
+| --- | ---: | ---: | ---: | ---: |
+| 68000 | 4,284 / 20,080 → 4,240 / 19,424 | 562 / 3,788 → 534 / 2,792 | 3,144 / 20,442 → 3,090 / 19,794 | 3,846 / 51,794 → 3,738 / 50,842 |
+| 68020 | 4,284 / 4,512 → 4,228 / 4,322 | 794 / 1,011 → 538 / 752 | 3,144 / 4,339 → 3,076 / 4,184 | 3,886 / 11,822 → 3,776 / 11,597 |
+| 68040 | 4,220 / 1,555 → 4,180 / 1,481 | 792 / 293 → 534 / 228 | 3,068 / 1,253 → 3,016 / 1,216 | 3,826 / 4,109 → 3,718 / 4,048 |
+| 68060 | 4,220 / 1,555 → 4,180 / 1,481 | 792 / 293 → 534 / 228 | 3,068 / 1,253 → 3,016 / 1,216 | 3,826 / 4,109 → 3,718 / 4,048 |
+
 ## Multiple accumulators, normalized returns and known bits
 
 For a loop with two accumulators feeding a final reduction, the allocator

@@ -32,10 +32,10 @@ public sealed partial class CompilerExecutionTests
 			var bus = LoadApplicationSizeHunk(compact.Image, load, 0x40000);
 			foreach (var (model, bytes, cycles) in new[]
 			{
-				(M68kCpuModel.M68000, 52, new[] { 610, 636, 662, 670, 696, 722, 748, 774, 800, 826, 852, 878 }),
-				(M68kCpuModel.M68020, 52, new[] { 197, 201, 205, 207, 211, 215, 219, 223, 227, 231, 235, 239 }),
-				(M68kCpuModel.M68040, 52, new[] { 57, 59, 61, 60, 62, 64, 66, 68, 70, 72, 74, 76 }),
-				(M68kCpuModel.M68060, 52, new[] { 57, 59, 61, 60, 62, 64, 66, 68, 70, 72, 74, 76 })
+				(M68kCpuModel.M68000, 48, new[] { 588, 614, 650, 666, 692, 718, 744, 770, 796, 822, 848, 874 }),
+				(M68kCpuModel.M68020, 48, new[] { 194, 198, 203, 206, 210, 214, 218, 222, 226, 230, 234, 238 }),
+				(M68kCpuModel.M68040, 48, new[] { 53, 55, 59, 59, 61, 63, 65, 67, 69, 71, 73, 75 }),
+				(M68kCpuModel.M68060, 48, new[] { 53, 55, 59, 59, 61, 63, 65, 67, 69, 71, 73, 75 })
 			})
 			foreach (var mask in new ushort[] { 0, 1, (1 << 1) | (1 << 10),
 				(1 << 0) | (1 << 6) | (1 << 9), 0x0F, 0x1F,
@@ -151,9 +151,8 @@ public sealed partial class CompilerExecutionTests
 		ReadOnlySpan<byte> signature = [
 			0x30, 0x28, 0x00, 0x0A, // MOVE.W 10(A0),D0
 			0xD3, 0xD0,             // ADDA.L (A0),A1
-			0x36, 0x28, 0x00, 0x06, // MOVE.W 6(A0),D3
-			0x74, 0x04,             // MOVEQ #4,D2
-			0x0C, 0x43, 0x00, 0x0C  // CMPI.W #12,D3
+			0x74, 0x04,                          // MOVEQ #4,D2
+			0x0C, 0x68, 0x00, 0x08, 0x00, 0x06  // CMPI.W #8,6(A0)
 		];
 		var offset = code.AsSpan().IndexOf(signature);
 		if (offset >= 0) Assert.Equal(-1, code.AsSpan(offset + 1).IndexOf(signature));

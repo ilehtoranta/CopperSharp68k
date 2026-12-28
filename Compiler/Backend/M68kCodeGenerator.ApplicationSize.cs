@@ -196,7 +196,10 @@ internal sealed partial class M68kCodeGenerator
 			EmitUnwindRestore(thunks, _request.Cpu, layout.CalleeSavedRegisters,
 				variableFrame ? null : layout.FrameBytes, CollectorRequiresSnapshot);
 		}
-		return thunks.Offset > (CollectorRequiresSnapshot ? 80 : 92);
+		// Budget 48 bytes for the mask reader and 28 for dispatch,
+		// layout and branch relaxation. Reserve 12 more when switching
+		// the exception cursor from a single save to a full snapshot.
+		return thunks.Offset > (CollectorRequiresSnapshot ? 76 : 88);
 	}
 
 	private void EmitSharedApplicationUnwindMetadata()

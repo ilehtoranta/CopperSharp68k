@@ -202,6 +202,7 @@ internal sealed partial class M68kCodeGenerator
 				FrameBytes = frame.FrameBytes - 4
 			} };
 		}
+		var frameArguments = PrepareFrameArguments(method, abi, ref allocated);
 		_emittingAllocatedFunction = allocated;
 		// Finalize preservation before recording either unwind layouts or
 		// incoming stack displacements. No already-emitted frame is resized.
@@ -226,10 +227,8 @@ internal sealed partial class M68kCodeGenerator
 			allocated,
 			savedBytes,
 			returnedLocal);
-		EmitAllocatedIncomingArguments(
-			abi,
-			allocated,
-			savedBytes);
+		if (frameArguments > 0) EmitFrameArguments(abi, frameArguments, savedBytes, allocated.Frame.FrameBytes);
+		else EmitAllocatedIncomingArguments(abi, allocated, savedBytes);
 		var requiredIlLabels = GetBranchTargets(method.Instructions)
 			.Concat(method.ExceptionRegions.SelectMany(static region =>
 				new[]
@@ -5781,6 +5780,8 @@ internal sealed partial class M68kCodeGenerator
 						allocated,
 						checked(allocated.Frame.LocalOffsets[home.Index] + (index * 4)))))
 				.ToArray();
+			if (!initializeGcReferences && !smallFrame && returnedLocal == null)
+				clearDisplacements = TrimPrivateAggregateClears(method, allocated, clearDisplacements);
 		}
 
 		// A collector can see this root before any handler runs. Without

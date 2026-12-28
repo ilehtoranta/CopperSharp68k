@@ -325,4 +325,91 @@ public sealed partial class M68kLoadedCopyTests
             Assert.EndsWith("245F241F4E75", hex);
         }
     }
+
+    [Theory]
+    [CpuBudget(16, 60, 16, 14, 16, 5, 16, 5, "FrameAliasPush")]
+    [CpuBudget(24, 112, 24, 26, 24, 9, 24, 9, "FrameAliasCall")]
+    [CpuBudget(32, 164, 32, 43, 32, 11, 32, 11, "FrameAliasNested")]
+    [CpuBudget(16, 60, 16, 14, 16, 5, 16, 5, "FrameAliasSub")]
+    [CpuBudget(16, 60, 16, 14, 16, 5, 16, 5, "FrameAliasLong")]
+    [CpuBudget(16, 60, 16, 14, 16, 5, 16, 5, "FrameAliasLargeSub")]
+    [CpuBudget(12, 52, 12, 13, 12, 5, 12, 5, "FrameAliasReg")]
+    [CpuBudget(14, 56, 14, 14, 14, 5, 14, 5, "FrameAliasAbsolute")]
+    [CpuBudget(16, 56, 16, 12, 16, 5, 16, 5, "FrameAliasBias")]
+    [CpuBudget(18, 68, 18, 15, 18, 6, 18, 6, "FrameAliasWrong")]
+    [CpuBudget(18, 68, 18, 15, 18, 6, 18, 6, "FrameAliasX")]
+    [CpuBudget(18, 68, 18, 15, 18, 6, 18, 6, "FrameAliasOverflow")]
+    [CpuBudget(18, 68, 18, 15, 18, 6, 18, 6, "FrameAliasCarry")]
+    [CpuBudget(18, 68, 18, 15, 18, 6, 18, 6, "FrameAliasEntry")]
+    [CpuBudget(18, 68, 18, 15, 18, 6, 18, 6, "FrameAliasInside")]
+    [CpuBudget(26, 120, 26, 27, 26, 10, 26, 10, "FrameAliasScratch")]
+    [CpuBudget(26, 120, 26, 27, 26, 10, 26, 10, "FrameAliasOpaque")]
+    [CpuBudget(26, 116, 26, 27, 26, 10, 26, 10, "FrameAliasClobber")]
+    [CpuBudget(18, 68, 18, 15, 18, 6, 18, 6, "FrameAliasOverride")]
+    [CpuBudget(18, 68, 18, 15, 18, 6, 18, 6, "FrameAliasStackEntry")]
+    [CpuBudget(14, 56, 14, 14, 14, 5, 14, 5, "FrameAliasStackIndex")]
+    public void ReuseOnlyProvenFrameAddresses(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        const string helper = "method:leaf", entry = "method:frame";
+        string variant = shape["FrameAlias".Length..];
+        bool call = variant is "Call" or "Nested" or "Scratch" or "Opaque" or "Clobber";
+        bool fold = variant is "Push" or "Call" or "Nested" or "Sub" or "Long" or "LargeSub" or
+            "Reg" or "Absolute" or "Bias" or "StackIndex";
+        var a = new M68kAssembler();
+        if (call)
+        {
+            a.EmitBranch(M68kCondition.True, entry);
+            a.Mark(helper);
+            a.EmitWord(variant == "Clobber" ? (ushort)0x2640 : (ushort)0x5281);
+            a.EmitWord(0x4E75);
+            a.Mark(helper + ":end");
+        }
+        a.Mark(entry);
+        a.EmitWord(variant == "Scratch" ? (ushort)0x43EF : (ushort)0x47EF); // LEA d16(SP),A1 or A3
+        a.EmitWord(variant switch
+        {
+            "Wrong" => 6, "Long" => 324, "LargeSub" => 0xFEBC,
+            "Sub" => 0xFFF8, _ => 4
+        });
+        if (variant == "Inside") a.Mark("public:middle");
+        if (variant == "Absolute") EmitSequence(a, "48781234");
+        else if (variant == "Reg") a.EmitWord(0x4850);
+        else if (variant == "StackIndex") EmitSequence(a, "486F0004");
+        else
+        {
+            a.EmitWord(0x4879);
+            a.EmitAddress("literal", external: true);
+        }
+        if (variant == "Nested") EmitSequence(a, "48E72200");
+        if (call)
+        {
+            if (variant != "Opaque")
+                a.SetInstructionEffects(a.Offset, new M68kInstructionEffects(3, 3, 0xFC,
+                    variant == "Clobber" ? (ushort)11 : (ushort)3, M68kConditionCodeSet.None,
+                    M68kConditionCodeSet.All, M68kMemorySet.All, M68kMemorySet.All, 0, true, false));
+            a.EmitBsr(helper);
+        }
+        if (variant == "Nested") EmitSequence(a, "4CDF0044");
+        if (variant != "Bias") a.EmitWord(0x281F); // MOVE.L (SP)+,D4
+        if (variant == "Entry") a.Mark("public:argument");
+        a.EmitWord(0x200F);
+        if (variant == "StackEntry") a.Mark("public:add");
+        if (variant == "Override")
+            a.SetInstructionEffects(a.Offset, new M68kInstructionEffects(1, 1, 0, 0,
+                M68kConditionCodeSet.None, M68kConditionCodeSet.All, M68kMemorySet.None, M68kMemorySet.None, 0, false, false));
+        EmitSequence(a, variant switch
+        {
+            "Bias" => "5080", "Sub" => "5180", "Long" => "068000000144", "LargeSub" => "048000000144", _ => "5880"
+        });
+        if (variant == "Bias") a.EmitWord(0x588F);
+        var live = M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero | (variant switch
+        {
+            "X" => M68kConditionCodeSet.Extend, "Overflow" => M68kConditionCodeSet.Overflow,
+            "Carry" => M68kConditionCodeSet.Carry, _ => M68kConditionCodeSet.None
+        });
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, live, (int)live,
+            keepLiteral: !fold, symbols: new Dictionary<string, uint> { ["literal"] = 0x80004000 }, method: entry);
+        if (fold) Assert.Contains("200B", Convert.ToHexString(code));
+    }
 }

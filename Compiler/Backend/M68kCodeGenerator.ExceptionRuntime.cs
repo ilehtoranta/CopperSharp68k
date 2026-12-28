@@ -1202,16 +1202,14 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.EmitWord(0x3028); // MOVE.W 10(A0),D0 register mask
 		_assembler.EmitWord(0x000A);
 		_assembler.EmitWord(0xD3D0); // ADDA.L (A0),A1 saved-register base
-		_assembler.EmitWord(0x3628); // MOVE.W 6(A0),D3 saved bytes
-		_assembler.EmitWord(0x0006);
+		// Only a pair of scalar saves needs reverse traversal. A single
+		// save is already at the base and MOVEM stores in mask order.
 		_assembler.EmitWord(0x7404); // MOVEQ #4,D2 forward source stride
-		_assembler.EmitWord(0x0C43); // CMPI.W #12,D3
-		_assembler.EmitWord(0x000C);
-		_assembler.EmitBranch(M68kCondition.GreaterOrEqual, forward);
-		// One/two scalar saves use reversed frame slots. Start at the final slot
-		// and traverse backwards while scanning mask bits in register order.
-		_assembler.EmitWord(0xD2C3); // ADDA.W D3,A1
-		_assembler.EmitWord(0x5989); // SUBQ.L #4,A1
+		_assembler.EmitWord(0x0C68); // CMPI.W #8,6(A0) saved bytes
+		_assembler.EmitWord(0x0008);
+		_assembler.EmitWord(0x0006);
+		_assembler.EmitBranch(M68kCondition.NotEqual, forward);
+		_assembler.EmitWord(0x5889); // ADDQ.L #4,A1 second source slot
 		_assembler.EmitWord(0x74FC); // MOVEQ #-4,D2 reverse source stride
 		_assembler.Mark(forward);
 		_assembler.EmitWord(0x41EE); // LEA 24(A6),A0 first snapshot slot

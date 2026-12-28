@@ -248,6 +248,49 @@ internal sealed partial class M68kCodeGenerator
 		return written;
 	}
 
+	// An entry-prefix scan stops at the first call or branch. A later
+	// initobj can still cover a private buffer on every path that reads
+	// it. Keep any padding beyond the proven write and avoid breaking
+	// up a compact counted clear into several separate runs.
+	private int[] TrimPrivateAggregateClears(CilMethod method, M68kAllocatedFunction allocated,
+		int[] displacements)
+	{
+		var function = allocated.Function;
+		if (displacements.Length < 8 || function.HasExceptionHandlers ||
+			function.HasDynamicStackAllocation || _usesExceptionRuntime ||
+			_managedPoolRuntime != null || function.LocalHomes.Count > 32 ||
+			// Bound the per-block byte sets used by the must-write analysis.
+			(long)allocated.Frame.FrameBytes * function.Blocks.Count > 1_048_576)
+			return displacements;
+
+		bool initializes = false;
+		foreach (var block in function.Blocks)
+		foreach (var op in block.Instructions)
+		{
+			if (op.Operation == M68kMachineOperation.Copy && op.Definitions is [var value] &&
+				function.Values[value].Width != M68kMachineValueWidth.Long) return displacements;
+			if (op.Operation == M68kMachineOperation.LocalAddress && op.MemoryOffset != 0 ||
+				op.BulkCopy != null || op.TransportsManagedByrefOwner ||
+				op.Operation is M68kMachineOperation.Other or M68kMachineOperation.SpillLoad or
+					M68kMachineOperation.SpillStore or M68kMachineOperation.BulkCopy) return displacements;
+			if (op.Operation == M68kMachineOperation.AggregateIndirectInitialize &&
+				!_allocatedSuppressedInstructions.Contains(op.Id)) initializes = true;
+		}
+		if (!initializes) return displacements;
+
+		var written = M68kPrivateInitializationAnalysis.FindOverwrites(function, op =>
+			op.Operation == M68kMachineOperation.AggregateIndirectInitialize &&
+				!_allocatedSuppressedInstructions.Contains(op.Id)
+				? AllocatedEntryLocalWriteSize(method, allocated, op) : 0);
+		if (written.Count == 0) return displacements;
+		var skip = new HashSet<int>();
+		foreach (var (home, offset) in written)
+			if (allocated.Frame.LocalOffsets.TryGetValue(home, out int location))
+				skip.Add(AllocatedFrameOffset(allocated, checked(location + offset)));
+		var remaining = displacements.Where(d => !skip.Contains(d)).ToArray();
+		return remaining.Length <= 1 ? remaining : displacements;
+	}
+
 	private int AllocatedEntryLocalWriteSize(
 		CilMethod method,
 		M68kAllocatedFunction allocated,

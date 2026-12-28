@@ -12,6 +12,32 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kInstructionDataflowTests
 {
 	[Theory]
+	[InlineData(0x4850, 0, 0, 129)]       // (A0)
+	[InlineData(0x486F, 16, 0, 128)]      // d16(SP)
+	[InlineData(0x4871, 0x3008, 8, 130)]  // d8(A1,D3.W)
+	[InlineData(0x4878, 0x0123, 0, 128)]  // abs.W
+	[InlineData(0x4879, 0xFFFF, 0, 128)]  // abs.L
+	[InlineData(0x487A, 0xFFF0, 0, 128)]  // d16(PC)
+	[InlineData(0x487B, 0xA800, 0, 132)]  // d8(PC,A2.L)
+	public void PeaPushesAnAddressWithoutReadingItsContents(int opcode, int extension, int data, int address)
+	{
+		var op = new M68kEmittedInstruction(0, opcode == 0x4850 ? 2 : opcode == 0x4879 ? 6 : 4,
+			(ushort)opcode, (ushort)extension, 0, true, M68kInstructionKind.Normal, null, false, false);
+		var e = M68kInstructionDataflow.GetEffects(op);
+		Assert.False(e.IsBarrier);
+		Assert.Equal(-4, e.StackDelta);
+		Assert.Equal(data, e.UsesData);
+		Assert.Equal(address, e.UsesAddress);
+		Assert.Equal(0, e.DefinesData);
+		Assert.Equal(128, e.DefinesAddress);
+		Assert.Equal(M68kMemorySet.None, e.ReadsMemory);
+		Assert.Equal(M68kMemorySet.Stack, e.WritesMemory);
+		Assert.Equal(M68kConditionCodeSet.None, e.ReadsConditions | e.WritesConditions);
+		if (opcode is 0x4871 or 0x487B)
+			Assert.True(M68kInstructionDataflow.GetEffects(op with { ExtensionWord = 0x0111 }).IsBarrier);
+	}
+
+	[Theory]
 	[InlineData(0x93C9, true)]  // SUBA.L A1,A1
 	[InlineData(0x92C9, false)] // SUBA.W A1,A1
 	[InlineData(0xD3C9, false)] // ADDA.L A1,A1

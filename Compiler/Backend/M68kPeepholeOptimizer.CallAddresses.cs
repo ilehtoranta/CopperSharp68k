@@ -7,6 +7,67 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // A prior LEA of a local can outlive a whole sequence of argument
+    // pushes, calls and stack cleanup. MOVE.L reproduces N and Z from
+    // the sum, but clears V and C and leaves X unchanged.
+    private bool TryReuseFrameAddress(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var move = code[i];
+        if ((move.Opcode & 0xF1FF) != 0x200F || move.Length != 2) return false;
+        int dest = move.Opcode >> 9 & 7;
+        var add = code[i + 1];
+        int delta;
+        if (TryGetQuickReadModifyWriteArithmetic(add, out bool sub, out int amount, out int reg) &&
+            reg == dest) delta = sub ? -amount : amount;
+        else if (add.Length == 6 && (add.Opcode == (0x0680 | dest) || add.Opcode == (0x0480 | dest)))
+            delta = unchecked((int)add.ExtensionLong * (add.Opcode == (0x0680 | dest) ? 1 : -1));
+        else return false;
+        if (!CanRewriteRegisterWindow(code, i, i + 1, flow) ||
+            !flow.TryGetFacts(add.Offset, out var facts) ||
+            (facts.LiveConditionsAfter & (M68kConditionCodeSet.Carry | M68kConditionCodeSet.Overflow |
+                M68kConditionCodeSet.Extend)) != 0 || RisksLoopPadding(add.Offset + add.Length, add.Length))
+            return false;
+
+        var target = flow.GetAddressAliasBefore(move.Offset, 7).Add(delta);
+        if (target.Kind != M68kAddressAliasKind.Stack) return false;
+        int aliases = 0;
+        for (int a = 0; a < 7; a++)
+            if (flow.GetAddressAliasBefore(move.Offset, a) == target) aliases |= 1 << a;
+
+        // Verify a unique reaching definition locally. A named entry
+        // inside the range could have an unrelated SP or register value.
+        for (int j = i - 1; aliases != 0 && j >= 0 && i - j <= 64; j--)
+        {
+            var op = code[j];
+            var incoming = flow.PredecessorsOf(j + 1);
+            if (incoming is not [var prior] || prior != j || !HasOnlyLocalEntries(code[j + 1], code, incoming) ||
+                !op.IsDecoded || op.Offset + op.Length != code[j + 1].Offset || HasInternalLabel(op) ||
+                !flow.TryGetFacts(op.Offset, out var before)) break;
+            var effects = before.Effects;
+            if (effects.StackDelta is not int change) break;
+            if (op.Kind == M68kInstructionKind.Call)
+            {
+                if (!_assembler.TryGetInstructionEffects(op.Offset, out _) || change != 0) break;
+                aliases &= ~3;
+            }
+            else if (op.Kind != M68kInstructionKind.Normal || effects.IsBarrier ||
+                _assembler.TryGetInstructionEffects(op.Offset, out _)) break;
+            int source = op.Opcode >> 9 & 7;
+            if ((aliases & (1 << source)) != 0 && (op.Opcode & 0xF1FF) == 0x41EF &&
+                op.Length == 4 && unchecked((short)op.ExtensionWord) == delta && PlainOperand(op))
+            {
+                _buffer.WriteWord(move.Offset, 0x2008 | dest << 9 | source);
+                MoveLabelsToOffset(add.Offset, add.Offset + add.Length, add.Offset + add.Length);
+                _buffer.RemoveBytes(add.Offset, add.Length);
+                return true;
+            }
+            aliases &= ~effects.DefinesAddress;
+            delta = unchecked(delta + change);
+        }
+        return false;
+    }
+
     // The register ABI allows a callee to change A0/A1. When its whole
     // body is available, check the actual writes on every path before
     // keeping an argument pointer in that register across a call.

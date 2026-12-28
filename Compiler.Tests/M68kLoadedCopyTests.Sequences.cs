@@ -8274,21 +8274,21 @@ public sealed partial class M68kLoadedCopyTests
     }
 
     [Theory]
-    [CpuBudget(18, 80, 18, 15, 18, 7, 18, 7, "SlotStore")]
-    [CpuBudget(20, 84, 20, 16, 20, 8, 20, 8, "SlotStoreCopy")]
-    [CpuBudget(22, 112, 22, 20, 22, 9, 22, 9, "SlotStoreChange")]
-    [CpuBudget(18, 80, 18, 15, 18, 7, 18, 7, "SlotStoreOther")]
-    [CpuBudget(22, 92, 22, 18, 22, 8, 22, 8, "SlotStoreWord")]
+    [CpuBudget(14, 72, 14, 13, 14, 7, 14, 7, "SlotStore")]
+    [CpuBudget(16, 76, 16, 14, 16, 8, 16, 8, "SlotStoreCopy")]
+    [CpuBudget(18, 104, 18, 18, 18, 9, 18, 9, "SlotStoreChange")]
+    [CpuBudget(14, 72, 14, 13, 14, 7, 14, 7, "SlotStoreOther")]
+    [CpuBudget(18, 84, 18, 16, 18, 8, 18, 8, "SlotStoreWord")]
     [CpuBudget(22, 96, 22, 18, 22, 8, 22, 8, "SlotStoreOverlap")]
-    [CpuBudget(26, 116, 26, 22, 26, 10, 26, 10, "SlotStoreStride")]
-    [CpuBudget(22, 96, 22, 18, 22, 8, 22, 8, "SlotStoreRewrite")]
-    [CpuBudget(22, 96, 22, 18, 22, 8, 22, 8, "SlotStoreEntry")]
-    [CpuBudget(22, 96, 22, 18, 22, 8, 22, 8, "SlotStoreJump")]
+    [CpuBudget(22, 108, 22, 20, 22, 10, 22, 10, "SlotStoreStride")]
+    [CpuBudget(18, 88, 18, 16, 18, 8, 18, 8, "SlotStoreRewrite")]
+    [CpuBudget(18, 88, 18, 16, 18, 8, 18, 8, "SlotStoreEntry")]
+    [CpuBudget(18, 88, 18, 16, 18, 8, 18, 8, "SlotStoreJump")]
     [CpuBudget(22, 96, 22, 18, 22, 8, 22, 8, "SlotStoreBase")]
-    [CpuBudget(26, 120, 26, 24, 26, 10, 26, 10, "SlotStoreClobber")]
-    [CpuBudget(18, 80, 18, 15, 18, 7, 18, 7, "SlotStoreFlags")]
-    [CpuBudget(26, 112, 26, 19, 26, 11, 26, 11, "SlotStoreLong")]
-    [CpuBudget(22, 100, 22, 19, 22, 9, 22, 9, "SlotStoreRead")]
+    [CpuBudget(22, 112, 22, 22, 22, 10, 22, 10, "SlotStoreClobber")]
+    [CpuBudget(14, 72, 14, 13, 14, 7, 14, 7, "SlotStoreFlags")]
+    [CpuBudget(22, 104, 22, 17, 22, 11, 22, 11, "SlotStoreLong")]
+    [CpuBudget(18, 92, 18, 17, 18, 9, 18, 9, "SlotStoreRead")]
     public void ReusesIndirectStackStores(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
     {
         var a = new M68kAssembler();
@@ -8313,8 +8313,13 @@ public sealed partial class M68kLoadedCopyTests
         a.EmitWord(0x508F);
         bool keep = shape is "SlotStoreWord" or "SlotStoreOverlap" or "SlotStoreStride" or
             "SlotStoreRewrite" or "SlotStoreEntry" or "SlotStoreJump" or "SlotStoreBase" or "SlotStoreClobber";
-        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All,
-            31, keepLiteral: keep);
+        // Folding the two initial stores into the LEA is independent of
+        // forwarding the guarded reload. Keep the entire suffix literal.
+        bool setupOnly = keep && shape is not ("SlotStoreOverlap" or "SlotStoreBase");
+        var tail = a.Link(0x10000, new Dictionary<string, uint>()).Bytes[12..];
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All,
+            31, keepLiteral: keep && !setupOnly);
+        if (setupOnly) Assert.Equal("518F41D720C12082" + Convert.ToHexString(tail) + "4E75", Convert.ToHexString(code));
     }
 
     [Theory]
@@ -8508,16 +8513,16 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(22, 106, 22, 22, 22, 9, 22, 9, "StoreSlotQuick")]
     [CpuBudget(26, 136, 26, 27, 26, 11, 26, 11, "StoreSlotChain")]
     [CpuBudget(22, 102, 22, 23, 22, 9, 22, 9, "StoreSlotSwap")]
-    [CpuBudget(24, 110, 24, 23, 24, 10, 24, 10, "StoreSlotKeep")]
-    [CpuBudget(24, 110, 24, 23, 24, 10, 24, 10, "StoreSlotEntry")]
+    [CpuBudget(20, 102, 20, 21, 20, 10, 20, 10, "StoreSlotKeep")]
+    [CpuBudget(20, 102, 20, 21, 20, 10, 20, 10, "StoreSlotEntry")]
     [CpuBudget(24, 110, 24, 23, 24, 10, 24, 10, "StoreSlotBase")]
     [CpuBudget(18, 94, 18, 20, 18, 8, 18, 8, "StoreSlotPointer")]
-    [CpuBudget(26, 120, 26, 26, 26, 11, 26, 11, "StoreSlotRead")]
-    [CpuBudget(24, 106, 24, 23, 24, 10, 24, 10, "StoreSlotWord")]
-    [CpuBudget(24, 110, 24, 23, 24, 10, 24, 10, "StoreSlotOverride")]
+    [CpuBudget(22, 112, 22, 24, 22, 11, 22, 11, "StoreSlotRead")]
+    [CpuBudget(20, 98, 20, 21, 20, 10, 20, 10, "StoreSlotWord")]
+    [CpuBudget(20, 102, 20, 21, 20, 10, 20, 10, "StoreSlotOverride")]
     [CpuBudget(24, 110, 24, 23, 24, 10, 24, 10, "StoreSlotFirst")]
-    [CpuBudget(24, 110, 24, 23, 24, 10, 24, 10, "StoreSlotGap")]
-    [CpuBudget(30, 132, 30, 26, 30, 13, 30, 13, "StoreSlotLimit")]
+    [CpuBudget(20, 102, 20, 21, 20, 10, 20, 10, "StoreSlotGap")]
+    [CpuBudget(26, 124, 26, 24, 26, 13, 26, 13, "StoreSlotLimit")]
     public void FoldFrameStoreAddress(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
     {
         var a = new M68kAssembler();
@@ -8546,8 +8551,11 @@ public sealed partial class M68kLoadedCopyTests
         // Observe the stored value independently of frame forwarding.
         EmitSequence(a, "57C32A1F2C1F");
         bool fold = shape is "StoreSlotAddress" or "StoreSlotQuick" or "StoreSlotChain" or "StoreSlotSwap";
+        bool setupOnly = !fold && shape is not ("StoreSlotPointer" or "StoreSlotFirst" or "StoreSlotBase");
+        var tail = a.Link(0x10000, new Dictionary<string, uint>()).Bytes[12..];
         var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31,
-            deadBase: shape != "StoreSlotKeep", keepLiteral: !fold && shape != "StoreSlotPointer");
+            deadBase: shape != "StoreSlotKeep", keepLiteral: !setupOnly && !fold && shape != "StoreSlotPointer");
+        if (setupOnly) Assert.Equal("518F43D722C72286" + Convert.ToHexString(tail) + "4E75", Convert.ToHexString(code));
         if (shape == "StoreSlotPointer") Assert.Contains("208057C3", Convert.ToHexString(code));
         if (fold) Assert.Contains("2F40000457C3", Convert.ToHexString(code));
     }

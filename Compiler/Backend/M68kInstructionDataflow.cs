@@ -788,9 +788,14 @@ internal sealed class M68kInstructionDataflow
 				return;
 			}
 
-			if ((opcode & 0xFFF8) == 0x4850)
+			// PEA evaluates a control address before pushing its value. Full
+			// indexed extensions can dereference memory and remain barriers.
+			if ((opcode & 0xFFF8) is 0x4850 or 0x4868 || opcode is 0x4878 or 0x4879 or 0x487A ||
+				((opcode & 0xFFF8) == 0x4870 || opcode == 0x487B) && (extensionWord & 0x0100) == 0)
 			{
-				AddEffectiveAddress(opcode, EffectiveAddressAccess.AddressOnly);
+				UseAddress(7);
+				DefineAddress(7);
+				AddEffectiveAddress(opcode, EffectiveAddressAccess.AddressOnly, extensionWord);
 				AdjustStack(-4, writesMemory: M68kMemorySet.Stack);
 				return;
 			}

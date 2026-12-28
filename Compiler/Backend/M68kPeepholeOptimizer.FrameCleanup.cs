@@ -107,16 +107,21 @@ internal sealed partial class M68kPeepholeOptimizer
 		{
 			var op = code[j];
 			if (!CanFoldOperands(op, code[j + 1])) break;
-			if (op.Opcode == (0x41EF | address << 9) && op.Length == 4)
+			bool direct = op.Opcode == (0x41D7 | address << 9) && op.Length == 2;
+			if (direct || op.Opcode == (0x41EF | address << 9) && op.Length == 4)
 			{
-				if ((op.ExtensionWord & 0x8001) != 0 || RisksLoopPadding(end, 2) ||
+				if (!direct && (op.ExtensionWord & 0x8001) != 0 || RisksLoopPadding(end, 2) ||
 					_assembler.HasRequestedAlignmentInRange(op.Offset + 1, end) ||
 					flow.GetAddressAliasBefore(op.Offset, 7).Kind != M68kAddressAliasKind.Stack) break;
 				int start = op.Offset;
 				for (int k = j + 1; k < i; k++)
-					_buffer.WriteWord(code[k].Offset - 4, code[k].Opcode);
-				_buffer.WriteWord(end - 6, 0x2F40 | (store.Opcode & 7));
-				_buffer.WriteWord(end - 4, op.ExtensionWord);
+					_buffer.WriteWord(code[k].Offset - op.Length, code[k].Opcode);
+				if (direct) _buffer.WriteWord(end - 4, 0x2E80 | (store.Opcode & 7));
+				else
+				{
+					_buffer.WriteWord(end - 6, 0x2F40 | (store.Opcode & 7));
+					_buffer.WriteWord(end - 4, op.ExtensionWord);
+				}
 				MoveLabelsToOffset(start + 1, end, start);
 				_buffer.RemoveBytes(end - 2, 2);
 				return true;
@@ -126,6 +131,106 @@ internal sealed partial class M68kPeepholeOptimizer
 					ReadsMemory: M68kMemorySet.None, WritesMemory: M68kMemorySet.None }) break;
 		}
 		return false;
+	}
+
+	// Form a frame argument while initializing a run of longword slots.
+	// The chosen An reaches its original LEA value on the last write.
+	// Keep every access in order, including CLR reads and all CCR effects.
+	private bool TryInitializeFrameArguments(IReadOnlyList<M68kEmittedInstruction> code, int i,
+		M68kInstructionDataflow flow)
+	{
+		if (i + 2 >= code.Count || !FrameLongStore(code[i], out int start)) return false;
+		int limit = i + 1;
+		while (limit < code.Count && limit < i + 16 &&
+			FrameLongStore(code[limit], out int next) && next == start + 4 * (limit - i)) limit++;
+		if (limit == i + 1) return false;
+
+		int touched = 0, setup = -1, slots = 1;
+		for (int j = limit; j < code.Count && j < limit + 9; j++)
+		{
+			var op = code[j];
+			if (op.Kind != M68kInstructionKind.Normal || !flow.TryGetFacts(op.Offset, out var facts) ||
+				facts.Effects.IsBarrier || facts.Effects.StackDelta != 0 ||
+				(facts.Effects.DefinesAddress & 128) != 0) break;
+			int reg = op.Opcode >> 9 & 7;
+			if ((op.Opcode & 0xF1FF) == 0x41EF && op.Length == 4 && reg != 7 &&
+				(touched & (1 << reg)) == 0 && op.ExtensionWord >= start + slots * 4 &&
+				op.ExtensionWord < start + (limit - i) * 4 && ((op.ExtensionWord - start) & 3) == 0)
+			{
+				setup = j;
+				slots = (op.ExtensionWord - start) / 4 + 1;
+			}
+			touched |= facts.Effects.UsesAddress | facts.Effects.DefinesAddress;
+		}
+		int address;
+		if (setup >= 0)
+			address = code[setup].Opcode >> 9 & 7;
+		else
+		{
+			// A new LEA only pays on processors which charge for
+			// displacement words. Stay within volatile dead registers.
+			slots = limit - i;
+			if (_cpu is not (M68kCpuTarget.M68000 or M68kCpuTarget.M68020) || slots < 3 ||
+				!flow.TryGetFacts(code[limit - 1].Offset, out var after) ||
+				(after.LiveAddressAfter & 3) == 3) return false;
+			address = (after.LiveAddressAfter & 2) == 0 ? 1 : 0;
+		}
+		int last = setup >= 0 ? setup : limit - 1;
+		if (!CanRewriteRegisterWindow(code, i, last, flow)) return false;
+		int end = code[last].Offset + code[last].Length;
+		int at = code[i].Offset;
+		if (_assembler.HasReturnAddressInRange(at + 1, end) || RisksLoopPadding(end, slots * 2)) return false;
+		_buffer.WriteWord(at, (start == 0 ? 0x41D7 : 0x41EF) | address << 9);
+		if (start != 0) _buffer.WriteWord(at + 2, start);
+		int write = at + code[i].Length;
+		for (int n = 0; n < slots; n++)
+		{
+			int op = code[i + n].Opcode;
+			bool step = n + 1 < slots;
+			_buffer.WriteWord(write, op is 0x4297 or 0x42AF
+				? (step ? 0x4298 : 0x4290) | address
+				: (step ? 0x20C0 : 0x2080) | address << 9 | (op & 7));
+			write += 2;
+		}
+		MoveLabelsToOffset(at + 2, code[i + slots - 1].Offset + 4, at);
+		if (setup >= 0)
+		{
+			MoveLabelsToOffset(code[setup].Offset, end, end);
+			_buffer.RemoveBytes(code[setup].Offset, 4);
+		}
+		if (slots > 2) _buffer.RemoveBytes(write, (slots - 2) * 2);
+		return true;
+	}
+
+	private static bool FrameLongStore(M68kEmittedInstruction op, out int offset)
+	{
+		offset = 0;
+		if (op.Length == 2) return op.Opcode == 0x4297 || (op.Opcode & 0xFFF8) == 0x2E80;
+		offset = op.ExtensionWord;
+		return op.Length == 4 && offset is > 0 and <= short.MaxValue && (offset & 1) == 0 &&
+			(op.Opcode == 0x42AF || (op.Opcode & 0xFFF8) == 0x2F40);
+	}
+
+	// A long store to the stack sets the same flags as a reload into
+	// its source. A register TST between them has no surviving effect.
+	private bool TryRetainStackStore(IReadOnlyList<M68kEmittedInstruction> code, int i,
+		M68kInstructionDataflow flow)
+	{
+		var store = code[i];
+		if ((store.Opcode & 0xFFF8) is not (0x2E80 or 0x2F40)) return false;
+		int j = i + 2;
+		if (j >= code.Count || (code[i + 1].Opcode & 0xFFF8) != 0x4A80) return false;
+		var load = code[j];
+		int end = load.Offset + load.Length;
+		if (load.Opcode != ((store.Length == 2 ? 0x2017 : 0x202F) | (store.Opcode & 7) << 9) ||
+			load.Length != store.Length || store.Length == 4 && load.ExtensionWord != store.ExtensionWord ||
+			RisksLoopPadding(end, end - code[i + 1].Offset) ||
+			flow.GetAddressAliasBefore(store.Offset, 7).Kind != M68kAddressAliasKind.Stack ||
+			!CanRewriteRegisterWindow(code, i, j, flow) ||
+			_assembler.HasReturnAddressInRange(store.Offset + 1, end)) return false;
+		MoveLabelsToOffset(code[i + 1].Offset, end, end);
+		_buffer.RemoveBytes(code[i + 1].Offset, end - code[i + 1].Offset);
+		return true;
 	}
 
 	// Field lowering can leave an IL position on the displacement

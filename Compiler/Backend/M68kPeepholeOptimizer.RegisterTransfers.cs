@@ -839,7 +839,8 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryAdvanceShiftedResult(code, i, flow)) return true;
             if (TryAdvanceScaledOffset(code, i, flow) || TryCountCallArguments(code, i, flow) ||
                 TryCarryStoreAddress(code, i, flow)) return true;
-            if (TryFoldPairedIndexedStores(code, i, flow) ||
+            if (TryInitializeFrameArguments(code, i, flow) || TryRetainStackStore(code, i, flow) ||
+                TryFoldPairedIndexedStores(code, i, flow) ||
                 TryCompareStoredCopy(code, i, flow) || TryForwardGuardedFrameStore(code, i, flow) ||
                 TryCancelNegationBias(code, i, flow) || TryFoldByteExtraction(code, i, flow) ||
                 TryFoldStagedIndexStore(code, i, flow) || TryFoldStagedComparison(code, i, flow) ||
@@ -856,11 +857,12 @@ internal sealed partial class M68kPeepholeOptimizer
         // Let induction take the loop base first. A local reload can
         // be part of a larger address recurrence across a private call.
         for (int i = 0; i + 1 < code.Count; i++)
-            if (TryReuseCallAddress(code, i, flow) || TryRemoveUnusedFrameAddress(code, i, flow)) return true;
+            if (TryReuseFrameAddress(code, i, flow) || TryReuseCallAddress(code, i, flow) ||
+                TryRemoveUnusedFrameAddress(code, i, flow)) return true;
         for (int i = 0; i + 7 < code.Count; i++)
             if (TryCountDetachedLoop(code, i, flow)) return true;
         for (int i = 0; i + 5 < code.Count; i++)
-            if (TryRotateSplitLoop(code, i)) return true;
+            if (TryRotateSplitLoop(code, i) || TryRotateSelectedValue(code, i, flow)) return true;
         return false;
     }
 

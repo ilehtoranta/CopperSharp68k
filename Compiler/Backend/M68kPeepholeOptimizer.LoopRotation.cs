@@ -989,6 +989,89 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // A detached loop may select a fallback value before a common store:
+    // fallback, store, test, Bcc exit, sample, Bcc fallback, BRA store.
+    // Enter at the same test. Put the sample first so both paths can
+    // fall through to the test and only one back edge remains.
+    private bool TryRotateSelectedValue(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i < 3 || code[i].Kind != M68kInstructionKind.ConditionalBranch ||
+            (code[i].Opcode & 0xF000) != 0x6000 || code[i].TargetOffset is not int end ||
+            end <= code[i].Offset || end - code[i].Offset > 120 ||
+            !TryGetInstructionIndex(code, end, out int exit) || exit < i + 4) return false;
+        var jump = code[exit - 1];
+        var choose = code[exit - 2];
+        var test = code[i - 1];
+        if ((jump.Opcode & 0xFF00) != 0x6000 || jump.TargetOffset is not int join ||
+            choose.Kind != M68kInstructionKind.ConditionalBranch || (choose.Opcode & 0xF000) != 0x6000 ||
+            choose.TargetOffset is not int start || start >= join || join >= test.Offset ||
+            end - start > 120 || !TryGetInstructionIndex(code, start, out int first) || first == 0 ||
+            !TryGetInstructionIndex(code, join, out _) ||
+            code[first - 1].Kind != M68kInstructionKind.UnconditionalBranch ||
+            code[first - 1].Offset + code[first - 1].Length != start ||
+            (test.Opcode & 0xF1F8) != 0xB080 ||
+            !TryGetBranch(code[i].Offset, out var done) || !TryGetBranch(choose.Offset, out var select) ||
+            !TryGetBranch(jump.Offset, out var back)) return false;
+
+        var incoming = flow.PredecessorsOf(i - 1);
+        if (incoming.Count != 2 || !incoming.Contains(i - 2)) return false;
+        int entry = incoming[0] == i - 2 ? incoming[1] : incoming[0];
+        if (entry < exit || (code[entry].Opcode & 0xFF00) != 0x6000 ||
+            code[entry].TargetOffset != test.Offset || !TryGetBranch(code[entry].Offset, out var enter) ||
+            !HasSingleLoopEntry(start - 1, end, enter, start, end) ||
+            _assembler.HasRequestedAlignmentInRange(start, test.Offset) ||
+            _assembler.HasRequestedAlignmentInRange(test.Offset + 1, end)) return false;
+        int sample = code[i + 1].Offset;
+        string? repeat = _buffer.Labels.FirstOrDefault(p => p.Value == sample).Key;
+        if (repeat == null) return false;
+        for (int n = first; n < exit; n++)
+        {
+            var op = code[n];
+            if (op.Offset + op.Length != code[n + 1].Offset || !op.IsDecoded || HasInternalLabel(op) ||
+                HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+            if (n == i || n >= exit - 2 || n == i - 1) continue;
+            bool indexed = op.Opcode >> 12 is 1 or 2 or 3 && op.Length == 4 && (op.ExtensionWord & 0x100) == 0 &&
+                ((op.Opcode & 0x38) == 0x30 && (op.Opcode >> 6 & 7) == 0 ||
+                 (op.Opcode & 0x1C0) == 0x180 && (op.Opcode & 0x38) == 0);
+            if (op.Kind != M68kInstructionKind.Normal ||
+                !(indexed || IsCountedLoopInstruction(op.Opcode) ||
+                    (op.Opcode & 0xFFF8) is 0x0C00 or 0x0C40 or 0x0C80)) return false;
+        }
+
+        int selectAt = start + choose.Offset - sample;
+        // A 020 header can separate the two old word branches from
+        // their targets. Keep the comparison aligned without putting
+        // an executed NOP between the store and the test.
+        bool aligned = _assembler.HasRequestedAlignmentInRange(test.Offset, test.Offset + 1);
+        bool wide = aligned && ((selectAt - start) & 2) == 0;
+        if (aligned && (_cpu != M68kCpuTarget.M68020 || choose.Length != 4 || jump.Length != 4))
+            return false;
+        int fallback = selectAt + (wide ? 4 : 2), latch = fallback + code[i].Offset - start;
+        // The original exit guard relaxes to a short branch on the
+        // same side of the alignment as its target.
+        int saved = aligned ? (wide ? 4 : 6) : end - latch - 2;
+        if (RisksLoopPadding(end, saved)) return false;
+        Span<ushort> words = stackalloc ushort[(latch + 2 - start) / 2];
+        for (int at = start; at <= latch; at += 2)
+            words[(at - start) / 2] = at == latch ? (ushort)((code[i].Opcode & 0xFF00) ^ 0x0102)
+                : at == selectAt ? (ushort)((choose.Opcode & 0xFF00) ^ (wide ? 0x0100 : 0x0102))
+                : wide && at == selectAt + 2 ? (ushort)0
+                : _buffer.ReadWord(at < selectAt ? sample + at - start : start + at - fallback);
+        var labels = _buffer.Labels;
+        foreach (var (name, at) in labels.Where(p => p.Value >= start && p.Value < end).ToArray())
+            labels[name] = at < sample ? fallback + at - start :
+                at == jump.Offset ? fallback + join - start : start + at - sample;
+        _buffer.Branches.Remove(done);
+        _buffer.Branches.Remove(select);
+        _buffer.Branches.Remove(back);
+        for (int n = 0; n < words.Length; n++) _buffer.WriteWord(start + n * 2, words[n]);
+        _buffer.Branches.Add(new(selectAt, back.Target, CanRelaxToShort: !wide));
+        _buffer.Branches.Add(new(latch, repeat));
+        _buffer.RemoveBytes(latch + 2, end - latch - 2);
+        return true;
+    }
+
     private bool TryRotateIndexLoop(M68kInstructionDataflow dataflow)
     {
         var code = ExecutableCandidates(dataflow);

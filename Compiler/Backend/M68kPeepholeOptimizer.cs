@@ -2216,6 +2216,16 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		return false;
 	}
 
+	// Private basic-block labels can mark fallthroughs between a store
+	// and its reload, especially at try boundaries. Require no incoming
+	// branch, pointer, return address, or independent entry at that load.
+	private bool CanForwardFrameReload(M68kEmittedInstruction store, M68kEmittedInstruction reload) =>
+		store.Offset + store.Length == reload.Offset && PlainOperand(store) && PlainOperand(reload) &&
+		!_assembler.HasRequestedAlignmentInRange(reload.Offset, reload.Offset + reload.Length) &&
+		HasOnlyLocalEntries(reload, [], []) &&
+		CanFoldAcrossUnreferencedIlLabels(store.Offset, reload.Offset + reload.Length,
+			allowUnreferencedMarkers: true);
+
 	private bool TryForwardStackStoreReload(M68kInstructionDataflow dataflow)
 	{
 		var instructions = _assembler.GetInstructionStream();
@@ -2231,7 +2241,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				(reload.Opcode & 7) != baseRegister ||
 				reload.Length != (storeMode == 5 ? 4 : 2) ||
 				storeMode == 5 && reload.ExtensionWord != store.ExtensionWord ||
-				IsReferencedLabelAt(reload.Offset) ||
+				!CanForwardFrameReload(store, reload) ||
 				dataflow.GetAddressAliasBefore(store.Offset, baseRegister).Kind !=
 					M68kAddressAliasKind.Stack)
 			{
@@ -2282,7 +2292,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				reload.Length != 4 ||
 				(store.Opcode & 0xFFF0) != 0x2F40 ||
 				store.ExtensionWord != reload.ExtensionWord ||
-				IsReferencedLabelAt(reload.Offset))
+				!CanForwardFrameReload(store, reload))
 			{
 				continue;
 			}

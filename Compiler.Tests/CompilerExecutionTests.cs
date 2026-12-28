@@ -10937,10 +10937,13 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[MemberData(nameof(CpuTargets))]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 534, 48, 2792)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 538, 48, 752)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 534, 48, 228)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 534, 48, 228)]
 	public void DosSampleExecutesDirectoryTraversalAndExactPrintfVector(
 		M68kCpuTarget target,
-		M68kCpuModel model)
+		M68kCpuModel model, int bytes, int saved, long cycles)
 	{
 		const uint execBase = 0x0000_3000;
 		const uint dosBase = 0x0000_3800;
@@ -10953,7 +10956,11 @@ public sealed partial class CompilerExecutionTests
 			ExceptionMode = M68kExceptionMode.Yolo,
 			OutputFormat = M68kOutputFormat.Hunk
 		});
+		M68kBudgetChecks.AssertAllocation(result, savedBytes: saved);
+		Assert.InRange(result.Code.Length, 1, bytes);
 		var bus = CreateHunkBus(result);
+		// Check the actual initobj against a nonzero stack, before Examine writes anything.
+		Array.Fill(bus.Memory, (byte)0xA5, checked((int)StackPointer - 512), 512);
 		bus.WriteLong(4, execBase);
 		var exNextCalls = 0;
 		var ioErrCalls = 0;
@@ -10979,7 +10986,8 @@ public sealed partial class CompilerExecutionTests
 		bus.RegisterGateway(dosBase - 102, state =>
 		{
 			Assert.Equal(directoryLock, state.D[1]);
-			Array.Clear(bus.Memory, checked((int)state.D[2]), global::Amiga.FileInfoBlock.SizeInBytes);
+			Assert.True(bus.Memory.AsSpan(checked((int)state.D[2]),
+				global::Amiga.FileInfoBlock.SizeInBytes).IndexOfAnyExcept((byte)0) < 0);
 			bus.WriteLong(
 				state.D[2] + global::Amiga.FileInfoBlock.DirEntryTypeOffset,
 				2);
@@ -11033,7 +11041,8 @@ public sealed partial class CompilerExecutionTests
 				bus,
 				model,
 				HunkLoadAddress + result.EntryPoint,
-				initialize: state => state.D[0] = 0));
+				initialize: state => state.D[0] = 0,
+				afterReturn: state => Assert.InRange(state.Cycles, 1, cycles)));
 		Assert.Equal(2, exNextCalls);
 		Assert.Equal(1, ioErrCalls);
 		Assert.Equal(1, unlocks);
@@ -11064,10 +11073,16 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(true)]
-	[InlineData(false)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, true, 184)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, false, 2148)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, true, 37)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, false, 606)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, true, 15)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, false, 183)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, true, 15)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, false, 183)]
 	public void DosSampleFailsWithoutUsingOrLeakingUnavailableResources(
-		bool failLibraryOpen)
+		M68kCpuTarget target, M68kCpuModel model, bool failLibraryOpen, long cycles)
 	{
 		const uint execBase = 0x0000_3000;
 		const uint dosBase = 0x0000_3800;
@@ -11075,7 +11090,7 @@ public sealed partial class CompilerExecutionTests
 		{
 			AssemblyPath = Path.Combine(AppContext.BaseDirectory, "DOS.dll"),
 			EntryPoint = "DOSExample.Program::Main",
-			Cpu = M68kCpuTarget.M68000,
+			Cpu = target,
 			ExceptionMode = M68kExceptionMode.Yolo,
 			OutputFormat = M68kOutputFormat.Hunk
 		});
@@ -11115,9 +11130,10 @@ public sealed partial class CompilerExecutionTests
 			(uint)global::Amiga.DOS.RETURN_FAIL,
 			Execute(
 				bus,
-				M68kCpuModel.M68000,
+				model,
 				HunkLoadAddress + result.EntryPoint,
-				initialize: state => state.D[0] = 0));
+				initialize: state => state.D[0] = 0,
+				afterReturn: state => Assert.InRange(state.Cycles, 1, cycles)));
 		Assert.Equal(failLibraryOpen ? 0 : 1, lockCalls);
 		Assert.Equal(failLibraryOpen ? 0 : 1, prints);
 		Assert.Equal(failLibraryOpen ? 0 : 1, closes);
@@ -11356,10 +11372,10 @@ public sealed partial class CompilerExecutionTests
 
 	[Theory]
 	[Trait("Category", "Benchmark")]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 4284, 184, 20080, 1746, 10162, 916)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 4284, 180, 4512, 1641, 2275, 867)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 4220, 180, 1555, 1555, 814, 814)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 4220, 180, 1555, 1555, 814, 814)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 4240, 164, 19424, 1670, 9922, 877)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 4228, 160, 4322, 1567, 2194, 828)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 4180, 160, 1481, 1481, 775, 775)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 4180, 160, 1481, 1481, 775, 775)]
 	public void ConsoleIoInputAndEofPathsHavePinnedCosts(M68kCpuTarget target, M68kCpuModel model,
 		int bytes, int saved, long inputCycles, int inputInstructions, long eofCycles, int eofInstructions)
 	{
@@ -11576,10 +11592,10 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 864, 92, 1, 0, 0, 2810)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 848, 92, 1, 0, 0, 620)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 848, 92, 1, 0, 0, 203)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 848, 92, 1, 0, 0, 203)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 862, 92, 1, 0, 0, 2802)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 846, 92, 1, 0, 0, 619)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 846, 92, 1, 0, 0, 202)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 846, 92, 1, 0, 0, 202)]
 	public void MuiSunflowerExecutesExactVectorsAndOwnsMuiLibrary(
 		M68kCpuTarget target, M68kCpuModel model, int bytes, int saved, int spills, int reloads, int frame,
 		long cycles)
@@ -19714,10 +19730,10 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3144, 188, 20442)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3144, 184, 4339)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 3068, 184, 1253)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 3068, 184, 1253)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3090, 168, 19794)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3076, 164, 4184)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 3016, 164, 1216)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 3016, 164, 1216)]
 	public void PortableConsoleIntegerOutputReusesFormattingAndCachedResources(
 		M68kCpuTarget target,
 		M68kCpuModel model,
@@ -19780,10 +19796,10 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3846, 328, 51794)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3886, 328, 11822)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 3826, 328, 4109)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 3826, 328, 4109)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3738, 300, 50842)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3776, 300, 11597)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 3718, 300, 4048)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 3718, 300, 4048)]
 	public void PortableConsoleInt64OutputUsesPackedLaneFormatting(
 		M68kCpuTarget target,
 		M68kCpuModel model,
