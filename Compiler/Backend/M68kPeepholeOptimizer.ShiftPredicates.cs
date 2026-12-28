@@ -163,6 +163,134 @@ internal sealed partial class M68kPeepholeOptimizer
             dynamicCount ? [0x0100 | index << 9 | source] : [0x0800 | source, bit], null);
     }
 
+    // Combine immediate shifts or consume a staged count. Only the low
+    // six bits of a register count participate. MOVEQ preserves X.
+    private bool TryFoldShiftCount(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var load = code[i];
+        var shift = code[i + 1];
+        int op = shift.Opcode, reg = op & 7, temp = load.Opcode >> 9 & 7;
+        int size = op >> 6 & 3;
+        int first = load.Opcode;
+        if ((op & 0xF000) != 0xE000 || size == 3 || load.Length != 2 || shift.Length != 2) return false;
+        bool staged = (op & 0x20) != 0;
+        if (staged)
+        {
+            if ((first & 0xF100) != 0x7000 || (op >> 9 & 7) != temp || temp == reg) return false;
+        }
+        else if ((first & 0xF0E7) != (op & 0xF0E7) ||
+            (first & 0x10) != (op & 0x10) || (op & 0x10) != 0 && (first & 8) != (op & 8)) return false;
+        if (!CanRewriteRegisterWindow(code, i, i + 1, flow) || !flow.TryGetFacts(shift.Offset, out var output) ||
+            staged && ((output.LiveDataAfter & (1 << temp)) != 0 ||
+                IsDataRegisterReadBeforeOverwrite(code, i + 2, temp, flow))) return false;
+
+        int start = load.Offset, end = shift.Offset + 2;
+        int count = staged ? first & 63 : ImmediateShiftCount(op), bits = 8 << size;
+        int kind = op & 0x118, operand = size << 6 | reg;
+        const M68kConditionCodeSet carry = M68kConditionCodeSet.Carry;
+        const M68kConditionCodeSet cx = carry | M68kConditionCodeSet.Extend;
+        const M68kConditionCodeSet nz = M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero;
+        bool Dead(M68kConditionCodeSet flags) => (output.LiveConditionsAfter & flags) == 0 &&
+            CanDiscardFlags(code, i + 2, end, flow, flags);
+        bool Commit(List<int> words) => !RisksLoopPadding(end, 4 - 2 * words.Count) &&
+            ReplaceRegisterSequence(start, end, words, null, allowEqualSize: true);
+        // On the 68000, removing an immediate byte rotate saves six
+        // fixed cycles. Each additional rotated bit costs two.
+        bool Immediate(int n, bool reverse = false) =>
+            (_cpu != M68kCpuTarget.M68000 || staged || n <= ImmediateShiftCount(first) + ImmediateShiftCount(op) + 3) &&
+            Commit([0xE000 | (n & 7) << 9 | (reverse ? kind ^ 256 : kind) | operand]);
+
+        if (!staged)
+        {
+            int prefix = ImmediateShiftCount(first);
+            bool same = ((first ^ op) & 256) == 0;
+            if ((kind & 0x10) != 0)
+            {
+                int period = bits + ((kind & 8) == 0 ? 1 : 0);
+                count += same ? prefix : period - prefix;
+            }
+            else if (!same)
+            {
+                // Opposite shifts erase one end. Keep the final NZVC
+                // width and account for sign fill and the outgoing X.
+                if (prefix != count || !Dead(M68kConditionCodeSet.Extend)) return false;
+                if (kind == 0)
+                    return bits == 16 && count == 8 && Commit([0x4880 | reg]);
+                bool low = (kind & 256) != 0;
+                if (low && ((first & 8) == 0 && !Dead(carry) ||
+                    kind == 0x100 && !Dead(M68kConditionCodeSet.Overflow))) return false;
+                if (bits == count) return Commit([0x4200 | operand]);
+                if (bits == 32)
+                {
+                    if (!Dead(nz)) return false;
+                    if (!low)
+                        return count == 1 && Dead(carry | M68kConditionCodeSet.Overflow) && Commit([0x0880 | reg, 31]);
+                }
+                if (low && count == 8 && Dead(nz)) return Commit([0x4200 | reg]);
+                int width = Math.Min(16, bits);
+                int mask = (1 << width) - 1;
+                return Commit([0x0200 | (size == 0 ? 0 : 64) | reg, low ? mask & (mask << count) : mask >> count]);
+            }
+            else
+            {
+                // Two narrow doublings by ADD take fewer cycles on
+                // the 68000 than a shift by two.
+                if (_cpu == M68kCpuTarget.M68000 && size != 2 &&
+                    (kind & 256) != 0 && prefix == 1 && count == 1) return false;
+                // The second ASL reports overflow only for its own step.
+                if (kind == 0x100 && !Dead(M68kConditionCodeSet.Overflow) ||
+                    kind == 0 && (first & 8) != 0 || kind == 8 && (first & 8) == 0) return false;
+                count += prefix;
+            }
+        }
+
+        if ((kind & 0x10) != 0)
+        {
+            // ROX rotates through X. Reversing it preserves both X and C.
+            // ROL/ROR instead copy opposite ends of the result into C.
+            bool extend = (kind & 8) == 0;
+            int period = bits + (extend ? 1 : 0), n = count % period;
+            if (n == 0)
+            {
+                if ((extend || count != 0) && !Dead(carry))
+                    return !extend && period == 8 && Immediate(8);
+                count = 0;
+            }
+            else if (n <= 8 && (n <= period - n || !extend && !Dead(carry))) return Immediate(n);
+            else if (period - n <= 8 && (extend || Dead(carry))) return Immediate(period - n, true);
+            else if (n == 16 && !extend && Dead(carry)) return Commit([0x4840 | reg]);
+            else return false;
+        }
+        if (count == 0)
+            return Commit(Dead(nz | carry | M68kConditionCodeSet.Overflow) ? [] : [0x4A00 | operand]);
+        if (count <= 8) return Immediate(count);
+        if (kind == 0) // ASR
+        {
+            if (bits == 8) return Immediate(8);
+            // ADD/SUBX copies the sign into every bit. Its Z is sticky.
+            // Only a shift of at least the width also leaves C=X=sign.
+            if (count >= bits - 1 && _cpu == M68kCpuTarget.M68000 &&
+                Dead(M68kConditionCodeSet.Zero | (count < bits ? cx : 0)))
+                return Commit([0xD000 | reg << 9 | operand, 0x9100 | reg << 9 | operand]);
+        }
+        else if (count >= bits)
+        {
+            if (kind == 0x100 && !Dead(M68kConditionCodeSet.Overflow)) return false;
+            if (Dead(cx)) return Commit([size == 2 ? 0x7000 | reg << 9 : 0x4200 | operand]);
+            // Past the last bit all logical shifts clear both C and X.
+            return count > bits && Commit([0x9000 | reg << 9 | operand]);
+        }
+
+        if (bits != 32 || count != 16 || _cpu != M68kCpuTarget.M68000 || !Dead(cx)) return false;
+        return kind switch
+        {
+            0 => Commit([0x4840 | reg, 0x48C0 | reg]),
+            8 => Commit([0x4240 | reg, 0x4840 | reg]),
+            _ => Dead(nz | M68kConditionCodeSet.Overflow) && Commit([0x4840 | reg, 0x4240 | reg])
+        };
+    }
+
     // Run after the limb and packed-bit recognizers. Long shifts may
     // already begin with an equivalent 16-bit exchange and extension.
     private bool TryFoldLongShift(IReadOnlyList<M68kEmittedInstruction> code, int i,

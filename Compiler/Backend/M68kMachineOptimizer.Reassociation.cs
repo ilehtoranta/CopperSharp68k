@@ -45,12 +45,108 @@ internal static partial class M68kMachineOptimizer
 				 M68kMachineValueWidth.Word or M68kMachineValueWidth.Byte);
 	}
 
+	// For (byte)(x op a) op b, the inner mask affects only the low
+	// byte. Compose on zero and on the widest possible unsigned
+	// input to the second operation. Preserve the conversion and the
+	// lifetime of x. Reject checked or signed truncations and shared uses.
+	private static bool FoldTruncatedMasks(M68kMachineFunction function, MutableStatistics statistics)
+	{
+		Dictionary<int, int>? uses = null;
+		bool changed = false;
+		foreach (var block in function.Blocks)
+		{
+			if (block.IsExceptionEntry || block.ActiveExceptionRegionIds.Count != 0) continue;
+			var code = block.Instructions;
+			for (int i = 2; i + 2 < code.Count; i++)
+			{
+				var truncate = code[i];
+				if (truncate is not { Operation: Op.Convert, SourceInstruction.OpCode: var op,
+						Definitions: [var narrowed], Uses: [var inner], MayThrow: false,
+						IsSafepoint: false, LogicalCall: null, Clobbers.IsEmpty: true,
+						ProducesConditionCodes: false, ConsumesConditionCodes: false, SpillSlotIndex: null,
+						MemoryEffect: M68kMachineMemoryEffect.None, SourceInstruction.IsVolatile: false } ||
+					op != OpCodes.Conv_U1 && op != OpCodes.Conv_U2) continue;
+				var first = code[i - 1];
+				var last = code[i + 2];
+				if (first is not { Operation: Op.And or Op.Or or Op.Xor, Definitions: [var p], Uses: [var x, var a] } ||
+					last is not { Operation: Op.And or Op.Or or Op.Xor, Uses: [var q, var b] } ||
+					p != inner || q != narrowed || !CanSubstitute(function, inner, x) ||
+					!IsPlainInteger(function, first, allowNarrow: true) ||
+					!IsPlainInteger(function, last, allowNarrow: true) ||
+					!Constant(code[i - 2], a, out int left) || !Constant(code[i + 1], b, out int right)) continue;
+
+				uses ??= M68kConditionFlowOptimizer.BuildUseCounts(function);
+				if (uses[x] != 1 || uses[inner] != 1 || uses[narrowed] != 1 || uses[a] != 1 || uses[b] != 1) continue;
+				int mask = op == OpCodes.Conv_U1 ? 255 : 65535;
+				int observed = function.Values[last.Definitions[0]].Width switch
+				{
+					M68kMachineValueWidth.Byte => 255,
+					M68kMachineValueWidth.Word => 65535,
+					_ => -1
+				};
+				// Let demanded-bit elimination remove a redundant last
+				// operation before changing the earlier, cheaper literal.
+				if ((observed & mask) != mask ||
+					(last.Operation == Op.And ? (right & mask) == mask : (right & observed) == 0) ||
+					!MergeMasks(first.Operation, left, last.Operation, right, mask, out var kind, out int value)) continue;
+				if (kind == Op.Constant)
+					code[i + 2] = AsConstant(last, M68kMachineConstant.Int32(value));
+				else
+				{
+					// Prefer a shared narrow input or a simple zero extension.
+					if (kind == Op.And && value == mask ||
+						i >= 3 && code[i - 3] is { Operation: Op.Copy, Definitions: [var copy], Uses: [var source] } &&
+						copy == x && uses[source] != 1) continue;
+					code[i] = truncate with { Uses = [x] };
+					code[i + 1] = AsConstant(code[i + 1], M68kMachineConstant.Int32(value));
+					code[i + 2] = AsLogical(last, kind);
+				}
+				statistics.ConstantsFolded++;
+				changed = true;
+			}
+		}
+		return changed;
+
+		bool Constant(M68kMachineInstruction op, int id, out int value)
+		{
+			value = 0;
+			if (op.Operation != Op.Constant || !IsPlainInteger(function, op) || op.Definitions[0] != id) return false;
+			value = unchecked((int)op.ConstantValue!.Value.Bits);
+			return true;
+		}
+	}
+
+	private static M68kMachineInstruction AsLogical(M68kMachineInstruction op, Op kind) => op with
+	{
+		Operation = kind,
+		SourceInstruction = op.SourceInstruction is { } source
+			? source with { OpCode = kind switch { Op.And => OpCodes.And, Op.Or => OpCodes.Or, _ => OpCodes.Xor } }
+			: null
+	};
+
+	private static bool MergeMasks(Op first, int left, Op last, int right, int mask, out Op kind, out int value)
+	{
+		int zero = Apply(last, Apply(first, 0, left) & mask, right);
+		int ones = Apply(last, Apply(first, mask, left) & mask, right);
+		if (zero == ones) (kind, value) = (Op.Constant, zero);
+		else if (zero == 0) (kind, value) = (Op.And, ones);
+		else if (ones == (mask | zero)) (kind, value) = (Op.Or, zero);
+		else if ((zero ^ ones) == mask) (kind, value) = (Op.Xor, zero);
+		else { kind = default; value = 0; return false; }
+		return true;
+
+		static int Apply(Op kind, int value, int mask) => kind switch
+		{
+			Op.And => value & mask, Op.Or => value | mask, _ => value ^ mask
+		};
+	}
+
 	private static bool ReassociateIntegerExpressions(M68kMachineFunction function, MutableStatistics statistics)
 	{
 		Dictionary<int, int>? uses = null;
 		var positions = new Dictionary<int, int>();
 		var aliases = new Dictionary<int, int>();
-		bool changed = false;
+		bool changed = FoldTruncatedMasks(function, statistics);
 		foreach (var block in function.Blocks)
 		{
 			if (block.IsExceptionEntry || block.ActiveExceptionRegionIds.Count != 0) continue;
@@ -105,9 +201,18 @@ internal static partial class M68kMachineOptimizer
 									? source with { OpCode = subtract ? OpCodes.Sub : OpCodes.Add } : null
 							};
 						}
-						else if (pair is (Op.And, Op.And)) combined = a & b;
-						else if (pair is (Op.Or, Op.Or)) combined = a | b;
-						else if (pair is (Op.Xor, Op.Xor)) combined = a ^ b;
+						else if (inner.Operation is Op.And or Op.Or or Op.Xor && outer.Operation is Op.And or Op.Or or Op.Xor)
+						{
+							if (!MergeMasks(inner.Operation, a, outer.Operation, b, -1, out Op kind, out combined)) continue;
+							if (kind == Op.Constant)
+							{
+								code[n] = AsConstant(outer, M68kMachineConstant.Int32(combined));
+								statistics.ConstantsFolded++;
+								changed = true;
+								break;
+							}
+							outer = AsLogical(outer, kind);
+						}
 						else continue;
 
 						// Reuse the private intermediate as the new literal. The

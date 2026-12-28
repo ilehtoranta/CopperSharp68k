@@ -311,12 +311,16 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryFoldScaledDisplacement(code, i, flow) ||
                 TryFoldModularImmediate(code, i, flow) ||
                 TryFoldNarrowLiteral(code, i, flow) ||
+                TryFoldTruncatedLogic(code, i, flow) ||
+                TryFoldStagedImmediates(code, i, flow) ||
                 TryFoldImmediateChain(code, i, flow) ||
                 TryFoldRegisterConstants(code, i, flow) ||
                 TryRemoveOverwrittenPart(code, i, flow) ||
                 // The shared-sample recognizer needs the original EXT.L.
                 (first.Opcode & 0xFFF8) == 0x48C0 &&
                     TryFoldSignedAddressOperand(code, i, flow, afterLoops: true) ||
+                TryCancelKnownShifts(code, i, flow) ||
+                TryFoldShiftCount(code, i, flow) ||
                 TryFoldLongShift(code, i, flow) ||
                 TryDiscardUnusedUpperBits(code, i, flow) ||
                 TryUseShiftCountRegister(code, i, flow) ||
@@ -400,7 +404,6 @@ internal sealed partial class M68kPeepholeOptimizer
                 // Normalization can reuse matching flags without a TST.
                 TryRemoveNormalization(code, i, flow) ||
                 TryRemoveKnownExtension(code, i, flow) ||
-                TryCancelKnownShifts(code, i, flow) ||
                 TryFoldKnownMask(code, i, flow)) return true;
             int temp = first.Opcode >> 9 & 7;
             int mode = first.Opcode >> 3 & 7;

@@ -1196,6 +1196,23 @@ frame bytes and saved registers. The wide arithmetic tests compare
 execution with the CLR and limit bytes and modeled cycles separately
 for each CPU, including the code and saved registers of called helpers.
 
+## Mask composition and shift counts
+
+The integer optimizer composes constant AND, OR and XOR operations by evaluating each output bit with its input clear and set. It can replace the pair when one mask or a literal matches both results. Across `conv.u1` or `conv.u2` it keeps the unsigned conversion, accounts for its zero-filled bits and checks that the intermediate and literals are private. It leaves signed and checked conversions in place.
+
+After allocation the same reasoning applies to direct immediates and constants loaded with `MOVEQ`. The operand order can change when a commutative long operation uses the literal register as its destination. A byte or word write must preserve the untouched lanes of its destination. The pass drops a temporary only when it has no later reader and checks X, C and V before combining modular additions or subtractions.
+
+The shift pass uses the low six bits of a register count. Rotations through X have a period one bit longer than ordinary rotations. Reversing an ordinary rotation requires dead carry. Two narrow doublings remain separate on the 68000 when two adds beat one shift. The 68020 can still use a field extract, and the 68040 and 68060 retain single-instruction masks where a shorter sequence would cost another modeled cycle. A separate entry into an instruction sequence or an intervening alignment request blocks fusion.
+
+`M68kLoadedCopyTests.StagedOperands` checks the encoding, memory accesses, live registers, live condition codes and modeled costs. `M68kMaskedArithmeticTests` compiles 24 C# functions. The table sums code bytes, peak modeled cycles per function and allocator-reported saved bytes for those functions before and after the change. The tests enforce each limit per function and CPU. The sample needs no spills, reloads or spill frames.
+
+| CPU | Code bytes | Peak cycles summed | Saved bytes |
+| --- | ---: | ---: | ---: |
+| 68000 | 634 → 510 | 2,204 → 1,868 | 36 → 24 |
+| 68020 | 650 → 520 | 472 → 398 | 36 → 24 |
+| 68040 | 650 → 524 | 227 → 172 | 36 → 24 |
+| 68060 | 650 → 524 | 227 → 172 | 36 → 24 |
+
 ## Stack arguments, frame stores and aligned branches
 
 The allocator can pass an address-taken integer or unmanaged aggregate home directly on the stack. For a run of single-use local or argument addresses followed by the corresponding pushes in reverse order, it emits `PEA (A7)` or `PEA d16(A7)`. Each displacement includes earlier pushes and any reserved return buffer. The original home stays address-exposed for initialization, argument copies and frame reporting. A frame outside signed displacement range, a dynamic frame, an exception handler or a home containing GC references keeps the original address calculation. The allocation comparison rejects increases in spills, reloads, spill-frame bytes or saved registers.

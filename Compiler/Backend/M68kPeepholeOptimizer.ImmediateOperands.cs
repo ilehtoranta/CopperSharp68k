@@ -248,6 +248,278 @@ internal sealed partial class M68kPeepholeOptimizer
         return false;
     }
 
+    // An unsigned conversion may move the input to a temporary
+    // while the result register is reused for a literal. Do both
+    // masks in the input register if the temporary dies here.
+    private bool TryFoldTruncatedLogic(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 4 >= code.Count || (code[i].Opcode & 0xF100) != 0x7000) return false;
+        int temp = code[i].Opcode >> 9 & 7, move = code[i + 1].Opcode;
+        int reg = move & 7;
+        if (temp == reg) return false;
+        uint input;
+        if ((move & 0xDFF8) == (0x1000 | temp << 9) && (code[i].Opcode & 255) == 0)
+            input = (move & 0x2000) == 0 ? 255u : 65535u;
+        else if (move == (0xC040 | temp << 9 | reg))
+            input = unchecked((ushort)(sbyte)code[i].Opcode);
+        else return false;
+        var seed = code[i + 2];
+        uint constant;
+        if ((seed.Opcode & 0xFF00) == (0x7000 | reg << 9))
+            constant = unchecked((uint)(sbyte)seed.Opcode);
+        else if (seed.Opcode == (0x303C | reg << 9) && seed.Length == 4)
+            constant = seed.ExtensionWord;
+        else return false;
+
+        int next = i + 3;
+        bool added = (code[next].Opcode & 0xF1FF) == (0x5040 | reg);
+        if (added)
+        {
+            if (++next + 1 >= code.Count) return false;
+            constant = unchecked(constant + (uint)ImmediateShiftCount(code[next - 1].Opcode));
+        }
+        int op = code[next].Opcode;
+        var mask = code[next + 1];
+        int pair = reg << 9 | temp;
+        int kind = op == (0x8040 | pair) ? 0 : op == (0xC040 | pair) ? 0x200 :
+            op == (0xB140 | temp << 9 | reg) ? 0xA00 : -1;
+        int end = mask.Offset + mask.Length;
+        if (kind < 0 || mask.Opcode != (0x0280 | reg) || mask.Length != 6 ||
+            mask.ExtensionLong is not (255 or 65535) ||
+            !CanRewriteRegisterWindow(code, i, next + 1, flow) || !flow.TryGetFacts(mask.Offset, out var output) ||
+            (output.LiveDataAfter & (1 << temp)) != 0 ||
+            IsDataRegisterReadBeforeOverwrite(code, next + 2, temp, flow) ||
+            added && ((output.LiveConditionsAfter & M68kConditionCodeSet.Extend) != 0 ||
+                !CanDiscardFlags(code, next + 2, end, flow))) return false;
+
+        // A nonnegative MOVEQ already clears the high word. The
+        // existing narrow operation can often stand on its own.
+        if (kind != 0x200 && (ushort)constant <= 127) return false;
+        constant &= mask.ExtensionLong;
+        input &= mask.ExtensionLong;
+        if (kind == 0x200) input &= constant;
+        List<int> words = input <= 127
+            ? [0x7000 | temp << 9 | (int)input, 0xC080 | reg << 9 | temp]
+            : [0x0280 | reg, 0, (int)input];
+        if (kind != 0x200 && constant != 0)
+        {
+            // The final ANDI.L always cleared N. Preserve it when
+            // the sign bit of the word result could differ.
+            bool longMask = ((input | constant) & 0x8000) != 0 &&
+                ((output.LiveConditionsAfter & M68kConditionCodeSet.Negative) != 0 ||
+                    !CanDiscardFlags(code, next + 2, end, flow, M68kConditionCodeSet.Negative));
+            bool retest = longMask && _cpu == M68kCpuTarget.M68000;
+            words.Add(kind | (longMask && !retest ? 0x80 : 0x40) | reg);
+            if (longMask && !retest) words.Add(0);
+            words.Add((int)constant);
+            if (retest) words.Add(0x4A80 | reg);
+        }
+        return !RisksLoopPadding(end, end - code[i].Offset - words.Count * 2) &&
+            ReplaceRegisterSequence(code[i].Offset, end, words, null);
+    }
+
+    // A literal may be encoded directly or staged through MOVEQ. The
+    // register form of EOR reverses the operand fields used by AND/OR.
+    private readonly record struct ConstantStep(int Kind, uint Value, int Source, int Destination, int Scratch, int Last);
+
+    private static bool TryReadConstantStep(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        out ConstantStep step)
+    {
+        step = default;
+        if (i >= code.Count) return false;
+        var load = code[i];
+        if ((load.Opcode & 0xF100) != 0x7000)
+        {
+            if (!DecodeImmediate(load, out int op, out uint literal)) return false;
+            step = new(op, literal, load.Opcode & 7, load.Opcode & 7, -1, i);
+            return true;
+        }
+
+        if (load.Length != 2 || i + 1 >= code.Count || code[i + 1].Length != 2) return false;
+        int word = code[i + 1].Opcode;
+        if ((word & 0xC0) == 0xC0) return false;
+        int kind = (word & 0xF138) switch
+        {
+            0x8000 => 0, 0xC000 => 0x200, 0xB100 => 0xA00,
+            0xD000 or 0x9000 => 0x600, _ => -1
+        };
+        if (kind < 0) return false;
+        int temp = load.Opcode >> 9 & 7;
+        int src = word & 7, dst = word >> 9 & 7;
+        if (kind == 0xA00) (dst, src) = (src, dst);
+        // A commutative long operation may accumulate into the
+        // literal register. For shorter writes its upper lanes would
+        // come from the literal instead of the incoming data.
+        if (src == dst || src != temp && (dst != temp || (word & 0xC0) != 0x80 ||
+            (word & 0xF000) == 0x9000)) return false;
+        uint value = unchecked((uint)(sbyte)load.Opcode);
+        if ((word & 0xF000) == 0x9000) value = unchecked(0u - value);
+        step = new(kind, value, src == temp ? dst : src, dst, temp, i + 1);
+        return true;
+    }
+
+    private const int LiteralResult = -1;
+
+    // Evaluate each output bit for both possible input bits. Two masks
+    // can also give a constant, including a partial-register write.
+    private static bool TryCombineLogic(int leftOp, uint left, int rightOp, uint right, uint mask,
+        out int kind, out uint value)
+    {
+        uint zero = Apply(rightOp, Apply(leftOp, 0, left), right) & mask;
+        uint ones = Apply(rightOp, Apply(leftOp, mask, left), right) & mask;
+        if (zero == ones) (kind, value) = (LiteralResult, zero);
+        else if (zero == 0) (kind, value) = (0x200, ones);
+        else if (ones == mask) (kind, value) = (0, zero);
+        else if ((ones ^ zero) == mask) (kind, value) = (0xA00, zero);
+        else { kind = 0; value = 0; return false; }
+        return true;
+
+        static uint Apply(int operation, uint input, uint operand) => operation switch
+        {
+            0 => input | operand,
+            0x200 => input & operand,
+            _ => input ^ operand
+        };
+    }
+
+    private static int LiteralOpcode(int size, int reg, uint value, out int length)
+    {
+        length = 2;
+        if (size == 2 && unchecked((int)value) is >= -128 and <= 127)
+            return 0x7000 | reg << 9 | (byte)value;
+        if (value == 0) return 0x4200 | size << 6 | reg;
+        length = size == 2 ? 6 : 4;
+        return (size switch { 0 => 0x103C, 1 => 0x303C, _ => 0x203C }) | reg << 9;
+    }
+
+    private bool TryFoldStagedImmediates(IReadOnlyList<M68kEmittedInstruction> code,
+        int i, M68kInstructionDataflow flow)
+    {
+        if (i + 2 >= code.Count ||
+            (code[i].Opcode & 0xF100) != 0x7000 && (code[i + 1].Opcode & 0xF100) != 0x7000 ||
+            !TryReadConstantStep(code, i, out var a) ||
+            !TryReadConstantStep(code, a.Last + 1, out var b) ||
+            a.Destination != b.Source || (a.Kind == 0x600) != (b.Kind == 0x600) ||
+            !CanRewriteRegisterWindow(code, i, b.Last, flow) ||
+            !flow.TryGetFacts(code[b.Last].Offset, out var facts)) return false;
+        int next = b.Last + 1;
+        bool Observed(int temp) => temp >= 0 && temp != b.Destination && ((facts.LiveDataAfter & (1 << temp)) != 0 ||
+            IsDataRegisterReadBeforeOverwrite(code, next, temp, flow));
+        if (Observed(a.Scratch) || Observed(b.Scratch) || Observed(a.Destination)) return false;
+
+        int start = code[i].Offset, end = code[b.Last].Offset + code[b.Last].Length;
+        int reg = b.Destination, temp = a.Scratch >= 0 && a.Scratch != reg ? a.Scratch :
+            b.Scratch >= 0 && b.Scratch != reg ? b.Scratch : a.Destination;
+        int leftSize = code[a.Last].Opcode >> 6 & 3, size = code[b.Last].Opcode >> 6 & 3;
+        uint mask = WidthMask(1 << size);
+        int kind;
+        uint value;
+        if (a.Kind == 0x600)
+        {
+            const M68kConditionCodeSet changed = M68kConditionCodeSet.Carry |
+                M68kConditionCodeSet.Overflow | M68kConditionCodeSet.Extend;
+            if (leftSize != size || (facts.LiveConditionsAfter & changed) != 0 ||
+                !CanDiscardFlags(code, next, end, flow, changed)) return false;
+            kind = a.Kind;
+            value = unchecked(a.Value + b.Value) & mask;
+        }
+        else
+        {
+            // Higher lanes outside the first operation pass through.
+            // A narrower last operation cannot hide a prior high write.
+            uint bits = WidthMask(1 << leftSize);
+            uint left = a.Kind == 0x200 ? a.Value | ~bits : a.Value & bits;
+            if (((a.Kind == 0x200 ? ~left : left) & ~mask) != 0 ||
+                !TryCombineLogic(a.Kind, left, b.Kind, b.Value, mask, out kind, out value)) return false;
+        }
+
+        if (kind == LiteralResult)
+        {
+            int op = LiteralOpcode(size, reg, value, out int length);
+            return Commit(length == 2 ? [op] : Immediate(op));
+        }
+        int operand = size << 6 | reg;
+        if (value == (kind == 0x200 ? mask : 0)) return Commit([0x4A00 | operand]);
+        // If the result has its own register, the combined constant
+        // can start that register directly. No separate copy is needed.
+        if (size == 2 && reg != a.Source && unchecked((int)value) is >= -128 and <= 127)
+        {
+            int pair = reg << 9 | a.Source;
+            int word = kind switch
+            {
+                0 => 0x8080 | pair, 0x200 => 0xC080 | pair,
+                0xA00 => 0xB180 | a.Source << 9 | reg,
+                _ => 0xD080 | pair
+            };
+            return Commit([0x7000 | reg << 9 | (byte)value, word], copy: false);
+        }
+        if (kind == 0xA00 && value == mask) return Commit([0x4600 | operand]);
+        uint negative = unchecked(0u - value) & mask;
+        if (kind == 0x600 && Math.Min(value, negative) <= 8)
+            return Commit([(value <= 8 ? 0x5000 : 0x5100) | (int)(Math.Min(value, negative) & 7) << 9 | operand]);
+
+        // When NZ are dead, a word immediate beats a long register
+        // operation on the 68000. CLR/NOT can be even smaller. If NZ
+        // describe the full result keep TST, unless a single long
+        // immediate is faster on the 040/060.
+        uint changes = (kind == 0x200 ? ~value : value) & mask;
+        bool early = _cpu is M68kCpuTarget.M68000 or M68kCpuTarget.M68020;
+        if (kind != 0x600 && size > 0 && changes <= 65535)
+        {
+            const M68kConditionCodeSet nz = M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero;
+            bool test = (facts.LiveConditionsAfter & nz) != 0 || !CanDiscardFlags(code, next, end, flow, nz);
+            if (kind is 0x200 or 0xA00 && (changes == 255 || changes == 65535 && size == 2))
+            {
+                int narrow = (kind == 0x200 ? 0x4200 : 0x4600) | (changes == 255 ? 0 : 64) | reg;
+                if (!test) return Commit([narrow]);
+                if (early || leftSize < size && a.Kind == kind && (a.Value & WidthMask(1 << leftSize)) ==
+                    (kind == 0x200 ? 0 : changes))
+                    return Commit([narrow, 0x4A00 | operand]);
+            }
+            if (!test && size == 2) return Commit([kind | 0x40 | reg, (ushort)value]);
+        }
+
+        // Keep the four-byte staging form when removing a redundant
+        // mask would leave that form anyway. For other long immediates
+        // the 040 and 060 prefer one instruction. Only reuse a scratch
+        // register already overwritten in the original sequence.
+        bool alreadyStaged = a.Scratch >= 0 && a.Kind == kind && a.Value == value ||
+            b.Scratch >= 0 && b.Kind == kind && b.Value == value;
+        if (size == 2 && temp != reg &&
+            (early || alreadyStaged) &&
+            (unchecked((int)value) is >= -128 and <= 127 || kind == 0x600 && value == 128))
+        {
+            int pair = reg << 9 | size << 6 | temp;
+            int word = kind switch
+            {
+                0 => 0x8000 | pair, 0x200 => 0xC000 | pair,
+                0xA00 => 0xB100 | temp << 9 | operand,
+                _ => (value == 128 ? 0x9000 : 0xD000) | pair
+            };
+            return Commit([0x7000 | temp << 9 | (byte)value, word]);
+        }
+        if (kind != 0x600 && size == 2 && changes <= 65535 && _cpu == M68kCpuTarget.M68000)
+            return Commit([kind | 0x40 | reg, (ushort)value, 0x4A80 | reg]);
+        if (kind == 0xA00 && size == 2 && ~changes <= 65535 && _cpu == M68kCpuTarget.M68000)
+            return Commit([0x0A40 | reg, (ushort)~value, 0x4680 | reg]);
+        return Commit(Immediate(kind | operand));
+
+        List<int> Immediate(int op) => size == 2
+            ? [op, (int)(value >> 16), (ushort)value] : [op, (ushort)value];
+
+        bool Commit(List<int> words, bool copy = true)
+        {
+            if (copy && reg != a.Source && (size != 2 || kind != LiteralResult))
+            {
+                if (words is [var test] && test == (0x4A80 | reg)) words.Clear();
+                words.Insert(0, 0x2000 | reg << 9 | a.Source);
+            }
+            return !RisksLoopPadding(end, end - start - words.Count * 2) &&
+                ReplaceRegisterSequence(start, end, words, null);
+        }
+    }
+
     private bool TryFoldImmediateChain(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow)
     {
@@ -307,19 +579,14 @@ internal sealed partial class M68kPeepholeOptimizer
             }
             else
             {
-                // Evaluate the bitwise function for each possible input bit.
-                // Only collapse it if a single instruction matches every bit.
-                uint zero = Apply(other, Apply(kind, 0, left), right) & mask;
-                uint ones = Apply(other, Apply(kind, mask, left), right) & mask;
-                if (zero == 0) (resultKind, value) = (0x200, ones);
-                else if (ones == mask) (resultKind, value) = (0, zero);
-                else if ((ones ^ zero) == mask) (resultKind, value) = (0xA00, zero);
-                else break;
+                if (!TryCombineLogic(kind, left, other, right, mask, out resultKind, out value)) break;
             }
             int length = size == 2 ? 6 : 4;
             int opcode = resultKind | size << 6 | reg;
             uint negative = unchecked(0u - value) & mask;
-            if (value == (resultKind == 0x200 ? mask : 0) &&
+            if (resultKind == LiteralResult)
+                opcode = LiteralOpcode(size, reg, value, out length);
+            else if (value == (resultKind == 0x200 ? mask : 0) &&
                 (live & (kind == 0x600 ? M68kConditionCodeSet.All :
                     M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend)) == 0)
                 length = 0;
@@ -327,12 +594,6 @@ internal sealed partial class M68kPeepholeOptimizer
             {
                 length = 2;
                 opcode = 0x4600 | size << 6 | reg;
-            }
-            else if (size == 2 && ((resultKind == 0x200 && value == 0) || (resultKind == 0 && value == mask)))
-            {
-                // A constant long result has the same NZVC and preserves X.
-                length = 2;
-                opcode = 0x7000 | reg << 9 | (int)(value & 255);
             }
             else if (kind == 0x600 && (value is >= 1 and <= 8 || negative is >= 1 and <= 8))
             {
@@ -359,13 +620,6 @@ internal sealed partial class M68kPeepholeOptimizer
             return true;
         }
         return false;
-
-        static uint Apply(int operation, uint input, uint operand) => operation switch
-        {
-            0 => input | operand,
-            0x200 => input & operand,
-            _ => input ^ operand
-        };
     }
 
     private static bool DecodeImmediate(M68kEmittedInstruction op, out int kind, out uint value)

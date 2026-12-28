@@ -2238,15 +2238,16 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(10, 40, 10, 8, 12, 4, 12, 4, "PowerCorrection", "720FC0810680FFFFFFF0", "720FC08172F0D081")]
     [CpuBudget(10, 40, 10, 8, 12, 4, 12, 4, "ReleasedAddend", "720FC08106800000002A", "720FC081722AD081")]
     [CpuBudget(10, 40, 10, 8, 12, 4, 12, 4, "ReleasedSubtrahend", "720FC08104800000002A", "720FC081722A9081")]
-    [CpuBudget(6, 28, 6, 6, 12, 4, 12, 4, "ReleasedOrMask", "720FC0810080FFFFFFF0", "72F08081")]
-    [CpuBudget(10, 40, 10, 8, 12, 4, 12, 4, "ReleasedXorMask", "720FC0810A80FFFFFFF0", "720FC08172F0B380")]
+    [CpuBudget(6, 28, 6, 6, 8, 2, 8, 2, "ReleasedOrMask", "720FC0810080FFFFFFF0", "72F08081")]
+    [CpuBudget(6, 28, 6, 6, 8, 2, 8, 2, "ReleasedXorMask", "720FC0810A80FFFFFFF0", "72F08081")]
     [CpuBudget(12, 44, 12, 9, 12, 4, 12, 4, "KeepActiveMask", "720FC0810680FFFFFFF0", "720FC0810680FFFFFFF0")]
     [CpuBudget(8, 32, 8, 7, 8, 2, 8, 2, "NoReleasedRegister", "06800000002A", "06800000002A")]
     [CpuBudget(12, 44, 12, 9, 12, 4, 12, 4, "OutsideQuickRange", "720FC081068000000080", "720FC081068000000080")]
     public void ReuseReleasedConstantWithoutExtraScratch(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape, string input, string expected) =>
         CheckSequence(target, model, bytes, cycles, shape, input,
-            target is M68kCpuTarget.M68000 or M68kCpuTarget.M68020 ? expected : input,
+            target is M68kCpuTarget.M68000 or M68kCpuTarget.M68020 ? expected :
+                shape is "ReleasedOrMask" or "ReleasedXorMask" ? "0080FFFFFFF0" : input,
             shape != "KeepActiveMask");
 
     [Theory]
@@ -10952,7 +10953,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(6, 46, 6, 6, 6, 3, 6, 3, "ExtractRegShift9")]
     [CpuBudget(6, 58, 6, 6, 6, 3, 6, 3, "ExtractRegShift15")]
     [CpuBudget(6, 76, 6, 6, 6, 3, 6, 3, "ExtractRegShift24")]
-    [CpuBudget(6, 90, 6, 6, 6, 3, 6, 3, "ExtractRegShift31")]
+    [CpuBudget(6, 32, 6, 6, 6, 3, 6, 3, "ExtractRegShift31")]
     [CpuBudget(6, 58, 6, 6, 6, 3, 6, 3, "ExtractRegUnsigned")]
     [CpuBudget(6, 90, 6, 6, 6, 3, 6, 3, "ExtractRegLogical31")]
     [CpuBudget(10, 52, 6, 6, 10, 3, 10, 3, "ExtractRegWordMask")]
@@ -10975,7 +10976,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(6, 58, 6, 8, 6, 3, 6, 3, "ExtractRegLogicalX")]
     [CpuBudget(6, 58, 6, 8, 6, 3, 6, 3, "ExtractRegCountLive")]
     [CpuBudget(8, 32, 8, 9, 8, 4, 8, 4, "ExtractRegAlias")]
-    [CpuBudget(6, 92, 6, 8, 6, 3, 6, 3, "ExtractRegPastEnd")]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "ExtractRegPastEnd")]
     [CpuBudget(8, 32, 8, 9, 8, 4, 8, 4, "ExtractRegPublic")]
     [CpuBudget(8, 32, 6, 6, 8, 4, 8, 4, "ExtractRegSite")]
     [CpuBudget(8, 32, 8, 9, 8, 4, 8, 4, "ExtractRegReturn")]
@@ -11046,9 +11047,11 @@ public sealed partial class M68kLoadedCopyTests
         // A 68000 can still narrow a shift, and clearing just bit 31
         // selects BCLR independently of register field extraction.
         bool narrow = target == M68kCpuTarget.M68000 && shape is "ExtractRegWrongDest" or "ExtractRegByteMask"
-            or "ExtractRegMaskSign" or "ExtractRegMaskCarry" or "ExtractRegLowBit";
+            or "ExtractRegMaskSign" or "ExtractRegMaskCarry" or "ExtractRegLowBit" or "ExtractRegShift31";
         var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, count, flags, CcrMask(flags),
-            sameSize: fold && count || narrow, keepLiteral: !fold && !narrow && shape != "ExtractRegWhole");
+            sameSize: fold && count || narrow, keepLiteral: !fold && !narrow && shape is not ("ExtractRegWhole" or "ExtractRegPastEnd"));
+        if (shape == "ExtractRegPastEnd") Assert.Equal("70004E75", Convert.ToHexString(code));
+        if (narrow && shape == "ExtractRegShift31") Assert.Equal("D08091804E75", Convert.ToHexString(code));
         if (!fold)
         {
             Assert.DoesNotContain(M68kInstructionDataflow.Analyze(a).Instructions, op => (op.Opcode & 0xFDF8) == 0xE9C0);
