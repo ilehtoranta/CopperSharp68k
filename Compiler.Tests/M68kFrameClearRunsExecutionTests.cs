@@ -146,7 +146,7 @@ public sealed class M68kFrameClearRunsExecutionTests
 		if (dynamicFrame) assembler.EmitWord(0x2A4F); // MOVEA.L A7,A5 fixed anchor.
 		var initializerStart = assembler.Offset;
 		Invoke(generator, "EmitAllocatedFrameHomeInitialization", method, abi, allocated,
-			saved.Length * 4 + allocated.Frame.FrameBytes);
+			saved.Length * 4 + allocated.Frame.FrameBytes, null);
 		var initializerBytes = assembler.Offset - initializerStart;
 		assembler.EmitJsr("observer", external: true);
 		// A frame read after the opaque observer prevents tail-call conversion.
@@ -231,7 +231,7 @@ public sealed class M68kFrameClearRunsExecutionTests
 			frameHash!, Hash(linked.Bytes), Hash(System.Text.Encoding.UTF8.GetBytes(cilText)), assembly);
 	}
 
-	private static object? Invoke(M68kCodeGenerator generator, string name, params object[] arguments) =>
+	private static object? Invoke(M68kCodeGenerator generator, string name, params object?[] arguments) =>
 		typeof(M68kCodeGenerator).GetMethod(name, PrivateInstance)!.Invoke(generator, arguments);
 	private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 }

@@ -12,12 +12,16 @@ namespace CopperSharp.Compiler.Backend;
 internal static class M68kPrivateInitializationAnalysis
 {
     internal static IReadOnlySet<(int Home, int Offset)> FindOverwrites(
-        M68kMachineFunction function, Func<M68kMachineInstruction, int> writtenBytes)
+        M68kMachineFunction function, Func<M68kMachineInstruction, int> writtenBytes,
+        Func<int, int>? catchScalarBytes = null)
     {
         var result = new HashSet<(int Home, int Offset)>();
-        if (function.HasExceptionHandlers || function.HasDynamicStackAllocation ||
-            function.Values.Values.Any(v => v.IsGcReference) || function.LocalHomes.Values.Any(h => h.HasGcReferences) ||
-            function.ArgumentHomes.Values.Any(h => h.HasGcReferences)) return result;
+        if (function.HasDynamicStackAllocation ||
+            function.HasExceptionHandlers && (catchScalarBytes == null ||
+                function.ExceptionFrameKind == M68kExceptionFrameKind.Full) ||
+            !function.HasExceptionHandlers && (function.Values.Values.Any(v => v.IsGcReference) ||
+                function.LocalHomes.Values.Any(h => h.HasGcReferences) ||
+                function.ArgumentHomes.Values.Any(h => h.HasGcReferences))) return result;
         // A volatile effect can observe an escaped home, as accounted for below.
         // It cannot expose a private address that has not reached that operation.
         // Keep the effect and its ordering; prove initialization separately for
@@ -40,6 +44,18 @@ internal static class M68kPrivateInitializationAnalysis
         // Unknown derived pointers/phis cannot be silently treated as private.
         // Direct address users are observations unless recognized as writes.
         foreach (var home in homes) {
+            // A private scalar has no observable padding. A wider read or
+            // an address escape would invalidate that assumption.
+            int width = 4;
+            if (function.HasExceptionHandlers) {
+                width = catchScalarBytes!(home.Index);
+                if (width is not (1 or 2 or 4) || home.Size != 4 ||
+                    instructions.Any(i => i.ArgumentIndex == home.Index &&
+                        (i.Operation == M68kMachineOperation.LocalAddress || WritesAggregateHome(i) ||
+                         i.Operation == M68kMachineOperation.LocalLoad &&
+                            (i.MemoryOffset != 0 || i.Definitions is not [var value] ||
+                             (int)function.Values[value].Width > width)))) continue;
+            }
             bool IsAddressUse(M68kMachineInstruction instruction) => instruction.Uses.Any(v => addresses.GetValueOrDefault(v, -1) == home.Index);
             bool IsAddressOnly(M68kMachineInstruction instruction) => instruction.Operation == M68kMachineOperation.LocalAddress ||
                 instruction.Operation == M68kMachineOperation.Copy && instruction.Uses is [var source] && addresses.ContainsKey(source);
@@ -107,9 +123,13 @@ internal static class M68kPrivateInitializationAnalysis
                     if (!state.SequenceEqual(entryWrites[block.Id])) { entryWrites[block.Id] = state; changed = true; }
                 }
             } while (changed);
+            // A fault can leave the try before any of the later stores in
+            // its block. Treat every handler as an independent entry.
             var entry = entryWrites[function.EntryBlockId];
+            if (function.HasExceptionHandlers && function.Blocks.Any(block => block.IsExceptionEntry &&
+                !entryWrites[block.Id].Take(width).All(static written => written))) continue;
             for (var offset = 0; offset + 4 <= home.Size; offset += 4)
-                if (Enumerable.Range(offset, 4).All(index => entry[index])) result.Add((home.Index, offset));
+                if (Enumerable.Range(offset, width).All(index => entry[index])) result.Add((home.Index, offset));
         }
         return result;
     }

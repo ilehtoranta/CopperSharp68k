@@ -181,26 +181,20 @@ internal sealed partial class M68kCodeGenerator
 				M68kRegister.A0 or M68kRegister.A1)))
 			return false;
 
-		// This is deliberately a lower bound on the thunks currently emitted.
-		// The generic helper is under 80 bytes even before branch relaxation, so
-		// selecting it cannot increase the ROM size of small applications.
-		var oldThunkBytesLowerBound = 0;
+		// A private restore can now leave registers in place. Measure
+		// the exact private instructions before trading them for the
+		// interpreter. Allow for the extra snapshot moves in both cursor
+		// entries and exits when sharing requires the full register set.
+		var thunks = new M68kAssembler();
 		foreach (var group in layouts.GroupBy(layout => string.Join(",", layout.CalleeSavedRegisters)))
 		{
-			var members = group.ToArray();
-			var count = members[0].CalleeSavedRegisters.Length;
-			var variableFrame = count != 0 && members.Any(member => member.FrameBytes != members[0].FrameBytes);
-			// No saves need only RTS. A zero frame permits an indirect load.
-			int displacement = variableFrame || members[0].FrameBytes == 0 ? 0 : 2;
-			oldThunkBytesLowerBound += count switch
-			{
-				0 => 2,
-				1 => 10 + displacement,
-				_ => 14 + displacement
-			};
-			if (variableFrame) oldThunkBytesLowerBound += 8;
+			var layout = group.First();
+			bool variableFrame = !layout.CalleeSavedRegisters.IsEmpty &&
+				group.Any(member => member.FrameBytes != layout.FrameBytes);
+			EmitUnwindRestore(thunks, _request.Cpu, layout.CalleeSavedRegisters,
+				variableFrame ? null : layout.FrameBytes, CollectorRequiresSnapshot);
 		}
-		return oldThunkBytesLowerBound > 80;
+		return thunks.Offset > (CollectorRequiresSnapshot ? 80 : 92);
 	}
 
 	private void EmitSharedApplicationUnwindMetadata()
@@ -282,7 +276,7 @@ internal sealed partial class M68kCodeGenerator
 			}
 			if (_useSharedApplicationUnwindHelper) continue;
 			EmitUnwindRestore(_assembler, _request.Cpu, layout.CalleeSavedRegisters,
-				variableFrame ? null : layout.FrameBytes);
+				variableFrame ? null : layout.FrameBytes, UseFullExceptionSnapshot);
 		}
 		_assembler.RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.ShareApplicationRuntimeMetadata),
 			originalBytes - (_assembler.Offset - start) - _sharedApplicationUnwindHelperBytes);

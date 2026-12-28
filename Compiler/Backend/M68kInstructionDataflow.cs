@@ -938,7 +938,7 @@ internal sealed class M68kInstructionDataflow
 			// Only the operands decoded by TryRenderLongMultiplyOrDivide.
 			// A single-register 32-bit product leaves X alone. Reject the
 			// two-register result and noncanonical extension words.
-			if (((opcode & 0xFFF8) == 0x4C00 || opcode == 0x4C3C) && (extensionWord & 0x8FFF) == 0x0800)
+			if (((opcode & 0xFFF8) == 0x4C00 || opcode == 0x4C3C) && (extensionWord & 0x87FF) == 0)
 			{
 				if (opcode != 0x4C3C) UseData(opcode & 7);
 				UseData(extensionWord >> 12);

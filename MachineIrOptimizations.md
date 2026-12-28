@@ -640,6 +640,52 @@ signed multiply helper can become a native multiply for signed words or
 for unsigned words whose product cannot exceed `Int32.MaxValue`.
 Unknown bounds retain the original checked operation.
 
+The backend recognizes the runtime's signed 32-bit checked multiply by
+its signature, instructions, comparison limits and overflow intrinsic.
+A direct call keeps its original IL offset. The compiler counts both
+explicit calls and calls synthesized for checked multiplication. A
+single site can use D0 and D1 directly. Two eligible sites in one short
+try can share a handler and omit the multiply routine. On the 68000 a
+value live across either product retains the helper boundary so the
+software product can use D2 and D3. The range proof for a bounded
+product and a following checked addition applies in either form.
+
+Two signed words fit one `MULS.W`. For two unsigned words in a signed
+expression, `MULU.W` followed by a sign test detects exactly the products
+above `Int32.MaxValue`. Only word consumers can discard both upper halves.
+A checked multiply still observes the full inputs when the result is
+subsequently narrowed or discarded.
+
+For full-width signed inputs the 68000 multiplies magnitudes, checks
+the high partial product and carry, then validates the sign. This also
+handles `Int32.MinValue`. The later CPUs use `MULS.L` and test V.
+The 68040 and 68060 also select the single-register result form of
+[`MULU.L`](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf#page=242)
+for variable unsigned products. The
+[68060 instruction summary](https://www.nxp.com/docs/en/data-sheet/MC68060UM.pdf#page=43)
+distinguishes this form from a 64-bit result. The 68000 and 68020
+keep a short unsigned loop with early exits for small multipliers.
+
+Exclusive constant operands can use carry checks, rotations or
+[`ASL.L`](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf#page=126),
+which reports a sign change during any step of a shift. Other factors
+can use a single unsigned comparison against the range of safe inputs
+before a shift/add sequence or partial products. Signed bounds are
+biased by the lower limit. The budget for a constant on the left also
+covers a zero or one in D1.
+
+`CheckedInt32MultiplicationTests` and `M68kCheckedProductTests` measure
+successful and overflowing inputs separately. The following figures
+compare the linked `Direct` fixture with revision `1c5815927` in bounded
+mode. The last four columns give modeled Copper68k cycles.
+
+| CPU | Bytes before | Bytes after | 7 × 13 before | 7 × 13 after | MinValue × −1 before | MinValue × −1 after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 68000 | 618 | 92 | 4,142 | 304 | 6,122 | 376 |
+| 68020 | 624 | 38 | 1,216 | 53 | 1,543 | 57 |
+| 68040 | 618 | 38 | 439 | 12 | 645 | 13 |
+| 68060 | 618 | 38 | 439 | 12 | 645 | 13 |
+
 After spill-free coloring, a call result copied from D0 to D1 can remain
 in D0 when a following commutative operation can overwrite its dying
 right operand. The allocator exchanges D0 and D1 over at most twelve
@@ -1656,13 +1702,19 @@ A single nonempty handler target allows a direct branch. If some rows only unwin
 
 Typed catches can test the descriptor chain at the point of use when only one test is needed. Multiple tests share a helper. Exception reason checks can subtract small successive differences in D0, which is scratch until the exception object has been selected. When the protected body of one `finally` can only work on local values and has a single continuation, the compiler branches through the handler directly. A call or checked operation in the protected body, nested handlers and different continuation targets retain runtime dispatch. A straight-line method that only updates a single 32-bit integer local can also shed its exception frame before register allocation. The rewritten instructions keep their original IL offsets.
 
-The handler stores the active exception at the frame base with `MOVE.L A0,(A1)`. It restores D2–D7 and A2–A6 before putting an object on the catch stack. The displacement form of `MOVEM.L` can use the exception context in A6 directly. A6 is last in this register list, so every read uses the original base. The [M68000 family programmer’s reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf#page=232) defines the transfer order for control addressing modes. After an exceptional `finally`, the slot directly below the frame can still hold the saved A6. Pushing the exception object before restoring that slot would replace the caller’s A6. When the image needs both kinds of handler, the pending-action store sets Z for a catch. MOVEA and MOVEM preserve Z through restoration, and only a catch pushes the object. Catch-only images can skip the pending-action clear. The collector always gets initialized root slots. Without collection, an active-exception slot whose first use is a store needs no initial clear.
+Catch handlers enter at the frame base. When the handler uses the exception or can rethrow it, `MOVE.L A0,(A1)` writes the active object there. Only a `finally` needs a pending action. Each entry into that handler sets the continuation. A collector still gets initialized root slots and the full register snapshot. The displacement form of `MOVEM.L` restores D2–D7 and A2–A6 with the exception context in A6 as the original base. The [M68000 family programmer’s reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf#page=232) defines the transfer order.
+
+In a catch-only image without a collector, handlers that all discard the exception can omit both frame slots. A built-in fault at a fixed stack depth can branch to the first matching local handler. The compiler checks the innermost region first and preserves clause order. It retains an absolute transfer until the method layout proves a short conditional branch can reach the handler. Calls that can unwind to a caller, rethrows, dynamic stack frames and cleanup handlers retain dispatch.
+
+A return through a private integer local can pass its value in D0 when all paths write the slot immediately before the same exit. The emitter retains any required sign or zero extension. For small catch frames it checks for reads before writes from the method entry and each handler independently. Taking the address or reading a wider value prevents removal of a narrow slot's initialization.
+
+A private dispatcher can preserve A6 alone when it has no collector and leaves the other saved registers in place. Its restore thunks update the physical registers directly. The shared interpreter and external collector keep the full snapshot. The compiler measures the private thunks before selecting a shared interpreter.
 
 Private restore routines use scalar loads for one or two saved registers in reverse push order. Ordered saves can use MOVEM from three registers on the 68000, 68040 and 68060. The 68020 uses six registers at zero displacement and seven with an offset. Only consecutive snapshot slots share a store. This takes at least four registers on the 68020 and two on the other targets. With two scalar saves on the 68000, a frame adjustment of one to eight bytes fits in a single ADDQ. Indirect reads then save two bytes at equal modeled cost. The routines write directly through A6 unless they must restore A6 itself. The dispatcher preserves the context in D1 only when a restore could change A6. The code preserves X and adjusts the base address first if a displacement would exceed 32,767 bytes.
 
 The optional shared application unwind helper reads the low words of the saved-byte count and the eleven-bit register mask. Frame offsets remain 32-bit. Rotating the mask puts its next bit in C without modifying X. LEA addresses the snapshot relative to A6. This shortens the helper from 62 to 52 bytes. Tests check both scalar save order and MOVEM order, including a 65,536-byte frame.
 
-The four CPU budgets for each of 21 exception fixtures cover the linked code, modeled cycles, spills and saved registers. For example, the simple catch in `TryCatchEntry` falls from 544 bytes and 1,208 cycles to 330 bytes and 774 cycles on the 68000. The same fixture falls from 542 to 330 bytes on the other targets. Modeled cycles fall from 275 to 182 on the 68020 and from 101 to 62 on the 68040 and 68060. The straight-line `FinallyEntry` compiles to `MOVEQ` and `RTS`, four bytes on each CPU. The comparison uses the compiler at `bd967672e`.
+Each of 46 exception and initialization fixtures has separate limits for linked bytes and modeled cycles on each CPU. The tests also check spills, reloads, spill-frame size and register saves. Against revision `bd967672e`, `TryCatchEntry` falls from 544 bytes and 1,208 cycles to 292 bytes and 494 cycles on the 68000. It falls from 542 to 292 bytes on the other targets. Cycles fall from 275 to 115 on the 68020 and from 101 to 52 on the 68040 and 68060. The straight-line `FinallyEntry` compiles to `MOVEQ` and `RTS`, four bytes on each CPU.
 
 ### Static initialization and repeated checks
 

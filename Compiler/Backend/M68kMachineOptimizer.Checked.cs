@@ -36,7 +36,10 @@ internal static partial class M68kMachineOptimizer
 				f.Values[x].PrecoloredRegister == M68kRegister.D0 &&
 				f.Values[y].PrecoloredRegister == M68kRegister.D1 &&
 				f.Values[result].PrecoloredRegister == M68kRegister.D0;
-			if (!add && !unsigned && !helper) continue;
+			// A synthesized helper may already have been lowered to a
+			// checked product. Run the same signed range proof in either form.
+			bool signed = op.Operation == Op.Multiply && source.OpCode == OpCodes.Mul_Ovf;
+			if (!add && !unsigned && !signed && !helper) continue;
 			ranges ??= new(f);
 			if (ranges.Get(x) is not { } a || ranges.Get(y) is not { } b) continue;
 			if (add)

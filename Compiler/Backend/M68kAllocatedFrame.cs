@@ -29,12 +29,15 @@ internal static class M68kAllocatedFramePlanner
 		var nextOffset = 0;
 		int? activeExceptionOffset = null;
 		int? pendingActionOffset = null;
-		if (function.HasExceptionHandlers)
+		if (function.HasExceptionHandlers && function.ExceptionFrameKind != M68kExceptionFrameKind.Discard)
 		{
 			activeExceptionOffset = nextOffset;
 			nextOffset += 4;
-			pendingActionOffset = nextOffset;
-			nextOffset += 4;
+			if (function.ExceptionFrameKind == M68kExceptionFrameKind.Full)
+			{
+				pendingActionOffset = nextOffset;
+				nextOffset += 4;
+			}
 		}
 		var localOffsets = new Dictionary<int, int>();
 		var argumentHomeOffsets = new Dictionary<int, int>();

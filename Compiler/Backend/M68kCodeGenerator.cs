@@ -381,6 +381,7 @@ internal sealed partial class M68kCodeGenerator
 		AnalyzeApplicationLeafSites(rawFunctions);
 		methods = OrderMethodsForRomSize(methods, rawFunctions);
 		PlanStaticValues(methods, reachableMethods, optimizerRoots);
+		PlanCatchFrames(methods, rawFunctions);
 		if (_initialStaticValues.Count != 0)
 			methods = methods.Where(method => !_initialStaticValues.ContainsKey(method.Identity)).ToArray();
 		PlanResidentInvocationContext();
@@ -452,7 +453,10 @@ internal sealed partial class M68kCodeGenerator
 		PrepareApplicationExceptionLayout();
 		if (_usesExceptionRuntime &&
 			!M68kCompiler.IsManagedRuntime(_request) &&
-			_exceptionStates.Count == 0 &&
+			(_exceptionStates.Count == 0 ||
+			 _exceptionFrameKind == M68kExceptionFrameKind.Discard &&
+			 _runtimeExceptionObjectTypes.Count == 0 && !_assembler.ReferencesTarget(MethodTableLabel) &&
+			 !_assembler.ReferencesTargetPrefix("generated:eh-state:")) &&
 			!_assembler.ReferencesTargetPrefix("__c68k_exception_"))
 		{
 			// Method-level analysis is conservative. If final reachable code emitted
@@ -1760,6 +1764,7 @@ internal sealed partial class M68kCodeGenerator
 		BuildRawMachineFunctions(IReadOnlyList<CilMethod> methods)
 	{
 		var functions = new Dictionary<CilMethodIdentity, M68kMachineFunction>();
+		var productSite = FindCheckedProductSite(methods);
 		foreach (var method in methods)
 		{
 			if (_foldedMethodAliases.ContainsKey(method.Identity))
@@ -1767,12 +1772,16 @@ internal sealed partial class M68kCodeGenerator
 				continue;
 			}
 			var internalAbi = GetInternalCallAbi(method);
-			var machineFunction = CilMachineIrBuilder.Build(
-				method,
+			var body = ReferenceEquals(method, productSite.Caller)
+				? method with { Instructions = method.Instructions.Select(i => i.Offset == productSite.Offset || i.Offset == productSite.Second
+					? i with { OpCode = OpCodes.Mul_Ovf, Operand = null } : i).ToImmutableArray() }
+				: SelectCheckedProductBody(method);
+			M68kMachineFunction Build(CilMethod source) => CilMachineIrBuilder.Build(
+				source,
 				_module,
 				_request.Cpu,
 				RequiresRuntimeFrame(method),
-				CilOptimizer.Optimize(method, _module),
+				CilOptimizer.Optimize(source, _module),
 				internalAbi.Arguments
 					.Select(static argument => argument.Register)
 					.ToArray(),
@@ -1781,6 +1790,10 @@ internal sealed partial class M68kCodeGenerator
 				compactIndirectAggregateCopies: SupportsGeneratedCodeSizeProfile &&
 					(_request.OutputFormat == M68kOutputFormat.Hunk || _request.CodeSizeOptimizations!.OptimizeRomRegisterTransfers) &&
 					_request.CodeSizeOptimizations!.SizeFirstCosts);
+			var machineFunction = Build(body);
+			if (ReferenceEquals(method, productSite.Caller) &&
+				_request.Cpu == M68kCpuTarget.M68000 && HasLiveAcrossProduct(machineFunction))
+				machineFunction = Build(method);
 			machineFunction.PreserveCalleeSavedRegisters =
 				!_rootOnlyMethods.Contains(method.Identity);
 			machineFunction.PreferInPlaceImmediateShifts = true;
@@ -10298,8 +10311,10 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.Mark(valid);
 	}
 
-	private void EmitExceptionRaise(int reason, bool hasException)
+	private void EmitExceptionRaise(int reason, bool hasException, string? alternate = null)
 	{
+		if (!hasException && UsesManagedExceptionRuntime && TryBranchToLocalCatch(reason, alternate)) return;
+		if (alternate != null) _assembler.Mark(alternate);
 		if (!UsesManagedExceptionRuntime)
 		{
 			_assembler.EmitWord(0x4AFC); // ILLEGAL
@@ -10429,7 +10444,8 @@ internal sealed partial class M68kCodeGenerator
 			}
 
 			_assembler.Mark(RuntimeMethodUnwindRestoreLabel(layout.Method));
-			EmitUnwindRestore(_assembler, _request.Cpu, layout.CalleeSavedRegisters, layout.FrameBytes);
+			EmitUnwindRestore(_assembler, _request.Cpu, layout.CalleeSavedRegisters, layout.FrameBytes,
+				UseFullExceptionSnapshot);
 		}
 	}
 
@@ -10437,7 +10453,7 @@ internal sealed partial class M68kCodeGenerator
 	// Keep D1 and X intact. A shared routine with varying frame sizes
 	// reads its saved-register base from the current descriptor.
 	internal static void EmitUnwindRestore(M68kAssembler assembler, M68kCpuTarget cpu,
-		ImmutableArray<M68kRegister> registers, int? frameBytes)
+		ImmutableArray<M68kRegister> registers, int? frameBytes, bool fullSnapshot = true)
 	{
 		int count = registers.Length;
 		if (count == 0)
@@ -10521,6 +10537,17 @@ internal sealed partial class M68kCodeGenerator
 					assembler.EmitWord(unchecked((ushort)offset));
 				}
 			}
+		}
+
+		if (!fullSnapshot)
+		{
+			if (snapshotBase == 0)
+			{
+				assembler.EmitWord(0x214E); // MOVE.L A6,24(A0)
+				assembler.EmitWord(ExceptionContextBytes);
+			}
+			assembler.EmitWord(0x4E75); // RTS
+			return;
 		}
 
 		// Only consecutive context slots may share a store. D7 and A2 are

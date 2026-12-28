@@ -14,42 +14,48 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class M68kExceptionCostTests(ITestOutputHelper output)
 {
     [Theory]
-    [CpuBudget(74, 136, 74, 31, 74, 11, 74, 11, nameof(CompilerFixtures.AddressNullBranchInTryEntry))]
+    [CpuBudget(24, 82, 24, 16, 24, 7, 24, 7, nameof(CompilerFixtures.AddressNullBranchInTryEntry))]
     [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, nameof(CompilerFixtures.FinallyEntry))]
-    [CpuBudget(330, 774, 330, 182, 330, 62, 330, 62, nameof(CompilerFixtures.TryCatchEntry))]
-    [CpuBudget(404, 1110, 404, 262, 404, 96, 404, 96, nameof(CompilerFixtures.TypedCatchEntry))]
-    [CpuBudget(2852, 2578, 2960, 581, 2820, 210, 2820, 210, nameof(CompilerFixtures.CustomExceptionCatchEntry))]
-    [CpuBudget(398, 928, 398, 215, 398, 68, 398, 68, nameof(CompilerFixtures.CrossMethodCatchEntry))]
-    [CpuBudget(404, 1006, 404, 238, 404, 84, 404, 84, nameof(CompilerFixtures.NestedCatchEntry))]
-    [CpuBudget(416, 1492, 416, 354, 416, 116, 416, 116, nameof(CompilerFixtures.RethrowEntry))]
-    [CpuBudget(454, 1266, 452, 299, 452, 88, 452, 88, nameof(CompilerFixtures.ExceptionalFinallyEntry))]
-    [CpuBudget(602, 1716, 600, 390, 600, 123, 600, 123, nameof(CompilerFixtures.CrossMethodFinallyCatchEntry))]
-    [CpuBudget(444, 692, 380, 161, 380, 50, 380, 50, nameof(CompilerFixtures.DivideByZeroCatchEntry))]
-    [CpuBudget(422, 692, 380, 161, 380, 50, 380, 50, nameof(CompilerFixtures.UnsignedDivideByZeroCatchEntry))]
-    [CpuBudget(362, 710, 360, 165, 360, 51, 360, 51, nameof(CompilerFixtures.NullDereferenceCatchEntry))]
-    [CpuBudget(618, 1522, 548, 310, 548, 88, 548, 88, nameof(CompilerFixtures.CalleeSaveExceptionUnwindEntry))]
-    [CpuBudget(422, 856, 422, 196, 422, 61, 422, 61, nameof(CompilerFixtures.A5PromotionThroughFramelessEntry))]
+    [CpuBudget(292, 494, 292, 115, 292, 52, 292, 52, nameof(CompilerFixtures.TryCatchEntry))]
+    [CpuBudget(346, 804, 346, 189, 346, 84, 346, 84, nameof(CompilerFixtures.TypedCatchEntry))]
+    [CpuBudget(2848, 2546, 2956, 574, 2816, 207, 2816, 207, nameof(CompilerFixtures.CustomExceptionCatchEntry))]
+    [CpuBudget(348, 544, 348, 127, 348, 52, 348, 52, nameof(CompilerFixtures.CrossMethodCatchEntry))]
+    [CpuBudget(346, 700, 346, 165, 346, 72, 346, 72, nameof(CompilerFixtures.NestedCatchEntry))]
+    [CpuBudget(386, 1052, 386, 244, 386, 108, 386, 108, nameof(CompilerFixtures.RethrowEntry))]
+    [CpuBudget(432, 852, 432, 195, 432, 82, 432, 82, nameof(CompilerFixtures.ExceptionalFinallyEntry))]
+    [CpuBudget(580, 1302, 580, 286, 580, 117, 580, 117, nameof(CompilerFixtures.CrossMethodFinallyCatchEntry))]
+    [CpuBudget(90, 58, 26, 14, 26, 6, 26, 6, nameof(CompilerFixtures.DivideByZeroCatchEntry))]
+    [CpuBudget(68, 58, 26, 14, 26, 6, 26, 6, nameof(CompilerFixtures.UnsignedDivideByZeroCatchEntry))]
+    [CpuBudget(26, 112, 26, 23, 26, 10, 26, 10, nameof(CompilerFixtures.NullDereferenceCatchEntry))]
+    [CpuBudget(568, 1142, 500, 230, 500, 74, 500, 74, nameof(CompilerFixtures.CalleeSaveExceptionUnwindEntry))]
+    [CpuBudget(382, 578, 382, 128, 382, 52, 382, 52, nameof(CompilerFixtures.A5PromotionThroughFramelessEntry))]
     public void Dispatch(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name) =>
         Execute(target, model, bytes, cycles, typeof(CompilerFixtures), name);
 
     [Theory]
     [CpuBudget(12, 44, 12, 9, 12, 6, 12, 6, nameof(M68kFinallyFixtures.LocalValues), false)]
-    [CpuBudget(286, 308, 286, 66, 286, 26, 286, 26, nameof(M68kFinallyFixtures.SeparateTargets), true)]
-    [CpuBudget(286, 368, 286, 80, 286, 29, 286, 29, nameof(M68kFinallyFixtures.Fallthrough), true)]
-    [CpuBudget(550, 1508, 548, 350, 548, 109, 548, 109, nameof(M68kFinallyFixtures.CheckedLeave), true)]
+    [CpuBudget(282, 308, 282, 66, 282, 26, 282, 26, nameof(M68kFinallyFixtures.SeparateTargets), true)]
+    [CpuBudget(282, 368, 282, 80, 282, 29, 282, 29, nameof(M68kFinallyFixtures.Fallthrough), true)]
+    [CpuBudget(512, 1046, 510, 236, 510, 99, 510, 99, nameof(M68kFinallyFixtures.CheckedLeave), true)]
     [CpuBudget(64, 214, 64, 46, 64, 17, 64, 17, nameof(M68kFinallyFixtures.Cleanup), false)]
-    [CpuBudget(438, 964, 438, 223, 438, 74, 438, 74, nameof(M68kFinallyFixtures.ThrowFromCleanup), false)]
+    [CpuBudget(410, 704, 410, 162, 410, 68, 410, 68, nameof(M68kFinallyFixtures.ThrowFromCleanup), false)]
+    [CpuBudget(98, 58, 34, 14, 34, 6, 34, 6, nameof(M68kFinallyFixtures.OrderedCatch), false)]
+    [CpuBudget(94, 58, 30, 14, 30, 6, 30, 6, nameof(M68kFinallyFixtures.NestedMismatch), false)]
+    [CpuBudget(548, 1336, 478, 290, 478, 122, 478, 122, nameof(M68kFinallyFixtures.NonlocalFault), false)]
+    [CpuBudget(436, 502, 372, 114, 372, 49, 372, 49, nameof(M68kFinallyFixtures.ActiveCatch), false)]
+    [CpuBudget(34, 82, 34, 18, 34, 7, 34, 7, nameof(M68kFinallyFixtures.CheckedBaseCatch), false)]
+    [CpuBudget(450, 748, 450, 174, 450, 71, 450, 71, nameof(M68kFinallyFixtures.CheckedBaseUnwind), false)]
     public void FinallyContinuation(
         M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name, bool needsHelper) =>
         Execute(target, model, bytes, cycles, typeof(M68kFinallyFixtures), name, needsHelper);
 
     [Theory]
-    [CpuBudget(760, 1476, 784, 348, 776, 112, 776, 112, typeof(CompilerFixtures), nameof(CompilerFixtures.DynamicStackallocNegativeCountEntry))]
-    [CpuBudget(1266, 2654, 1284, 624, 1276, 211, 1276, 211, typeof(CompilerFixtures), nameof(CompilerFixtures.DynamicStackallocExceptionUnwindEntry))]
-    [CpuBudget(932, 2594, 864, 574, 860, 188, 860, 188, typeof(TypeInitializationRuntimeFixtures), nameof(TypeInitializationRuntimeFixtures.FailureEntry))]
+    [CpuBudget(694, 1054, 708, 245, 708, 95, 708, 95, typeof(CompilerFixtures), nameof(CompilerFixtures.DynamicStackallocNegativeCountEntry))]
+    [CpuBudget(1204, 2266, 1212, 529, 1212, 198, 1212, 198, typeof(CompilerFixtures), nameof(CompilerFixtures.DynamicStackallocExceptionUnwindEntry))]
+    [CpuBudget(876, 2056, 808, 450, 804, 174, 804, 174, typeof(TypeInitializationRuntimeFixtures), nameof(TypeInitializationRuntimeFixtures.FailureEntry))]
     [CpuBudget(64, 232, 64, 49, 64, 16, 64, 16, typeof(TypeInitializationRuntimeFixtures), nameof(TypeInitializationRuntimeFixtures.RecursiveEntry))]
     [CpuBudget(62, 302, 62, 63, 62, 22, 62, 22, typeof(TypeInitializationRuntimeFixtures), nameof(TypeInitializationRuntimeFixtures.OnceOnlyEntry))]
-    [CpuBudget(1522, 3336, 1460, 752, 1460, 275, 1460, 275, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.MixedEntry))]
+    [CpuBudget(1478, 2870, 1396, 644, 1396, 246, 1396, 246, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.MixedEntry))]
     [CpuBudget(90, 522, 90, 114, 90, 42, 90, 42, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.RepeatedEntry))]
     [CpuBudget(98, 462, 98, 104, 98, 39, 98, 39, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.JoinEntry))]
     [CpuBudget(76, 538, 78, 118, 76, 52, 76, 52, typeof(M68kInitializationFixtures), nameof(M68kInitializationFixtures.LoopEntry))]
@@ -134,6 +140,7 @@ public sealed class M68kExceptionCostTests(ITestOutputHelper output)
 
         int savedBytes = name switch
         {
+            nameof(M68kFinallyFixtures.NonlocalFault) or
             nameof(CompilerFixtures.CalleeSaveExceptionUnwindEntry) => target == M68kCpuTarget.M68000 ? 20 : 4,
             nameof(CompilerFixtures.CustomExceptionCatchEntry) => target == M68kCpuTarget.M68000 ? 164 : 156,
             nameof(M68kInitializationFixtures.JoinEntry) or
@@ -404,6 +411,60 @@ public static class M68kFinallyFixtures
         value += 3;
     Done:
         return value;
+    }
+
+    public static int OrderedCatch()
+    {
+        try { return 84 / _marker; }
+        catch (OverflowException) { return 20; }
+        catch (ArithmeticException) { return 42; }
+        catch (Exception) { return 11; }
+    }
+
+    public static int NestedMismatch()
+    {
+        try
+        {
+            try { return 84 / _marker; }
+            catch (NullReferenceException) { return 7; }
+        }
+        catch (DivideByZeroException) { return 42; }
+    }
+
+    public static int NonlocalFault()
+    {
+        try { return Unmatched(); }
+        catch (ArithmeticException) { return 42; }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Unmatched()
+    {
+        try { return 84 / _marker; }
+        catch (NullReferenceException) { return 1; }
+    }
+
+    public static int ActiveCatch()
+    {
+        try { return 84 / _marker; }
+        catch (DivideByZeroException error) { return error == null ? 1 : 42; }
+    }
+
+    public static int CheckedBaseUnwind()
+    {
+        try { return Overflow(); }
+        catch (ArithmeticException) { return 42; }
+        catch (Exception) { return 1; }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Overflow() => checked((_marker + int.MaxValue) + 1);
+
+    public static int CheckedBaseCatch()
+    {
+        try { return checked((_marker + int.MaxValue) + 1); }
+        catch (ArithmeticException) { return 42; }
+        catch (Exception) { return 1; }
     }
 
     public static int CheckedLeave()

@@ -780,6 +780,45 @@ internal sealed partial class M68kAssembler
 		EmitAddress(target, external);
 	}
 
+	private readonly List<(int Branch, int Address, string? Alternate)> _localFaults = new();
+
+	// Start with an absolute fallback. Once the method has been laid
+	// out we can fold Bcc ok / JMP catch / ok into a single short guard.
+	// The optional alternate entry belongs only to earlier overflow
+	// checks on the same instruction.
+	internal void EmitLocalFault(string target, string? alternate)
+	{
+		if (_branches.Count != 0 && _branches[^1].OpcodeOffset == Offset - 4 &&
+			!_buffer.HasLabelAt(Offset))
+			_localFaults.Add((_branches.Count - 1, _addresses.Count, alternate));
+		if (alternate != null) Mark(alternate);
+		EmitJmp(target, external: false);
+	}
+
+	internal void CompactLocalFaults()
+	{
+		// Work backwards so deleting a JMP preserves all earlier indices.
+		for (int i = _localFaults.Count - 1; i >= 0; i--)
+		{
+			var (branchIndex, addressIndex, alternate) = _localFaults[i];
+			var branch = _branches[branchIndex];
+			var transfer = _addresses[addressIndex];
+			int start = branch.OpcodeOffset;
+			var op = _buffer.ReadWord(start);
+			if (op is < 0x6200 or > 0x6F00 || (op & 255) != 0 ||
+				transfer.Offset != start + 6 ||
+				!_labels.TryGetValue(branch.Target, out int success) || success != start + 10 ||
+				!_labels.TryGetValue(transfer.Target, out int handler) ||
+				handler <= success || handler - success > 122) continue;
+
+			_buffer.WriteWord(start, op ^ 0x0100);
+			_branches[branchIndex] = branch with { Target = transfer.Target };
+			if (alternate != null) _labels[alternate] = handler;
+			_buffer.RemoveBytes(start + 4, 6);
+		}
+		_localFaults.Clear();
+	}
+
 	public void EmitJmp(string target, bool external, bool nativeTailRestore = false)
 	{
 		EmitWord(0x4EF9);
@@ -3534,7 +3573,7 @@ internal sealed partial class M68kAssembler
 		bool immediate = op is 0x4C3C or 0x4C7C;
 		if ((multiply || op is 0x4C41 or 0x4C7C) &&
 			TryReadWord(context.Offset + 2, out var extension) &&
-			(multiply ? (extension & 0x8FFF) == 0x0800 : (extension & 0xF7FF) == 2))
+			(multiply ? (extension & 0x87FF) == 0 : (extension & 0xF7FF) == 2))
 		{
 			uint value = 0;
 			if (!immediate || TryReadLong(context.Offset + 4, out value))
@@ -3543,8 +3582,9 @@ internal sealed partial class M68kAssembler
 				if (context.RenderText)
 				{
 					string source = immediate ? $"#${value:X8}" : $"d{op & 7}";
-					string operation = (extension & 0x0800) != 0 ? "divs.l" : "divu.l";
-					text = multiply ? $"muls.l\t{source},d{extension >> 12}" : $"{operation}\t{source},d2:d0";
+					bool signed = (extension & 0x0800) != 0;
+					string operation = multiply ? (signed ? "muls.l" : "mulu.l") : (signed ? "divs.l" : "divu.l");
+					text = multiply ? $"{operation}\t{source},d{extension >> 12}" : $"{operation}\t{source},d2:d0";
 				}
 				instruction = new(text, immediate ? 8 : 4);
 				return true;

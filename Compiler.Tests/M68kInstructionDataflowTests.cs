@@ -7017,6 +7017,7 @@ public sealed class M68kInstructionDataflowTests
 	}
 
 	[Theory]
+	[InlineData(0x4C01, 0x0000, false)]
 	[InlineData(0x4C01, 0x0800, false)]
 	[InlineData(0x4C41, 0x0802, true)]
 	[InlineData(0x4C41, 0x0002, true)]
@@ -7037,6 +7038,63 @@ public sealed class M68kInstructionDataflowTests
 			: M68kConditionCodeSet.None, effects.ReadsConditions);
 		Assert.Equal(divide, effects.IsBarrier);
 		Assert.Equal(!divide, effects.CanRemoveWhenOutputsDead);
+	}
+
+	[Theory]
+	[InlineData(0x4C01, 0x0000, 0, "mulu.l\td1,d0")]
+	[InlineData(0x4C3C, 0x5000, 5, "mulu.l\t#$DEADBEEF,d5")]
+	public void UnsignedLongProductKeepsItsOverflowBranch(int opcode, int extension, int destination, string mnemonic)
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitWord((ushort)opcode);
+		assembler.EmitWord((ushort)extension);
+		if (opcode == 0x4C3C) assembler.EmitLong(0xDEADBEEF);
+		var op = Assert.Single(assembler.GetInstructionStream());
+		Assert.True(op.IsDecoded);
+		Assert.Equal(opcode == 0x4C3C ? 8 : 4, op.Length);
+		var effects = M68kInstructionDataflow.GetEffects(op);
+		Assert.Equal((1 << destination) | (opcode == 0x4C3C ? 0 : 2), effects.UsesData);
+		Assert.Equal(1 << destination, effects.DefinesData);
+		Assert.Equal(M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend, effects.WritesConditions);
+
+		assembler.EmitBranch(M68kCondition.OverflowClear, "safe");
+		assembler.EmitWord(0x7000); // MOVEQ #0,D0
+		assembler.Mark("safe");
+		assembler.EmitWord(0x4E75); // RTS
+		assembler.OptimizeForCpu(M68kCpuTarget.M68020);
+		var text = assembler.RenderAssembly(M68kCpuTarget.M68020);
+		Assert.Contains(mnemonic, text, StringComparison.Ordinal);
+		Assert.Contains("bvc", text, StringComparison.Ordinal);
+		Assert.DoesNotContain("dc.w", text, StringComparison.Ordinal);
+	}
+
+	[Theory]
+	[InlineData(2, false, true)]
+	[InlineData(122, false, true)]
+	[InlineData(124, false, false)]
+	[InlineData(2, true, false)]
+	public void LocalFaultGuardsKeepAlternateEntriesAndDistantTransfers(int gap, bool named, bool folded)
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitBranch(M68kCondition.CarrySet, "first");
+		assembler.EmitWord(0xD080); // ADD.L D0,D0
+		assembler.EmitBranch(M68kCondition.CarryClear, "ok");
+		if (named) assembler.Mark("other");
+		assembler.EmitLocalFault("handler", "first");
+		assembler.Mark("ok");
+		for (int i = 0; i < gap; i += 2) assembler.EmitWord(0x4E71);
+		assembler.Mark("handler");
+		assembler.EmitWord(0x4E75);
+		int before = assembler.Offset;
+		assembler.CompactLocalFaults();
+		var code = assembler.GetInstructionStream();
+		Assert.Equal(before - (folded ? 6 : 0), assembler.Offset);
+		Assert.Equal(folded ? 0x6500 : 0x6400, code[2].Opcode);
+		Assert.Equal(assembler.Labels["first"], code[0].TargetOffset);
+		Assert.Equal(assembler.Labels[folded ? "handler" : "ok"], code[2].TargetOffset);
+		if (folded) Assert.Equal(assembler.Labels["handler"], assembler.Labels["first"]);
+		else Assert.Equal(0x4EF9, code[3].Opcode);
+		if (named) Assert.Equal(assembler.Labels["other"], assembler.Labels["first"]);
 	}
 
 	[Fact]

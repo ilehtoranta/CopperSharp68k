@@ -3548,7 +3548,7 @@ internal static class CilMachineIrBuilder
 
 	private static bool RequiresFixedDataOperands(OpCode op) =>
 		op == OpCodes.Mul ||
-		op == OpCodes.Mul_Ovf_Un ||
+		op == OpCodes.Mul_Ovf || op == OpCodes.Mul_Ovf_Un ||
 		op == OpCodes.Div ||
 		op == OpCodes.Div_Un ||
 		op == OpCodes.Rem ||
@@ -7142,7 +7142,7 @@ internal static class CilMachineIrBuilder
 		{
 			return M68kMachineOperation.Subtract;
 		}
-		if (op == OpCodes.Mul || op == OpCodes.Mul_Ovf_Un)
+		if (op == OpCodes.Mul || op == OpCodes.Mul_Ovf || op == OpCodes.Mul_Ovf_Un)
 		{
 			return M68kMachineOperation.Multiply;
 		}
@@ -7726,9 +7726,16 @@ internal static class CilMachineIrBuilder
 				M68kRegister.A2,
 				M68kRegister.A3);
 		}
+		if (op == OpCodes.Mul_Ovf)
+		{
+			return cpu == M68kCpuTarget.M68000
+				? M68kRegisterSet.From(M68kRegister.D2, M68kRegister.D3)
+				: M68kRegisterSet.None;
+		}
 		if (op == OpCodes.Mul_Ovf_Un)
 		{
-			return M68kRegisterSet.From(M68kRegister.D2);
+			return cpu is M68kCpuTarget.M68040 or M68kCpuTarget.M68060
+				? M68kRegisterSet.None : M68kRegisterSet.From(M68kRegister.D2);
 		}
 		if (op == OpCodes.Mul && cpu == M68kCpuTarget.M68000)
 		{
@@ -7862,7 +7869,7 @@ internal static class CilMachineIrBuilder
 	private static bool MayThrow(OpCode op) =>
 		IsConservativeSafepoint(op) ||
 		op == OpCodes.Add_Ovf || op == OpCodes.Conv_Ovf_I4_Un ||
-		op == OpCodes.Mul_Ovf_Un ||
+		op == OpCodes.Mul_Ovf || op == OpCodes.Mul_Ovf_Un ||
 		op == OpCodes.Throw || op == OpCodes.Castclass || op == OpCodes.Ldvirtftn ||
 		op == OpCodes.Unbox || op == OpCodes.Unbox_Any ||
 		op == OpCodes.Div || op == OpCodes.Div_Un ||

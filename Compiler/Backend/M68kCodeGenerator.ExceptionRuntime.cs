@@ -632,10 +632,7 @@ internal sealed partial class M68kCodeGenerator
 				groups);
 			_exceptionStates.Add(key, state);
 			RegisterExceptionState(method, groups.RemoveAt(0));
-			foreach (var region in groups[0].Regions.Where(static entry => entry.Region.IsCatch))
-			{
-				RegisterRuntimeTypeDescriptor(region.Region.CatchType, method);
-			}
+			// The state emitter registers the catch descriptors it actually reads.
 		}
 
 		return state.Label;
@@ -801,6 +798,43 @@ internal sealed partial class M68kCodeGenerator
 		index < chain.FinallyRegions.Length
 			? $"generated:eh-leave:{chain.Key}:{index}"
 			: ControlFlowTargetLabel(chain.Method, chain.TargetOffset);
+
+	// A built-in fault needs no cursor when its innermost matching
+	// handler discards the object and the evaluation stack is already
+	// at the fixed frame base. Leave calls, finally and rethrow to the
+	// dispatcher, which also handles nonlocal transfers.
+	private bool TryBranchToLocalCatch(int reason, string? alternate)
+	{
+		if (_exceptionFrameKind != M68kExceptionFrameKind.Discard ||
+			_allocatedOutgoingStackBytes != 0 || _conditionalSave != null ||
+			_emittingUnwindMethod is not { ExceptionRegions.Count: > 0 } method ||
+			_emittingAllocatedFunction is not { Function.HasDynamicStackAllocation: false } ||
+			_emittingMachineInstruction is not { MayThrow: true } instruction ||
+			instruction.Operation is not (M68kMachineOperation.Add or M68kMachineOperation.Subtract or
+				M68kMachineOperation.Multiply or M68kMachineOperation.Divide or M68kMachineOperation.Remainder or
+				M68kMachineOperation.Load or M68kMachineOperation.Store or M68kMachineOperation.ArrayAddress or
+				M68kMachineOperation.ArrayLoad or M68kMachineOperation.ArrayStore)) return false;
+
+		var fault = ExceptionReasonMappings.FirstOrDefault(pair => pair.Reason == reason).TypeName;
+		if (fault == null) return false;
+		foreach (var group in GetActiveExceptionGroups(method, instruction.IlOffset))
+		foreach (var entry in group.Regions)
+		{
+			var handler = entry.Region;
+			if (!handler.IsCatch) return false;
+			if (!handler.CatchType.IsNil)
+			{
+				if (handler.CatchType.Kind != HandleKind.TypeReference) return false;
+				string name = _module.GetTypeDisplayName(handler.CatchType, method);
+				string? type = fault;
+				while (type != null && name != type) type = RuntimeBaseTypeName(type);
+				if (type == null) continue;
+			}
+			_assembler.EmitLocalFault(ControlFlowTargetLabel(method, handler.HandlerOffset), alternate);
+			return true;
+		}
+		return false;
+	}
 
 	private void EmitExceptionRuntime()
 	{
@@ -1001,9 +1035,10 @@ internal sealed partial class M68kCodeGenerator
 			_assembler.EmitWord(0x4A68); // TST.W 14(A0) low word of dynamic-frame flag
 			_assembler.EmitWord(0x000E);
 			_assembler.EmitBranch(M68kCondition.Equal, staticFrameBase);
-			EmitLoadExceptionContextRegister(
-				M68kRegister.D0,
-				ExceptionContextBytes + 36); // preserved A5 frame anchor
+			if (UseFullExceptionSnapshot)
+				EmitLoadExceptionContextRegister(M68kRegister.D0, ExceptionContextBytes + 36);
+			else
+				_assembler.EmitWord(0x200D); // MOVE.L A5,D0 frame anchor
 			_assembler.EmitBranch(M68kCondition.True, haveFrameBase);
 			_assembler.Mark(staticFrameBase);
 			EmitAddUnwindStackAdjustment(UnwindStackAdjustmentOffset - (sequential ? 8 : 0));
@@ -1201,6 +1236,16 @@ internal sealed partial class M68kCodeGenerator
 	private readonly HashSet<int> _genericExceptionRaiseReasons = new();
 	private static string ApplicationExceptionFaultLabel(int reason) => $"__c68k_exception_fault_{reason}";
 
+	// Private restores reload the physical registers from the frame.
+	// Dispatch touches only D0/D1/A0/A1 and the context pointer A6.
+	// The shared mask interpreter and external collectors keep the
+	// full snapshot and its existing offsets.
+	private bool UseFullExceptionSnapshot => _useSharedApplicationUnwindHelper || CollectorRequiresSnapshot;
+
+	private bool CollectorRequiresSnapshot =>
+		_request.Imports.ContainsKey(M68kRuntimeImports.GcCollect) ||
+		M68kCompiler.IsManagedRuntime(_request);
+
 	private void EmitCreateExceptionCursor()
 	{
 		ReadOnlySpan<M68kRegister> preserved = stackalloc[]
@@ -1217,6 +1262,7 @@ internal sealed partial class M68kCodeGenerator
 			M68kRegister.A5,
 			M68kRegister.A6
 		};
+		if (!UseFullExceptionSnapshot) preserved = preserved[^1..]; // Only A6
 		EmitPushRegisters(preserved);
 		EmitAllocateFrame(ExceptionContextBytes);
 		_assembler.EmitWord(0x2C4F); // MOVEA.L A7,A6 context
@@ -1372,6 +1418,12 @@ internal sealed partial class M68kCodeGenerator
 
 	private void EmitRestoreExceptionCursorRegisters()
 	{
+		if (!UseFullExceptionSnapshot)
+		{
+			_assembler.EmitWord(0x2C6E); // MOVEA.L d16(A6),A6
+			_assembler.EmitWord(ExceptionContextBytes);
+			return;
+		}
 		// Displacement addressing leaves the base unchanged during the reads.
 		// A6 is the last register restored from the snapshot.
 		_assembler.EmitWord(0x4CEE); // MOVEM.L d16(A6),D2-D7/A2-A6
@@ -1379,8 +1431,35 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.EmitWord(ExceptionContextBytes);
 	}
 
+	// Keep one layout for all handlers when a finally can be entered.
+	// Splitting an otherwise uniform set of unwind descriptors makes
+	// dispatch larger and more expensive than the unused frame word.
+	private M68kExceptionFrameKind _exceptionFrameKind;
+
+	private void PlanCatchFrames(IReadOnlyList<CilMethod> methods,
+		IReadOnlyDictionary<CilMethodIdentity, M68kMachineFunction> functions)
+	{
+		if (!_usesExceptionRuntime || _memoryManagement != M68kMemoryManagement.None ||
+			_request.Imports.ContainsKey(M68kRuntimeImports.GcCollect) ||
+			M68kCompiler.IsManagedRuntime(_request)) return;
+		var kind = M68kExceptionFrameKind.Discard;
+		foreach (var method in methods)
+		{
+			if (method.ExceptionRegions.Count == 0) continue;
+			if (method.ExceptionRegions.Any(static region => !region.IsCatch)) return;
+			if (method.Instructions.Any(static i => i.OpCode == OpCodes.Rethrow) ||
+				method.ExceptionRegions.Any(region => !method.Instructions.Any(i =>
+					i.Offset == region.HandlerOffset && i.OpCode == OpCodes.Pop)))
+				kind = M68kExceptionFrameKind.Catch;
+		}
+		_exceptionFrameKind = kind;
+		foreach (var function in functions.Values)
+			if (function.HasExceptionHandlers) function.ExceptionFrameKind = kind;
+	}
+
 	private void EmitHandlerFrame()
 	{
+		if (_exceptionFrameKind == M68kExceptionFrameKind.Discard) return;
 		EmitLoadExceptionContextRegister(M68kRegister.A0, ExceptionContextExceptionOffset);
 		EmitLoadExceptionContextRegister(M68kRegister.A1, ExceptionContextFrameBaseOffset);
 		_assembler.EmitWord(0x2288); // MOVE.L A0,(A1) active exception at the frame base
@@ -1390,22 +1469,6 @@ internal sealed partial class M68kCodeGenerator
 	{
 		_assembler.EmitWord(0x2340); // MOVE.L D0,4(A1)
 		_assembler.EmitWord(checked((ushort)RuntimeFramePendingActionOffset));
-	}
-
-	private void EmitCatchFrame(bool needsPendingAction)
-	{
-		EmitHandlerFrame();
-		if (!needsPendingAction) return;
-		if (UseClr)
-		{
-			_assembler.EmitWord(0x42A9); // CLR.L 4(A1)
-			_assembler.EmitWord(checked((ushort)RuntimeFramePendingActionOffset));
-		}
-		else
-		{
-			EmitImmediateToRegister(M68kRegister.D0, 0);
-			EmitStorePendingActionFromD0();
-		}
 	}
 
 	private void EmitAmigaUnhandledExceptionRequester()
@@ -1576,11 +1639,6 @@ internal sealed partial class M68kCodeGenerator
 	{
 		var restoreAndJump = UniqueLabel("eh_restore_and_jump");
 		bool hasCatch = false, hasFinally = false;
-		// With no finally, neither ENDFINALLY nor the shared entry path
-		// needs the pending action or the Z flag from clearing that slot.
-		bool needsPendingAction = RequiresExceptionEndFinallyRuntime() ||
-			_exceptionStates.Values.Any(static state => state.Groups.Any(static group =>
-				group.Regions.Any(static entry => entry.Region.IsFinally)));
 		// Include any suffixes the state walk below might discover.
 		bool singleTypeTest = _exceptionStates.Values.SelectMany(static state => state.Groups)
 			.Sum(static group => group.Regions.Count(static entry =>
@@ -1590,7 +1648,7 @@ internal sealed partial class M68kCodeGenerator
 		var sharedFinally = shareActions && _exceptionStates.Values.Count(state =>
 			state.Groups[0].Regions.Any(entry => entry.Region.IsFinally)) >= 2
 			? UniqueLabel("eh_enter_finally") : null;
-		var sharedCatch = shareActions && _exceptionStates.Values.Sum(state =>
+		var sharedCatch = shareActions && _exceptionFrameKind != M68kExceptionFrameKind.Discard && _exceptionStates.Values.Sum(state =>
 			state.Groups[0].Regions.Count(entry => entry.Region.IsCatch)) >= 2
 			? UniqueLabel("eh_enter_catch") : null;
 		// Registering a state's suffix can introduce a parent state which also
@@ -1640,7 +1698,7 @@ internal sealed partial class M68kCodeGenerator
 				hasCatch = true;
 				EmitAddressImmediateToRegister(M68kRegister.D1,
 					ControlFlowTargetLabel(state.Method, entry.Region.HandlerOffset));
-				if (sharedCatch is null) EmitCatchFrame(needsPendingAction);
+				if (sharedCatch is null) EmitHandlerFrame();
 				_assembler.EmitJmp(sharedCatch ?? restoreAndJump, external: false);
 				if (!entry.Region.CatchType.IsNil) _assembler.Mark(nextCatch);
 			}
@@ -1684,24 +1742,23 @@ internal sealed partial class M68kCodeGenerator
 		{
 			_assembler.AlignWord();
 			_assembler.Mark(sharedCatch);
-			EmitCatchFrame(needsPendingAction);
+			EmitHandlerFrame();
 		}
 		if (hasCatch || hasFinally)
 		{
 			_assembler.AlignWord();
 			_assembler.Mark(restoreAndJump);
-			// A resumed frame has no return PC below it. A push at frameBase-4
-			// would overwrite the saved A6, so restore first. MOVEA and MOVEM
-			// preserve Z from the pending action store (zero only for a catch).
-			_assembler.EmitWord(0x2E49); // MOVEA.L A1,A7 frame base
-			EmitRestoreExceptionCursorRegisters();
-			if (hasCatch)
+			// Both handlers enter at the frame base. The catch value already
+			// lives in the active-exception slot. Only a finally needs a
+			// pending action, which is set on every path into that handler.
+			if (_exceptionFrameKind == M68kExceptionFrameKind.Discard)
 			{
-				var enterFinally = hasFinally ? UniqueLabel("eh_enter_without_object") : null;
-				if (enterFinally is not null) _assembler.EmitBranch(M68kCondition.NotEqual, enterFinally);
-				EmitPushRegister(M68kRegister.A0);
-				if (enterFinally is not null) _assembler.Mark(enterFinally);
+				_assembler.EmitWord(0x2E6E); // MOVEA.L frameBase(A6),A7
+				_assembler.EmitWord(checked((ushort)ExceptionContextFrameBaseOffset));
 			}
+			else
+				_assembler.EmitWord(0x2E49); // MOVEA.L A1,A7
+			EmitRestoreExceptionCursorRegisters();
 			_assembler.EmitWord(0x2241); // MOVEA.L D1,A1
 			_assembler.EmitWord(0x4ED1); // JMP (A1)
 		}
@@ -1912,7 +1969,7 @@ internal sealed partial class M68kCodeGenerator
 	private void RegisterRuntimeTypeDescriptor(string typeName)
 	{
 		_runtimeTypeDescriptors.Add(typeName);
-		var baseType = RuntimeBaseTypeName(typeName);
+		var baseType = RuntimeDescriptorBase(typeName);
 		if (baseType is not null)
 		{
 			RegisterRuntimeTypeDescriptor(baseType);
@@ -1935,14 +1992,6 @@ internal sealed partial class M68kCodeGenerator
 				.Distinct(StringComparer.Ordinal))
 			{
 				RegisterRuntimeTypeDescriptor(typeName);
-			}
-		}
-
-		foreach (var method in methods)
-		{
-			foreach (var region in method.ExceptionRegions.Where(static region => region.IsCatch))
-			{
-				RegisterRuntimeTypeDescriptor(region.CatchType, method);
 			}
 		}
 
@@ -2032,7 +2081,7 @@ internal sealed partial class M68kCodeGenerator
 			_assembler.Mark(RuntimeTypeDescriptorLabel(typeName));
 			_assembler.EmitLong(8);
 			_assembler.EmitLong(0);
-			var baseType = RuntimeBaseTypeName(typeName);
+			var baseType = RuntimeDescriptorBase(typeName);
 			if (baseType is null)
 			{
 				_assembler.EmitLong(0);
@@ -2078,6 +2127,18 @@ internal sealed partial class M68kCodeGenerator
 		layout.ModuleName == "System.Private.CoreLib" &&
 		_runtimeTypeDescriptors.Contains(layout.DisplayName);
 
+	// Unobserved intermediate descriptors need no space in the image.
+	// Registration and emission use the same test. A later reference to
+	// the intermediate type restores its link before serialization.
+	private string? RuntimeDescriptorBase(string name)
+	{
+		var parent = RuntimeBaseTypeName(name);
+		if (name is "System.OverflowException" or "System.ArgumentException" &&
+			parent != null && !_runtimeTypeDescriptors.Contains(parent))
+			return RuntimeBaseTypeName(parent);
+		return parent;
+	}
+
 	private static string? RuntimeBaseTypeName(string typeName) =>
 		typeName switch
 		{
@@ -2093,10 +2154,10 @@ internal sealed partial class M68kCodeGenerator
 			"System.Exception" => "System.Object",
 			"System.SystemException" => "System.Exception",
 			"System.ArithmeticException" => "System.SystemException",
-			"System.DivideByZeroException" => "System.ArithmeticException",
+			"System.DivideByZeroException" or
+			"System.OverflowException" => "System.ArithmeticException",
 			"System.NullReferenceException" or
-			"System.IndexOutOfRangeException" or
-			"System.OverflowException" => "System.SystemException",
+			"System.IndexOutOfRangeException" => "System.SystemException",
 			"System.OutOfMemoryException" or
 			"System.InvalidOperationException" or
 			"System.IO.IOException" or
@@ -2104,7 +2165,7 @@ internal sealed partial class M68kCodeGenerator
 			"System.Collections.Generic.KeyNotFoundException" or
 			"System.InvalidCastException" or
 			"System.ArrayTypeMismatchException" => "System.SystemException",
-			"System.ArgumentException" => "System.Exception",
+			"System.ArgumentException" => "System.SystemException",
 			"System.ArgumentOutOfRangeException" => "System.ArgumentException",
 			"System.ArgumentNullException" => "System.ArgumentException",
 			"System.IO.DirectoryNotFoundException" or

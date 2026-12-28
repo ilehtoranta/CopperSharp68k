@@ -572,6 +572,13 @@ internal sealed class M68kMachineBlock
 	public bool IsExceptionEntry { get; set; }
 }
 
+internal enum M68kExceptionFrameKind
+{
+	Full,
+	Catch,
+	Discard
+}
+
 internal sealed class M68kMachineFunction
 {
 	private int _nextValueId;
@@ -612,6 +619,7 @@ internal sealed class M68kMachineFunction
 	public bool HasDynamicStackAllocation { get; set; }
 
 	public bool HasExceptionHandlers { get; set; }
+	public M68kExceptionFrameKind ExceptionFrameKind { get; set; }
 
 	public bool SimplifyLoopPhis { get; init; }
 	public bool CompactIndirectAggregateCopies { get; init; }

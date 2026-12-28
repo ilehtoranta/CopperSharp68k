@@ -32,11 +32,13 @@ internal sealed partial class M68kCodeGenerator
 		nonEmittedConstants.UnionWith(_allocatedBitBranchDeadValues);
 		nonEmittedConstants.UnionWith(_allocatedDiscardedReadValues);
 		var selectedClobbers = instructions.Where(instruction =>
-				_allocatedConstantMultiplies.ContainsKey(instruction.Id))
+				_allocatedConstantMultiplies.ContainsKey(instruction.Id) || _checkedProducts.ContainsKey(instruction.Id))
 			.ToDictionary(static instruction => instruction.Id, instruction =>
 			{
-				var plan = _allocatedConstantMultiplies[instruction.Id];
 				var clobbers = instruction.Clobbers;
+				if (_checkedProducts.ContainsKey(instruction.Id))
+					return clobbers.Remove(M68kRegister.D2).Remove(M68kRegister.D3);
+				var plan = _allocatedConstantMultiplies[instruction.Id];
 				if (plan.Partial is { } layout)
 				{
 					if (!layout.Writes(3)) clobbers = clobbers.Remove(M68kRegister.D3);

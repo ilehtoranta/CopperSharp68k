@@ -162,6 +162,7 @@ internal sealed partial class M68kCodeGenerator
 		PrepareAllocatedLiteralAddressCopies(method, allocated);
 		PrepareAllocatedQuickArithmetic(allocated);
 		PrepareAllocatedConstantMultiplies(allocated);
+		PrepareCheckedProducts(allocated);
 		PrepareAllocatedIntegerArithmetic(allocated);
 		PrepareAllocatedOneHotShifts(allocated);
 		PrepareAllocatedDeferredNormalizations(allocated);
@@ -190,6 +191,17 @@ internal sealed partial class M68kCodeGenerator
 		ReuseNormalizedReturns(allocated);
 		RemoveKnownMasks(allocated);
 		PrepareConditionalSave(method, abi, allocated);
+		var returnedLocal = ForwardCatchReturn(method, allocated);
+		if (_exceptionFrameKind != M68kExceptionFrameKind.Full && returnedLocal is int slot &&
+			allocated.Frame.LocalOffsets[slot] == allocated.Frame.FrameBytes - 4)
+		{
+			var frame = allocated.Frame;
+			allocated = allocated with { Frame = frame with {
+				LocalOffsets = frame.LocalOffsets.Where(pair => pair.Key != slot)
+					.ToDictionary(static pair => pair.Key, static pair => pair.Value),
+				FrameBytes = frame.FrameBytes - 4
+			} };
+		}
 		_emittingAllocatedFunction = allocated;
 		// Finalize preservation before recording either unwind layouts or
 		// incoming stack displacements. No already-emitted frame is resized.
@@ -212,7 +224,8 @@ internal sealed partial class M68kCodeGenerator
 			method,
 			abi,
 			allocated,
-			savedBytes);
+			savedBytes,
+			returnedLocal);
 		EmitAllocatedIncomingArguments(
 			abi,
 			allocated,
@@ -305,11 +318,21 @@ internal sealed partial class M68kCodeGenerator
 				}
 			}
 			EmitConditionalSaveBlockEntry(block.Id);
-			if (method.ExceptionRegions.Any(region =>
-				region.IsCatch &&
-				region.HandlerOffset == block.StartIlOffset))
+			// An eliminated fault can leave a final, isolated catch behind.
+			// No more instructions in the try can introduce an incoming
+			// edge, and neither a direct guard nor the unwinder names it.
+			if (_exceptionFrameKind == M68kExceptionFrameKind.Discard && block.IsExceptionEntry &&
+				blockIndex > 0 && nextBlockId == null && block.Predecessors.Count == 0 &&
+				layoutBlocks[blockIndex - 1].Instructions.LastOrDefault()?.Operation == M68kMachineOperation.Return &&
+				method.ExceptionRegions is [var handler] && handler.HandlerOffset == block.StartIlOffset &&
+				block.Instructions is [{ Operation: M68kMachineOperation.Other }, { SourceInstruction.OpCode: var pop },
+					{ Operation: M68kMachineOperation.Constant }, { Operation: M68kMachineOperation.LocalStore },
+					{ Operation: M68kMachineOperation.Branch }] && pop == OpCodes.Pop &&
+				!_exceptionStates.Values.Any(state => state.Method.Identity == method.Identity) &&
+				!_assembler.ReferencesTarget(ControlFlowTargetLabel(method, handler.HandlerOffset)))
 			{
-				_assembler.EmitWord(0x588F); // ADDQ.L #4,A7; consume runtime catch value
+				_assembler.MarkAnalysisAnchor(AllocatedBlockEndLabel(method, block.Id));
+				continue;
 			}
 			foreach (var instruction in block.Instructions)
 			{
@@ -422,6 +445,7 @@ internal sealed partial class M68kCodeGenerator
 			_assembler.MarkAnalysisAnchor(AllocatedBlockEndLabel(method, block.Id));
 		}
 		EmitConditionalSaveEdgeStubs(method);
+		_assembler.CompactLocalFaults();
 		_conditionalSave = null;
 		_emittingMachineInstruction = null;
 		_emittingAllocatedFunction = null;
@@ -1304,7 +1328,7 @@ internal sealed partial class M68kCodeGenerator
 			CilStackValueKind.UnsignedWord or
 			CilStackValueKind.SignedWord;
 
-	private static bool CanDeferNarrowNormalization(
+	private bool CanDeferNarrowNormalization(
 		M68kMachineFunction function,
 		int initialValue,
 		M68kMachineValueWidth width,
@@ -1350,12 +1374,21 @@ internal sealed partial class M68kCodeGenerator
 		return true;
 	}
 
-	private static bool ConsumesOnlyNarrowValue(
+	private bool ConsumesOnlyNarrowValue(
 		M68kMachineFunction function,
 		M68kMachineInstruction instruction,
 		int consumedValue,
 		M68kMachineValueWidth width)
 	{
+		// A checked product must observe the full inputs even when its
+		// result is narrowed. Only a selected word multiply ignores the
+		// input's high half, and a byte still needs extension to a word.
+		if (instruction.Operation == M68kMachineOperation.Multiply &&
+			instruction.SourceInstruction is { OpCode: var multiply } &&
+			(multiply == OpCodes.Mul_Ovf || multiply == OpCodes.Mul_Ovf_Un))
+			return width == M68kMachineValueWidth.Word &&
+				_checkedProducts.GetValueOrDefault(instruction.Id).Word != WordProduct.None;
+
 		if (instruction.Operation is
 			M68kMachineOperation.Compare or
 			M68kMachineOperation.ConditionalBranch)
@@ -1451,6 +1484,16 @@ internal sealed partial class M68kCodeGenerator
 			{
 				var exception = block.Instructions[index];
 				var store = block.Instructions[index + 1];
+				if (exception is { Operation: M68kMachineOperation.Other,
+						SourceInstruction: null, Definitions: [var caught] } &&
+					allocated.Function.Values[caught].Kind == CilStackValueKind.Reference &&
+					store.Operation == M68kMachineOperation.Other && store.SourceInstruction?.OpCode == OpCodes.Pop &&
+					store.Uses is [var discarded] && discarded == caught &&
+					CountAllocatedValueUses(allocated.Function, caught) == 1)
+				{
+					_allocatedSuppressedInstructions.Add(exception.Id);
+					continue;
+				}
 				if (exception is not
 					{
 						Operation: M68kMachineOperation.Other,
@@ -1982,6 +2025,14 @@ internal sealed partial class M68kCodeGenerator
 
 			case M68kMachineOperation.LocalStore:
 				var storedValue = allocated.Function.Values[instruction.Uses[0]];
+				if (_forwardedCatchHome is int slot && instruction.ArgumentIndex == slot)
+				{
+					EmitAllocatedMove(Location(instruction.Uses[0]).Register, M68kRegister.D0, storedValue.Width);
+					// Preserve the extension the wide frame store would perform,
+					// including a conversion deferred from the producing operation.
+					EmitAllocatedNormalize(M68kRegister.D0, storedValue.Kind);
+					return;
+				}
 				var localHome = allocated.Function.LocalHomes[
 					instruction.ArgumentIndex!.Value];
 				CilTypeLayout? storedLayout = null;
@@ -2528,9 +2579,16 @@ internal sealed partial class M68kCodeGenerator
 						allocated.Function.Values[instruction.Definitions[0]].Kind);
 					return;
 				}
-				if (instruction.SourceInstruction?.OpCode == OpCodes.Mul_Ovf_Un)
+				if (instruction.SourceInstruction?.OpCode == OpCodes.Mul_Ovf)
 				{
-					EmitAllocatedCheckedUnsignedMultiply();
+					if (_checkedProducts.TryGetValue(instruction.Id, out var scale)) EmitCheckedSignedScale(scale);
+					else EmitCheckedSignedProduct();
+				}
+				else if (instruction.SourceInstruction?.OpCode == OpCodes.Mul_Ovf_Un)
+				{
+					if (_checkedProducts.TryGetValue(instruction.Id, out var plan)) EmitCheckedProduct(plan);
+					else if (_request.Cpu is M68kCpuTarget.M68040 or M68kCpuTarget.M68060) EmitCheckedProduct(default);
+					else EmitAllocatedCheckedUnsignedMultiply();
 				}
 				else if (TryEmitAllocatedIntegerMultiply(allocated, instruction))
 				{
@@ -5540,11 +5598,74 @@ internal sealed partial class M68kCodeGenerator
 			? offset
 			: checked(_allocatedOutgoingStackBytes + offset);
 
+	private int? _forwardedCatchHome;
+
+	// A catch-only method often returns through a shared local. With a
+	// load directly into D0 and no edge copies, the incoming stores can
+	// place their values in D0 without extending any live ranges.
+	private int? ForwardCatchReturn(CilMethod method, M68kAllocatedFunction allocated)
+	{
+		_forwardedCatchHome = null;
+		var function = allocated.Function;
+		if (!function.HasExceptionHandlers || _emittingVolatileMethod ||
+			!method.ExceptionRegions.All(static r => r.IsCatch) ||
+			method.PreserveScratchRegisters || HasNativeReturnConditionCodes(method) ||
+			method.Signature.ReturnType is not
+				{ Size: 4, Kind: CilTypeKind.SignedInteger or CilTypeKind.UnsignedInteger } ||
+			function.HasDynamicStackAllocation || function.ReservedRegisters.Contains(M68kRegister.D0) ||
+			_memoryManagement != M68kMemoryManagement.None || _conditionalSave != null) return null;
+
+		foreach (var exit in function.Blocks)
+		{
+			if (exit.Id == function.EntryBlockId || exit.IsExceptionEntry || exit.Phis.Count != 0 ||
+				exit.Instructions is not [var load, var ret] ||
+				load is not { Operation: M68kMachineOperation.LocalLoad, MemoryOffset: 0,
+					ArgumentIndex: int home, Definitions: [var result] } ||
+				ret is not { Operation: M68kMachineOperation.Return, Uses: [var returned] } ||
+				returned != result || !CanForward(result, store: false) ||
+				(uint)home >= method.Locals.Length || method.Locals[home] is not
+					{ Size: 4, Kind: CilTypeKind.SignedInteger or CilTypeKind.UnsignedInteger } ||
+				function.LocalHomes[home] is not { Size: 4, HasGcReferences: false } ||
+				exit.PredecessorEdges.Any(static e => e.Kind != M68kMachineEdgeKind.Normal)) continue;
+
+			var stores = new HashSet<int>();
+			foreach (var block in function.Blocks.Where(b => b.Successors.Contains(exit.Id)))
+			{
+				if (block.Successors.Count != 1 ||
+					block.Instructions is not [.., var store, { Operation: M68kMachineOperation.Branch }] ||
+					store is not { Operation: M68kMachineOperation.LocalStore, MemoryOffset: 0,
+						Uses: [var value] } || store.ArgumentIndex != home || !CanForward(value, store: true) ||
+					allocated.ParallelCopies.EdgeCopies.ContainsKey((block.Id, exit.Id)) ||
+					_allocatedSuppressedInstructions.Contains(store.Id))
+					return null;
+				stores.Add(store.Id);
+			}
+			if (stores.Count == 0 || _allocatedSuppressedInstructions.Contains(load.Id) ||
+				function.Blocks.SelectMany(static b => b.Instructions).Any(op =>
+					op.ArgumentIndex == home && op.Id != load.Id && !stores.Contains(op.Id) &&
+					op.Operation is not (M68kMachineOperation.Argument or M68kMachineOperation.ArgumentLoad)))
+				continue;
+			_forwardedCatchHome = home;
+			_allocatedSuppressedInstructions.Add(load.Id);
+			// Keep large clear runs intact. Removing a single slot can split
+			// an already compact DBRA loop into two more expensive sequences.
+			return function.LocalHomes.Values.Sum(static h => h.Size) < 32 ? home : null;
+		}
+		return null;
+
+		bool CanForward(int id, bool store) =>
+			(function.Values[id] is { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long } ||
+			 store && CilStackValueLayout.IsSmall(function.Values[id].Kind)) &&
+			allocated.Allocation.Registers.TryGetValue(id, out var where) &&
+			(where.Register == M68kRegister.D0 || store && where.Register is >= M68kRegister.D1 and <= M68kRegister.D7);
+	}
+
 	private void EmitAllocatedFrameHomeInitialization(
 		CilMethod method,
 		InternalCallAbi abi,
 		M68kAllocatedFunction allocated,
-		int savedBytes)
+		int savedBytes,
+		int? returnedLocal)
 	{
 		int[] clearDisplacements = [];
 		// CoreLib often skips local initialization. Its temporary span owners
@@ -5564,6 +5685,14 @@ internal sealed partial class M68kCodeGenerator
 					_memoryManagement == M68kMemoryManagement.None &&
 					_request.RuntimeProfile == M68kRuntimeProfile.Freestanding
 					? instruction => IsIndependentEntryCall(method, instruction) : null);
+			if (smallFrame && allocated.Function.HasExceptionHandlers &&
+				allocated.Function.ExceptionFrameKind != M68kExceptionFrameKind.Full)
+			{
+				overwrittenLocals = M68kPrivateInitializationAnalysis.FindOverwrites(allocated.Function,
+					i => _allocatedSuppressedInstructions.Contains(i.Id) ? 0 : AllocatedEntryLocalWriteSize(method, allocated, i),
+					index => (uint)index < method.Locals.Length && method.Locals[index].Kind is
+						CilTypeKind.SignedInteger or CilTypeKind.UnsignedInteger ? method.Locals[index].Size : 0);
+			}
 			if (SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.EliminateRedundantInitialization)
 			{
 				var additional = M68kPrivateInitializationAnalysis.FindOverwrites(allocated.Function,
@@ -5577,7 +5706,7 @@ internal sealed partial class M68kCodeGenerator
 					initializeGcReferences && home.HasGcReferences)
 				.OrderBy(static home => home.Index)
 				.SelectMany(home => Enumerable.Range(0, home.Size / 4)
-					.Where(index => (method.InitializeLocals && home.Initialize ||
+					.Where(index => home.Index != returnedLocal && (method.InitializeLocals && home.Initialize ||
 						initializeGcReferences && (index == 0 && home.IsGcReference ||
 							home.GcReferenceOffsets?.Contains(index * 4) == true)) &&
 						!overwrittenLocals.Contains((home.Index, index * 4)))
@@ -5945,31 +6074,6 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.EmitDbra(6, loop);
 		EmitAllocatedMove(M68kRegister.D4, M68kRegister.D0, M68kMachineValueWidth.Long);
 		EmitAllocatedMove(M68kRegister.D5, M68kRegister.D1, M68kMachineValueWidth.Long);
-	}
-
-	private void EmitAllocatedCheckedUnsignedMultiply()
-	{
-		var loop = UniqueLabel("checked-unsigned-multiply-loop");
-		var skipAdd = UniqueLabel("checked-unsigned-multiply-skip-add");
-		var done = UniqueLabel("checked-unsigned-multiply-done");
-		var overflow = UniqueLabel("checked-unsigned-multiply-overflow");
-
-		_assembler.EmitWord(0x7400); // MOVEQ #0,D2 accumulator
-		_assembler.Mark(loop);
-		_assembler.EmitWord(0xE289); // LSR.L #1,D1
-		_assembler.EmitBranch(M68kCondition.CarryClear, skipAdd);
-		_assembler.EmitWord(0xD480); // ADD.L D0,D2
-		_assembler.EmitBranch(M68kCondition.CarrySet, overflow);
-		_assembler.Mark(skipAdd);
-		_assembler.EmitWord(0x4A81); // TST.L D1
-		_assembler.EmitBranch(M68kCondition.Equal, done);
-		_assembler.EmitWord(0xD080); // ADD.L D0,D0 (shift left)
-		_assembler.EmitBranch(M68kCondition.CarrySet, overflow);
-		_assembler.EmitBranch(M68kCondition.True, loop);
-		_assembler.Mark(overflow);
-		EmitExceptionRaise(reason: 4, hasException: false);
-		_assembler.Mark(done);
-		_assembler.EmitWord(0x2002); // MOVE.L D2,D0
 	}
 
 	private bool AllowsNativeTailSaveReuse(CilMethod method) => method.InternalRegisterAbi is not null &&
