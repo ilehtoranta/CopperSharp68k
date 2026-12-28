@@ -282,17 +282,24 @@ public sealed partial class CompilerExecutionTests
     }
 
     [Theory]
-    [InlineData(M68kPeepholeOptimizationMode.Disabled)]
-    [InlineData(M68kPeepholeOptimizationMode.FixedPoint)]
-    public void ArrayRangeChecksPreserveExceptions(M68kPeepholeOptimizationMode mode)
+    [CpuBudget(1608, 8342, 1566, 1842, 1564, 710, 1564, 710, M68kPeepholeOptimizationMode.Disabled)]
+    [CpuBudget(1576, 8288, 1534, 1824, 1530, 708, 1530, 708, M68kPeepholeOptimizationMode.Bounded)]
+    [CpuBudget(1548, 8184, 1518, 1813, 1510, 702, 1510, 702, M68kPeepholeOptimizationMode.FixedPoint)]
+    public void ArrayRangeChecksPreserveExceptions(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, M68kPeepholeOptimizationMode mode)
     {
-        var image = Compile(M68kCpuTarget.M68000, M68kOutputFormat.Hunk,
+        var image = Compile(target, M68kOutputFormat.Hunk,
             typeof(RangeFixture).FullName + "::" + nameof(RangeFixture.CheckBounds),
             imports: new Dictionary<string, uint> { [M68kRuntimeImports.Allocate] = 0x2800 },
             peepholeOptimization: mode);
+        M68kBudgetChecks.AssertAllocation(image, savedBytes: target == M68kCpuTarget.M68000 ? 4 : 0);
+        Assert.InRange(image.Code.Length, 1, bytes);
         var bus = CreateHunkBus(image);
         _ = RegisterBumpAllocator(bus, 0x2800);
-        Assert.Equal(31u, Execute(bus, M68kCpuModel.M68000, HunkLoadAddress + image.EntryPoint));
+        long elapsed = 0;
+        Assert.Equal(31u, Execute(bus, model, HunkLoadAddress + image.EntryPoint,
+            afterReturn: state => elapsed = state.Cycles));
+        Assert.InRange(elapsed, 1, cycles);
     }
 }
 

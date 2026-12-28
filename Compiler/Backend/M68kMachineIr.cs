@@ -640,6 +640,7 @@ internal sealed class M68kMachineFunction
 
 	public bool PreferInPlaceImmediateShifts { get; set; }
 	public bool PreferLoopCallRegisters { get; set; }
+	public bool PreferNarrowArithmeticCopies { get; set; }
 
 	public bool DeferLoopQuickConstants { get; set; }
 
@@ -676,6 +677,7 @@ internal sealed class M68kMachineFunction
 			OptimizeRegisterCopies = OptimizeRegisterCopies,
 			PreferInPlaceImmediateShifts = PreferInPlaceImmediateShifts,
 			PreferLoopCallRegisters = PreferLoopCallRegisters,
+			PreferNarrowArithmeticCopies = PreferNarrowArithmeticCopies,
 			DeferLoopQuickConstants = DeferLoopQuickConstants,
 			OptimizeCallArguments = OptimizeCallArguments
 		};
@@ -684,7 +686,10 @@ internal sealed class M68kMachineFunction
 		foreach (var (id, home) in LocalHomes) copy.LocalHomes.Add(id, home);
 		foreach (var (id, home) in ArgumentHomes) copy.ArgumentHomes.Add(id, home);
 		foreach (var (key, home) in ReusableAggregateReturnHomes) copy.ReusableAggregateReturnHomes.Add(key, home);
-		copy.ExceptionRegions.AddRange(ExceptionRegions);
+		foreach (var region in ExceptionRegions)
+			copy.ExceptionRegions.Add(new M68kMachineExceptionRegion(region.Id, region.SourceRegion,
+				region.HandlerEntryBlockId, region.TryBlockIds, region.HandlerBlockIds, region.ParentRegionId)
+				{ CatchValueId = region.CatchValueId });
 		copy.GcSpillSlots.UnionWith(GcSpillSlots);
 		foreach (var block in Blocks)
 		{

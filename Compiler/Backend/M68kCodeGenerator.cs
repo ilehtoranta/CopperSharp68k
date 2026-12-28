@@ -1906,51 +1906,7 @@ internal sealed partial class M68kCodeGenerator
 		M68kCallAbiLowering.FinalizeLogicalCalls(machineFunction);
 		FoldNativeMemoryLogicalOperands(method, machineFunction);
 		SelectLiveBitBranch(method, machineFunction);
-		// Division selection and zero tests can change register lifetimes.
-		// Compare allocations before accepting any new spills or saves.
-		bool mayChange = machineFunction.Blocks.Any(b => b.Instructions.Any(i =>
-			i.Operation is M68kMachineOperation.Divide or M68kMachineOperation.Remainder &&
-			i.Definitions is [var result] && machineFunction.Values[result].Kind == CilStackValueKind.Int32));
-		var original = mayChange ? machineFunction.CopyForAllocation() : null;
-		SelectZeroBranch(machineFunction, ref original);
-		var (allocatedFunction, plans) = Allocate(machineFunction, true);
-		if (original != null && (allocatedFunction.Frame.CalleeSavedRegisters.Count != 0 ||
-			allocatedFunction.Statistics is { SpilledValues: > 0 } or { Reloads: > 0 } or { SpillFrameBytes: > 0 }))
-		{
-			var (fallback, fallbackPlans) = Allocate(original, false);
-			if (allocatedFunction.Frame.CalleeSavedRegisters.Count > fallback.Frame.CalleeSavedRegisters.Count ||
-				allocatedFunction.Statistics.SpilledValues > fallback.Statistics.SpilledValues ||
-				allocatedFunction.Statistics.Reloads > fallback.Statistics.Reloads ||
-				allocatedFunction.Statistics.SpillFrameBytes > fallback.Statistics.SpillFrameBytes)
-			{
-				allocatedFunction = fallback;
-				plans = fallbackPlans;
-			}
-		}
-		_integerArithmeticPlans = plans;
-
-		(M68kAllocatedFunction, IReadOnlyDictionary<int, M68kIntegerArithmeticPlan>) Allocate(
-			M68kMachineFunction function, bool optimizeDivisions)
-		{
-			var arithmetic = M68kMachineArithmeticOptimizer.Run(function, _request.Cpu, _module,
-				SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.NarrowOperations,
-				SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.ShareArithmeticCores &&
-				!function.HasExceptionHandlers &&
-				!function.HasDynamicStackAllocation, optimizeDivisions);
-			var allocated = M68kRegisterAllocatorPipeline.Run(
-				function,
-				!M68kCompiler.IsManagedRuntime(_request) ||
-				(_managedPoolRuntime is { Initialize: var runtimeEntry } &&
-				 method.ModuleName == runtimeEntry.ModuleName &&
-				 method.DeclaringType == runtimeEntry.DeclaringType),
-				_callerBorrowedByrefMethods.Contains(method.Identity),
-				method.Signature.ReturnType.Kind == CilTypeKind.ManagedPointer &&
-				!CilManagedByrefSummary.TryGetBorrowedParameterReturn(method, out _),
-				argumentRegisters: internalAbi.Arguments
-					.Select(static argument => argument.Register).ToArray(),
-				cpu: _request.Cpu);
-			return (allocated, arithmetic);
-		}
+		var allocatedFunction = AllocateMethod(method, machineFunction, internalAbi);
 
 		var reachableStackStates = CilStackAnalyzer.AnalyzeTypes(
 			method,
@@ -10186,10 +10142,9 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.EmitBranch(M68kCondition.NotEqual, arrayValid);
 		EmitExceptionRaise(reason: 1, hasException: false);
 		_assembler.Mark(arrayValid);
-		EmitArrayIndexSignCheck(M68kRegister.D1);
-		_assembler.EmitWord(0x2428); // MOVE.L 8(A0),D2
+		// Negative indices exceed every managed length in unsigned order.
+		_assembler.EmitWord(0xB2A8); // CMP.L 8(A0),D1
 		_assembler.EmitWord(0x0008);
-		_assembler.EmitWord(0xB282); // CMP.L D2,D1
 		_assembler.EmitBranch(M68kCondition.CarrySet, indexValid);
 		EmitExceptionRaise(reason: 2, hasException: false);
 		_assembler.Mark(indexValid);
@@ -10379,6 +10334,12 @@ internal sealed partial class M68kCodeGenerator
 			_genericExceptionRaiseReasons.Add(reason);
 			if (!hasException) EmitImmediateToRegister(M68kRegister.A0, 0);
 			EmitImmediateToRegister(M68kRegister.D0, reason);
+			// The fault dispatcher takes the reason in D0 and the exception
+			// in A0. It overwrites D1 and A1 before their first read. Keep
+			// the full unwind snapshot and memory barrier live.
+			_assembler.SetInstructionEffects(_assembler.Offset, new M68kInstructionEffects(
+				0xFD, 0, 0xFD, 0, M68kConditionCodeSet.None, M68kConditionCodeSet.All,
+				M68kMemorySet.All, M68kMemorySet.All, 0, true, false));
 			_assembler.EmitJsr(RuntimeExceptionRaiseLabel, external: false);
 		}
 		RegisterCurrentUnwindSite(exception: true, gc: false);

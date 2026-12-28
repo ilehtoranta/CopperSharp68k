@@ -827,6 +827,40 @@ and the saved-register area shrinks from 24 to 16 bytes. The regression
 tests keep separate code-size and cycle limits for each CPU, including
 the zero-divisor and signed boundary cases.
 
+## Private locals in protected code and guarded register copies
+
+A single-assignment 32-bit integer local confined to a protected region
+with a discard frame can stay in a virtual register. Each load must lead
+back to the store through unique normal predecessors inside the region.
+A loop, a join along that path, a handler read, a volatile access or an
+escaped address keeps the home in memory. Copies from byte and word
+values retain the source signedness. The allocator checks the candidate
+against the same branch and division choices with the homes intact, then
+against the original function. More spills, reloads, spill space or
+callee saves disqualify a candidate. The same check applies when choosing
+between widening a narrow value in place and using a fresh register.
+
+The final passes forward a saved register across a guard only when the
+reload has a unique incoming edge and the saved value is still available.
+They preserve live flags, pinned addresses and observable upper words.
+An unsigned array index comparison also rejects negative indices because
+array lengths fit in a nonnegative signed 32-bit integer. The null check
+and the exceptional transfer remain in place. On the 68020, eligible
+padding before a loop test moves out of the repeated path. The layout
+pass updates symbolic return addresses and preserves fixed addends.
+
+Each pair below gives **code bytes / modeled cycles** before and after the
+changes from `5c4fcd912`. The scalar fixtures use inputs `(7, 13)`.
+`ConsoleIO` uses the benchmark input path. Its EOF path has a separate
+budget on every CPU.
+
+| CPU | ProtectedCall | ProtectedWord | GuardedStackArguments | ConsoleIO |
+| --- | ---: | ---: | ---: | ---: |
+| 68000 | 66 / 256 → 26 / 128 | 64 / 214 → 34 / 104 | 114 / 462 → 92 / 394 | 4,612 / 29,224 → 4,580 / 26,622 |
+| 68020 | 72 / 60 → 26 / 28 | 70 / 52 → 36 / 25 | 120 / 102 → 92 / 86 | 4,720 / 7,034 → 4,644 / 6,069 |
+| 68040 | 72 / 25 → 26 / 12 | 70 / 22 → 36 / 11 | 120 / 41 → 92 / 34 | 4,636 / 2,838 → 4,564 / 2,216 |
+| 68060 | 72 / 25 → 26 / 12 | 70 / 22 → 36 / 11 | 120 / 41 → 92 / 34 | 4,636 / 2,838 → 4,564 / 2,216 |
+
 ## Multiple accumulators, normalized returns and known bits
 
 For a loop with two accumulators feeding a final reduction, the allocator

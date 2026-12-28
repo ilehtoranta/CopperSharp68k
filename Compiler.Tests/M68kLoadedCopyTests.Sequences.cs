@@ -10804,11 +10804,54 @@ public sealed partial class M68kLoadedCopyTests
     }
 
     [Theory]
+    [CpuBudget(8, 30, 8, 8, 8, 3, 8, 3, "ShortTailGuard")]
+    public void ShortTailGuard(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string shape)
+    {
+        const string skip = "method:guard:BB0002", callee = "method:tail";
+        var bus = new TraceBus();
+        long prior = 0, peak = 0;
+        int length = 0;
+        for (int cc = 2; cc < 16; cc++)
+        {
+            var a = new M68kAssembler();
+            a.EmitBranch((M68kCondition)cc, skip);
+            a.Mark("method:guard:BB0001");
+            a.Mark("method:guard:IL_0010");
+            a.EmitJmp(callee, external: false);
+            a.Mark(skip);
+            a.EmitWord(0x4E75);
+            a.Mark(callee);
+            EmitSequence(a, "702A4E75");
+            var symbols = new Dictionary<string, uint>();
+            var code = a.Link(0x10000, symbols).Bytes;
+            Assert.Equal(a.Link(0x10000, symbols).Bytes, code);
+            Assert.Equal($"{0x60 + (cc ^ 1):X2}024E75702A4E75", Convert.ToHexString(code));
+            var before = Convert.FromHexString($"{0x60 + cc:X2}0260024E75702A4E75");
+            length = Math.Max(length, code.Length);
+            for (ushort flags = 0; flags < 32; flags++)
+            {
+                var original = Execute(before, model, 128, flags, 7, bus);
+                var result = Execute(code, model, 128, flags, 7, bus);
+                Assert.Equal(original.Registers, result.Registers);
+                Assert.Equal(original.Flags, result.Flags);
+                Assert.True(result.Cycles <= original.Cycles);
+                prior = Math.Max(prior, original.Cycles);
+                peak = Math.Max(peak, result.Cycles);
+            }
+        }
+        output.WriteLine($"BENCH {target} {shape} {length} {peak} 10 {prior}");
+        Assert.InRange(length, 1, bytes);
+        Assert.InRange(peak, 1, cycles);
+    }
+
+    [Theory]
     [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "AnchoredRtsIL")]
     [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "AnchoredRtsTwo")]
     [CpuBudget(8, 32, 8, 8, 8, 4, 8, 4, "AnchoredRtsWord")]
     [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "AnchoredRtsJoin")]
-    [CpuBudget(10, 36, 10, 8, 10, 4, 10, 4, "AnchoredRtsOther")]
+    [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "AnchoredRtsOther")]
+    [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "AnchoredRtsBlocks")]
+    [CpuBudget(12, 44, 12, 10, 12, 5, 12, 5, "AnchoredRtsBlockBranch")]
     [CpuBudget(8, 30, 8, 8, 8, 3, 8, 3, "AnchoredRtsEarly")]
     [CpuBudget(10, 36, 10, 8, 10, 4, 10, 4, "AnchoredRtsReturn")]
     [CpuBudget(12, 44, 12, 10, 12, 5, 12, 5, "AnchoredRtsBranch")]
@@ -10830,12 +10873,14 @@ public sealed partial class M68kLoadedCopyTests
         }
         a.EmitWord(0x4A80);
         if (shape == "AnchoredRtsBranch") a.EmitBranch(M68kCondition.Minus, site);
+        if (shape == "AnchoredRtsBlockBranch") a.EmitBranch(M68kCondition.Minus, "method:returnPair:BB2");
         a.EmitBranch(M68kCondition.Equal, label);
         if (shape != "AnchoredRtsEarly") a.EmitWord(shape == "AnchoredRtsWord" ? (ushort)0x5240 : (ushort)0x5280);
         a.Mark(site);
         if (shape == "AnchoredRtsPublic") a.Mark("entry:external");
         if (shape == "AnchoredRtsTwo") a.Mark("method:returnPair:IL_001A");
-        if (shape == "AnchoredRtsOther") a.Mark("method:returnPair:BB2");
+        if (shape is "AnchoredRtsOther" or "AnchoredRtsBlocks" or "AnchoredRtsBlockBranch") a.Mark("method:returnPair:BB2");
+        if (shape == "AnchoredRtsBlocks") a.MarkAnalysisAnchor("method:returnPair:BB1:end");
         if (shape == "AnchoredRtsReturn") a.MarkReturnAddress("method:returnPair:return");
         if (shape == "AnchoredRtsIndexed") a.MarkAnalysisAnchor("other:BB2:end");
         a.SetInstructionEffects(a.Offset, new(255, 0, 127, 128,
@@ -10846,7 +10891,8 @@ public sealed partial class M68kLoadedCopyTests
         a.Mark(label);
         if (shape == "AnchoredRtsTaken") a.Mark("public:exit");
         if (shape == "AnchoredRtsJoin") a.Mark("method:returnPair:IL_0025");
-        bool fold = shape is "AnchoredRtsIL" or "AnchoredRtsTwo" or "AnchoredRtsWord" or "AnchoredRtsJoin";
+        bool fold = shape is "AnchoredRtsIL" or "AnchoredRtsTwo" or "AnchoredRtsWord" or "AnchoredRtsJoin" or
+            "AnchoredRtsOther" or "AnchoredRtsBlocks";
         var result = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31,
             keepLiteral: !fold);
         if (fold)
@@ -10854,6 +10900,11 @@ public sealed partial class M68kLoadedCopyTests
             Assert.Equal(result.Length - 2, a.Labels[site]);
             Assert.Equal(a.Labels[site], a.Labels[label]);
             Assert.Equal(a.Labels[site], a.AnalysisAnchors["method:returnPair:BB2:end"]);
+            if (shape == "AnchoredRtsBlocks")
+            {
+                Assert.Equal(a.Labels[site], a.Labels["method:returnPair:BB2"]);
+                Assert.Equal(a.Labels[site], a.AnalysisAnchors["method:returnPair:BB1:end"]);
+            }
         }
     }
 

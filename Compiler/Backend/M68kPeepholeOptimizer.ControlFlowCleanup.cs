@@ -307,6 +307,7 @@ internal sealed partial class M68kPeepholeOptimizer
 	// method entries, landing pads and address-taken labels separate.
 	private bool TryRemoveUnusedReturns(IReadOnlyList<M68kEmittedInstruction> instructions)
 	{
+		if (_assembler.HasRelativeDataOrFunctionTables) return false;
 		var candidates = new HashSet<int>();
 		for (int i = 1; i < instructions.Count; i++)
 		{
@@ -332,7 +333,9 @@ internal sealed partial class M68kPeepholeOptimizer
 			.Concat(_buffer.Addresses.Select(address => address.Target)).ToHashSet(StringComparer.Ordinal);
 		foreach (var fixup in _buffer.Branches)
 		{
-			if (!_buffer.Labels.TryGetValue(fixup.Target, out int end) || !candidates.Contains(end)) continue;
+			if (!_buffer.Labels.TryGetValue(fixup.Target, out int end)) continue;
+			if (candidates.Contains(end + 2)) referenced.Add(fixup.Target);
+			if (!candidates.Contains(end)) continue;
 			// Only private forward Bcc edges can move to the preceding
 			// return. Leave room for a nonzero short displacement and
 			// require identical return effects on both paths.
@@ -353,8 +356,7 @@ internal sealed partial class M68kPeepholeOptimizer
 		foreach (var group in groups)
 		{
 			if (!group.Any(IsPrivateControlFlowLabel) ||
-				group.Any(name => referenced.Contains(name) || !name.StartsWith("method:", StringComparison.Ordinal) ||
-					!IsPrivateControlFlowLabel(name) && !name.Contains(":IL_", StringComparison.Ordinal)))
+				group.Any(name => referenced.Contains(name) || !IsLocalMethodMarker(name)))
 				continue;
 			int end = group.Key;
 			if (fallthrough.Contains(end))
@@ -362,11 +364,15 @@ internal sealed partial class M68kPeepholeOptimizer
 				// Let the first block fall through to the second return.
 				// Its end anchor then stays at the shared block boundary.
 				// Never move an entry, call site or return address this way.
-				if (_buffer.HasLabelAt(end - 2) && !CanFoldAcrossUnreferencedIlLabels(end - 3, end) ||
+				if (_buffer.HasLabelAt(end - 2) &&
+					((_addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer))
+						.BlocksReplacement(end - 3, end) ||
+					 _buffer.Labels.Any(pair => pair.Value == end - 2 &&
+						 (referenced.Contains(pair.Key) || !IsLocalMethodMarker(pair.Key)))) ||
 					_assembler.HasReturnAddressInRange(end - 2, end) ||
 					_assembler.HasRequestedAlignmentInRange(end - 2, end) ||
 					_buffer.AnalysisAnchors.Any(pair => pair.Value >= end - 2 && pair.Value <= end &&
-						(pair.Value != end || !pair.Key.StartsWith("method:", StringComparison.Ordinal) ||
+						(pair.Value != end && pair.Value != end - 2 || !pair.Key.StartsWith("method:", StringComparison.Ordinal) ||
 						 !pair.Key.EndsWith(":end", StringComparison.Ordinal) || !IsPrivateControlFlowLabel(pair.Key[..^4]))))
 					continue;
 				removals.Add((end - 2, 2));
@@ -442,6 +448,15 @@ internal sealed partial class M68kPeepholeOptimizer
 			(address.External || address.Addend != 0))) return false;
 		return !_buffer.PcRelative.Any(reference => names.Contains(reference.Target) &&
 			(target - reference.DisplacementOffset is < short.MinValue or > short.MaxValue));
+	}
+
+	internal static bool IsLocalMethodMarker(string name)
+	{
+		if (!name.StartsWith("method:", StringComparison.Ordinal)) return false;
+		if (IsPrivateControlFlowLabel(name)) return true;
+		int marker = name.LastIndexOf(":IL_", StringComparison.Ordinal);
+		return marker >= 0 && name.Length >= marker + 8 &&
+			name.AsSpan(marker + 4).IndexOfAnyExcept("0123456789ABCDEFabcdef") < 0;
 	}
 
 	private static bool IsPrivateControlFlowLabel(string label)

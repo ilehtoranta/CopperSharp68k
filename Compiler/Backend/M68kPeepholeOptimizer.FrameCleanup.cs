@@ -175,6 +175,112 @@ internal sealed partial class M68kPeepholeOptimizer
 		return false;
 	}
 
+	// A stored call result can be live in its new register while the
+	// original register is dead. Use the original for the guard, leaving
+	// both the stored value and its live copy intact.
+	private bool TryCompareStoredCopy(IReadOnlyList<M68kEmittedInstruction> code, int i,
+		M68kInstructionDataflow flow)
+	{
+		var copy = code[i];
+		if (i + 2 >= code.Count || copy.Length != 2 || (copy.Opcode & 0xF1F8) != 0x2000) return false;
+		int source = copy.Opcode & 7, saved = copy.Opcode >> 9 & 7;
+		var store = code[i + 1];
+		if (source == saved || store.Opcode != (0x2F40 | saved) || store.Length != 4 ||
+			(store.ExtensionWord & 0x8001) != 0 || !PlainOperand(copy)) return false;
+		var first = code[i + 2];
+		int constant, last;
+		if (first.Opcode == (0x0C80 | saved) && first.Length == 6)
+		{
+			constant = unchecked((int)first.ExtensionLong);
+			last = i + 2;
+		}
+		else if (i + 3 < code.Count && first.Length == 2 &&
+			(first.Opcode & 0xFF00) == (0x7000 | source << 9) &&
+			code[i + 3].Opcode == (0xB080 | saved << 9 | source) && code[i + 3].Length == 2)
+		{
+			constant = unchecked((sbyte)first.Opcode);
+			last = i + 3;
+		}
+		else return false;
+
+		if (constant is < -8 or > 8 or 0 || !flow.TryGetFacts(code[last].Offset, out var facts) ||
+			(facts.LiveDataAfter & (1 << source)) != 0 ||
+			(facts.LiveConditionsAfter & M68kConditionCodeSet.Extend) != 0 ||
+			constant < 0 && (facts.LiveConditionsAfter & M68kConditionCodeSet.Carry) != 0) return false;
+		for (int j = i + 1; j <= last; j++)
+		{
+			var op = code[j];
+			if (op.Offset != code[j - 1].Offset + code[j - 1].Length ||
+				!PlainOperand(op) || flow.PredecessorsOf(j) is not [var prior] || prior != j - 1 ||
+				!HasOnlyLocalEntries(op, code, flow.PredecessorsOf(j))) return false;
+		}
+		int end = code[last].Offset + code[last].Length;
+		if (RisksLoopPadding(end, end - first.Offset - 2) ||
+			_assembler.HasRequestedAlignmentInRange(first.Offset + 1, end)) return false;
+		_buffer.WriteWord(first.Offset, EncodeQuickDataRegisterAdjustment(source, -constant, wordSized: false));
+		MoveLabelsToOffset(first.Offset + 2, end, end);
+		_buffer.RemoveBytes(first.Offset + 2, end - first.Offset - 2);
+		return true;
+	}
+
+	// Keep the stored data register available across a test or a
+	// comparison. Only forward on an edge with a single predecessor,
+	// after proving that neither the slot nor its register changed.
+	private bool TryForwardGuardedFrameStore(IReadOnlyList<M68kEmittedInstruction> code, int i,
+		M68kInstructionDataflow flow)
+	{
+		var store = code[i];
+		if (store.Length != 4 || (store.Opcode & 0xFFF8) != 0x2F40 ||
+			(store.ExtensionWord & 0x8001) != 0 || !PlainFrameAccess(store) ||
+			flow.GetAddressAliasBefore(store.Offset, 7).Kind != M68kAddressAliasKind.Stack) return false;
+		int source = store.Opcode & 7;
+		for (int j = i + 1; j < code.Count && j <= i + 3; j++)
+		{
+			var op = code[j];
+			if (op.Offset != code[j - 1].Offset + code[j - 1].Length || !op.IsDecoded ||
+				flow.PredecessorsOf(j) is not [var prior] || prior != j - 1 ||
+				!HasOnlyLocalEntries(op, code, flow.PredecessorsOf(j)) ||
+				_assembler.TryGetInstructionEffects(op.Offset, out _) || HasInternalLabel(op)) return false;
+			if (op.Kind == M68kInstructionKind.ConditionalBranch &&
+				TryGetBranch(op.Offset, out _) && op.TargetOffset is int target)
+				return j + 1 < code.Count && code[j + 1].Offset == op.Offset + op.Length && Reuse(j, j + 1) ||
+					target > op.Offset && TryGetInstructionIndex(code, target, out int index) && Reuse(j, index);
+			if (op.Kind != M68kInstructionKind.Normal || !flow.TryGetFacts(op.Offset, out var facts) ||
+				facts.Effects is not { IsBarrier: false, StackDelta: 0,
+					ReadsMemory: M68kMemorySet.None, WritesMemory: M68kMemorySet.None } effects ||
+				(effects.DefinesData & (1 << source)) != 0 || (effects.DefinesAddress & 0x80) != 0) return false;
+		}
+		return false;
+
+		bool Reuse(int branch, int index)
+		{
+			var read = code[index];
+			int end = read.Offset + read.Length;
+			if (read.Length != 4 || (read.Opcode & 0xF1FF) != 0x202F ||
+				read.ExtensionWord != store.ExtensionWord || !PlainFrameAccess(read) || HasInternalLabel(read) ||
+				flow.PredecessorsOf(index) is not [var from] || from != branch ||
+				!HasOnlyLocalEntries(read, code, flow.PredecessorsOf(index)) ||
+				_assembler.HasRequestedAlignmentInRange(read.Offset, end)) return false;
+
+			// With no intervening computation the MOVE to the slot has
+			// already set the reload's NZVC, and Bcc preserves them.
+			int destination = read.Opcode >> 9 & 7;
+			if (source == destination && branch == i + 1)
+			{
+				if (RisksLoopPadding(end, 4) || index == branch + 1 &&
+					code[branch].Length == 2 && code[branch].TargetOffset == end) return false;
+				MoveLabelsToOffset(read.Offset, end, end);
+				_buffer.RemoveBytes(read.Offset, 4);
+				return true;
+			}
+			if (RisksLoopPadding(end, 2)) return false;
+			_buffer.WriteWord(read.Offset, source == destination ? 0x4A80 | source :
+				0x2000 | destination << 9 | source);
+			_buffer.RemoveBytes(read.Offset + 2, 2);
+			return true;
+		}
+	}
+
 	// Bcc consumes the flags from a frame load and changes neither
 	// the register nor the flags. A private successor can reuse both.
 	private bool TryReuseGuardedFrameLoad(IReadOnlyList<M68kEmittedInstruction> code, int i,

@@ -191,7 +191,10 @@ public sealed class FarCallLeafLayoutTests
 		var copy = image.Labels["generated:hunk-far-call-leaf:" + leaf];
 		Assert.Equal(0x6100, BinaryPrimitives.ReadUInt16BigEndian(image.Bytes.AsSpan(caller)));
 		Assert.Equal(copy, caller + 2 + BinaryPrimitives.ReadInt16BigEndian(image.Bytes.AsSpan(caller + 2)));
-		Assert.Equal(0x6000, BinaryPrimitives.ReadUInt16BigEndian(image.Bytes.AsSpan(image.Labels[thunk])));
+		var jump = image.Labels[thunk];
+		Assert.Equal(0x60, image.Bytes[jump]);
+		Assert.Equal(jump + 2, image.Labels[thunk + ":end"]);
+		Assert.Equal(image.Labels[leaf], jump + 2 + unchecked((sbyte)image.Bytes[jump + 1]));
 	}
 
 	[Theory]

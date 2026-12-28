@@ -337,7 +337,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 						// recognition have exhausted their opportunities.
 						TryFoldIndexExpressions(dataflow) ||
 						TryFoldAllocatedOperands(dataflow) ||
-						TryForwardFieldResult(dataflow);
+						TryForwardFieldResult(dataflow) ||
+						TryFoldLateRegisterUses(dataflow);
 				}
 			}
 			finally
@@ -9335,7 +9336,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			var constant = instructions[index];
 			if ((constant.Opcode & 0xF1FF) != 0x203C ||
 				constant.Length != 6 ||
-				HasAddressFixup(constant) ||
+				!PlainOperand(constant) ||
 				IsReferencedLabelAt(constant.Offset) ||
 				(constant.ExtensionLong & 0xFFFF0000u) != 0)
 			{
@@ -9349,7 +9350,10 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				useIndex++)
 			{
 				var use = instructions[useIndex];
-				if (IsReferencedLabelAt(use.Offset) ||
+				if (IsReferencedLabelAt(use.Offset) || !PlainOperand(use) ||
+					instructions[useIndex - 1].Offset + instructions[useIndex - 1].Length != use.Offset ||
+					dataflow.PredecessorsOf(useIndex) is not [var prior] || prior != useIndex - 1 ||
+					!HasOnlyLocalEntries(use, instructions, dataflow.PredecessorsOf(useIndex)) ||
 					!dataflow.TryGetFacts(use.Offset, out var useFacts) ||
 					useFacts.Effects.IsBarrier ||
 					useFacts.Effects.ReadsConditions != M68kConditionCodeSet.None)
@@ -9375,12 +9379,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 						andDestination);
 					var destinationUpperWordIsZero =
 						(destinationRange.KnownZeroMask & 0xFFFF0000u) == 0xFFFF0000u;
-					var sourceConstantIsDead = sourceIsConstant &&
-						!IsDataRegisterReadBeforeOverwrite(
-							instructions,
-							useIndex + 1,
-							source,
-							dataflow);
+					var sourceConstantIsDead = sourceIsConstant && (useFacts.LiveDataAfter & sourceMask) == 0;
 					// AND.L with a zero-extended word mask defines all 32 bits.
 					// A word move alone would keep stale high bits in the return value.
 					if (destinationIsConstant && andSource != source && constant.ExtensionLong == 0xFFFF &&
@@ -9436,12 +9435,9 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				if (isWordCopy || isWordOperation)
 				{
 					var destination = use.Opcode >> 9 & 7;
-					if (destination == source ||
-						IsDataRegisterUpperWordObservedBeforeOverwrite(
-							instructions,
-							useIndex + 1,
-							source,
-							dataflow) ||
+					// Folding the literal deletes its entire definition. Even a
+					// later word read or partial write can require that definition.
+					if (destination == source || (useFacts.LiveDataAfter & sourceMask) != 0 ||
 						InterveningInstructionTouchesRegister(
 							instructions,
 							index + 1,
@@ -9461,9 +9457,12 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 							0xB040 => 0x0C40 | destination, // CMPI.W
 							_ => 0x0A40 | destination // EORI.W
 						};
-					_buffer.WriteWord(constant.Offset, (ushort)replacement);
-					_buffer.RemoveBytes(constant.Offset + 2, 2);
-					_buffer.RemoveBytes(use.Offset - 2, use.Length);
+					// Keep the operation at its original use. Intervening
+					// instructions may have set flags consumed after this point.
+					_buffer.InsertBytes(use.Offset + 2, 2, shiftBoundaryLabels: true, shiftBoundaryAnchors: true);
+					_buffer.WriteWord(use.Offset, replacement);
+					_buffer.WriteWord(use.Offset + 2, unchecked((ushort)constant.ExtensionLong));
+					_buffer.RemoveBytes(constant.Offset, constant.Length);
 					return true;
 				}
 
@@ -9571,7 +9570,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			var instruction = instructions[index];
 			if (instruction.Kind == M68kInstructionKind.Return)
 			{
-				return observeReturn;
+				return observeReturn || !dataflow.TryGetFacts(instruction.Offset, out var ret) ||
+					(ret.Effects.UsesData & mask) != 0;
 			}
 			if (!dataflow.TryGetFacts(instruction.Offset, out var facts) ||
 				facts.Effects.IsBarrier ||
@@ -9837,10 +9837,24 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 
 	private bool TryFoldTailReturn()
 	{
-		bool CanRemoveReturn(int at) => !HasLabelAt(at) ||
-			_assembler.IsOmittedCatchReturn(at) && !IsReferencedLabelAt(at) &&
-			CanFoldAcrossUnreferencedIlLabels(at - 1, at + 2, allowUnreferencedMarkers: true) &&
-			!RisksLoopPadding(at + 2, 2);
+		bool CanRemoveReturn(int at)
+		{
+			if (!HasLabelAt(at)) return true;
+			if (!_assembler.IsOmittedCatchReturn(at) || RisksLoopPadding(at + 2, 2) ||
+				(_addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer))
+					.BlocksReplacement(at - 1, at + 2)) return false;
+			// Earlier return inlining can have removed the last branch
+			// since the labels for this pass were collected.
+			foreach (var (name, offset) in _buffer.Labels)
+			{
+				if (offset < at || offset >= at + 2) continue;
+				if (offset != at || _assembler.ReferencesTarget(name) ||
+					!name.StartsWith("generated:unwind_site:", StringComparison.Ordinal) &&
+					!IsLocalMethodMarker(name))
+					return false;
+			}
+			return true;
+		}
 
 		var codeEnd = _buffer.DataStartOffset ?? _buffer.Bytes.Count;
 		for (var index = _buffer.Branches.Count - 1; index >= 0; index--)

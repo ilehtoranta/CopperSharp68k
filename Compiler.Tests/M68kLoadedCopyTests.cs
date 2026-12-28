@@ -2663,7 +2663,7 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
 
     private byte[] CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false, bool sameSize = false,
-        bool keepLiteral = false, int deadData = 0, IReadOnlyDictionary<string, uint>? symbols = null)
+        bool keepLiteral = false, int deadData = 0, IReadOnlyDictionary<string, uint>? symbols = null, uint[]? extra = null)
     {
         if (scratch) deadData |= 2;
         a.SetInstructionEffects(a.Offset, new((ushort)(255 & ~deadData), 0, (ushort)(deadBase ? 125 : 127), 128, live,
@@ -2675,7 +2675,7 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
         var code = a.Link(0x10000, symbols).Bytes;
         long peak = 0, prior = 0;
         var bus = new TraceBus();
-        foreach (uint value in new uint[] { 0, 1, 2, 3, 127, 128, 199, 200, 201, 255, 0x7FFF, 0x8000, 0xA5550002, 0x7FFFFFFF, 0x80000000, 0xA5550001, 0xFFFFFFFD, uint.MaxValue })
+        foreach (uint value in new uint[] { 0, 1, 2, 3, 127, 128, 199, 200, 201, 255, 0x7FFF, 0x8000, 0xA5550002, 0x7FFFFFFF, 0x80000000, 0xA5550001, 0xFFFFFFFD, uint.MaxValue }.Concat(extra ?? []))
         {
             ushort flags = (ushort)(value & 31);
             var original = Execute(before, model, 128, flags, value, bus);

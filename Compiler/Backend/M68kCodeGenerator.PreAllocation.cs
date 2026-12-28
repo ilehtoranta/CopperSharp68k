@@ -1,0 +1,229 @@
+/*
+- Copyright (C) 2026 Ilkka Lehtoranta
+- SPDX-License-Identifier: MIT
+ */
+
+using System.Reflection.Emit;
+using CopperSharp.Compiler.Metadata;
+
+namespace CopperSharp.Compiler.Backend;
+
+internal sealed partial class M68kCodeGenerator
+{
+	private M68kAllocatedFunction AllocateMethod(
+		CilMethod method, M68kMachineFunction machineFunction, InternalCallAbi internalAbi)
+	{
+		// Division, zero tests and local promotion can change register lifetimes.
+		// Compare allocations before accepting any new spills or saves.
+		bool mayChange = machineFunction.Blocks.Any(b => b.Instructions.Any(i =>
+			i.Operation is M68kMachineOperation.Divide or M68kMachineOperation.Remainder &&
+			i.Definitions is [var result] && machineFunction.Values[result].Kind == CilStackValueKind.Int32));
+		var original = mayChange ? machineFunction.CopyForAllocation() : null;
+		SelectZeroBranch(machineFunction, ref original);
+		M68kMachineFunction? beforePromotion = null;
+		SelectProtectedLocals(machineFunction, ref beforePromotion);
+		var (allocatedFunction, plans) = Allocate(machineFunction, true);
+		// Compare promotion against the same zero-test and division
+		// choices. A pre-selection fallback alone can hide a new save.
+		PreferLowerPressure(beforePromotion, true);
+		PreferLowerPressure(original, false);
+		_integerArithmeticPlans = plans;
+		return allocatedFunction;
+
+		static bool NoPressure(M68kAllocatedFunction candidate) =>
+			candidate.Frame.CalleeSavedRegisters.Count == 0 &&
+			candidate.Statistics is { SpilledValues: 0, Reloads: 0, SpillFrameBytes: 0 };
+
+		static bool AddsPressure(M68kAllocatedFunction candidate, M68kAllocatedFunction fallback) =>
+			candidate.Frame.CalleeSavedRegisters.Count > fallback.Frame.CalleeSavedRegisters.Count ||
+			candidate.Statistics.SpilledValues > fallback.Statistics.SpilledValues ||
+			candidate.Statistics.Reloads > fallback.Statistics.Reloads ||
+			candidate.Statistics.SpillFrameBytes > fallback.Statistics.SpillFrameBytes;
+
+		void PreferLowerPressure(M68kMachineFunction? alternative, bool optimizeDivisions)
+		{
+			if (alternative == null || NoPressure(allocatedFunction)) return;
+			var (fallback, fallbackPlans) = Allocate(alternative, optimizeDivisions);
+			if (AddsPressure(allocatedFunction, fallback))
+			{
+				allocatedFunction = fallback;
+				plans = fallbackPlans;
+			}
+		}
+
+		static bool HasNarrowArithmeticCopy(M68kMachineFunction function)
+		{
+			foreach (var block in function.Blocks)
+				for (int i = 0; i + 1 < block.Instructions.Count; i++)
+					if (block.Instructions[i].Operation == M68kMachineOperation.Convert &&
+						M68kInterferenceBuilder.NarrowCopy(function, block, i) is { ForBranch: false })
+						return true;
+			return false;
+		}
+
+		(M68kAllocatedFunction, IReadOnlyDictionary<int, M68kIntegerArithmeticPlan>) Allocate(
+			M68kMachineFunction function, bool optimizeDivisions)
+		{
+			var arithmetic = M68kMachineArithmeticOptimizer.Run(function, _request.Cpu, _module,
+				SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.NarrowOperations,
+				SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.ShareArithmeticCores &&
+				!function.HasExceptionHandlers &&
+				!function.HasDynamicStackAllocation, optimizeDivisions);
+			// Compare the two affinities on identical selected instructions.
+			// Recolor only if there is an affected conversion and a cost to beat.
+			var alternative = HasNarrowArithmeticCopy(function) ? function.CopyForAllocation() : null;
+			var allocated = Color(function);
+			if (alternative != null && !NoPressure(allocated))
+			{
+				alternative.PreferNarrowArithmeticCopies = true;
+				var fallback = Color(alternative);
+				if (AddsPressure(allocated, fallback)) allocated = fallback;
+			}
+			return (allocated, arithmetic);
+		}
+
+		M68kAllocatedFunction Color(M68kMachineFunction function) =>
+			M68kRegisterAllocatorPipeline.Run(
+				function,
+				!M68kCompiler.IsManagedRuntime(_request) ||
+				(_managedPoolRuntime is { Initialize: var runtimeEntry } &&
+				 method.ModuleName == runtimeEntry.ModuleName &&
+				 method.DeclaringType == runtimeEntry.DeclaringType),
+				_callerBorrowedByrefMethods.Contains(method.Identity),
+				method.Signature.ReturnType.Kind == CilTypeKind.ManagedPointer &&
+				!CilManagedByrefSummary.TryGetBorrowedParameterReturn(method, out _),
+				argumentRegisters: internalAbi.Arguments
+					.Select(static argument => argument.Register).ToArray(),
+				cpu: _request.Cpu);
+	}
+
+	// An isolated comparison with zero can use TST.L without allocating
+	// the literal. Keep loop guards and compound range checks available
+	// to their specialized lowerings. On the 68000 changing the register
+	// assignment of a multiply can exchange its variable-time operand.
+	private void SelectZeroBranch(M68kMachineFunction function, ref M68kMachineFunction? original)
+	{
+		M68kMachineBlock? block = null;
+		foreach (var candidate in function.Blocks)
+		{
+			if (candidate.LoopDepth != 0) return;
+			if (candidate.Instructions.LastOrDefault()?.Operation != M68kMachineOperation.ConditionalBranch)
+				continue;
+			if (block != null) return;
+			block = candidate;
+		}
+		if (block == null || block.Instructions[^1] is not
+			{ Operation: M68kMachineOperation.ConditionalBranch, Uses: [var left, var right],
+				BranchCondition: null, ConsumesConditionCodes: false, Immediate: null,
+				SourceInstruction.OpCode: var branch } op || left == right ||
+			branch.FlowControl != FlowControl.Cond_Branch || branch == OpCodes.Switch) return;
+
+		int at = block.Instructions.FindLastIndex(i => i is { Operation: M68kMachineOperation.Constant,
+			ConstantValue: { Kind: M68kMachineConstantKind.Int32, Bits: 0 }, Definitions: [var id] } &&
+			(id == left || id == right));
+		if (at < 0 || !M68kMachineOptimizer.IsPlainInteger(function, block.Instructions[at]) ||
+			_request.Cpu == M68kCpuTarget.M68000 &&
+			block.Instructions.Any(i => i.Operation == M68kMachineOperation.Multiply)) return;
+		int zero = block.Instructions[at].Definitions[0];
+		int value = zero == left ? right : left;
+		if (function.Values[value] is not { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long,
+				IsGcReference: false, IsSpillTemporary: false } input || function.ManagedByrefTypes.ContainsKey(value) ||
+			input.AllowedRegisters.Overlaps(M68kRegisterSet.Address)) return;
+		if (function.Blocks.Any(b => b.Phis.Any(p => p.Inputs.Values.Contains(zero)) ||
+			b.Instructions.Any(i => i.Id != op.Id && i.Uses.Contains(zero)))) return;
+
+		var condition = AllocatedRelationalBranchCondition(branch);
+		if (zero == left)
+			condition = condition switch
+			{
+				M68kCondition.GreaterThan => M68kCondition.LessThan,
+				M68kCondition.GreaterOrEqual => M68kCondition.LessOrEqual,
+				M68kCondition.LessThan => M68kCondition.GreaterThan,
+				M68kCondition.LessOrEqual => M68kCondition.GreaterOrEqual,
+				M68kCondition.Higher => M68kCondition.CarrySet,
+				M68kCondition.CarryClear => M68kCondition.LowerOrSame,
+				M68kCondition.CarrySet => M68kCondition.Higher,
+				M68kCondition.LowerOrSame => M68kCondition.CarryClear,
+				_ => condition
+			};
+		original ??= function.CopyForAllocation();
+		block.Instructions[^1] = op with
+		{
+			Uses = [value],
+			BranchCondition = new(M68kMachineConditionSourceKind.Test, condition)
+		};
+		block.Instructions.RemoveAt(at);
+		function.Values.Remove(zero);
+	}
+
+	// A temporary confined to the protected side of a try needs no
+	// unwind slot. Follow each load back to its only store along normal
+	// predecessors. Keep homes observed by handlers, joins and aliases.
+	private void SelectProtectedLocals(M68kMachineFunction function, ref M68kMachineFunction? original)
+	{
+		if (_exceptionFrameKind != M68kExceptionFrameKind.Discard ||
+			function.ExceptionRegions is not [var region] || function.SourceMethod is not { } method ||
+			function.HasDynamicStackAllocation || function.LocalHomes.Count == 0) return;
+		var blocks = function.Blocks.ToDictionary(b => b.Id);
+		var replacements = new List<(M68kMachineBlock Block, M68kMachineInstruction Op, int Source)>();
+		var accesses = function.Blocks.SelectMany(b => b.Instructions
+			.Where(i => i.Operation is M68kMachineOperation.LocalStore or M68kMachineOperation.LocalLoad or
+				M68kMachineOperation.LocalAddress)
+			.Select(i => (Block: b, Op: i))).GroupBy(x => x.Op.ArgumentIndex);
+		foreach (var group in accesses)
+		{
+			if (!group.Any(x => x.Op.Operation == M68kMachineOperation.LocalLoad &&
+				region.TryBlockIds.Contains(x.Block.Id))) continue;
+			if (group.Key is not int slot || (uint)slot >= (uint)method.Locals.Length ||
+				method.Locals[slot] is not { Size: 4, Kind: CilTypeKind.SignedInteger or CilTypeKind.UnsignedInteger } ||
+				!function.LocalHomes.TryGetValue(slot, out var home) || home.Size != 4 || home.HasGcReferences ||
+				method.Instructions.Any(i => TryGetLoadLocalAddressIndex(i, out int local) && local == slot) ||
+				group.Any(x => !region.TryBlockIds.Contains(x.Block.Id) || x.Block.IsExceptionEntry ||
+					x.Block.LoopDepth != 0 || x.Op.SourceInstruction is not { IsVolatile: false } ||
+					x.Op.Operation == M68kMachineOperation.LocalAddress || x.Op.IsSafepoint || x.Op.MayThrow ||
+					x.Op.ProducesConditionCodes || x.Op.ConsumesConditionCodes || !x.Op.Clobbers.IsEmpty)) return;
+			var writes = group.Where(x => x.Op.Operation == M68kMachineOperation.LocalStore).ToArray();
+			var reads = group.Where(x => x.Op.Operation == M68kMachineOperation.LocalLoad).ToArray();
+			if (writes is not [var write] || reads.Length == 0 || write.Op.Uses is not [var value] ||
+				!Plain(value, stored: true) || reads.Any(x => x.Op.Definitions is not [var id] || !Plain(id) ||
+					!Reaches(write.Block, write.Op, x.Block, x.Op))) return;
+			replacements.Add((write.Block, write.Op, value));
+			foreach (var (b, op) in reads) replacements.Add((b, op, value));
+		}
+
+		// Avoid a partial promotion that retains the frame and adds moves
+		// across a branch or call. Compare allocations before committing.
+		foreach (var (block, op, source) in replacements)
+		{
+			original ??= function.CopyForAllocation();
+			if (op.Operation == M68kMachineOperation.LocalStore)
+			{
+				block.Instructions.Remove(op);
+				function.LocalHomes.Remove(op.ArgumentIndex!.Value);
+			}
+			else block.Instructions[block.Instructions.IndexOf(op)] = M68kMachineOptimizer.AsCopy(op, source);
+		}
+
+		// Copy widens a narrow source using its own signedness. The
+		// destination must still be a full 32-bit local load.
+		bool Plain(int id, bool stored = false) => function.Values[id] is
+			{ IsGcReference: false, IsSpillTemporary: false, PrecoloredRegister: null } value &&
+			(value is { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long } ||
+				stored && IsNarrowIntegerKind(value.Kind)) && !function.ManagedByrefTypes.ContainsKey(id);
+
+		bool Reaches(M68kMachineBlock origin, M68kMachineInstruction write,
+			M68kMachineBlock block, M68kMachineInstruction read)
+		{
+			int before = block.Instructions.IndexOf(read);
+			for (int left = blocks.Count; left > 0; left--)
+			{
+				if (block == origin) return block.Instructions.IndexOf(write) < before;
+				if (block.Predecessors is not [var id] || !region.TryBlockIds.Contains(id)) return false;
+				block = blocks[id];
+				if (block.IsExceptionEntry || block.LoopDepth != 0) return false;
+				before = block.Instructions.Count;
+			}
+			return false;
+		}
+	}
+}

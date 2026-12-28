@@ -636,6 +636,23 @@ internal sealed class M68kInterferenceGraph
 
 internal static class M68kInterferenceBuilder
 {
+	internal static (int Input, int Result, bool ForBranch)? NarrowCopy(
+		M68kMachineFunction function, M68kMachineBlock block, int index)
+	{
+		var ops = block.Instructions;
+		if (index + 1 >= ops.Count || ops[index] is not
+			{ Operation: M68kMachineOperation.Convert, Uses: [var input], Definitions: [var result] } ||
+			ops[index + 1] is not { Operation: M68kMachineOperation.Convert, Uses: [var next] } ||
+			next != result || function.Values[input] is not
+				{ Width: M68kMachineValueWidth.Byte or M68kMachineValueWidth.Word } narrow ||
+			function.Values[result].Kind != narrow.Kind || function.Values[result].Width != narrow.Width)
+			return null;
+		bool branch = index + 2 < ops.Count && ops[index + 1].Definitions is [var widened] &&
+			ops[index + 2].Operation == M68kMachineOperation.ConditionalBranch &&
+			ops[index + 2].Uses.Contains(widened);
+		return (input, result, branch);
+	}
+
 	public static M68kInterferenceGraph Build(
 		M68kMachineFunction function,
 		M68kLivenessInfo liveness)
@@ -733,19 +750,13 @@ internal static class M68kInterferenceBuilder
 					// as an affinity, not an equivalent-copy interference exception.
 					graph.AddCopyPreference(stagedDestination, stagedSource);
 				}
-				// A byte or word conversion followed by a widening conversion
-				// needs only the low part of its input. Prefer leaving the
-				// dying narrow value in place for the widening instruction.
+				// Widen a dying byte or word in place for a branch. In
+				// arithmetic this preference can force a longer mask on
+				// another live value instead of a zero-filled register.
 				if (instruction.Operation == M68kMachineOperation.Convert &&
-					instruction.Uses is [var narrowInput] && instruction.Definitions is [var narrowResult] &&
-					!liveAfter.Contains(narrowInput) && function.Values[narrowInput] is
-						{ Width: M68kMachineValueWidth.Byte or M68kMachineValueWidth.Word } narrow &&
-					function.Values[narrowResult].Kind == narrow.Kind &&
-					function.Values[narrowResult].Width == narrow.Width &&
-					index + 1 < block.Instructions.Count && block.Instructions[index + 1] is
-						{ Operation: M68kMachineOperation.Convert, Uses: [var valueToWiden] } &&
-					valueToWiden == narrowResult)
-					graph.AddCopyPreference(narrowResult, narrowInput);
+					NarrowCopy(function, block, index) is { } conversion &&
+					!liveAfter.Contains(conversion.Input) && (conversion.ForBranch || function.PreferNarrowArithmeticCopies))
+					graph.AddCopyPreference(conversion.Result, conversion.Input);
 				if (instruction.Operation == M68kMachineOperation.Subtract &&
 					instruction.Uses.Length == 2 &&
 					instruction.Definitions.Length == 1 &&

@@ -7,6 +7,167 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // The fallthrough of an unsigned guard can prove that a
+    // zero-extension is the original value. Forward it to the result
+    // copy when the temporary is dead on both outgoing paths.
+    private bool TryForwardRangeCheckedValue(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 4 >= code.Count || (code[i].Opcode & 0xF1FF) != 0x7000) return false;
+        int temp = code[i].Opcode >> 9 & 7, read = code[i + 1].Opcode;
+        int input = read & 7, width = DataMoveWidth(read);
+        if (input == temp || width is not (1 or 2) || (read & 0x0FF8) != temp << 9) return false;
+
+        var compare = code[i + 2];
+        var guard = code[i + 3];
+        var copy = code[i + 4];
+        bool wide = compare.Opcode == (0x0C80 | input);
+        if (!wide && compare.Opcode != (0x0C40 | input) ||
+            guard.Kind != M68kInstructionKind.ConditionalBranch ||
+            (guard.Opcode & 0xFF00) is not (0x6400 or 0x6200) ||
+            guard.TargetOffset is not int exit || !TryGetBranch(guard.Offset, out _) ||
+            (copy.Opcode & 0xF1FF) != (0x2000 | temp) || (copy.Opcode >> 9 & 7) == temp) return false;
+
+        // BCC leaves x < limit. BHI leaves x <= limit.
+        uint limit = wide ? compare.ExtensionLong : compare.ExtensionWord;
+        uint max = width == 1 ? 255u : 65535u;
+        if (limit > max + ((guard.Opcode & 0xFF00) == 0x6400 ? 1u : 0u) ||
+            !wide && (flow.GetDataValueBefore(compare.Offset, input).KnownZeroMask & 0xFFFF0000u) != 0xFFFF0000u ||
+            !flow.TryGetFacts(exit, out var other) || !flow.TryGetFacts(copy.Offset, out var result) ||
+            ((other.LiveDataBefore | result.LiveDataAfter) & (1 << temp)) != 0 ||
+            !CanRewriteRegisterWindow(code, i, i + 2, flow) || !guard.IsDecoded ||
+            _assembler.TryGetInstructionEffects(guard.Offset, out _) || HasInternalLabel(guard) ||
+            !PlainOperand(copy)) return false;
+        for (int j = i + 3; j <= i + 4; j++)
+            if (code[j].Offset != code[j - 1].Offset + code[j - 1].Length ||
+                flow.PredecessorsOf(j) is not [var prior] || prior != j - 1 ||
+                !HasOnlyLocalEntries(code[j], code, flow.PredecessorsOf(j))) return false;
+
+        _buffer.WriteWord(copy.Offset, (copy.Opcode & ~7) | input);
+        MoveLabelsToOffset(code[i].Offset, compare.Offset, compare.Offset);
+        _buffer.RemoveBytes(code[i].Offset, 4);
+        return true;
+    }
+
+    // Zero after masking the high bits of a byte, word or long is an
+    // unsigned range test. CMP keeps the original value intact. Both
+    // the masked result and the old flags must die at the branch.
+    private bool TryFoldHighMaskGuard(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 2 >= code.Count || (code[i].Opcode & 0xF1FF) != 0x203C || code[i].Length != 6)
+            return false;
+        int temp = code[i].Opcode >> 9 & 7, input = code[i + 1].Opcode & 7;
+        var branch = code[i + 2];
+        if (input == temp || code[i + 1].Opcode != (0xC080 | temp << 9 | input) ||
+            branch.Offset != code[i].Offset + 8 || branch.Kind != M68kInstructionKind.ConditionalBranch ||
+            (branch.Opcode & 0xFE00) != 0x6600 || !TryGetBranch(branch.Offset, out _) ||
+            !flow.TryGetFacts(branch.Offset, out var facts) || (facts.LiveDataAfter & (1 << temp)) != 0 ||
+            (facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0) return false;
+
+        uint mask = code[i].ExtensionLong;
+        int size = mask <= 0xFF ? 0 : mask <= 0xFFFF ? 1 : 2;
+        uint full = size switch { 0 => 0xFFu, 1 => 0xFFFFu, _ => uint.MaxValue };
+        uint limit = full - mask + 1;
+        if (mask == 0 || !System.Numerics.BitOperations.IsPow2(limit) ||
+            !CanRewriteRegisterWindow(code, i, i + 1, flow) || !branch.IsDecoded ||
+            _assembler.TryGetInstructionEffects(branch.Offset, out _) || HasInternalLabel(branch) ||
+            flow.PredecessorsOf(i + 2) is not [var prior] || prior != i + 1 ||
+            !HasOnlyLocalEntries(branch, code, flow.PredecessorsOf(i + 2))) return false;
+
+        int at = code[i].Offset, length = size == 2 ? 6 : 4;
+        if (RisksLoopPadding(branch.Offset, 8 - length)) return false;
+        _buffer.WriteWord(at, 0x0C00 | size << 6 | input);
+        if (length == 6) _buffer.WriteWord(at + 2, (int)(limit >> 16));
+        _buffer.WriteWord(at + length - 2, (int)(limit & 0xFFFF));
+        _buffer.WriteWord(branch.Offset, branch.Opcode - 0x0200); // BEQ/BNE -> BCS/BCC
+        MoveLabelsToOffset(at + length, branch.Offset, branch.Offset);
+        _buffer.RemoveBytes(at + length, 8 - length);
+        return true;
+    }
+
+    // A word widened through MOVEQ can be truncated again before its
+    // first use. Read just the low byte, and materialize the mask
+    // register's final low word directly with its upper half clear.
+    private bool TryFoldByteExtraction(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 4 >= code.Count || (code[i].Opcode & 0xF1FF) != 0x7000) return false;
+        int dest = code[i].Opcode >> 9 & 7;
+        var copy = code[i + 1];
+        if ((copy.Opcode & 0xFFF8) != (0x3000 | dest << 9) || copy.Length != 2) return false;
+        var literal = code[i + 2];
+        int mask = literal.Opcode >> 9 & 7, j = i + 3;
+        if (mask == dest) return false;
+        if ((literal.Opcode & 0xF1FF) == 0x7000 && code[j].Opcode == (0x4600 | mask))
+            j++; // MOVEQ #0 / NOT.B
+        else if ((literal.Opcode & 0xF1FF) != 0x203C || literal.Length != 6 || literal.ExtensionLong != 255)
+            return false;
+        if (j + 1 >= code.Count) return false;
+
+        var low = code[j];
+        var next = code[j + 1];
+        if (low.Opcode != (0xC040 | dest << 9 | mask) &&
+            (low.Opcode != (0x0240 | dest) || low.Length != 4 || low.ExtensionWord != 255) ||
+            next.Opcode != (0x303C | mask << 9) || next.Length != 4 ||
+            !CanRewriteRegisterWindow(code, i, j + 1, flow) || !flow.TryGetFacts(next.Offset, out var facts))
+            return false;
+        int at = code[i].Offset, end = next.Offset + 4;
+        if (RisksLoopPadding(end, end - at - 10)) return false;
+        _buffer.WriteWord(copy.Offset, copy.Opcode - 0x2000);
+        // MOVE.W sets N from bit 15. Keep that width when N is observed.
+        if ((next.ExtensionWord & 0x8000) != 0 && (facts.LiveConditionsAfter & M68kConditionCodeSet.Negative) != 0)
+        {
+            _buffer.WriteWord(at + 4, 0x7000 | mask << 9);
+            _buffer.WriteWord(at + 6, next.Opcode);
+        }
+        else
+        {
+            _buffer.WriteWord(at + 4, 0x203C | mask << 9);
+            _buffer.WriteWord(at + 6, 0);
+        }
+        _buffer.WriteWord(at + 8, next.ExtensionWord);
+        MoveLabelsToOffset(at + 5, end, end);
+        _buffer.RemoveBytes(at + 10, end - at - 10);
+        return true;
+    }
+
+    private bool CanRewriteRegisterWindow(IReadOnlyList<M68kEmittedInstruction> code, int first,
+        int last, M68kInstructionDataflow flow)
+    {
+        if (!PlainOperand(code[first]) || _assembler.HasRequestedAlignmentInRange(code[first].Offset + 1,
+            code[last].Offset + code[last].Length)) return false;
+        for (int j = first + 1; j <= last; j++)
+        {
+            var op = code[j];
+            if (op.Offset != code[j - 1].Offset + code[j - 1].Length || !PlainOperand(op) ||
+                flow.PredecessorsOf(j) is not [var prior] || prior != j - 1 ||
+                !HasOnlyLocalEntries(op, code, flow.PredecessorsOf(j))) return false;
+        }
+        return true;
+    }
+
+    // Wrapping absolute value can lower to -(x + k) + k so even the
+    // minimum signed value is representable during the negation.
+    // A single NEG has identical result bits and sets the same N and Z.
+    private bool TryCancelNegationBias(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        int quick = code[i].Opcode;
+        if ((quick & 0xF038) != 0x5000 || (quick & 0xC0) == 0xC0 || i + 2 >= code.Count ||
+            code[i + 1].Opcode != (0x4400 | (quick & 0xC7)) || code[i + 2].Opcode != quick)
+            return false;
+        int at = code[i].Offset;
+        if (!CanRewriteRegisterWindow(code, i, i + 2, flow) || !flow.TryGetFacts(at + 4, out var facts) ||
+            (facts.LiveConditionsAfter & (M68kConditionCodeSet.Carry | M68kConditionCodeSet.Overflow |
+                M68kConditionCodeSet.Extend)) != 0) return false;
+
+        _buffer.WriteWord(at, code[i + 1].Opcode);
+        MoveLabelsToOffset(at + 2, at + 6, at + 6);
+        _buffer.RemoveBytes(at + 2, 4);
+        return true;
+    }
+
     private static int DataMoveWidth(int opcode) => (opcode & 0xF1C0) switch
     {
         0x1000 => 1, 0x3000 => 2, 0x2000 => 4, _ => 0

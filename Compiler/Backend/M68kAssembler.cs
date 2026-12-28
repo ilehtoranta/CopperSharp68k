@@ -804,13 +804,15 @@ internal sealed partial class M68kAssembler
 		EmitJmp(target, external: false);
 	}
 
+	internal bool HasRelativeDataOrFunctionTables => _relativeDataLongs.Count != 0 || _hunkFunctionTables.Count != 0;
+
 	// The generator has proved that the only possible entry to each
 	// isolated catch was via the omitted exception runtime. Check final
 	// label references too, including aliases and fixed addends. Keep
 	// the IL labels at the end of the shortened method.
 	internal void RemoveUnusedCatchReturns(IReadOnlyList<(string Start, string End, bool AfterReturn)> candidates)
 	{
-		if (candidates.Count == 0 || _relativeDataLongs.Count != 0 || _hunkFunctionTables.Count != 0) return;
+		if (candidates.Count == 0 || HasRelativeDataOrFunctionTables) return;
 		var entries = new M68kPeepholeOptimizer.AddressEntryBoundaryIndex(_buffer);
 		var targets = _branches.Select(b => b.Target).Concat(_pcRelative.Select(p => p.Target))
 			.Where(_labels.ContainsKey).Select(name => _labels[name]).ToHashSet();
@@ -823,26 +825,39 @@ internal sealed partial class M68kAssembler
 				HasReturnAddressInRange(start, end) || HasRequestedAlignmentInRange(start, end) ||
 				entries.BlocksReplacement(start - 1, end) ||
 				targets.Any(at => at >= start && at < end)) continue;
-			if (afterReturn && _buffer.ReadWord(start - 2) != 0x4E75) continue;
-			if (!afterReturn && (start < 4 || _buffer.ReadWord(start - 4) != 0x6000 ||
-				!_branches.Any(b => b.OpcodeOffset == start - 4))) continue;
-			if (afterReturn && HasReturnAddressInRange(start - 2, start) &&
-				!HasRequestedAlignmentInRange(start - 2, start))
-				_omittedCatchEnds.Add(anchor);
+			int ret = start - 2;
+			if (afterReturn)
+			{
+				if (_buffer.ReadWord(ret) != 0x4E75) continue;
+			}
+			else
+			{
+				// The preceding block can branch to a shared epilogue.
+				// Track its return site if that branch is later inlined.
+				int jump = _branches.FindIndex(b => b.OpcodeOffset == start - 4);
+				if (start < 4 || _buffer.ReadWord(start - 4) != 0x6000 ||
+					jump < 0 || !_labels.TryGetValue(_branches[jump].Target, out ret)) continue;
+			}
+			// For a shared epilogue, only fold an adjacent pair of
+			// returns. Leave the layout of other branches unchanged.
+			if (ret >= 0 && ret == start - (afterReturn ? 2 : 6) && _buffer.ReadWord(ret) == 0x4E75 &&
+				!HasRequestedAlignmentInRange(ret, ret + 2))
+				foreach (string site in _returnAddressLabels)
+					if (_labels.TryGetValue(site, out int offset) && offset == ret &&
+						site.StartsWith("generated:unwind_site:", StringComparison.Ordinal))
+						_omittedCatchReturns.Add(site);
 			_labels.MoveOffsets(start, end, start);
 			cuts.Add((start, end - start));
 		}
 		_buffer.RemoveByteRanges(cuts);
 	}
 
-	// Keep the anchor as surrounding instructions shrink. The caller
-	// may remove this RTS only when folding a tail call and only if
-	// no remaining edge needs the return.
-	private readonly List<string> _omittedCatchEnds = [];
+	// Use the return-address marker as surrounding instructions shrink.
+	// Only a proven tail call can make this return redundant.
+	private readonly HashSet<string> _omittedCatchReturns = new(StringComparer.Ordinal);
 
 	internal bool IsOmittedCatchReturn(int at) =>
-		_omittedCatchEnds.Any(name => _buffer.AnalysisAnchors[name] == at + 2) &&
-		HasReturnAddressInRange(at, at + 2);
+		_omittedCatchReturns.Any(name => _labels.TryGetValue(name, out int offset) && offset == at);
 
 	internal void CompactLocalFaults()
 	{
@@ -1151,7 +1166,8 @@ internal sealed partial class M68kAssembler
 				TryRelaxLocalAbsoluteControlTransfer(wordBranches, absoluteTransfers) ||
 				TryRemoveBranchToNextInstruction(wordBranches) ||
 				TryRelaxStaticStore(absoluteTransfers) ||
-				TryRelaxLocalAbsoluteLoad(absoluteTransfers))
+				TryRelaxLocalAbsoluteLoad(absoluteTransfers) ||
+				TryFuseShortTailGuard(wordBranches))
 			{
 				ApplyRequestedAlignments();
 				continue;
@@ -1193,6 +1209,45 @@ internal sealed partial class M68kAssembler
 				continue;
 			_branches[index] = branch with { Target = target };
 		}
+	}
+
+	// Bcc.s skip / BRA.s method / skip becomes one inverted Bcc.s.
+	// Wait for the final ranges so neither path needs a word branch.
+	private bool TryFuseShortTailGuard(WordBranchWorklist worklist)
+	{
+		if (HasRelativeDataOrFunctionTables) return false;
+		for (int index = 0; index < _branches.Count; index++)
+		{
+			var tail = _branches[index];
+			int stub = tail.OpcodeOffset, at = stub - 2;
+			if (at < 0 || !tail.CanRelaxToShort || _buffer.ReadWord(stub) is not (> 0x6000 and < 0x6100) ||
+				!tail.Target.StartsWith("method:", StringComparison.Ordinal) ||
+				tail.Target.Contains(":BB", StringComparison.Ordinal) || IsIlLabel(tail.Target) ||
+				!_labels.TryGetValue(tail.Target, out int target)) continue;
+			int opcode = _buffer.ReadWord(at);
+			if (opcode is < 0x6200 or >= 0x7000 || (opcode & 255) == 0) continue;
+			int guard = _branches.FindIndex(b => b.OpcodeOffset == at);
+			if (guard < 0 || !_labels.TryGetValue(_branches[guard].Target, out int skip) || skip != stub + 2 ||
+				target >= at && target <= skip ||
+				HasRequestedAlignmentInRange(at, int.MaxValue) || HasReturnAddressInRange(at + 1, skip) ||
+				_buffer.InstructionEffectOverrides.ContainsKey(at) || _buffer.InstructionEffectOverrides.ContainsKey(stub))
+				continue;
+
+			int displacement = (target > stub ? target - 2 : target) - stub;
+			if (displacement is < sbyte.MinValue or > sbyte.MaxValue or 0 ||
+				_buffer.HasLabelAt(at + 1) || _buffer.HasLabelAt(stub + 1) ||
+				_buffer.HasLabelAt(stub) && _labels.Any(pair => pair.Value == stub &&
+					(!M68kPeepholeOptimizer.IsLocalMethodMarker(pair.Key) || ReferencesTarget(pair.Key))) ||
+				_addresses.Count != 0 && new M68kPeepholeOptimizer.AddressEntryBoundaryIndex(_buffer)
+					.BlocksReplacement(at, skip)) continue;
+			_branches[guard] = _branches[guard] with { Target = tail.Target };
+			_buffer.WriteWord(at, ((opcode ^ 0x0100) & 0xFF00) | unchecked((byte)displacement));
+			_branches.RemoveAt(index);
+			worklist.Removed(index);
+			_buffer.RemoveBytes(stub, 2);
+			return true;
+		}
+		return false;
 	}
 
 	private bool TryRemoveBranchToNextInstruction(WordBranchWorklist? wordBranches = null)
@@ -2286,6 +2341,10 @@ internal sealed partial class M68kAssembler
 			_relativeDataLongs.Any(data => data.Narrow && data.Addend != 0)) return;
 		var padded = _longAlignmentPaddingLabels.Select(name => _labels[name]).ToHashSet();
 		var alignments = GetSortedAlignmentOffsets();
+		// Symbolic references inside a skipped body, including unwind
+		// return addresses, move with their labels. Only a fixed addend
+		// can cross either of the two removed words.
+		M68kPeepholeOptimizer.AddressEntryBoundaryIndex? fixedEntries = null;
 		var removals = new List<(int Offset, int Count)>();
 		M68kPeepholeOptimizer.AddressEntryBoundaryIndex? entries = null;
 		foreach (var branch in _branches)
@@ -2309,7 +2368,8 @@ internal sealed partial class M68kAssembler
 					_buffer.InstructionEffectOverrides.ContainsKey(pad) ||
 					_buffer.AnalysisAnchors.Any(entry => entry.Value > at && entry.Value < at + 4 ||
 						entry.Value > pad && entry.Value < end) ||
-					_addresses.Count != 0 && (entries ??= new(_buffer)).BlocksReplacement(at, end))
+					_addresses.Count != 0 && (fixedEntries ??= new(_buffer, addendsOnly: true))
+						.BlocksReplacement(at, end))
 					continue;
 				_buffer.WriteWord(at, guard | (end - body));
 				removals.Add((at + 2, 2));
@@ -2349,6 +2409,70 @@ internal sealed partial class M68kAssembler
 			(_buffer.ReadWord(_labels[label] + 2) & 0xFFF8) == 0x51C8))
 			new M68kPeepholeOptimizer(this, _buffer, M68kCpuTarget.M68020, M68kClrPolicy.Auto, [])
 				.PeelPaddedTransfers();
+		MoveLoopPaddingOffBackedges();
+	}
+
+	// Put a surviving alignment word after a forward BRA, before the
+	// first instruction of the skipped body. Loop backedges then enter
+	// the body after the NOP. The aligned header and all later offsets
+	// stay fixed. Only move straight-line code with no PC operands.
+	private void MoveLoopPaddingOffBackedges()
+	{
+		if (!_optimizeAlignedLoops || _longAlignmentPaddingLabels.Count == 0) return;
+		M68kPeepholeOptimizer.AddressEntryBoundaryIndex? entries = null;
+		foreach (var label in _longAlignmentPaddingLabels.ToArray())
+		{
+			int head = _labels[label], pad = head - 2;
+			if (pad < 4 || head > (_buffer.DataStartOffset ?? Offset) ||
+				_buffer.ReadWord(pad) != 0x4E71 || _buffer.HasLabelAt(pad) || _buffer.HasLabelAt(pad + 1) ||
+				_buffer.InstructionEffectOverrides.ContainsKey(pad)) continue;
+			int start = -1;
+			foreach (var branch in _branches)
+			{
+				int at = branch.OpcodeOffset;
+				if (at < pad - 68 || at >= pad - 2 || at < start) continue;
+				int op = _buffer.ReadWord(at);
+				if ((op & 0xFF00) == 0x6000 && _labels.TryGetValue(branch.Target, out int exit) && exit >= head)
+					start = at + (op == 0x6000 ? 4 : 2);
+			}
+			if (start < 0 || start >= pad || !HasBranchToBody(start, pad) ||
+				HasRequestedAlignmentInRange(start, head) || HasReturnAddressInRange(start, head) ||
+				_addresses.Count != 0 && (entries ??= new(_buffer)).BlocksReplacement(start - 1, head) ||
+				_labels.Any(pair => Moves(pair.Value) && !M68kPeepholeOptimizer.IsLocalMethodMarker(pair.Key)) ||
+				_pcRelative.Any(f => MovedLabel(f.Target)) ||
+				_relativeDataLongs.Any(f => f.Addend != 0 || MovedLabel(f.Target) || MovedLabel(f.Base)) ||
+				_buffer.InstructionEffectOverrides.Keys.Any(Moves)) continue;
+			var body = GetExecutableInstructionRange(start, pad);
+			if (body.Count == 0 || body[^1].Offset + body[^1].Length != pad ||
+				body.Any(op => !op.IsDecoded || op.Kind != M68kInstructionKind.Normal ||
+					op.Length != 2 && !IsIndexedStore(op))) continue;
+
+			_buffer.RotateCodeRanges(start, pad, head, Place, (_, at) => Place(at));
+			_longAlignmentPaddingLabels.Remove(label);
+
+			bool MovedLabel(string name) => !_labels.TryGetValue(name, out int at) || Moves(at);
+			bool Moves(int at) => at >= start && at < head;
+			int Place(int at) => Moves(at) ? at + 2 : at;
+		}
+
+		// A brief index on an address register has no dependence on PC.
+		bool IsIndexedStore(M68kEmittedInstruction op) =>
+			op.Length == 4 && (op.Opcode >> 12) is 1 or 2 or 3 && (op.Opcode & 0x1F8) == 0x180 &&
+			(op.ExtensionWord & 0x0100) == 0 && !_buffer.HasLabelAt(op.Offset + 2);
+
+		// All incoming branches must get shorter. A forward short branch
+		// at the displacement limit would otherwise need widening.
+		bool HasBranchToBody(int start, int pad)
+		{
+			bool targeted = false;
+			foreach (var branch in _branches)
+			{
+				if (!_labels.TryGetValue(branch.Target, out int to) || to < start || to >= pad) continue;
+				if (branch.OpcodeOffset < pad + 2) return false;
+				targeted |= to == start;
+			}
+			return targeted;
+		}
 	}
 
 	// Run after final placement, with no further reordering. The PC

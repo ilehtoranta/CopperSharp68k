@@ -391,6 +391,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryDeriveRegisterConstant(code, i, flow) ||
                 TryReuseRegisterValue(code, i, flow) ||
                 TryUseReleasedLiteral(first, flow) ||
+                TryFoldHighMaskGuard(code, i, flow) ||
                 TryBuildShortLiteral(first, flow) ||
                 TryNarrowCommonPrefix(code, i, flow) ||
                 TryReuseEffectiveAddress(code, i, flow) ||

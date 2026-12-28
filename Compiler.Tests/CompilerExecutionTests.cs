@@ -11355,14 +11355,22 @@ public sealed partial class CompilerExecutionTests
 			System.Text.Encoding.Latin1.GetString(output));
 	}
 
-	[Fact]
+	[Theory]
 	[Trait("Category", "Benchmark")]
-	public void ConsoleIoInputAndEofPathsHavePinnedMc68000Costs()
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 4580, 184, 26622, 2330, 14600, 1314)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 4644, 180, 6069, 2304, 3314, 1304)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 4564, 180, 2216, 2216, 1251, 1251)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 4564, 180, 2216, 2216, 1251, 1251)]
+	public void ConsoleIoInputAndEofPathsHavePinnedCosts(M68kCpuTarget target, M68kCpuModel model,
+		int bytes, int saved, long inputCycles, int inputInstructions, long eofCycles, int eofInstructions)
 	{
+		var image = CompileConsoleIoSample(target);
+		M68kBudgetChecks.AssertAllocation(image, savedBytes: saved);
+		Assert.InRange(image.Code.Length, 1, bytes);
+
 		ExecutionMeasurement input = default!;
-		var inputOutput = ExecuteConsoleIoSample(
-			M68kCpuTarget.M68000,
-			M68kCpuModel.M68000,
+		var inputOutput = RunConsoleIoSample(
+			image, model,
 			[(byte)'A', (byte)'\n'],
 			0,
 			6,
@@ -11372,9 +11380,8 @@ public sealed partial class CompilerExecutionTests
 			System.Text.Encoding.Latin1.GetString(inputOutput));
 
 		ExecutionMeasurement eof = default!;
-		var eofOutput = ExecuteConsoleIoSample(
-			M68kCpuTarget.M68000,
-			M68kCpuModel.M68000,
+		var eofOutput = RunConsoleIoSample(
+			image, model,
 			[],
 			5,
 			2,
@@ -11382,8 +11389,10 @@ public sealed partial class CompilerExecutionTests
 		Assert.Equal(
 			"Console input/output example\nType text: ",
 			System.Text.Encoding.Latin1.GetString(eofOutput));
-		Assert.Equal((29_224L, 2_897L, 16_412L, 1_709L),
-			(input.Cycles, input.Instructions, eof.Cycles, eof.Instructions));
+		Assert.Equal(inputCycles, input.Cycles);
+		Assert.Equal(inputInstructions, input.Instructions);
+		Assert.Equal(eofCycles, eof.Cycles);
+		Assert.Equal(eofInstructions, eof.Instructions);
 	}
 
 	[Fact]
@@ -23193,28 +23202,37 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[MemberData(nameof(CpuTargets))]
+	[CpuBudget(794, 740, 790, 159, 790, 70, 790, 70,
+		nameof(CompilerFixtures.NarrowArrayNormalizationEntry), 32896u, 0)]
+	[CpuBudget(118, 548, 118, 124, 118, 54, 118, 54,
+		nameof(CompilerFixtures.NarrowFrameAndSpillNormalizationEntry), 36u, 1)]
+	[CpuBudget(60, 104, 60, 24, 60, 7, 60, 7,
+		nameof(CompilerFixtures.NarrowCallBoundaryEntry), 65534u, 0)]
+	[CpuBudget(90, 212, 90, 47, 90, 20, 90, 20,
+		nameof(CompilerFixtures.NarrowStackArgumentBoundaryEntry), 65534u, 0)]
+	[CpuBudget(54, 88, 54, 21, 54, 6, 54, 6,
+		nameof(CompilerFixtures.NarrowReturnBoundaryEntry), 65534u, 0)]
+	[CpuBudget(52, 78, 52, 18, 52, 5, 52, 5,
+		nameof(CompilerFixtures.NarrowCheckedConversionBoundaryEntry), 65534u, 0)]
+	[CpuBudget(112, 288, 112, 78, 112, 32, 112, 32,
+		nameof(CompilerFixtures.NarrowLogicalNormalizationEntry), 41719u, 1)]
+	[CpuBudget(82, 178, 82, 45, 82, 19, 82, 19,
+		nameof(CompilerFixtures.NarrowCompareNormalizationEntry), 3u, 0)]
 	public void PreservesNarrowNormalizationAcrossMemoryAndAbiBoundaries(
-		M68kCpuTarget target,
-		M68kCpuModel model)
+		M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+		string entryPoint, uint expected, int spills)
 	{
-		foreach (var (entryPoint, expected) in new[]
-		{
-			("NarrowArrayNormalizationEntry", 32896u),
-			("NarrowFrameAndSpillNormalizationEntry", 36u),
-			("NarrowCallBoundaryEntry", 65534u),
-			("NarrowStackArgumentBoundaryEntry", 65534u),
-			("NarrowReturnBoundaryEntry", 65534u),
-			("NarrowCheckedConversionBoundaryEntry", 65534u),
-			("NarrowLogicalNormalizationEntry", 41719u),
-			("NarrowCompareNormalizationEntry", 3u)
-		})
-		{
-			var result = CompileWithAllocator(
-				target,
-				$"CopperSharp.Compiler.Tests.CompilerFixtures::{entryPoint}");
-			Assert.Equal(expected, ExecuteHunkWithAllocator(result, model));
-		}
+		var result = CompileWithAllocator(
+			target,
+			$"CopperSharp.Compiler.Tests.CompilerFixtures::{entryPoint}");
+		M68kBudgetChecks.AssertAllocation(result, spills: spills, spillBytes: 4 * spills);
+		Assert.InRange(result.Code.Length, 1, bytes);
+		long elapsed = 0;
+		Assert.Equal(expected, ExecuteHunkWithAllocator(result, model, state => elapsed = state.Cycles));
+		Assert.InRange(elapsed, 1, cycles);
+		// Retain the compatibility run on the 68040 model too.
+		if (target == M68kCpuTarget.M68060)
+			Assert.Equal(expected, ExecuteHunkWithAllocator(result, M68kCpuModel.M68040));
 	}
 
 	[Fact]
@@ -24874,14 +24892,13 @@ public sealed partial class CompilerExecutionTests
 		uint expectedReturn,
 		int expectedOutputCalls,
 		Action<ExecutionMeasurement>? measure = null,
-		M68kCodeSizeOptions? sizeOptions = null)
-	{
-		const uint execBase = 0x0000_3000;
-		const uint dosBase = 0x0000_5000;
-		const uint inputHandle = 0x0000_0123;
-		const uint outputHandle = 0x0000_0456;
-		const uint previousDosBase = 0x0000_7000;
-		var result = AmigaM68kCompiler.Compile(new M68kCompilationRequest
+		M68kCodeSizeOptions? sizeOptions = null) =>
+		RunConsoleIoSample(CompileConsoleIoSample(target, sizeOptions), model, input,
+			expectedReturn, expectedOutputCalls, measure);
+
+	private static M68kCompilationResult CompileConsoleIoSample(M68kCpuTarget target,
+		M68kCodeSizeOptions? sizeOptions = null) =>
+		AmigaM68kCompiler.Compile(new M68kCompilationRequest
 		{
 			AssemblyPath = Path.Combine(AppContext.BaseDirectory, "ConsoleIO.dll"),
 			CodeSizeOptimizations = sizeOptions,
@@ -24891,6 +24908,15 @@ public sealed partial class CompilerExecutionTests
 			OutputFormat = M68kOutputFormat.Hunk,
 			RuntimeProfile = M68kRuntimeProfile.Application
 		});
+
+	private static byte[] RunConsoleIoSample(M68kCompilationResult result, M68kCpuModel model,
+		byte[] input, uint expectedReturn, int expectedOutputCalls, Action<ExecutionMeasurement>? measure)
+	{
+		const uint execBase = 0x0000_3000;
+		const uint dosBase = 0x0000_5000;
+		const uint inputHandle = 0x0000_0123;
+		const uint outputHandle = 0x0000_0456;
+		const uint previousDosBase = 0x0000_7000;
 		var bus = CreateHunkBus(result);
 		bus.WriteLong(4, execBase);
 		var dosBaseSlot = result.Symbols.Single(symbol =>
@@ -25255,7 +25281,8 @@ public sealed partial class CompilerExecutionTests
 			maxInstructions: maxInstructions);
 	}
 
-	private static uint ExecuteHunkWithAllocator(M68kCompilationResult result, M68kCpuModel model)
+	private static uint ExecuteHunkWithAllocator(M68kCompilationResult result, M68kCpuModel model,
+		Action<M68kCpuState>? afterReturn = null)
 	{
 		var bus = CreateHunkBus(result);
 		var heap = 0x0000_4000u;
@@ -25267,7 +25294,7 @@ public sealed partial class CompilerExecutionTests
 			Array.Clear(bus.Memory, (int)address, (int)size);
 			state.D[0] = address;
 		});
-		return Execute(bus, model, HunkLoadAddress + result.EntryPoint);
+		return Execute(bus, model, HunkLoadAddress + result.EntryPoint, afterReturn: afterReturn);
 	}
 
 	private static long MeasureCyclesWithAllocator(M68kCompilationResult result)

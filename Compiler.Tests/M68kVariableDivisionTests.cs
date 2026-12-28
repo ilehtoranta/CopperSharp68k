@@ -192,7 +192,7 @@ public sealed class M68kVariableDivisionTests(ITestOutputHelper output)
             (nameof(Fixture.WideShiftDivisor),
                 new(532, 606, 1022, 2020, 434, 20), new(494, 121, 218, 123, 94, 12), new(492, 31, 84, 30, 19, 12), new(492, 31, 84, 30, 19, 12)),
             (nameof(Fixture.DistinctPowers),
-                new(54, 226, 262, 204, 200, 4), new(52, 41, 41, 41, 41, 4), new(52, 22, 22, 22, 22, 4), new(52, 22, 22, 22, 22, 4)),
+                new(52, 222, 258, 200, 196, 4), new(50, 40, 40, 40, 40, 4), new(50, 21, 21, 21, 21, 4), new(50, 21, 21, 21, 21, 4)),
 
             // Live values and branches
             (nameof(Fixture.RecoveredPowerRemainder),

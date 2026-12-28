@@ -4537,8 +4537,10 @@ public sealed class M68kInstructionDataflowTests
 		Assert.Contains("andi.l\t#$0000FFFF,d0", assembly, StringComparison.Ordinal);
 	}
 
-	[Fact]
-	public void FoldsDeadWordConstantRegisterIntoLogicalImmediate()
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void FoldsDeadWordConstantRegisterIntoLogicalImmediate(bool overwrite)
 	{
 		var assembler = new M68kAssembler();
 		assembler.EmitWord(0x203C); // MOVE.L #$7FFF,D0
@@ -4546,11 +4548,19 @@ public sealed class M68kInstructionDataflowTests
 		assembler.EmitWord(0xC440); // AND.W D0,D2
 		assembler.EmitWord(0x3142); // MOVE.W D2,150(A0)
 		assembler.EmitWord(150);
+		// RTS can publish D0. Only an explicit overwrite kills the literal.
+		if (overwrite) assembler.EmitWord(0x7000); // MOVEQ #0,D0
 		assembler.EmitWord(0x4E75); // RTS
 
 		assembler.OptimizeForM68000();
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
+		if (!overwrite)
+		{
+			Assert.Contains("move.l\t#$00007FFF,d0", assembly, StringComparison.Ordinal);
+			Assert.Contains("and.w\td0,d2", assembly, StringComparison.Ordinal);
+			return;
+		}
 		Assert.Contains("andi.w\t#$7FFF,d2", assembly, StringComparison.Ordinal);
 		Assert.DoesNotContain("move.l\t#$00007FFF", assembly, StringComparison.Ordinal);
 	}

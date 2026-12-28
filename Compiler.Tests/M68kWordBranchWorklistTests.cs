@@ -157,6 +157,76 @@ public sealed class M68kWordBranchWorklistTests
 		if (alignNext) Assert.Equal(0, (code.Length - 2) % 4);
 	}
 
+	[Theory]
+	[InlineData("public")]
+	[InlineData("method")]
+	[InlineData("return")]
+	[InlineData("addend")]
+	[InlineData("address")]
+	[InlineData("alignment")]
+	[InlineData("long")]
+	[InlineData("call")]
+	public void ShortTailGuardKeepsOtherEntriesAndFixedTargets(string reason)
+	{
+		const string tail = "method:callee", stub = "method:caller:BB0001", skip = "method:caller:BB0002";
+		var a = new M68kAssembler();
+		a.Mark("method:caller");
+		a.EmitBranch(M68kCondition.Equal, skip);
+		a.Mark(stub);
+		if (reason == "public") a.Mark("public:entry");
+		if (reason == "method") a.Mark("method:other");
+		if (reason == "return") a.MarkReturnAddress("generated:unwind_site:1");
+		if (reason == "call") a.EmitJsr(tail, external: false);
+		else a.EmitJmp(tail, external: false);
+		a.Mark(skip);
+		a.EmitWord(0x4E75);
+		if (reason == "long")
+			for (int i = 0; i < 64; i++) a.EmitWord(0x4E71);
+		a.Mark(tail);
+		a.EmitWord(0x702A);
+		a.EmitWord(0x4E75);
+		if (reason == "alignment") a.RequestLongAlignment(tail);
+		if (reason == "address") a.EmitAddress(stub);
+		if (reason == "addend") a.EmitAddress("method:caller", addend: 2);
+		var code = a.Link(0x10000, Imports).Bytes;
+		Assert.Equal(0x67, code[0]);
+		Assert.Equal(reason == "call" ? 0x61 : 0x60, code[a.Labels[stub]]);
+		Assert.True(a.Labels[skip] > a.Labels[stub]);
+		if (reason == "alignment") Assert.Equal(0, a.Labels[tail] % 4);
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void PaddedGuardMovesSymbolicReturnAddressesButKeepsFixedAddends(bool fixedOffset)
+	{
+		const string body = "method:pad:BB1", head = "method:pad:BB2";
+		const string site = "generated:unwind_site:1";
+		var a = new M68kAssembler();
+		a.Mark("method:pad");
+		a.EmitBranch(M68kCondition.True, head);
+		a.Mark(body);
+		a.EmitBsr("method:increment");
+		a.MarkReturnAddress(site);
+		a.EmitWord(0x5281); // ADDQ.L #1,D1
+		a.Mark(head);
+		a.RequestLongAlignment(head);
+		a.EmitDbra(0, body);
+		a.EmitWord(0x4E75);
+		a.Mark("method:increment");
+		a.EmitWord(0x5281);
+		a.EmitWord(0x4E75);
+		if (fixedOffset) a.EmitAddress("method:pad", addend: 8);
+		else a.EmitAddress(site);
+
+		var code = a.Link(0x10000, Imports).Bytes;
+		Assert.Equal(fixedOffset ? 12 : 8, a.Labels[head]);
+		Assert.Equal(fixedOffset ? 8 : 6, a.Labels[site]);
+		Assert.Equal(0x10000u + (uint)a.Labels[site],
+			BinaryPrimitives.ReadUInt32BigEndian(code.AsSpan(code.Length - 4)));
+		Assert.Equal(6u, Execute(code, 3).D1);
+	}
+
 	[Fact]
 	public void BackwardMethodTailJumpCanReachTheNegativeShortLimit()
 	{

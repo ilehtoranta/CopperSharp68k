@@ -145,7 +145,7 @@ public sealed class LongDivisionPairTests
 	});
 
 	private static int DivisionCount(M68kCompilationResult result) => Regex.Matches(result.Text!,
-		@"^\s+div[su]\.l\s", RegexOptions.Multiline).Count;
+		@"^\s+div[su]l?\.l\s", RegexOptions.Multiline).Count;
 
 	private static TestBus Load(M68kCompilationResult result)
 	{
