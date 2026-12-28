@@ -20,10 +20,12 @@ internal static partial class M68kMachineOptimizer
 
 		M68kMachineFunction? original = null;
 		ShareWideProducts(f, ref original);
-		NarrowTruncatedArithmetic(f, cpu, ref original);
+		NarrowTruncatedArithmetic(f, cpu, ref original, windows: false);
 		SelectWideProducts(f, cpu, ref original);
+		SelectHalfReductions(f, cpu, ref original);
+		NarrowTruncatedArithmetic(f, cpu, ref original, windows: true);
 		CollapseWideShiftWindows(f, ref original);
-		SelectShiftWindows(f, ref original);
+		SelectShiftWindows(f, cpu, ref original);
 		if (original != null)
 		{
 			var statistics = new MutableStatistics();
@@ -34,16 +36,113 @@ internal static partial class M68kMachineOptimizer
 		return original;
 	}
 
+	// Hashes and fixed-point calculations often combine the halves
+	// of one wide value. The upper half of the sum or difference is
+	// discarded, so even a carry out of the low half is immaterial.
+	private static void SelectHalfReductions(M68kMachineFunction f, M68kCpuTarget cpu, ref M68kMachineFunction? original)
+	{
+		Dictionary<int, int>? uses = null;
+		M68kInstructionLiveness? liveness = null;
+		foreach (var block in f.Blocks)
+		{
+			var code = block.Instructions;
+			if (!code.Any(op => op.Operation == Op.Shift && op.Immediate == 32)) continue;
+			var defs = code.Where(i => i.Definitions.Length == 1).ToDictionary(i => i.Definitions[0]);
+			uses ??= M68kConditionFlowOptimizer.BuildUseCounts(f);
+			for (int n = 0; n < code.Count; n++)
+			{
+				if (code[n] is not { Operation: Op.Convert, Uses: [var tree], Definitions: [var result],
+						SourceInstruction: { } source } narrow || !PureArithmeticValue(narrow) ||
+					source.OpCode != OpCodes.Conv_I && source.OpCode != OpCodes.Conv_U &&
+					source.OpCode != OpCodes.Conv_I4 && source.OpCode != OpCodes.Conv_U4 ||
+					!OrdinaryLong(f, result) || f.Values[result].AllowedRegisters.Overlaps(M68kRegisterSet.Address) ||
+					uses.GetValueOrDefault(tree) != 1 || !defs.TryGetValue(tree, out var reduce) ||
+					reduce is not { Operation: Op.Add or Op.Subtract or Op.And or Op.Or or Op.Xor,
+						Uses: [var x, var y], SourceInstruction: { } binary } || !PureArithmeticValue(reduce) ||
+					f.Values[tree].Kind != CilStackValueKind.Int64 ||
+					reduce.Operation == Op.Add && binary.OpCode != OpCodes.Add ||
+					reduce.Operation == Op.Subtract && binary.OpCode != OpCodes.Sub ||
+					reduce.Operation == Op.And && binary.OpCode != OpCodes.And ||
+					reduce.Operation == Op.Or && binary.OpCode != OpCodes.Or ||
+					reduce.Operation == Op.Xor && binary.OpCode != OpCodes.Xor) continue;
+				bool first = !Upper(y, x, out int input);
+				if (first && !Upper(x, y, out input)) continue;
+				// Look through the unconstrained copy back to the
+				// operation that filled the two registers.
+				var root = defs.GetValueOrDefault(input);
+				if (root is { Operation: Op.Copy, Uses: [var fixedInput] } && PureArithmeticValue(root))
+					root = defs.GetValueOrDefault(fixedInput);
+				bool zeroHigh = root is { Operation: Op.MultiplyWordPair, Immediate: 0 } ||
+					root is { Operation: Op.Convert, Uses: [var scalar] } && root.SourceInstruction?.OpCode == OpCodes.Conv_U8 &&
+					f.Values[scalar].Kind is >= CilStackValueKind.BooleanByte and <= CilStackValueKind.Int32;
+				if (zeroHigh && (!first || reduce.Operation != Op.Subtract))
+				{
+					original ??= f.CopyForAllocation();
+					code[n] = reduce.Operation == Op.And ? AsConstant(narrow, M68kMachineConstant.Int32(0)) :
+						narrow with { Uses = [input] };
+					continue;
+				}
+				if (cpu == M68kCpuTarget.M68020 && root is { Operation: Op.MultiplyLongPair, Uses: [_, var right] } &&
+					ComputedWord(right) || root?.Operation == Op.MultiplyWordPair && StillLive(input, narrow.Id) ||
+					reduce.Operation == Op.Subtract && !first &&
+					root is { Operation: Op.Shift, Immediate: >= 32 } && root.SourceInstruction?.OpCode == OpCodes.Shl)
+					continue;
+				original ??= f.CopyForAllocation();
+				code[n] = narrow with { Operation = Op.ReducePair, Uses = [input],
+					Immediate = first ? 1 : 0, SourceInstruction = binary };
+			}
+
+			// With a computed narrow multiplier the native 020 product
+			// can feed the original pair operation directly. Recoloring
+			// a scalar result can add a mask and two transfers instead.
+			bool ComputedWord(int id)
+			{
+				if (defs.GetValueOrDefault(id) is not { Operation: Op.Copy, Uses: [var src] } ||
+					defs.GetValueOrDefault(src) is not { Operation: Op.Convert, Uses: [var word] } ||
+					f.Values[src].Width > M68kMachineValueWidth.Word) return false;
+				return defs.GetValueOrDefault(SkipCopies(word, true))?.Operation != Op.Argument;
+			}
+
+			bool StillLive(int input, int at)
+			{
+				liveness ??= M68kLivenessAnalysis.AnalyzeInstructions(f, M68kLivenessAnalysis.Analyze(f));
+				return liveness.LiveAfter[at].Any(id => SkipCopies(id) == input);
+			}
+
+			bool Upper(int high, int low, out int pair)
+			{
+				pair = SkipCopies(low);
+				if (f.Values[pair] is not { Kind: CilStackValueKind.Int64, PrecoloredRegister: null } ||
+					!defs.TryGetValue(SkipCopies(high, includeFixed: true), out var shift) || shift is not
+						{ Operation: Op.Shift, Immediate: 32, Uses: [var value], SourceInstruction: { } op } ||
+					!PureArithmeticValue(shift) || op.OpCode != OpCodes.Shr && op.OpCode != OpCodes.Shr_Un ||
+					uses.GetValueOrDefault(shift.Definitions[0]) != 1) return false;
+				return SkipCopies(value) == pair;
+			}
+
+			int SkipCopies(int id, bool includeFixed = false)
+			{
+				for (int depth = 0; depth < 16 && defs.TryGetValue(id, out var op) &&
+					op is { Operation: Op.Copy, Uses: [var input] } && PureArithmeticValue(op) &&
+					f.Values[input].Kind == CilStackValueKind.Int64 &&
+					(f.Values[input].PrecoloredRegister == null || includeFixed && uses.GetValueOrDefault(id) == 1); depth++)
+					id = input;
+				return id;
+			}
+		}
+	}
+
 	// Unchecked arithmetic commutes with truncation modulo 2^32. Only
 	// narrow private, single-use trees ending in an explicit truncation.
 	// Loads, wide arguments and checked operations retain their full width.
 	private static void NarrowTruncatedArithmetic(M68kMachineFunction f, M68kCpuTarget cpu,
-		ref M68kMachineFunction? original)
+		ref M68kMachineFunction? original, bool windows)
 	{
 		Dictionary<int, int>? uses = null;
 		foreach (var block in f.Blocks)
 		{
 			var code = block.Instructions;
+			if (windows && !code.Any(op => op.Operation == Op.Shift && op.Immediate is 8 or 16 or 24 or 32)) continue;
 			if (!code.Any(op => op.Operation == Op.Convert && op.Uses is [var input] &&
 				f.Values[input].Kind == CilStackValueKind.Int64)) continue;
 			uses ??= M68kConditionFlowOptimizer.BuildUseCounts(f);
@@ -62,7 +161,9 @@ internal static partial class M68kMachineOptimizer
 				if (full ? !OrdinaryLong(f, result) : conv != OpCodes.Conv_I1 && conv != OpCodes.Conv_U1 &&
 					conv != OpCodes.Conv_I2 && conv != OpCodes.Conv_U2) continue;
 				plan.Clear();
-				if (!Visit(tree, 0) || !plan.Any(i => code[i].Operation is not (Op.Copy or Op.Constant or Op.Convert)))
+				if (!Visit(tree, 0) || !plan.Any(i => code[i].Operation is not (Op.Copy or Op.Constant or Op.Convert)) ||
+					windows && (plan.Any(i => code[i].Operation == Op.Multiply) ||
+						!plan.Any(i => code[i].Operation == Op.Shift && code[i].SourceInstruction?.OpCode != OpCodes.Shl)))
 					continue;
 
 				original ??= f.CopyForAllocation();
@@ -75,6 +176,8 @@ internal static partial class M68kMachineOptimizer
 					// The wide product starts its second pair at D2.
 					// The scalar multiply takes that operand in D1.
 					var next = prior.PrecoloredRegister == M68kRegister.D2 ? M68kRegister.D1 : prior.PrecoloredRegister;
+					bool window = op.Operation == Op.Shift && op.SourceInstruction!.OpCode != OpCodes.Shl;
+					if (window) next = M68kWideShiftEmitter.WindowResult(cpu, op.Immediate, false);
 					f.Values[id] = prior with
 					{
 						Kind = CilStackValueKind.Int32, Width = M68kMachineValueWidth.Long, PrecoloredRegister = next,
@@ -89,6 +192,10 @@ internal static partial class M68kMachineOptimizer
 							Operation = Op.Convert,
 							SourceInstruction = new CilInstruction(op.IlOffset, OpCodes.Conv_I4, null, op.IlOffset)
 						},
+						Op.Shift when window && op.Immediate == 32 => op with { Operation = Op.ExtractUpperLong,
+							Immediate = 0, Clobbers = M68kRegisterSet.From(M68kRegister.D0) },
+						Op.Shift when window => op with { Operation = Op.ExtractShiftWindow,
+							Clobbers = M68kRegisterSet.From(M68kRegister.D0, M68kRegister.D1) },
 						Op.Shift when op.Immediate == null => op with { Operation = Op.ShiftLeftLow32,
 							Clobbers = M68kRegisterSet.From(M68kRegister.D0) },
 						Op.Shift when op.Immediate >= 32 => AsConstant(op, M68kMachineConstant.Int32(0)),
@@ -100,6 +207,23 @@ internal static partial class M68kMachineOptimizer
 					};
 				}
 				if (full) code[n] = AsCopy(narrow, tree);
+			}
+
+			// With a word product or an already shifted input the
+			// upper bits may be free, or just a sign extension.
+			bool WideInput(int id)
+			{
+				for (int i = 0; i < 16 && defs.TryGetValue(id, out int index); i++)
+				{
+					var op = code[index];
+					if (op.Operation != Op.Copy || op.Uses is not [var x])
+						return op.Operation is not (Op.MultiplyWordPair or Op.Shift) &&
+							!(cpu == M68kCpuTarget.M68020 && op is { Operation: Op.MultiplyLongPair, Uses: [_, var right] } &&
+								defs.TryGetValue(right, out int copy) && code[copy].Uses is [var word] &&
+								f.Values[word].Width <= M68kMachineValueWidth.Word);
+					id = x;
+				}
+				return true;
 			}
 
 			bool Visit(int id, int depth)
@@ -127,6 +251,11 @@ internal static partial class M68kMachineOptimizer
 					Op.Subtract => il == OpCodes.Sub && Binary(),
 					Op.And or Op.Or or Op.Xor => Binary(),
 					Op.Negate or Op.Not => op.Uses is [var operand] && Visit(operand, depth + 1),
+					Op.Shift when il == OpCodes.Shr || il == OpCodes.Shr_Un =>
+						windows && depth >= 2 && op.Immediate is 8 or 16 or 24 or 32 && op.Uses is [var pair] &&
+						(op.Immediate < 24 || WideInput(pair)) &&
+						f.Values[id].PrecoloredRegister == M68kRegister.D0 &&
+						f.Values[pair] is { Kind: CilStackValueKind.Int64, PrecoloredRegister: M68kRegister.D0 },
 					Op.Shift => il == OpCodes.Shl && (op.Immediate is >= 0 and < 64 &&
 						op.Uses is [var value] && Visit(value, depth + 1) ||
 						op.Immediate == null && op.Uses is [var left, var count] &&
@@ -143,7 +272,14 @@ internal static partial class M68kMachineOptimizer
 					plan.RemoveRange(keep, plan.Count - keep);
 					// When an existing fixed input move reads a true wide
 					// value, take only its low half. Leave its producer intact.
-					return f.Values[id].PrecoloredRegister != null && f.Values[from] is
+					// A word-by-long product has a spare scratch register.
+					// Consume its low half now instead of keeping a pair
+					// across a second product and its shift.
+					bool product = windows && uses.GetValueOrDefault(from) == 1 &&
+						defs.TryGetValue(from, out int producer) && code[producer] is
+							{ Operation: Op.MultiplyLongPair, Immediate: int flags } &&
+						((M68kProductFlags)flags & M68kProductFlags.WordMask) != 0;
+					return (product || f.Values[id].PrecoloredRegister != null) && f.Values[from] is
 						{ Kind: CilStackValueKind.Int64, Width: M68kMachineValueWidth.LongPair };
 				}
 				bool Binary() => op.Uses is [var x, var y] && Visit(x, depth + 1) && Visit(y, depth + 1);
@@ -229,12 +365,39 @@ internal static partial class M68kMachineOptimizer
 
 	// After collapsing shift pairs, specialize any remaining single-use
 	// right shift whose consumer discards the upper longword.
-	private static void SelectShiftWindows(M68kMachineFunction f, ref M68kMachineFunction? original)
+	private static void SelectShiftWindows(M68kMachineFunction f, M68kCpuTarget cpu, ref M68kMachineFunction? original)
 	{
 		Dictionary<int, int>? uses = null;
 		foreach (var block in f.Blocks)
 		{
 			var code = block.Instructions;
+			if (!code.Any(op => op.Operation is Op.Shift or Op.ExtractShiftWindow)) continue;
+
+			// Follow whole-pair copies once. A word product with two
+			// unsigned inputs leaves its upper register clear.
+			Dictionary<int, (bool Zero, bool SoleUse)>? words = null;
+			bool keepPair = false;
+			int products = 0;
+			foreach (var op in code)
+			{
+				if (op.Operation is Op.MultiplyWordPair or Op.MultiplyLongPair or Op.MultiplyFullPair or Op.Multiply)
+					products++;
+				if (op is { Operation: Op.MultiplyWordPair, Definitions: [var d] })
+				{
+					uses ??= M68kConditionFlowOptimizer.BuildUseCounts(f);
+					(words ??= [])[d] = (op.Immediate == 0, uses.GetValueOrDefault(d) == 1);
+				}
+				else if (words != null)
+				{
+					if (op is { Operation: Op.Copy, Uses: [var from], Definitions: [var to] } &&
+						words.TryGetValue(from, out var value) && f.Values[to].Kind == CilStackValueKind.Int64)
+						words[to] = (value.Zero, value.SoleUse && uses!.GetValueOrDefault(to) == 1);
+					if (op.Operation is Op.Add or Op.Subtract && op.Uses is [_, var right] && words.ContainsKey(right))
+						keepPair = true;
+				}
+			}
+			bool HasZeroHigh(int id) => words?.GetValueOrDefault(id).Zero == true;
+
 			for (int n = 2; n < code.Count; n++)
 			{
 				if (code[n] is not { Operation: Op.Convert, Uses: [var tree], Definitions: [var result],
@@ -253,9 +416,9 @@ internal static partial class M68kMachineOptimizer
 					shift.Uses is not [_, var count] || f.Values[count].PrecoloredRegister != M68kRegister.D2) continue;
 				uses ??= M68kConditionFlowOptimizer.BuildUseCounts(f);
 				if (uses.GetValueOrDefault(tree) != 1 || uses.GetValueOrDefault(dest) != 1) continue;
-				if (shift.Immediate != null && HasZeroHigh(shift.Uses[0], n - 3)) continue;
 				original ??= f.CopyForAllocation();
-				var reg = shift.Immediate is null or 8 or 16 ? M68kRegister.D1 : M68kRegister.D0;
+				bool low = shift.Immediate != null && HasZeroHigh(shift.Uses[0]);
+				var reg = M68kWideShiftEmitter.WindowResult(cpu, shift.Immediate, low);
 				f.Values[dest] = f.Values[dest] with
 				{
 					Kind = CilStackValueKind.Int32, Width = M68kMachineValueWidth.Long,
@@ -269,23 +432,36 @@ internal static partial class M68kMachineOptimizer
 				// Preserve the variable shift's register constraints. Moving a live
 				// addend into D3 can lengthen the zero and small count paths.
 				var scratch = M68kRegisterSet.From(M68kRegister.D0, M68kRegister.D1);
-				code[n - 2] = shift with { Operation = Op.ExtractShiftWindow,
+				code[n - 2] = shift with { Operation = low ? Op.ShiftRightLow32 : Op.ExtractShiftWindow,
 					Clobbers = shift.Immediate == null ? shift.Clobbers : scratch };
 				code[n] = AsCopy(narrow, tree);
 			}
-			// The scalar logical shift is cheaper when the high
-			// half already vanishes in late known-zero propagation.
-			bool HasZeroHigh(int id, int start)
+			if (words == null) continue;
+			// A word product with two unsigned operands has no high
+			// bits. Even if both result halves escape, shifting just
+			// the low register leaves a correct zero in the upper one.
+			for (int n = 0; n < code.Count; n++)
 			{
-				for (int i = start; i >= 0; i--)
+				if (code[n] is { Operation: Op.ExtractShiftWindow, Immediate: 8 or 16, Uses: [var word] } &&
+					HasZeroHigh(word))
 				{
-					var op = code[i];
-					if (op.Definitions is not [var d] || d != id) continue;
-					if (op is not { Operation: Op.Copy, Uses: [var next] })
-						return op is { Operation: Op.MultiplyWordPair, Immediate: 0 };
-					id = next;
+					code[n] = code[n] with { Operation = Op.ShiftRightLow32 };
+					continue;
 				}
-				return false;
+				if (code[n] is not { Operation: Op.Shift, Definitions: [var dest], Uses: [var input],
+					Immediate: int bits, SourceInstruction: { } source } shift || bits is < 1 or > 63 ||
+					!PureArithmeticValue(shift) || source.OpCode != OpCodes.Shr && source.OpCode != OpCodes.Shr_Un ||
+					f.Values[input] is not { Kind: CilStackValueKind.Int64, PrecoloredRegister: M68kRegister.D0 } ||
+					f.Values[dest] is not { Kind: CilStackValueKind.Int64, PrecoloredRegister: M68kRegister.D0 } ||
+					!HasZeroHigh(input)) continue;
+				// With competing products a wide constant zero may need
+				// its own pair. On the 68000, removing a sole-use
+				// multiply can pay for staging that constant.
+				if (bits >= 32 && (keepPair || products > 1 &&
+					(cpu != M68kCpuTarget.M68000 || !words[input].SoleUse))) continue;
+				original ??= f.CopyForAllocation();
+				code[n] = bits >= 32 ? AsConstant(shift, M68kMachineConstant.Int64(0)) :
+					shift with { Operation = Op.ShiftRightLow32 };
 			}
 		}
 	}

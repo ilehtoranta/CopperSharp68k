@@ -1634,7 +1634,9 @@ internal sealed partial class M68kCodeGenerator
 			M68kMachineOperation.MultiplyLongPair or
 			M68kMachineOperation.MultiplyFullPair or
 			M68kMachineOperation.MultiplyPairByConstant or
+			M68kMachineOperation.ShiftRightLow32 or
 			M68kMachineOperation.ExtractShiftWindow or
+			M68kMachineOperation.ReducePair or
 			M68kMachineOperation.ExtractUpperLong or
 			M68kMachineOperation.ShiftLeftLow32 or
 			M68kMachineOperation.ShiftQuotient or
@@ -2705,10 +2707,10 @@ internal sealed partial class M68kCodeGenerator
 				return;
 
 			case M68kMachineOperation.MultiplyWordPair:
-				EmitWordPairProduct(instruction.Immediate!.Value);
+				EmitWordPairProduct((M68kProductFlags)instruction.Immediate!.Value);
 				return;
 			case M68kMachineOperation.MultiplyLongPair:
-				EmitLongPairProduct(instruction.Immediate!.Value);
+				EmitLongPairProduct((M68kProductFlags)instruction.Immediate!.Value);
 				return;
 			case M68kMachineOperation.MultiplyFullPair:
 				EmitFullPairProduct();
@@ -2716,8 +2718,21 @@ internal sealed partial class M68kCodeGenerator
 			case M68kMachineOperation.MultiplyPairByConstant:
 				M68kWideScale.Emit(_assembler, instruction.Immediate!.Value);
 				return;
+			case M68kMachineOperation.ShiftRightLow32:
+				if (allocated.Function.Values[instruction.Definitions[0]].Kind != CilStackValueKind.Int64 &&
+					Location(instruction.Definitions[0]).Register == M68kRegister.D0)
+				{
+					_assembler.EmitWord(0xE9C1); // BFEXTU D1{0:width},D0
+					_assembler.EmitWord((ushort)(32 - instruction.Immediate!.Value));
+				}
+				else EmitImmediateShift(OpCodes.Shr_Un, 4, instruction.Immediate!.Value, M68kRegister.D1);
+				return;
 			case M68kMachineOperation.ExtractShiftWindow:
 				EmitShiftWindow(instruction.SourceInstruction!.OpCode, instruction.Immediate);
+				return;
+			case M68kMachineOperation.ReducePair:
+				EmitPairReduction(Location(instruction.Uses[0]).Register, Location(instruction.Definitions[0]).Register,
+					instruction.SourceInstruction!.OpCode, instruction.Immediate == 1);
 				return;
 			case M68kMachineOperation.ExtractUpperLong:
 				// The first register of a pair contains its upper half.
@@ -2806,7 +2821,7 @@ internal sealed partial class M68kCodeGenerator
 				}
 				if (allocated.Function.Values[instruction.Definitions[0]].Kind == CilStackValueKind.Int64)
 					M68kWideShiftEmitter.Emit(_assembler, instruction.SourceInstruction!.OpCode,
-						instruction.Immediate, UniqueLabel);
+						instruction.Immediate, UniqueLabel, lowOnly: false, cpu: _request.Cpu);
 				else
 					EmitShift(instruction.SourceInstruction!.OpCode,
 						allocated.Function.Values[instruction.Definitions[0]].Kind, instruction.Immediate,

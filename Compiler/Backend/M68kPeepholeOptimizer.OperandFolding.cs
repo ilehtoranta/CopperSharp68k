@@ -310,6 +310,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryCancelRegisterArithmetic(code, i, flow) ||
                 TryFoldScaledDisplacement(code, i, flow) ||
                 TryFoldModularImmediate(code, i, flow) ||
+                TryFoldNarrowLiteral(code, i, flow) ||
                 TryFoldImmediateChain(code, i, flow) ||
                 TryFoldRegisterConstants(code, i, flow) ||
                 TryRemoveOverwrittenPart(code, i, flow) ||

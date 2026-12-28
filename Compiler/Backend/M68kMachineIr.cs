@@ -17,6 +17,21 @@ internal enum M68kMachineMemoryEffect
 	Volatile = 4
 }
 
+// Immediate bits on MultiplyWordPair and MultiplyLongPair. The sign
+// corrections are independent of the width of each staged operand.
+[Flags]
+internal enum M68kProductFlags
+{
+	Unsigned = 0,
+	SignedLeft = 1,
+	SignedRight = 2,
+	Signed = SignedLeft | SignedRight,
+	NegativeConstant = 4,
+	WordLeft = 8,
+	WordRight = 16,
+	WordMask = WordLeft | WordRight
+}
+
 internal enum M68kMachineOperation
 {
 	Phi,
@@ -90,7 +105,9 @@ internal enum M68kMachineOperation
 	Other,
 	RotateImmediate,
 	ShiftLeftLow32,
+	ShiftRightLow32,
 	ExtractUpperLong,
+	ReducePair,
 	ExtractShiftWindow,
 	MultiplyPairByConstant,
 	MultiplyWordPair,

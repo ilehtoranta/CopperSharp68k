@@ -7130,6 +7130,187 @@ public sealed class M68kInstructionDataflowTests
 	}
 
 	[Theory]
+	[InlineData(0x4842)] // SWAP D2
+	[InlineData(0x48C2)] // EXT.L D2
+	[InlineData(0x4242)] // CLR.W D2
+	[InlineData(0x1403)] // MOVE.B D3,D2
+	[InlineData(0x3403)] // MOVE.W D3,D2
+	[InlineData(0xC4C3)] // MULU.W D3,D2
+	[InlineData(0xC5C3)] // MULS.W D3,D2
+	[InlineData(0xD543)] // ADDX.W D3,D2
+	[InlineData(0x9583)] // SUBX.L D3,D2
+	public void PartialAndCarryOperationsKeepTheirWrittenRegister(int operation)
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitWord(0x48E7); assembler.EmitWord(0x3800); // Save D2-D4
+		assembler.EmitWord((ushort)operation);
+		assembler.EmitWord(0x2002); // MOVE.L D2,D0
+		assembler.EmitWord(0x4CDF); assembler.EmitWord(0x001C);
+		assembler.EmitWord(0x4E75);
+		assembler.OptimizeForM68000();
+		var code = assembler.GetInstructionStream();
+		Assert.Contains(code, x => x.Opcode == operation);
+		// A single-register save can become a MOVE when its flag
+		// writes are harmless. ADDX and SUBX can still read Z.
+		if (code[0].Opcode == 0x2F02)
+		{
+			Assert.Equal(0x241F, code[^2].Opcode);
+			Assert.DoesNotContain(code, x => x.Opcode is 0x48E7 or 0x4CDF);
+		}
+		else
+		{
+			Assert.Equal(0x2000, (int)Assert.Single(code, x => x.Opcode == 0x48E7).ExtensionWord);
+			Assert.Equal(4, (int)Assert.Single(code, x => x.Opcode == 0x4CDF).ExtensionWord);
+		}
+	}
+
+	[Theory]
+	[InlineData(0x0280, 0x000000FF, 63, 0xC081, true)]  // ANDI.L, AND.L
+	[InlineData(0x0280, 0x0000003F, 127, 0xC081, false)]
+	[InlineData(0x0A80, 0x00000400, 63, 0xC081, true)]  // EORI.L, AND.L
+	[InlineData(0x0A80, 1, 63, 0xC081, false)]
+	[InlineData(0x0080, 0x10000000, 63, 0xC081, true)]  // ORI.L, AND.L
+	[InlineData(0x0080, 1, 63, 0xC081, false)]
+	[InlineData(0x0280, -2, 1, 0x8081, true)]          // ANDI.L, OR.L
+	[InlineData(0x0280, -3, 1, 0x8081, false)]
+	[InlineData(0x0280, 255, -1, 0xC081, false)]        // Sign-extended MOVEQ
+	public void StagedMaskDropsOnlyOverwrittenBits(int immediate, int bits, int mask, int combine, bool redundant)
+	{
+		foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+			M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+		{
+			var assembler = new M68kAssembler();
+			assembler.EmitWord((ushort)immediate);
+			assembler.EmitWord(unchecked((ushort)(bits >> 16)));
+			assembler.EmitWord(unchecked((ushort)bits));
+			assembler.EmitWord((ushort)(0x7200 | (mask & 255))); // MOVEQ #mask,D1
+			assembler.EmitWord((ushort)combine);
+			assembler.EmitWord(0x4E75);
+			assembler.OptimizeForCpu(target, peepholeOptimization: M68kPeepholeOptimizationMode.FixedPoint);
+			var code = assembler.Link(0x100, new Dictionary<string, uint>()).Bytes;
+			Assert.InRange(code.Length, 1, redundant ? 6 : 12);
+			var bus = new TestBus(0x4000);
+			code.CopyTo(bus.Memory, 0x100);
+			using var cpu = M68kCoreFactory.Default.Create(Enum.Parse<M68kCpuModel>(target.ToString()), bus);
+			foreach (uint value in new uint[] { 0, 1, 2, 63, 64, 255, 0x80000000, 0x12345678, uint.MaxValue })
+			{
+				uint operand = unchecked((uint)bits), staged = unchecked((uint)mask);
+				uint first = immediate == 0x0280 ? value & operand : immediate == 0x0080 ? value | operand : value ^ operand;
+				uint expected = combine == 0xC081 ? first & staged : first | staged;
+				bus.WriteLong(0x3F00, 0x20);
+				cpu.Reset(0x100, 0x3F00);
+				cpu.State.D[0] = value;
+				for (int n = 0; n < 8 && cpu.State.ProgramCounter != 0x20; n++) cpu.ExecuteInstruction();
+				Assert.Equal(0x20u, cpu.State.ProgramCounter);
+				Assert.Equal(expected, cpu.State.D[0]);
+				Assert.Equal(0x3F04u, cpu.State.A[7]);
+			}
+		}
+	}
+
+	[Theory]
+	[InlineData(0xE281, true, false)]  // ASR.L #1,D1
+	[InlineData(0xE309, true, false)]  // LSL.B #1,D1
+	[InlineData(0xD241, true, false)]  // ADD.W D1,D1
+	[InlineData(0xD281, true, false)]  // ADD.L D1,D1
+	[InlineData(0xE259, false, false)] // ROR.W #1,D1
+	[InlineData(0xE291, false, false)] // ROXR.L reads X
+	[InlineData(0xD341, false, false)] // ADDX.W reads X
+	[InlineData(0xD281, true, true)]   // ADD.L followed by SUBX.L
+	public void ZeroShiftRequiresDeadFlagsAndAZeroOperand(int operation, bool identity, bool signFill)
+	{
+		foreach (var target in new[] { M68kCpuTarget.M68000, M68kCpuTarget.M68020,
+			M68kCpuTarget.M68040, M68kCpuTarget.M68060 })
+		{
+			int fullSize = signFill ? 12 : 10;
+			Assert.Equal(identity ? 6 : fullSize, Size(0x7200, 0xD081));
+			Assert.Equal(fullSize, Size(0x7201, 0xD081)); // Nonzero input
+			Assert.Equal(fullSize, Size(0x7200, 0xD180)); // ADDX.L reads X
+			Assert.Equal(fullSize, Size(0x7200, 0x57C0)); // SEQ reads Z
+			Assert.Equal(fullSize, Size(0x7200, 0x2080)); // An unannotated RTS can expose X through MOVE.L
+
+			int Size(ushort seed, ushort consumer)
+			{
+				var assembler = new M68kAssembler();
+				assembler.EmitWord(seed);
+				assembler.EmitWord(0x7001); // MOVEQ #1,D0 clears Z
+				assembler.EmitWord((ushort)operation);
+				if (signFill) assembler.EmitWord(0x9381);
+				assembler.EmitWord(consumer);
+				assembler.EmitWord(0x4E75);
+				assembler.OptimizeForCpu(target, peepholeOptimization: M68kPeepholeOptimizationMode.FixedPoint);
+				return assembler.Link(0x100, new Dictionary<string, uint>()).Bytes.Length;
+			}
+		}
+	}
+
+	[Theory]
+	[CpuBudget(12, 40, 12, 10, 12, 5, 12, 5, 0x8001, false)]
+	[CpuBudget(12, 40, 12, 10, 12, 5, 12, 5, 0x8001, true)]
+	[CpuBudget(12, 42, 12, 10, 12, 5, 12, 5, 0xC001, false)]
+	[CpuBudget(12, 42, 12, 10, 12, 5, 12, 5, 0xC001, true)]
+	[CpuBudget(12, 42, 12, 10, 12, 5, 12, 5, 0x9001, false)]
+	[CpuBudget(12, 42, 12, 10, 12, 5, 12, 5, 0x9001, true)]
+	[CpuBudget(12, 40, 12, 10, 12, 5, 12, 5, 0xD001, false)]
+	[CpuBudget(12, 40, 12, 10, 12, 5, 12, 5, 0xD001, true)]
+	[CpuBudget(12, 42, 12, 10, 12, 5, 12, 5, 0xB300, false)]
+	[CpuBudget(12, 42, 12, 10, 12, 5, 12, 5, 0xB300, true)]
+	[CpuBudget(12, 42, 12, 10, 12, 5, 12, 5, 0xB001, false)]
+	[CpuBudget(12, 42, 12, 10, 12, 5, 12, 5, 0xB001, true)]
+	public void FoldOnlyDeadNarrowLiterals(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+		int operation, bool word)
+	{
+		var bus = new TestBus(0x4000);
+		using var cpu = M68kCoreFactory.Default.Create(model, bus);
+		foreach (bool keep in new[] { false, true })
+		{
+			var reference = Assemble(false);
+			var optimized = Assemble(true);
+			if (keep) Assert.Equal(reference, optimized);
+			else Assert.InRange(optimized.Length, 1, bytes);
+			foreach (uint value in new uint[] { 0, 1, 0x59, 0xA159, 0x7FFF, 0x8080, 0x12345678, 0xA120FF03, uint.MaxValue })
+			{
+				foreach (ushort status in new ushort[] { 0x2700, 0x271F })
+				{
+					Assert.Equal(Run(reference), Run(optimized));
+					if (!keep) Assert.InRange((long)cpu.State.Cycles, 1, cycles);
+
+					(uint, uint, uint, uint, int) Run(byte[] code)
+					{
+						code.CopyTo(bus.Memory, 0x100);
+						bus.WriteLong(0x3F00, 0x20);
+						cpu.Reset(0x100, 0x3F00);
+						cpu.State.D[0] = value;
+						cpu.State.D[1] = 0x1234FFFF;
+						cpu.State.D[2] = 0x55555555;
+						cpu.State.D[3] = 0x12345678;
+						cpu.State.StatusRegister = status;
+						for (int n = 0; n < 8 && cpu.State.ProgramCounter != 0x20; n++) cpu.ExecuteInstruction();
+						Assert.Equal(0x20u, cpu.State.ProgramCounter);
+						Assert.Equal(0x3F04u, cpu.State.A[7]);
+						var d = cpu.State.D;
+						return (d[0], d[1], d[2], d[3], cpu.State.StatusRegister & 31);
+					}
+				}
+			}
+
+			byte[] Assemble(bool optimize)
+			{
+				var assembler = new M68kAssembler();
+				assembler.EmitWord((ushort)(word ? 0x323C : 0x123C)); // MOVE.W/B #literal,D1
+				assembler.EmitWord((ushort)(word ? 0xA159 : 0x59));
+				assembler.EmitWord((ushort)(operation | (word ? 64 : 0)));
+				assembler.EmitWord(0x57C2); // SEQ D2 reads Z
+				assembler.EmitWord(0xD783); // ADDX.L D3,D3 reads X
+				if (!keep) assembler.EmitWord(0x7203);
+				assembler.EmitWord(0x4E75);
+				if (optimize) assembler.OptimizeForCpu(target, peepholeOptimization: M68kPeepholeOptimizationMode.FixedPoint);
+				return assembler.Link(0x100, new Dictionary<string, uint>()).Bytes;
+			}
+		}
+	}
+
+	[Theory]
 	[InlineData(0x1400, 0)] // D0:D1, no saved register written
 	[InlineData(0x1402, 4)] // D2:D1, keep D2
 	[InlineData(0x2404, 20)] // D4:D2, keep D2 and D4

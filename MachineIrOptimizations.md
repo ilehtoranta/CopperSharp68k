@@ -1149,7 +1149,7 @@ a pair that is still live in the same basic block.
 The 68020 and 68040 can use a long multiply with distinct high and low
 result registers. For two unrestricted 64-bit inputs, the low product
 needs both halves and each cross term contributes only its low half.
-The 68000 and 68060 use a 32-step loop for widened longwords, correcting
+The 68000 and 68060 can use a 32-step loop for widened longwords, correcting
 the high half for signed inputs. The 68060 would trap on the two-register
 multiply. See the [M68000 family programmer's reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf#page=241)
 and the [MC68060 exception description](https://www.nxp.com/docs/en/data-sheet/MC68060UM.pdf#page=240).
@@ -1158,6 +1158,38 @@ When a shift selects a 32-bit window, the code generator can read the
 upper register directly or combine the two halves. An aligned 16-bit
 window needs a word transfer and a swap. A variable right shift can omit
 the unused upper result while keeping the zero and small count paths.
+
+Repeated products also share equivalent byte and word conversions when
+both the narrow conversion and the subsequent extension agree. To combine
+the high and low halves of one value, the compiler can apply a logical
+operation, add or subtract directly on the two registers. The upper half
+of a word product with two unsigned operands is zero. This also makes a
+logical shift of the low register sufficient for many scaled results.
+
+On the 68000 and 68060 a word times a longword can use two unsigned word
+multiplies. The first forms the upper partial product. A negative word
+operand requires subtracting the longword from that partial product.
+A negative longword requires subtracting the word from the upper 16 bits
+of the partial product. The second multiply supplies the low product.
+ADD and ADDX combine them, keeping the carry into the upper word. The
+result fits in 48 bits. The allocator checks the cost of releasing the
+unused scratch registers, including the case of two competing products.
+
+For shifts by 7 or 15, one doubling retains the boundary bit in X.
+A byte or word transfer followed by a rotation or a swap places the
+window, then ADDX restores that bit. For shifts by 9 or 17 a shift and
+a rotation through X can precede the transfer. The 68020 can select a
+bit field for a suitable constant window. A sign fill on the 68000 can
+double the register and subtract it from itself with extend. This form
+requires a dead zero flag if it replaces a shift after instruction selection.
+
+Late simplification removes operations on known zero bits when their
+flags are dead. A subsequent mask can overwrite all the bits changed
+by an earlier logical operation. A byte or word literal can also feed a
+same-width immediate operation if its temporary register dies there.
+The tests compare each target with the original code for live flags
+and partial writes. They budget the code and the sum of peak modeled
+cycles over all 64 effective shift counts independently on each target.
 
 Allocation is compared with the original function for spills, reloads,
 frame bytes and saved registers. The wide arithmetic tests compare

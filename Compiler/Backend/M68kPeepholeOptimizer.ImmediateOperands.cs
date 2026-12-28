@@ -183,10 +183,88 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // A staged byte or word literal can feed a single same-size
+    // register operation directly. The consumer overwrites NZVC,
+    // and MOVE leaves X unchanged. EOR encodes the source in bits
+    // 11..9, unlike the other register operations here.
+    private bool TryFoldNarrowLiteral(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var seed = code[i];
+        if (seed.Length != 4 || (seed.Opcode & 0xF1FF) is not (0x103C or 0x303C)) return false;
+        int size = (seed.Opcode & 0x2000) == 0 ? 0 : 0x40;
+        var use = code[i + 1];
+        if (use.Length != 2 || (use.Opcode & 0xC0) != size) return false;
+        int opcode = (use.Opcode & 0xF138) switch
+        {
+            0x8000 => 0x0000, // OR
+            0xC000 => 0x0200, // AND
+            0x9000 => 0x0400, // SUB
+            0xD000 => 0x0600, // ADD
+            0xB100 => 0x0A00, // EOR
+            0xB000 => 0x0C00, // CMP
+            _ => -1
+        };
+        int temp = seed.Opcode >> 9 & 7;
+        int source = use.Opcode & 7, dest = use.Opcode >> 9 & 7;
+        if (opcode == 0x0A00) (source, dest) = (dest, source);
+        int end = use.Offset + 2;
+        if (opcode < 0 || source != temp || dest == temp || RisksLoopPadding(end, 2) ||
+            !CanRewriteRegisterWindow(code, i, i + 1, flow) || !flow.TryGetFacts(use.Offset, out var facts) ||
+            (facts.LiveDataAfter & (1 << temp)) != 0) return false;
+        int literal = size == 0 ? seed.ExtensionWord & 255 : seed.ExtensionWord;
+        return ReplaceRegisterSequence(seed.Offset, end, [opcode | size | dest, literal], null);
+    }
+
+    private bool TryDropMaskedBits(IReadOnlyList<M68kEmittedInstruction> code, int i, int j,
+        M68kInstructionDataflow flow, uint changed)
+    {
+        // MOVEQ stages a mask for a two-register operation. Drop
+        // an earlier logical immediate only if that operation
+        // overwrites every bit it could have changed. Both steps
+        // replace NZVC and preserve X.
+        if (j + 1 < code.Count && (code[j].Opcode & 0xF100) == 0x7000)
+        {
+            var last = code[j];
+            var first = code[i];
+            bool quick = (first.Opcode & 0xF100) == 0x7000;
+            int reg = quick ? code[i + 1].Opcode >> 9 & 7 : first.Opcode & 7;
+            int length = quick ? 4 : first.Length;
+            int temp = last.Opcode >> 9 & 7;
+            var combine = code[j + 1];
+            int op = combine.Opcode & 0xF1FF;
+            uint staged = unchecked((uint)(sbyte)last.Opcode);
+            if (temp != reg && (combine.Opcode >> 9 & 7) == reg &&
+                (op == (0xC080 | temp) && (changed & staged) == 0 ||
+                 op == (0x8080 | temp) && (changed & ~staged) == 0) &&
+                CanFoldOperands(last, combine) && CanRewriteRegisterWindow(code, i, j + 1, flow) &&
+                !RisksLoopPadding(combine.Offset + combine.Length, length))
+            {
+                MoveLabelsToOffset(first.Offset + 1, first.Offset + length, first.Offset);
+                _buffer.RemoveBytes(first.Offset, length);
+                return true;
+            }
+        }
+        return false;
+    }
+
     private bool TryFoldImmediateChain(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow)
     {
         var first = code[i];
+        // The 68000 can already have materialized the first mask
+        // with MOVEQ. The second MOVEQ must replace that same register.
+        if ((first.Opcode & 0xF100) == 0x7000 && i + 3 < code.Count &&
+            (code[i + 2].Opcode & 0xFF00) == (first.Opcode & 0xFF00))
+        {
+            int temp = first.Opcode >> 9 & 7;
+            int word = code[i + 1].Opcode;
+            if ((word & 0xF1FF) == (0xC080 | temp) && (word >> 9 & 7) != temp &&
+                CanFoldOperands(first, code[i + 1]) &&
+                TryDropMaskedBits(code, i, i + 2, flow, ~unchecked((uint)(sbyte)first.Opcode))) return true;
+        }
+        if ((first.Opcode & 0xFFF8) is 0x0840 or 0x0880 or 0x08C0 && first.Length == 4)
+            return TryDropMaskedBits(code, i, i + 1, flow, 1u << (first.ExtensionWord & 31));
         if (!DecodeImmediate(first, out int kind, out uint left)) return false;
         int reg = first.Opcode & 7, firstSize = first.Opcode >> 6 & 3;
         uint firstMask = firstSize switch { 0 => 255, 1 => 65535, _ => uint.MaxValue };
@@ -198,6 +276,8 @@ internal sealed partial class M68kPeepholeOptimizer
             if ((last.Opcode & 0xF1F0) is 0x2000 or 0x2040 &&
                 (last.Opcode & 15) != reg && ((last.Opcode & 64) != 0 || (last.Opcode >> 9 & 7) != reg))
                 continue;
+            if (kind != 0x600 && TryDropMaskedBits(code, i, j, flow, (kind == 0x200 ? ~left : left) & firstMask))
+                return true;
             int size = firstSize;
             uint mask = firstMask;
             int finalSize = last.Opcode >> 6 & 3;

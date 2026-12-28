@@ -390,6 +390,44 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // ADD followed by SUBX of the same register extends its sign.
+    // A known zero needs neither operation. Check the flags after
+    // SUBX as well, since the instruction carries Z through the pair.
+    private bool TryDropZeroSignFill(IReadOnlyList<M68kEmittedInstruction> code, int i, M68kInstructionDataflow flow)
+    {
+        var add = code[i];
+        var sub = code[i + 1];
+        int reg = add.Opcode & 7;
+        if (add.Opcode != (0xD080 | reg << 9 | reg) || sub.Opcode != (0x9180 | reg << 9 | reg) ||
+            flow.GetDataValueBefore(add.Offset, reg).KnownZeroMask != uint.MaxValue ||
+            !CanRewriteRegisterWindow(code, i, i + 1, flow) || !flow.TryGetFacts(sub.Offset, out var facts) ||
+            facts.LiveConditionsAfter != M68kConditionCodeSet.None ||
+            !CanDiscardExtend(code, i + 2, sub.Offset + sub.Length, flow)) return false;
+        return ReplaceRegisterSequence(add.Offset, sub.Offset + sub.Length, [], null);
+    }
+
+    // A logical or arithmetic shift of zero, or a doubling of zero,
+    // changes only the flags. Carry and X must both be dead. Exclude
+    // rotations through X and all memory operations.
+    private bool TryDropZeroShift(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var op = code[i];
+        int bits = op.Opcode, reg = bits & 7;
+        if (op.Length != 2 || (bits & 0xC0) == 0xC0 ||
+            (bits & 0xF010) != 0xE000 && ((bits & 0xF138) != 0xD000 || (bits >> 9 & 7) != reg))
+            return false;
+        uint mask = (bits & 0xC0) switch { 0 => 0xFFu, 0x40 => 0xFFFFu, _ => uint.MaxValue };
+        int end = op.Offset + 2;
+        if ((flow.GetDataValueBefore(op.Offset, reg).KnownZeroMask & mask) != mask ||
+            !flow.TryGetFacts(op.Offset, out var facts) || facts.LiveConditionsAfter != M68kConditionCodeSet.None ||
+            !PlainOperand(op) || RisksLoopPadding(end, 2) || !CanDiscardExtend(code, i + 1, end, flow) ||
+            _assembler.HasRequestedAlignmentInRange(op.Offset + 1, end) ||
+            _assembler.HasReturnAddressInRange(op.Offset + 1, end)) return false;
+        _buffer.RemoveBytes(op.Offset, 2);
+        return true;
+    }
+
     // Wrapping absolute value can lower to -(x + k) + k so even the
     // minimum signed value is representable during the negation.
     // A single NEG has identical result bits and sets the same N and Z.

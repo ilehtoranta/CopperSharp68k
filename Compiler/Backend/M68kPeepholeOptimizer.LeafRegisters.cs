@@ -398,7 +398,7 @@ internal sealed partial class M68kPeepholeOptimizer
         // a single exit. A completely unused save can remove all.
         Span<int> earlier = stackalloc int[8];
         int exits = 0;
-        bool maskOnly = false, calls = false;
+        bool maskOnly = false, calls = false, fixedRegisters = false;
         int n = i + 1, written = 0, lastTarget = -1;
         for (; n + 1 < code.Count && n <= i + 40; n++)
         {
@@ -456,7 +456,15 @@ internal sealed partial class M68kPeepholeOptimizer
             // encoded in the extension word.
             bool multiply = ((op.Opcode & 0xFFF8) == 0x4C00 || op.Opcode == 0x4C3C) &&
                 M68kAssembler.IsLongMultiplyExtension(op.ExtensionWord);
-            if (op.Kind != M68kInstructionKind.Normal || !fixedRead && !read && !store && !multiply && !IsPureRegisterWord(op.Opcode) ||
+            // In-place partial writes and carry chains still have
+            // precise register effects. Only prune the save list
+            // here, leaving their register assignments unchanged.
+            bool fixedOp = (op.Opcode & 0xFFF8) is 0x4840 or 0x4880 or 0x48C0 or 0x49C0 or
+                0x4200 or 0x4240 or 0x4280 or 0x4480 or 0x4080 or 0x5BC0 ||
+                (op.Opcode & 0xF1F8) is 0x1000 or 0x3000 or 0xC0C0 or 0xC1C0 or
+                    0xD100 or 0xD140 or 0xD180 or 0x9100 or 0x9140 or 0x9180;
+            if (op.Kind != M68kInstructionKind.Normal ||
+                !fixedRead && !read && !store && !multiply && !fixedOp && !IsPureRegisterWord(op.Opcode) ||
                 !flow.TryGetFacts(op.Offset, out var facts)) return false;
             var effects = facts.Effects;
             if (effects.IsBarrier || (effects.UsesAddress & 128) != 0 || (effects.DefinesAddress & 128) != 0 ||
@@ -464,6 +472,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 effects.ReadsMemory != (fixedRead ? M68kMemorySet.Known :
                     read ? M68kMemorySet.Indirect : M68kMemorySet.None)) return false;
             maskOnly |= read || store || multiply;
+            fixedRegisters |= fixedOp;
             written |= effects.DefinesData | effects.DefinesAddress << 8;
         }
         if (n + 1 >= code.Count || n > i + 40 || code[n].Opcode != pop ||
@@ -504,7 +513,8 @@ internal sealed partial class M68kPeepholeOptimizer
         if (exits != 0 && (used != 0 || code[n + 1].Opcode != 0x4E75 ||
             _assembler.HasRequestedAlignmentInRange(push.Offset + 1, end) || RisksLoopPadding(end, 4 + 2 * exits)))
             return false;
-        if (single && exits == 0 && TryFoldSavedMask(code, i, n, flow)) return true;
+        if (fixedRegisters && used == saved) return false;
+        if (!fixedRegisters && single && exits == 0 && TryFoldSavedMask(code, i, n, flow)) return true;
         if (saved == used)
             return TryKeepSavedArgument(code, i, n, saved, flow) ||
                 TryUseFreeLeafRegister(code, i, n, saved, flow) ||

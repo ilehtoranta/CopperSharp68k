@@ -831,7 +831,7 @@ internal sealed partial class M68kPeepholeOptimizer
             var op = code[i];
             if (op.Length == 2 && (op.Opcode & 0xF1F8) == 0x2040 &&
                 (TryFoldSignedWordSum(code, i, flow) || TryRemoveAddressCopyBack(code, i, flow))) return true;
-            if (TryFoldSmallUnsignedResult(code, i, flow) ||
+            if (TryDropZeroShift(code, i, flow) || TryFoldSmallUnsignedResult(code, i, flow) ||
                 TryFoldEqualityChain(code, i, flow) || TryStartInQuotientRegister(code, i, flow) ||
                 TryFoldDecimalDivision(code, i, flow) || TryFoldByteFunnel(code, i, flow) ||
                 TryFoldSavedMaskOperand(code, i, flow) || TryBypassAddressTemporary(code, i, flow) ||
@@ -844,6 +844,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryInitializeFrameArguments(code, i, flow) || TryRetainStackStore(code, i, flow) ||
                 TryFoldPairedIndexedStores(code, i, flow) ||
                 TryCompareStoredCopy(code, i, flow) || TryForwardGuardedFrameStore(code, i, flow) ||
+                TryDropZeroSignFill(code, i, flow) ||
                 TryCancelNegationBias(code, i, flow) || TryFoldByteExtraction(code, i, flow) ||
                 TryFoldStagedIndexStore(code, i, flow) || TryFoldStagedComparison(code, i, flow) ||
                 TryForwardRangeCheckedValue(code, i, flow) || TryReuseStoredFlags(code, i, flow) ||
