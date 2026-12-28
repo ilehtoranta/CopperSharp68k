@@ -908,4 +908,67 @@ public sealed partial class M68kLoadedCopyTests
         Assert.Equal(0x4E, code[moved ? a.Labels[body] - 2 : a.Labels[head] - 2]);
         Assert.Equal(0x71, code[moved ? a.Labels[body] - 1 : a.Labels[head] - 1]);
     }
+
+    [Theory]
+    [CpuBudget(24, 126, 24, 34, 24, 13, 24, 13, "PreLoopGuard")]
+    [CpuBudget(24, 126, 24, 34, 24, 13, 24, 13, "PreLoopLiteral")]
+    [CpuBudget(26, 162, 26, 43, 26, 17, 26, 17, "PreLoopTaken")]
+    [CpuBudget(26, 134, 28, 36, 26, 14, 26, 14, "PreLoopCopy")]
+    [CpuBudget(30, 86, 32, 19, 30, 8, 30, 8, "PreLoopBoth")]
+    [CpuBudget(28, 138, 28, 36, 28, 15, 28, 15, "PreLoopLive")]
+    [CpuBudget(24, 126, 28, 36, 24, 13, 24, 13, "PreLoopFast")]
+    [CpuBudget(24, 126, 24, 34, 24, 13, 24, 13, "PreLoopExport")]
+    [CpuBudget(24, 126, 24, 34, 24, 13, 24, 13, "PreLoopReturn")]
+    [CpuBudget(24, 126, 28, 36, 24, 13, 24, 13, "PreLoopEffects")]
+    [CpuBudget(88, 382, 92, 84, 88, 29, 88, 29, "PreLoopTooFar")]
+    public void ShortenLoadsAndBranchesTogetherBeforeAlignedLoops(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        const string head = "method:pair:BB1", exit = "method:pair:BB2";
+        string variant = shape["PreLoop".Length..];
+        var a = new M68kAssembler();
+        EmitSequence(a, "20807401"); // Write input to $3040 and seed D2.
+        if (variant == "Literal")
+            EmitSequence(a, "327C30402811"); // MOVEA.W #$3040,A1 / MOVE.L (A1),D4
+        else if (variant == "Both")
+            EmitSequence(a, "327C30402611327C30442811");
+        else if (variant is "Copy" or "Live")
+            EmitSequence(a, "2239000030403801"); // MOVE.L $3040.L,D1 / MOVE.W D1,D4
+        else
+            EmitSequence(a, "283900003040");
+        EmitSequence(a, "02440003"); // ANDI.W #3,D4
+        if (variant == "Taken") a.EmitWord(0x7600);
+        else a.EmitWord(0x5344); // SUBQ.W #1,D4
+        if (variant == "Export") a.Mark("public:guard");
+        if (variant == "Return") a.MarkReturnAddress("generated:unwind_site:1");
+        if (variant == "Effects")
+            a.SetInstructionEffects(a.Offset, new(0, 0, 0, 0, M68kConditionCodeSet.Carry,
+                M68kConditionCodeSet.None, M68kMemorySet.None, M68kMemorySet.None, 0, false, false));
+        a.EmitBranch(variant == "Taken" ? M68kCondition.True : M68kCondition.CarrySet,
+            exit, preferFastFallthrough: variant == "Fast");
+        if (variant is "Copy" or "Live" or "Both") a.EmitWord(0x5282);
+        a.Mark(head);
+        if (target == M68kCpuTarget.M68020) a.RequestLongAlignment(head);
+        a.EmitWord(0x5282);
+        if (variant == "Taken")
+        {
+            a.EmitWord(0xD682); // ADD.L D2,D3
+            a.Mark(exit);
+        }
+        a.EmitDbra(4, head);
+        if (variant == "TooFar")
+        {
+            for (int j = 0; j < 16; j++)
+            {
+                a.EmitWord(0x2142);
+                a.EmitWord((ushort)(4 + 8 * j));
+            }
+        }
+        if (variant != "Taken") a.Mark(exit);
+        bool literal = target == M68kCpuTarget.M68020 && variant is "Effects" or "Fast" or "TooFar";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, variant == "Copy",
+            M68kConditionCodeSet.All, 31, deadBase: variant is "Literal" or "Both",
+            keepLiteral: literal, deadData: 16);
+        if (variant == "Live") Assert.Contains("3801", Convert.ToHexString(code));
+    }
 }

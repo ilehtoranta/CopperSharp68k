@@ -171,7 +171,7 @@ public sealed class M68kRowLoopTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [CpuBudget(36, 5344, 40, 2326, 36, 391, 36, 391, nameof(RowLoopFixture.Q15))]
+    [CpuBudget(36, 5344, 36, 2324, 36, 391, 36, 391, nameof(RowLoopFixture.Q15))]
     [CpuBudget(30, 5320, 32, 2320, 30, 389, 30, 389, nameof(RowLoopFixture.Q15Fixed))]
     public void Q15WordStores(M68kCpuTarget cpuTarget, M68kCpuModel model, int maxBytes, int maxCycles,
         string entry)

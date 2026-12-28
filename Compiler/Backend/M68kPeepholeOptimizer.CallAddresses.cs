@@ -27,6 +27,72 @@ internal sealed partial class M68kPeepholeOptimizer
         return false;
     }
 
+    // Some native argument lists alternate values with the same tag.
+    // Use a dead scratch and preserve the original stack order. When
+    // MOVEM is profitable, the tag has to be the lower register.
+    // The setup load leaves the flags of the last tag push in place.
+    private bool TrySharePushedTag(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 3 >= code.Count || code[i + 1].Opcode != 0x2F3C ||
+            code[i + 3].Opcode != 0x2F3C) return false;
+        uint literal = code[i + 1].ExtensionLong;
+        int n = i, used = 0, highest = 0;
+        for (; n + 1 < code.Count && n - i < 32; n += 2)
+        {
+            var push = code[n];
+            var tag = code[n + 1];
+            if ((push.Opcode & 0xFFF0) != 0x2F00 || (push.Opcode & 15) == 15 ||
+                push.Length != 2 || tag.Opcode != 0x2F3C || tag.Length != 6 ||
+                tag.ExtensionLong != literal || !PlainOperand(push) || !PlainOperand(tag)) break;
+            int value = push.Opcode & 15;
+            used |= 1 << value;
+            highest = Math.Max(highest, value);
+        }
+        if (n - i < 4 || !flow.TryGetFacts(code[n - 1].Offset, out var endFacts)) return false;
+        // A data value in D0 can join the preceding pair as a
+        // slower three-register MOVEM on the 020. For a run of
+        // data-register values, an address scratch prevents this.
+        int unavailable = used | endFacts.LiveDataAfter | endFacts.LiveAddressAfter << 8;
+        int reg;
+        if ((unavailable & 1) == 0) reg = 0;
+        else if ((unavailable & 2) == 0 && (_cpu != M68kCpuTarget.M68020 || (used & 1) == 0)) reg = 1;
+        else if (_cpu == M68kCpuTarget.M68020 && highest < 8 && (unavailable & 0x300) != 0x300)
+            reg = (unavailable & 0x100) == 0 ? 8 : 9;
+        else return false;
+
+        int start = code[i].Offset, end = code[n - 1].Offset + 6;
+        int size = 6 + (n - i) * 2;
+        if (RisksLoopPadding(end, end - start - size) ||
+            !CanRewriteRegisterWindow(code, i, n - 1, flow) ||
+            !CanFoldAcrossUnreferencedIlLabels(start, end, allowUnreferencedMarkers: true)) return false;
+        // The extra load must replace at least one instruction on
+        // the 040 and 060. On the 020 a pair of pushes costs less than
+        // a two-register MOVEM, even when both encodings fit.
+        if (_cpu is M68kCpuTarget.M68040 or M68kCpuTarget.M68060 && highest < reg) return false;
+        MoveLabelsToOffset(start + 1, end, start);
+        _buffer.WriteWord(start, (reg < 8 ? 0x203C : 0x207C) | (reg & 7) << 9);
+        _buffer.WriteWord(start + 2, (ushort)(literal >> 16));
+        _buffer.WriteWord(start + 4, (ushort)literal);
+        int pos = start + 6;
+        for (int j = i; j < n; j += 2, pos += 4)
+        {
+            int value = code[j].Opcode & 15;
+            if (_cpu == M68kCpuTarget.M68020 || value < reg)
+            {
+                _buffer.WriteWord(pos, 0x2F00 | value);
+                _buffer.WriteWord(pos + 2, 0x2F00 | reg);
+            }
+            else
+            {
+                _buffer.WriteWord(pos, 0x48E7);
+                _buffer.WriteWord(pos + 2, 0x8000 >> reg | 0x8000 >> value);
+            }
+        }
+        _buffer.RemoveBytes(pos, end - pos);
+        return true;
+    }
+
     // An SP-relative buffer can be written through SP directly. Follow
     // both sides of each join and loop edge, including the path after a
     // call which re-establishes the base. The live range must contain

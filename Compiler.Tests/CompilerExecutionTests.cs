@@ -11468,10 +11468,13 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[MemberData(nameof(CpuTargets))]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 1996, 124, 13, 0, 0, 3770)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 1972, 124, 13, 0, 0, 808)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 1976, 124, 13, 0, 0, 262)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 1976, 124, 13, 0, 0, 262)]
 	public void MuiTaskListExecutesInitialListTagVector(
-		M68kCpuTarget target,
-		M68kCpuModel model)
+		M68kCpuTarget target, M68kCpuModel model, int bytes, int saved, int spills, int reloads, int frame,
+		long cycles)
 	{
 		const uint execBase = 0x0000_3000;
 		const uint intuitionBase = 0x0000_3400;
@@ -11539,14 +11542,39 @@ public sealed partial class CompilerExecutionTests
 				Assert.Equal(global::Amiga.MUI.Tag.Done, bus.ReadLong(tags + 24));
 				Assert.NotEqual(hook, bus.ReadLong(tags + 24));
 			}
+			if (newObjects == 4)
+			{
+				Assert.Equal(global::Amiga.MUI.Group.Name, ReadCString(bus, state.A[0]));
+				uint[] children = [0x6200, 0x6A00, 0x6B00];
+				for (uint i = 0; i < children.Length; i++)
+				{
+					Assert.Equal(global::Amiga.MUI.Group.Child, bus.ReadLong(tags + 8 * i));
+					Assert.Equal(children[i], bus.ReadLong(tags + 8 * i + 4));
+				}
+				Assert.Equal(global::Amiga.MUI.Tag.Done, bus.ReadLong(tags + 24));
+			}
 			state.D[0] = 0x0000_6100u + checked((uint)newObjects++ * 0x100u);
 		});
-		bus.RegisterGateway(intuitionBase - 636, state => state.D[0] = 0);
+		bus.RegisterGateway(intuitionBase - 636, state =>
+		{
+			Assert.Equal(nativeClass, state.A[0]);
+			Assert.Equal(0u, state.A[1]);
+			var tags = state.A[2];
+			Assert.Equal(global::Amiga.MUI.Application.Author, bus.ReadLong(tags));
+			Assert.Equal("CopperSharp68k", ReadCString(bus, bus.ReadLong(tags + 4)));
+			Assert.Equal(global::Amiga.MUI.Application.Window, bus.ReadLong(tags + 40));
+			Assert.Equal(0x6600u, bus.ReadLong(tags + 44));
+			Assert.Equal(global::Amiga.MUI.Tag.Done, bus.ReadLong(tags + 48));
+			state.D[0] = 0;
+		});
 
-		Assert.Equal(20u, Execute(bus, model, HunkLoadAddress + result.EntryPoint));
+		M68kBudgetChecks.AssertAllocation(result, saved, spills, frame, reloads);
+		Assert.InRange(result.Code.Length, 1, bytes);
+		Assert.Equal(20u, Execute(bus, model, HunkLoadAddress + result.EntryPoint,
+			afterReturn: state => Assert.InRange(state.Cycles, 1, cycles)));
 		Assert.Equal(3, allocation);
 		Assert.Equal(3, frees);
-		Assert.True(newObjects >= 6);
+		Assert.Equal(6, newObjects);
 		Assert.Equal(
 			[global::Amiga.MUIMaster.Name, global::Amiga.Intuition.Name],
 			opened);
@@ -11599,10 +11627,10 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 862, 92, 1, 0, 0, 2802)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 846, 92, 1, 0, 0, 619)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 846, 92, 1, 0, 0, 202)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 846, 92, 1, 0, 0, 202)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 860, 92, 1, 0, 0, 2798)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 836, 92, 1, 0, 0, 601)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 844, 92, 1, 0, 0, 202)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 844, 92, 1, 0, 0, 202)]
 	public void MuiSunflowerExecutesExactVectorsAndOwnsMuiLibrary(
 		M68kCpuTarget target, M68kCpuModel model, int bytes, int saved, int spills, int reloads, int frame,
 		long cycles)
@@ -12213,7 +12241,7 @@ public sealed partial class CompilerExecutionTests
 
 	[Theory]
 	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 848, 76, 0, 0, 0, 1234, 1714, 3182)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 800, 76, 0, 0, 0, 277, 388, 761)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 800, 76, 0, 0, 0, 274, 385, 758)]
 	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 798, 76, 0, 0, 0, 97, 136, 323)]
 	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 798, 76, 0, 0, 0, 97, 136, 323)]
 	public void FileStatsExecutesRealReportAndForwardsEveryPrintfArgument(
@@ -19804,7 +19832,7 @@ public sealed partial class CompilerExecutionTests
 
 	[Theory]
 	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3726, 296, 50802)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3756, 296, 11579)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3756, 296, 11567)]
 	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 3712, 296, 4045)]
 	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 3712, 296, 4045)]
 	public void PortableConsoleInt64OutputUsesPackedLaneFormatting(

@@ -29,7 +29,7 @@ public sealed class M68kRuntimeRowTests(ITestOutputHelper output)
     [CpuBudget(70, 1876, 74, 689, 72, 180, 72, 180, nameof(RuntimeRowFixture.Pitched), 2, false)]
     [CpuBudget(66, 1860, 66, 685, 66, 179, 66, 179, nameof(RuntimeRowFixture.Advance), 1)]
     [CpuBudget(48, 1744, 50, 557, 48, 166, 48, 166, nameof(RuntimeRowFixture.RowFill), 4)]
-    [CpuBudget(48, 1872, 54, 623, 48, 166, 48, 166, nameof(RuntimeRowFixture.RowSum), 4)]
+    [CpuBudget(48, 1872, 50, 621, 48, 166, 48, 166, nameof(RuntimeRowFixture.RowSum), 4)]
     [CpuBudget(26, 1484, 30, 532, 26, 136, 26, 136, nameof(RuntimeRowFixture.Sum), 2)]
     [CpuBudget(30, 1492, 34, 534, 30, 136, 30, 136, nameof(RuntimeRowFixture.Subtract), 2)]
     [CpuBudget(18, 1460, 18, 523, 18, 133, 18, 133, nameof(RuntimeRowFixture.FixedSum), 2)]

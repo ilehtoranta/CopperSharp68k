@@ -501,7 +501,82 @@ internal sealed partial class M68kPeepholeOptimizer
         if (_cpu == M68kCpuTarget.M68020)
             for (int i = 0; i + 1 < code.Count; i++)
                 if (TryKeepAlignedAbsoluteRead(code, i, flow)) return true;
+        if (_cpu == M68kCpuTarget.M68020)
+            for (int i = 0; i + 2 < code.Count; i++)
+                if (TryPairLoopAddress(code, i, flow)) return true;
         return false;
+    }
+
+    // Two short forms preserve longword alignment as a pair. Prefer a
+    // redundant register copy. Otherwise look for a short exit over
+    // the same aligned loop.
+    private bool TryPairLoopAddress(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var load = code[i];
+        if (!RisksLoopPadding(load.Offset + load.Length, 2)) return false;
+        bool absolute = load.Length == 6 && (load.Opcode & 0xF1FF) is 0x2039 or 0x2079 &&
+            IsSignedWord(load.ExtensionLong) && PlainOperand(load) &&
+            CanFoldAcrossUnreferencedIlLabels(load.Offset, load.Offset + 6) &&
+            !_assembler.HasReturnAddressInRange(load.Offset + 1, load.Offset + 6) &&
+            !_assembler.HasRequestedAlignmentInRange(load.Offset + 1, load.Offset + 6);
+        bool literal = !absolute && load.Length == 4 && CanFoldShortAddressLoad(code, i, flow, afterLoops: true) &&
+            !_assembler.HasRequestedAlignmentInRange(load.Offset + 1, load.Offset + 6);
+        if (literal && i + 3 < code.Count && code[i + 2].Offset == load.Offset + 6 &&
+            code[i + 2].Length == 4 && CanFoldShortAddressLoad(code, i + 2, flow, afterLoops: true) &&
+            !_assembler.HasRequestedAlignmentInRange(load.Offset + 6, load.Offset + 12))
+        {
+            ApplyShortAddressLoad(code[i + 2], code[i + 3]);
+            ApplyShortAddressLoad(load, code[i + 1]);
+            return true;
+        }
+        int replacement = 0;
+        bool copy = !literal && CanRetargetNarrowCopy(code, i, flow, out replacement);
+        if (!absolute && !copy && !literal) return false;
+        if ((!absolute || !copy) && !TryShortenAlignedGuard(code, i + (absolute ? 1 : 2), load.Offset))
+            return false;
+        if (copy) ApplyRetargetedCopy(load, code[i + 1], replacement);
+        if (absolute)
+        {
+            _buffer.WriteWord(load.Offset, (copy ? replacement : load.Opcode) & ~1);
+            _buffer.WriteWord(load.Offset + 2, (ushort)load.ExtensionLong);
+            _buffer.RemoveBytes(load.Offset + 4, 2);
+        }
+        if (literal) ApplyShortAddressLoad(load, code[i + 1]);
+        return true;
+    }
+
+    // The branch and the earlier load each lose one word. Leave room
+    // for a padding word at every possible instruction in the span.
+    private bool TryShortenAlignedGuard(IReadOnlyList<M68kEmittedInstruction> code, int first, int start)
+    {
+        int p = first;
+        for (; p < code.Count; p++)
+        {
+            if (p >= first + 8) return false;
+            var op = code[p];
+            if (op.Offset != code[p - 1].Offset + code[p - 1].Length ||
+                !op.IsDecoded || HasInternalLabel(op) || _assembler.TryGetInstructionEffects(op.Offset, out _))
+                return false;
+            if (op.Kind != M68kInstructionKind.Normal) break;
+        }
+        if (p >= code.Count) return false;
+        var guard = code[p];
+        int at = guard.Offset;
+        if (guard.Kind is not (M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch) ||
+            guard.Length != 4 || (guard.Opcode & 0xF0FF) != 0x6000 ||
+            !TryGetBranch(at, out var branch) || !branch.CanRelaxToShort || branch.PreferFastFallthrough ||
+            guard.TargetOffset is not int exit || exit - at is < 6 or > 64 ||
+            !TryGetInstructionIndex(code, exit, out _) ||
+            !_assembler.HasRequestedAlignmentInRange(at + 4, exit + 1) ||
+            guard.Kind == M68kInstructionKind.UnconditionalBranch &&
+                ((exit & 2) != 0 || _assembler.HasAlignmentPaddingAt(exit)) ||
+            _assembler.HasRequestedAlignmentInRange(start + 1, at + 4) ||
+            _assembler.HasReturnAddressInRange(at + 1, at + 4) ||
+            !CanFoldAcrossUnreferencedIlLabels(at, at + 4)) return false;
+        _buffer.WriteWord(at, guard.Opcode | 2);
+        _buffer.RemoveBytes(at + 2, 2);
+        return true;
     }
 
     // When the short form would introduce a NOP before a 68020 loop,

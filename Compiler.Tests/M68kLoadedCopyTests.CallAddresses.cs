@@ -500,4 +500,64 @@ public sealed partial class M68kLoadedCopyTests
             deadBase: variant != "Live", keepLiteral: !fold);
         if (fold) Assert.Contains(variant == "Clear" ? "42B73804" : "1F803804", Convert.ToHexString(code));
     }
+
+    [Theory]
+    [CpuBudget(22, 88, 22, 18, 22, 7, 22, 7, "PushTagTwo")]
+    [CpuBudget(26, 112, 26, 22, 26, 8, 26, 8, "PushTagThree")]
+    [CpuBudget(30, 136, 30, 26, 30, 9, 30, 9, "PushTagFour")]
+    [CpuBudget(22, 88, 22, 18, 22, 7, 22, 7, "PushTagSecond")]
+    [CpuBudget(22, 88, 22, 18, 22, 7, 22, 7, "PushTagAddress")]
+    [CpuBudget(22, 88, 22, 18, 22, 7, 22, 7, "PushTagFlags")]
+    [CpuBudget(24, 92, 24, 19, 24, 8, 24, 8, "PushTagPressure")]
+    [CpuBudget(24, 92, 24, 19, 24, 8, 24, 8, "PushTagMixed")]
+    [CpuBudget(24, 92, 24, 19, 24, 8, 24, 8, "PushTagEntry")]
+    [CpuBudget(24, 92, 24, 19, 24, 8, 24, 8, "PushTagOverride")]
+    [CpuBudget(24, 92, 24, 19, 24, 8, 24, 8, "PushTagInside")]
+    [CpuBudget(24, 92, 24, 19, 24, 8, 24, 8, "PushTagWrong")]
+    [CpuBudget(24, 92, 24, 19, 24, 8, 24, 8, "PushTagLow")]
+    [CpuBudget(22, 88, 22, 18, 22, 8, 22, 8, "PushTagBottom")]
+    [CpuBudget(22, 88, 22, 18, 24, 8, 24, 8, "PushTagAllBottom")]
+    [CpuBudget(24, 92, 22, 18, 24, 8, 24, 8, "PushTagMixedData")]
+    public void ReuseTagOnlyForCompatibleStackPairs(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        string variant = shape["PushTag".Length..];
+        bool fold = variant is "Two" or "Three" or "Four" or "Second" or "Address" or "Flags" or "Bottom" ||
+            variant == "AllBottom" && target is M68kCpuTarget.M68000 or M68kCpuTarget.M68020 ||
+            variant == "MixedData" && target == M68kCpuTarget.M68020;
+        var a = new M68kAssembler();
+        EmitSequence(a, "2A0F2E48"); // Run the stack pushes in traced RAM.
+        int count = variant switch { "Three" => 3, "Four" => 4, _ => 2 };
+        for (int i = 0; i < count; i++)
+        {
+            if (i == 1 && variant == "Entry") a.Mark("public:middle");
+            if (i == 1 && variant == "Override")
+                a.SetInstructionEffects(a.Offset, new(8, 0, 128, 128,
+                    M68kConditionCodeSet.None, M68kConditionCodeSet.All,
+                    M68kMemorySet.None, M68kMemorySet.Stack, -4, false, false));
+            int value = i == 0 ? variant switch { "AllBottom" => 0, "MixedData" => 1, _ => 2 } : variant switch
+            {
+                "Address" => 9, "Low" or "Bottom" or "AllBottom" or "MixedData" => 0, "Mixed" => 1, _ => 3
+            };
+            a.EmitWord((ushort)(0x2F00 | value));
+            a.EmitWord(0x2F3C);
+            if (i == 1 && variant == "Inside") a.Mark("public:extension");
+            a.EmitLong(i == 1 && variant == "Wrong" ? 0x804226E7u :
+                variant == "Flags" ? 0x12345678u : 0x804226E6u);
+        }
+        a.EmitWord(0x2E45);
+        int dead = variant switch { "Pressure" => 0, "Second" or "Mixed" or "Bottom" or "AllBottom" => 2, _ => 1 };
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31,
+            deadBase: variant is "Bottom" or "AllBottom" or "MixedData", keepLiteral: !fold, deadData: dead);
+        if (fold)
+        {
+            string hex = Convert.ToHexString(code);
+            if (target == M68kCpuTarget.M68020)
+            {
+                Assert.DoesNotContain("48E7", hex);
+                if (variant is "Bottom" or "AllBottom" or "MixedData") Assert.Contains("227C804226E6", hex);
+            }
+            else if (variant != "AllBottom") Assert.Contains("48E7", hex);
+        }
+    }
 }

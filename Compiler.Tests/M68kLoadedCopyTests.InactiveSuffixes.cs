@@ -25,15 +25,15 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(42, 140, 42, 32, 42, 15, 42, 15, nameof(SuffixFixture.TightenOdd))]
     [CpuBudget(28, 1616, 32, 339, 32, 13, 32, 13, nameof(SuffixFixture.WeightTwo))]
     [CpuBudget(30, 1744, 36, 371, 30, 12, 30, 12, nameof(SuffixFixture.WeightToZero))]
-    [CpuBudget(30, 976, 50, 249, 38, 16, 38, 16, nameof(SuffixFixture.WeightShort))]
+    [CpuBudget(30, 976, 46, 245, 38, 16, 38, 16, nameof(SuffixFixture.WeightShort))]
     [CpuBudget(28, 1616, 32, 339, 28, 200, 28, 200, nameof(SuffixFixture.OddStride))]
     [CpuBudget(32, 1936, 36, 403, 32, 264, 32, 264, nameof(SuffixFixture.Nonlinear))]
     [CpuBudget(34, 2256, 40, 499, 36, 232, 36, 232, nameof(SuffixFixture.ReadStride))]
     [CpuBudget(34, 2450, 38, 499, 34, 264, 34, 264, nameof(SuffixFixture.ThresholdRead))]
     [CpuBudget(24, 88, 24, 18, 24, 8, 24, 8, nameof(SuffixFixture.ExtraReturn))]
     [CpuBudget(40, 2388, 46, 564, 42, 233, 42, 233, nameof(SuffixFixture.ReadAfter))]
-    [CpuBudget(40, 2078, 50, 409, 40, 266, 40, 266, nameof(SuffixFixture.OnSkip))]
-    [CpuBudget(40, 2208, 50, 474, 40, 299, 40, 299, nameof(SuffixFixture.StepHasInput))]
+    [CpuBudget(40, 2078, 46, 405, 40, 266, 40, 266, nameof(SuffixFixture.OnSkip))]
+    [CpuBudget(40, 2208, 46, 470, 40, 299, 40, 299, nameof(SuffixFixture.StepHasInput))]
     public void CompiledInactiveSuffixes(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string name)
     {
         var image = AmigaM68kCompiler.Compile(new()

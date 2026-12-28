@@ -1037,6 +1037,36 @@ save four fewer register bytes per target and keep zero spills.
 | 68040 | 4,180 / 1,481 → 4,172 / 1,470 | 1,818 / 554 → 1,812 / 547 | 1,034 / 2,189 → 1,008 / 2,173 |
 | 68060 | 4,180 / 1,481 → 4,172 / 1,470 | 1,818 / 554 → 1,812 / 547 | 1,034 / 2,189 → 1,008 / 2,173 |
 
+## Repeated stack arguments and aligned loop setup
+
+When a native argument vector repeats one tag, the backend can load it
+once into an unused caller-clobbered register. It checks the entire run
+for alternate entries, explicit instruction effects, alignment and live
+values. On the 68000, 68040 and 68060, an ordered value and tag can share
+one predecrement MOVEM. The tag must be in the lower register. The 68020
+uses separate pushes for a pair because this takes the same space and
+fewer modeled cycles. If D0 carries a value, a free A0 or A1 can hold
+the tag. Neither strategy changes the stack layout or final flags.
+
+The 68020 can shorten two instructions together before a longword-aligned
+loop. It pairs an absolute read with a second short read, a redundant
+register copy or a nearby loop guard. A short branch must still reach
+its target after any pending padding. The paired change saves four bytes
+and preserves the loop alignment. Across 42 compiled loops this removed
+168 bytes and 93 modeled cycles.
+
+Each cell gives code bytes and modeled cycles before and after the
+change. The three-tag case includes setup and return. The application
+tests check the native argument vectors and independently limit register
+saves, spills, reloads and spill-frame bytes.
+
+| CPU | Three tags | MUISunflower | MUITaskList |
+| --- | ---: | ---: | ---: |
+| 68000 | 32 / 124 → 26 / 112 | 862 / 2,802 → 860 / 2,798 | 2,000 / 3,782 → 1,996 / 3,770 |
+| 68020 | 32 / 25 → 26 / 22 | 846 / 619 → 836 / 601 | 1,980 / 815 → 1,972 / 808 |
+| 68040 | 32 / 10 → 26 / 8 | 846 / 202 → 844 / 202 | 1,984 / 264 → 1,976 / 262 |
+| 68060 | 32 / 10 → 26 / 8 | 846 / 202 → 844 / 202 | 1,984 / 264 → 1,976 / 262 |
+
 ## Multiple accumulators, normalized returns and known bits
 
 For a loop with two accumulators feeding a final reduction, the allocator

@@ -689,7 +689,9 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				end++;
 			}
 
-			if (registers.Count < 2)
+			// A pair of register pushes has the same size and costs fewer
+			// modeled cycles on the 68020.
+			if (registers.Count < 2 || _cpu == M68kCpuTarget.M68020 && registers.Count == 2)
 			{
 				continue;
 			}

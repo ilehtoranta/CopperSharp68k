@@ -15,7 +15,7 @@ public sealed class M68kScanTests(ITestOutputHelper output)
 {
     [Theory]
     [CpuBudget(40, 3038, 42, 1043, 42, 397, 42, 397, nameof(ScanFixture.RangeByte), 1, "range")]
-    [CpuBudget(40, 3038, 46, 1045, 42, 397, 42, 397, nameof(ScanFixture.RangeWord), 2, "range")]
+    [CpuBudget(40, 3038, 42, 1043, 42, 397, 42, 397, nameof(ScanFixture.RangeWord), 2, "range")]
     [CpuBudget(48, 3058, 54, 1050, 48, 402, 48, 402, nameof(ScanFixture.RangeSigned), -2, "range")]
     [CpuBudget(44, 3568, 46, 1045, 46, 401, 46, 401, nameof(ScanFixture.RangeLong), 4, "range")]
     [CpuBudget(34, 3014, 38, 1040, 36, 395, 36, 395, nameof(ScanFixture.FixedRange), 1, "range")]
