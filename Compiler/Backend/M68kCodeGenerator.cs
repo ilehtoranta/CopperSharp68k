@@ -1929,6 +1929,7 @@ internal sealed partial class M68kCodeGenerator
 				: null;
 		var ilOptimizations = CilOptimizer.Optimize(method, _module);
 		var internalAbi = GetInternalCallAbi(method);
+		RemoveEmptyBaseCalls(method, machineFunction);
 		M68kCallAbiLowering.FinalizeLogicalCalls(machineFunction);
 		FoldNativeMemoryLogicalOperands(method, machineFunction);
 		SelectLiveBitBranch(method, machineFunction);

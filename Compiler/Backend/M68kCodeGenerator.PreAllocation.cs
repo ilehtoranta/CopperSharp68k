@@ -77,6 +77,31 @@ internal sealed partial class M68kCodeGenerator
 		return true;
 	}
 
+	// Keep the logical base call through module analysis. Constructors
+	// are allocation targets, so exposing an empty body to the inliner
+	// can remove the allocation itself. Only the receiver copy and the
+	// no-op call are redundant when preparing the ABI for allocation.
+	private void RemoveEmptyBaseCalls(CilMethod method, M68kMachineFunction machineFunction)
+	{
+		bool removed = false;
+		foreach (var block in machineFunction.Blocks)
+		{
+			for (int i = block.Instructions.Count - 1; i >= 0; i--)
+			{
+				var op = block.Instructions[i];
+				if (op is not { Operation: M68kMachineOperation.Call, Uses.Length: 1, Definitions.Length: 0,
+						StackVarargsRegister: null, LogicalCall: { ArgumentValueIds.Length: 1,
+							ResultValueIds.Length: 0, ResolvedTargets.Length: 0, RequiresNullCheck: false },
+						SourceInstruction.OpCode: var call } || call != OpCodes.Call ||
+					ResolveAllocatedMachineMethod(method, op) is not { ImportName: "intrinsic:object-ctor", Definition: null })
+					continue;
+				block.Instructions.RemoveAt(i);
+				removed = true;
+			}
+		}
+		if (removed) M68kMachineOptimizer.CleanAfterModuleRewrite(machineFunction);
+	}
+
 	private M68kAllocatedFunction AllocateMethod(
 		CilMethod method, M68kMachineFunction machineFunction, InternalCallAbi internalAbi)
 	{

@@ -23,7 +23,8 @@ public sealed class FinalizerExecutionTests
 		{
 			{ M68kCpuTarget.M68000, M68kCpuModel.M68000 },
 			{ M68kCpuTarget.M68020, M68kCpuModel.M68020 },
-			{ M68kCpuTarget.M68040, M68kCpuModel.M68040 }
+			{ M68kCpuTarget.M68040, M68kCpuModel.M68040 },
+			{ M68kCpuTarget.M68060, M68kCpuModel.M68060 }
 		};
 
 	[Theory]
@@ -65,15 +66,19 @@ public sealed class FinalizerExecutionTests
 		Assert.Equal(0u, execution.Bus.ReadLong(ShutdownSignalAddress));
 	}
 
-	[Fact]
-	public void AllocationFailureReclaimsCompletedFinalizerOnSecondPass() =>
+	[Theory]
+	[MemberData(nameof(CpuTargets))]
+	public void AllocationFailureReclaimsCompletedFinalizerOnSecondPass(
+		M68kCpuTarget target,
+		M68kCpuModel model) =>
 		Assert.Equal(
 			42u,
 			Execute(
 				Compile(
 					"AllocationPressureSecondPassEntry",
+					target,
 					heapSize: 0x30),
-				M68kCpuModel.M68000).Result);
+				model).Result);
 
 	private static M68kCompilationResult Compile(
 		string entry,
