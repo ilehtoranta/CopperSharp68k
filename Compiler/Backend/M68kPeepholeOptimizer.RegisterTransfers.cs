@@ -840,7 +840,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryAdvanceShiftedResult(code, i, flow)) return true;
             if (TryAdvanceScaledOffset(code, i, flow) || TryCountCallArguments(code, i, flow) ||
                 TryCarryStoreAddress(code, i, flow)) return true;
-            if (TrySharePushedTag(code, i, flow) ||
+            if (TryRetainPackedWords(code, i, flow) || TrySharePushedTag(code, i, flow) ||
                 TryInitializeFrameArguments(code, i, flow) || TryRetainStackStore(code, i, flow) ||
                 TryFoldPairedIndexedStores(code, i, flow) ||
                 TryCompareStoredCopy(code, i, flow) || TryForwardGuardedFrameStore(code, i, flow) ||

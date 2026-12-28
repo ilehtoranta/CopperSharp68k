@@ -11379,10 +11379,10 @@ public sealed partial class CompilerExecutionTests
 
 	[Theory]
 	[Trait("Category", "Benchmark")]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 4172, 160, 19160, 1662, 9762, 871)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 4160, 156, 4187, 1499, 2106, 780)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 4116, 156, 1470, 1470, 767, 767)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 4116, 156, 1470, 1470, 767, 767)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 4164, 160, 19136, 1660, 9762, 871)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 4152, 156, 4181, 1497, 2106, 780)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 4108, 156, 1468, 1468, 767, 767)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 4108, 156, 1468, 1468, 767, 767)]
 	public void ConsoleIoInputAndEofPathsHavePinnedCosts(M68kCpuTarget target, M68kCpuModel model,
 		int bytes, int saved, long inputCycles, int inputInstructions, long eofCycles, int eofInstructions)
 	{
@@ -19765,10 +19765,10 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3036, 164, 19622)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3020, 160, 4129)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 2968, 160, 1213)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 2968, 160, 1213)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3028, 164, 18998)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3012, 160, 3973)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 2960, 160, 1161)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 2960, 160, 1161)]
 	public void PortableConsoleIntegerOutputReusesFormattingAndCachedResources(
 		M68kCpuTarget target,
 		M68kCpuModel model,
@@ -19831,10 +19831,10 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3684, 296, 50670)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3716, 296, 11535)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 3670, 296, 4045)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 3670, 296, 4045)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3668, 296, 48510)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3700, 296, 10995)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 3654, 296, 3865)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 3654, 296, 3865)]
 	public void PortableConsoleInt64OutputUsesPackedLaneFormatting(
 		M68kCpuTarget target,
 		M68kCpuModel model,

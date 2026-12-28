@@ -271,6 +271,8 @@ internal sealed partial class M68kCodeGenerator
 		{
 			_assembler.RequestLongAlignment(AllocatedBlockLabel(method, header));
 		}
+		var frameWords = SeparateFrameWords(method, allocated.Function);
+		(int Argument, int Start, int End)? priorStore = null;
 		Dictionary<int, (M68kRegister Register, string Label)>? incomingAddresses = null;
 		for (var blockIndex = 0; blockIndex < layoutBlocks.Length; blockIndex++)
 		{
@@ -388,6 +390,7 @@ internal sealed partial class M68kCodeGenerator
 				_allocatedFrameAddressesEmitted.Clear();
 				_allocatedStaticAddressEmitted = null;
 				if (IsEmittingVolatileAccess) EmitVolatileSynchronization();
+				int wordStart = _assembler.Offset;
 				EmitAllocatedInstruction(
 					method,
 					abi,
@@ -397,6 +400,13 @@ internal sealed partial class M68kCodeGenerator
 					savedBytes,
 					nextBlockId);
 				if (IsEmittingVolatileAccess) EmitVolatileSynchronization();
+				if (frameWords != null && frameWords.TryGetValue(instruction.Id, out int parameter))
+				{
+					if (instruction.Operation == M68kMachineOperation.Store)
+						priorStore = (parameter, wordStart, _assembler.Offset);
+					else if (priorStore is { } store && store.End == wordStart && store.Argument != parameter)
+						_assembler.RecordSeparateFrameWords(store.Start, wordStart);
+				}
 				_allocatedKnownNonNullValues.UnionWith(nonNullTransfers[instruction.Id]);
 				PropagateAllocatedNonNullCopy(
 					instruction,

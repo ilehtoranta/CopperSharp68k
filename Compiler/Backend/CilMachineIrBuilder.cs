@@ -432,6 +432,10 @@ internal static class CilMachineIrBuilder
 					M68kMachineValueWidth.Long,
 					M68kRegisterSet.From(M68kRegister.D0),
 					precoloredRegister: M68kRegister.D0);
+				// The folded push no longer uses the SSA value. Preserve its
+				// parameter identity for direct-call frame provenance.
+				if (argumentValues[argumentIndex] is int incoming && function.Values[incoming].Kind == CilStackValueKind.ManagedPointer)
+					(function.ForwardedByrefArguments ??= [])[incoming] = argumentIndex;
 				block.Instructions[index] = push with
 				{
 					Operation = M68kMachineOperation.IncomingArgumentPush,

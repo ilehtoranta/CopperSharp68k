@@ -220,4 +220,66 @@ internal sealed partial class M68kPeepholeOptimizer
         _buffer.RemoveBytes(tail, end - tail);
         return true;
     }
+
+    // Each lane replaces its low byte with the byte from the next
+    // word, rotates it into place and writes back. Alternate the two
+    // registers across a pair of lanes to retain both incoming words.
+    private bool TryRetainPackedWords(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        if (i + 7 >= code.Count || (code[i].Opcode & 0xF1F8) != 0x2010) return false;
+        int high = code[i].Opcode >> 9 & 7, low = code[i + 1].Opcode >> 9 & 7;
+        if (high == low) return false;
+        int incoming = code[i].Opcode & 7;
+        if (incoming >= 7) return false;
+        int insert = 0x1000 | low << 9 | high, rotate = 0xE098 | low;
+        if (code[i + 1].Opcode != insert || code[i + 2].Opcode != rotate ||
+            (code[i + 3].Opcode & 0xF1FF) != (0x2080 | low) ||
+            code[i + 4].Opcode != (0x2010 | low << 9 | incoming) ||
+            !_assembler.SeparateFrameWords(code[i + 3], code[i + 4])) return false;
+
+        // A final register byte can go into the retained word directly.
+        if ((code[i + 5].Opcode & 0xFFF8) == (0x1000 | low << 9) &&
+            code[i + 6].Opcode == rotate && code[i + 7].Opcode == (0x2080 | incoming << 9 | low))
+        {
+            int from = code[i + 5].Opcode & 7;
+            int at = code[i + 4].Offset, after = code[i + 7].Offset + 2;
+            if (from == low || after != at + 8 || !flow.TryGetFacts(code[i + 7].Offset, out var store) ||
+                (store.LiveDataAfter & (1 << high | 1 << low)) != 0 ||
+                RisksLoopPadding(after, 2) ||
+                !CanRewriteRegisterWindow(code, i, i + 7, flow) ||
+                !CanFoldAcrossUnreferencedIlLabels(at, after, allowUnreferencedMarkers: true)) return false;
+            MoveLabelsToOffset(at + 1, after, at);
+            _buffer.WriteWord(at, 0x1000 | high << 9 | from);
+            _buffer.WriteWord(at + 2, 0xE098 | high);
+            _buffer.WriteWord(at + 4, 0x2080 | incoming << 9 | high);
+            _buffer.RemoveBytes(at + 6, 2);
+            return true;
+        }
+
+        int next = code[i + 5].Opcode & 7;
+        if (i + 9 >= code.Count || next >= 7 || incoming == next ||
+            code[i + 5].Opcode != (0x2010 | high << 9 | next) ||
+            code[i + 6].Opcode != insert || code[i + 7].Opcode != rotate ||
+            code[i + 8].Opcode != (0x2080 | incoming << 9 | low) ||
+            code[i + 9].Opcode != (0x2010 | low << 9 | next)) return false;
+
+        var reload = code[i + 9];
+        int start = code[i + 4].Offset, end = reload.Offset + 2;
+        if (end != start + 12 ||
+            !_assembler.SeparateFrameWords(code[i + 8], reload) ||
+            !flow.TryGetFacts(reload.Offset, out var output) ||
+            (output.LiveDataAfter & (1 << high)) != 0 ||
+            (output.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
+            !CanRewriteRegisterWindow(code, i, i + 9, flow) ||
+            !CanFoldAcrossUnreferencedIlLabels(start, end, allowUnreferencedMarkers: true)) return false;
+
+        MoveLabelsToOffset(start + 1, end, start);
+        _buffer.WriteWord(start, 0x2010 | low << 9 | next);
+        _buffer.WriteWord(start + 2, 0x1000 | high << 9 | low);
+        _buffer.WriteWord(start + 4, 0xE098 | high);
+        _buffer.WriteWord(start + 6, 0x2080 | incoming << 9 | high);
+        _buffer.RemoveBytes(start + 8, 4);
+        return true;
+    }
 }

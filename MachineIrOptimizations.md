@@ -1103,6 +1103,31 @@ steady in all 36 builds.
 | 68040 | 21,448 → 21,036 | 25,720 → 24,372 | 950 → 743 | 262 → 262 |
 | 68060 | 21,448 → 21,036 | 25,720 → 24,372 | 950 → 743 | 262 → 262 |
 
+## Keeping packed words in registers
+
+A packed byte shift can load the same longword twice, once for its
+incoming byte and once to shift the rest. The compiler traces each ref
+or out argument to an ordinary reference-free stack local at every
+direct call. A wrapper can forward that proof from its callers, including
+an incoming argument passed straight on the stack. A repeated argument,
+an unknown address, an external entry or an unresolved cycle prevents
+the optimization. The independent field-alignment check still tracks the
+minimum known extent of each argument separately.
+
+The emitter identifies adjacent nonvolatile stores and reloads through
+different proven parameters. The late optimizer checks the instruction
+boundaries and address registers after displacement folding. It alternates
+the existing data registers across a pair of shifts or feeds a final
+incoming byte directly into a retained word. All stores stay in order.
+An alternate entry, a live scratch register or an observable change in
+flags prevents the rewrite.
+
+The four-word test saves six bytes on each CPU. Seven iterations save
+252 modeled cycles on the 68000, 63 on the 68020 and 21 on the 68040
+and 68060. The 64-bit console output test saves 16 bytes and 2160,
+540, 180 and 180 modeled cycles respectively. The tests cap code size,
+modeled cycles and saved bytes per CPU and require zero spills.
+
 ## Multiple accumulators, normalized returns and known bits
 
 For a loop with two accumulators feeding a final reduction, the allocator

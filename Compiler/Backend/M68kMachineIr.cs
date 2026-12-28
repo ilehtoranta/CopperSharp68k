@@ -610,6 +610,8 @@ internal sealed class M68kMachineFunction
 
 	public Dictionary<int, M68kManagedByrefType> ManagedByrefTypes { get; } = new();
 
+	internal Dictionary<int, int>? ForwardedByrefArguments { get; set; }
+
 	public List<M68kMachineBlock> Blocks { get; } = new();
 
 	public List<M68kMachineExceptionRegion> ExceptionRegions { get; } = new();

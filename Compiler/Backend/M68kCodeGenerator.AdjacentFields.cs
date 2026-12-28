@@ -15,11 +15,10 @@ internal sealed partial class M68kCodeGenerator
 	// longword transfer. Never infer contiguity from declaration order.
 	private void MergeAdjacentFrameFields(IReadOnlyList<CilMethod> methods,
 		IReadOnlyDictionary<CilMethodIdentity, M68kMachineFunction> functions,
-		IReadOnlySet<CilMethodIdentity> roots)
+		IReadOnlyDictionary<CilMethodIdentity, Dictionary<int, int>> aligned)
 	{
 		if (_usesExceptionRuntime || _request.ExceptionMode != M68kExceptionMode.Yolo ||
 			_memoryManagement != M68kMemoryManagement.None) return;
-		var aligned = AlignedFrameArguments(methods, functions, roots);
 		foreach (var method in methods)
 		{
 			aligned.TryGetValue(method.Identity, out var arguments);
