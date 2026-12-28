@@ -11379,10 +11379,10 @@ public sealed partial class CompilerExecutionTests
 
 	[Theory]
 	[Trait("Category", "Benchmark")]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 4164, 160, 19136, 1660, 9762, 871)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 4152, 156, 4181, 1497, 2106, 780)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 4108, 156, 1468, 1468, 767, 767)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 4108, 156, 1468, 1468, 767, 767)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 4120, 160, 19040, 1652, 9714, 867)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 4100, 156, 4166, 1489, 2097, 776)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 4064, 156, 1460, 1460, 763, 763)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 4064, 156, 1460, 1460, 763, 763)]
 	public void ConsoleIoInputAndEofPathsHavePinnedCosts(M68kCpuTarget target, M68kCpuModel model,
 		int bytes, int saved, long inputCycles, int inputInstructions, long eofCycles, int eofInstructions)
 	{
@@ -12241,7 +12241,7 @@ public sealed partial class CompilerExecutionTests
 
 	[Theory]
 	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 812, 76, 0, 0, 0, 1202, 1678, 3126)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 766, 76, 0, 0, 0, 266, 376, 744)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 760, 76, 0, 0, 0, 266, 375, 740)]
 	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 762, 76, 0, 0, 0, 97, 136, 323)]
 	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 762, 76, 0, 0, 0, 97, 136, 323)]
 	public void FileStatsExecutesRealReportAndForwardsEveryPrintfArgument(
@@ -19765,10 +19765,10 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3028, 164, 18998)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3012, 160, 3973)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 2960, 160, 1161)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 2960, 160, 1161)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 2978, 164, 18966)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 2938, 160, 3967)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 2910, 160, 1159)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 2910, 160, 1159)]
 	public void PortableConsoleIntegerOutputReusesFormattingAndCachedResources(
 		M68kCpuTarget target,
 		M68kCpuModel model,
@@ -19831,10 +19831,10 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3668, 296, 48510)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3700, 296, 10995)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 3654, 296, 3865)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 3654, 296, 3865)]
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, 3596, 248, 48238)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, 3634, 248, 10942)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, 3590, 248, 3847)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, 3590, 248, 3847)]
 	public void PortableConsoleInt64OutputUsesPackedLaneFormatting(
 		M68kCpuTarget target,
 		M68kCpuModel model,
@@ -19848,6 +19848,18 @@ public sealed partial class CompilerExecutionTests
 			target,
 			M68kOutputFormat.Hunk,
 			"CopperSharp.Compiler.Tests.CompilerFixtures::PortableConsoleInt64Entry");
+		// The four signed/unsigned Write and WriteLine overloads keep
+		// distinct descriptors but restore the same nonempty register set.
+		uint Field(int at) => BinaryPrimitives.ReadUInt32BigEndian(result.Code.AsSpan(at, 4));
+		var restores = result.Relocations.Where(r => r.Target.StartsWith(
+			"runtime:method-unwind-restore:", StringComparison.Ordinal)).GroupBy(r => Field(r.Offset)).ToArray();
+		Assert.Contains(restores, group => Field(group.First().Offset - 4) != 0 &&
+			group.Select(r => r.Target).Distinct().Count() >= 4);
+		foreach (var group in restores)
+		{
+			var saved = Assert.Single(group.Select(r => Field(r.Offset - 4)).Distinct());
+			if (saved != 0) Assert.Single(group.Select(r => Field(r.Offset - 8)).Distinct());
+		}
 		M68kBudgetChecks.AssertAllocation(result, savedBytes: savedBytes);
 		Assert.InRange(result.Code.Length, 1, maxBytes);
 		var bus = CreateHunkBus(result);

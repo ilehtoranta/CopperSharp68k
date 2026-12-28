@@ -28,6 +28,7 @@ internal static class M68kArgumentHomeOptimizer
 			}
 			var accesses = function.Blocks.SelectMany(static block => block.Instructions)
 				.Where(instruction =>
+					instruction.PushedFrameAddress == (true, home.Index) ||
 					instruction.ArgumentIndex == home.Index && instruction.Operation is
 						(M68kMachineOperation.ArgumentLoad or
 						 M68kMachineOperation.ArgumentStore or

@@ -878,7 +878,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(32, 240, 32, 63, 32, 29, 32, 29, "PadSelectBoth")]
     [CpuBudget(32, 240, 32, 69, 32, 29, 32, 29, "PadSelectExport")]
     [CpuBudget(32, 240, 32, 69, 32, 29, 32, 29, "PadSelectReturn")]
-    [CpuBudget(36, 264, 36, 75, 36, 32, 36, 32, "PadSelectExit")]
+    [CpuBudget(36, 264, 32, 72, 36, 32, 36, 32, "PadSelectExit")]
     public void MovePaddingOnlyWithPrivateSelectorTargets(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape)
     {
@@ -893,7 +893,7 @@ public sealed partial class M68kLoadedCopyTests
         a.Mark(join);
         if (shape == "PadSelectExport") a.Mark("public:alternate");
         if (shape == "PadSelectReturn") a.MarkReturnAddress("generated:unwind_site:1");
-        // A branch across the header alignment stays word-sized.
+        // Both branches across the header can shorten without moving the padding.
         if (shape == "PadSelectExit") a.EmitWord(0x2800);
         a.EmitWord(0x5280);
         a.Mark(head);
@@ -903,7 +903,10 @@ public sealed partial class M68kLoadedCopyTests
         a.EmitDbra(1, body);
         bool moved = target == M68kCpuTarget.M68020 && shape == "PadSelectBoth";
         var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
-            M68kConditionCodeSet.All, 31, sameSize: moved, keepLiteral: !moved);
+            M68kConditionCodeSet.All, 31, sameSize: moved, keepLiteral: !moved &&
+                !(target == M68kCpuTarget.M68020 && shape == "PadSelectExit"));
+        if (target == M68kCpuTarget.M68020 && shape == "PadSelectExit")
+            Assert.Equal("720376006014343038000C4201006508743F280052804E71548351C9FFEA4E75", Convert.ToHexString(code));
         Assert.Equal(0, a.Labels[head] & 3);
         Assert.Equal(0x4E, code[moved ? a.Labels[body] - 2 : a.Labels[head] - 2]);
         Assert.Equal(0x71, code[moved ? a.Labels[body] - 1 : a.Labels[head] - 1]);

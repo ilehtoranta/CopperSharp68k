@@ -17,7 +17,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(16, 68, 16, 15, 16, 8, 16, 8, "HeaderOnce")]
     [CpuBudget(18, 372, 18, 83, 18, 45, 18, 45, "HeaderHeadAlignment")]
     [CpuBudget(24, 438, 24, 100, 24, 52, 24, 52, "HeaderBodyAlignment")]
-    [CpuBudget(26, 438, 26, 100, 26, 52, 26, 52, "HeaderTwoAlignments")]
+    [CpuBudget(26, 438, 24, 100, 26, 52, 26, 52, "HeaderTwoAlignments")]
     [CpuBudget(20, 438, 20, 100, 20, 52, 20, 52, "HeaderNamedHead")]
     [CpuBudget(20, 438, 20, 100, 20, 52, 20, 52, "HeaderNamedBody")]
     [CpuBudget(20, 438, 20, 100, 20, 52, 20, 52, "HeaderInnerEntry")]
@@ -63,7 +63,10 @@ public sealed partial class M68kLoadedCopyTests
         bool rotated = shape is "HeaderShort" or "HeaderNegative" or "HeaderBorrow" or
             "HeaderOnce" or "HeaderHeadAlignment";
         var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
-            M68kConditionCodeSet.All, 31, keepLiteral: !rotated && shape != "HeaderIncoming");
+            M68kConditionCodeSet.All, 31, keepLiteral: !rotated && shape != "HeaderIncoming" &&
+                !(target == M68kCpuTarget.M68020 && shape == "HeaderTwoAlignments"));
+        if (target == M68kCpuTarget.M68020 && shape == "HeaderTwoAlignments")
+            Assert.Equal("74076000000C4E7112C0D880538267061018B58060F24E75", Convert.ToHexString(code));
         if (rotated) Assert.Contains("1018B58012C0D8805382", Convert.ToHexString(code));
         if (shape == "HeaderIncoming") Assert.Contains("6A0812C0D880538267061018B58060F2", Convert.ToHexString(code));
     }

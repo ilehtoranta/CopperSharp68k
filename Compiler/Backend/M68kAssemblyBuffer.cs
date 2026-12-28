@@ -118,7 +118,7 @@ internal sealed class M68kAssemblyBuffer
 	}
 
 	internal void RotateCodeRanges(int start, int middle, int end,
-		Func<int, int> place, Func<string, int, int> placeLabel)
+		Func<int, int> place, Func<string, int, int> placeLabel, Func<string, int, int>? placeAnchor = null)
 	{
 		var first = Bytes.GetRange(start, middle - start);
 		var second = Bytes.GetRange(middle, end - middle);
@@ -128,7 +128,8 @@ internal sealed class M68kAssemblyBuffer
 
 		var labels = Labels.Select(entry => (entry.Key, Position: placeLabel(entry.Key, entry.Value))).ToArray();
 		foreach (var (label, position) in labels) Labels[label] = position;
-		foreach (var (anchor, position) in AnalysisAnchors.ToArray()) AnalysisAnchors[anchor] = place(position);
+		foreach (var (anchor, position) in AnalysisAnchors.ToArray())
+			AnalysisAnchors[anchor] = placeAnchor?.Invoke(anchor, position) ?? place(position);
 		for (var i = 0; i < Branches.Count; i++)
 			Branches[i] = Branches[i] with { OpcodeOffset = place(Branches[i].OpcodeOffset) };
 		for (var i = 0; i < Addresses.Count; i++)

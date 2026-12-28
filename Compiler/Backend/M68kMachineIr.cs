@@ -499,6 +499,7 @@ internal sealed record M68kMachineInstruction(
 	public int AggregateArgumentBytes { get; init; }
 	public bool ByteAlignedAggregateArgument { get; init; }
 	public bool CopiesAggregateArgument => AggregateArgumentBytes > 0;
+	public (bool IsArgument, int Index)? PushedFrameAddress { get; init; }
 
 	public static M68kMachineInstruction Create(
 		int id,
@@ -1046,6 +1047,8 @@ internal static class M68kMachineIrVerifier
 						$"targets={logicalCall.ResolvedTargets.Length}, dispatch={logicalCall.DispatchKind}).");
 				}
 				VerifyBranchCondition(function, instruction);
+				if (instruction.PushedFrameAddress != null && instruction.Operation != M68kMachineOperation.OutgoingArgumentPush)
+					throw Invalid(function, $"Frame address on non-push instruction {instruction.Id}.");
 				VerifySpillInstruction(function, instruction);
 				foreach (var use in instruction.Uses)
 				{
@@ -1461,6 +1464,18 @@ internal static class M68kMachineIrVerifier
 				break;
 
 			case M68kMachineOperation.OutgoingArgumentPush:
+				if (instruction.PushedFrameAddress is { } home)
+				{
+					var homes = home.IsArgument ? function.ArgumentHomes : function.LocalHomes;
+					if (function.HasDynamicStackAllocation || function.HasExceptionHandlers ||
+						!homes.TryGetValue(home.Index, out var slot) || slot.HasGcReferences ||
+						instruction.TransportsManagedByrefOwner ||
+						instruction.ArgumentIndex != 4 || instruction.CopiesAggregateArgument ||
+						instruction.Uses.Length != 0 || instruction.Definitions.Length != 0 ||
+						instruction.MemoryEffect != M68kMachineMemoryEffect.Write)
+						throw Invalid(function, $"Frame address push {instruction.Id} has an invalid shape.");
+					break;
+				}
 				var outgoingBytes = instruction.ArgumentIndex ?? 0;
 				var pushesAggregate = instruction.Uses.Length == 1 &&
 					function.Values[instruction.Uses[0]].Kind is

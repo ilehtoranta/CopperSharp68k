@@ -440,7 +440,7 @@ internal sealed partial class M68kPeepholeOptimizer
             int next = op.Offset + op.Length;
             int saved = next - seed.Offset - length;
             if (saved < 0 || saved == 0 && !product || RisksLoopPadding(next, saved) ||
-                setsExtend && !CanDiscardExtend(code, j + 1, next, flow)) continue;
+                setsExtend && !CanDiscardFlags(code, j + 1, next, flow)) continue;
             (end, reg, mask, value) = (next, output, masks[output], values[output]);
         }
         if (end == 0 || _assembler.HasRequestedAlignmentInRange(seed.Offset + 1, end) ||
@@ -457,25 +457,51 @@ internal sealed partial class M68kPeepholeOptimizer
         return ReplaceRegisterSequence(seed.Offset, end, words, null, allowEqualSize: true);
     }
 
-    // A replacement MOVE never writes X. Raw assembler helpers may use
-    // an explicit arithmetic instruction to clear X before an unannotated
-    // RTS. Keep that writer unless another instruction replaces it or a
-    // declared return convention confirms X is unobserved.
-    private bool CanDiscardExtend(IReadOnlyList<M68kEmittedInstruction> code, int first,
-        int offset, M68kInstructionDataflow flow)
+    // A raw RTS may expose flags even if no instruction in the current
+    // stream reads them. Follow both sides of small forward diamonds.
+    // Every reachable path must overwrite them or end at a return with
+    // an explicit contract. Reject loops and out-of-scope edges.
+    private bool CanDiscardFlags(IReadOnlyList<M68kEmittedInstruction> code, int first,
+        int offset, M68kInstructionDataflow flow,
+        M68kConditionCodeSet flags = M68kConditionCodeSet.Extend)
     {
-        for (int i = first; i < code.Count && i < first + 32; i++)
+        if (first >= code.Count || code[first].Offset != offset) return false;
+        uint pending = 1;
+        while (pending != 0)
         {
+            int i = first + System.Numerics.BitOperations.TrailingZeroCount(pending);
+            pending &= pending - 1;
             var op = code[i];
-            if (op.Offset != offset || !flow.TryGetFacts(op.Offset, out var facts)) return false;
+            if (!op.IsDecoded || !flow.TryGetFacts(op.Offset, out var facts) ||
+                (facts.Effects.ReadsConditions & flags) != 0) return false;
             if (op.Kind == M68kInstructionKind.Return)
-                return _assembler.TryGetInstructionEffects(op.Offset, out var contract) &&
-                    (contract.ReadsConditions & M68kConditionCodeSet.Extend) == 0;
-            if (op.Kind != M68kInstructionKind.Normal || facts.Effects.IsBarrier) return false;
-            if ((facts.Effects.WritesConditions & M68kConditionCodeSet.Extend) != 0) return true;
-            offset += op.Length;
+            {
+                if (!_assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+                continue;
+            }
+            if (op.Kind == M68kInstructionKind.Call)
+            {
+                if (op.ExternalTarget || HasControlTransferAddend(op) || op.TargetOffset is not int at ||
+                    GetCallTargetInstructions(at, out _) is not { } callee ||
+                    !TryGetInstructionIndex(callee, at, out _) ||
+                    CallTargetReadsConditionsBeforeOverwrite(at, flags, callee)) return false;
+                continue;
+            }
+            if (op.Kind == M68kInstructionKind.Normal)
+            {
+                if (facts.Effects.IsBarrier) return false;
+                if ((facts.Effects.WritesConditions & flags) == flags) continue;
+            }
+            else if (op.Kind != M68kInstructionKind.ConditionalBranch ||
+                (op.Opcode & 0xF000) != 0x6000 || op.TargetOffset is not int target ||
+                !TryGetInstructionIndex(code, target, out int index) || index <= i || index - first >= 32)
+                return false;
+            else pending |= 1u << (index - first);
+            if (i + 1 >= code.Count || i + 1 - first >= 32 ||
+                code[i + 1].Offset != op.Offset + op.Length) return false;
+            pending |= 1u << (i + 1 - first);
         }
-        return false;
+        return true;
     }
 
     private bool EvaluateRegisterOperation(M68kEmittedInstruction op,

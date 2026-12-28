@@ -491,6 +491,8 @@ internal sealed partial class M68kAssembler
 
 	public void Mark(string label) => MarkAt(label, Offset);
 
+	internal void MarkAlias(string label, string target) => MarkAt(label, _labels[target]);
+
 	internal void MarkFinalReturn(string label)
 	{
 		if (Offset < 2 || _buffer.ReadWord(Offset - 2) != 0x4E75)
@@ -1387,6 +1389,25 @@ internal sealed partial class M68kAssembler
 			}
 			Shorten(index, pcRelativeOpcode);
 			return true;
+		}
+
+		// Pair a remaining HUNK load with the displacement word of a
+		// branch. Both shortenings precede the same aligned
+		// header, so no extra NOP or wider transfer is required.
+		if (_optimizeAlignedLoops && pending != null)
+		{
+			foreach (var branch in ShortGuardsAcrossAlignment(alignmentOffsets))
+			{
+				if (!pending.TryGetValue(branch.Region, out var load)) continue;
+				int at = branch.At;
+				int start = _addresses[load.Index].Offset - 2;
+				if (start < at + 4 && start + 6 > at || !branch.Fits(start)) continue;
+				Shorten(load.Index, load.Opcode);
+				int guard = start < at ? at - 2 : at;
+				_buffer.WriteWord(guard, _buffer.ReadWord(guard) | 2);
+				_buffer.RemoveBytes(guard + 2, 2);
+				return true;
+			}
 		}
 
 		return false;
@@ -2357,22 +2378,32 @@ internal sealed partial class M68kAssembler
 		EmitWord(index);
 	}
 
-	// Two forward guards in one alignment region can both use short
-	// displacements even when their shared exit is in another region.
-	// Together they remove a longword and leave every header aligned.
-	private void CompactGuardPairs()
+	// The PC is the start of the extension word. At the signed byte
+	// limit, a second shortening between source and destination can
+	// make the branch fit. Only count words removed on that path.
+	private readonly record struct AlignmentGuard(int At, int Exit, int Region)
 	{
-		if (!_optimizeAlignedLoops || _longAlignmentLabels.Count == 0 ||
-			_relativeDataLongs.Any(data => data.Narrow && data.Addend != 0)) return;
-		var alignments = GetSortedAlignmentOffsets();
-		var pending = new Dictionary<(int Region, int Exit), int>();
-		var removals = new List<(int Offset, int Count)>();
+		internal bool Fits(int other)
+		{
+			int delta = Exit - (At + 2);
+			if (Exit > At)
+			{
+				delta -= 2;
+				if (At < other && other < Exit) delta -= 2;
+			}
+			else if (Exit <= other && other < At) delta += 2;
+			return delta is >= sbyte.MinValue and <= sbyte.MaxValue and not 0 and not -1;
+		}
+	}
+
+	private IEnumerable<AlignmentGuard> ShortGuardsAcrossAlignment(int[] alignments)
+	{
 		M68kPeepholeOptimizer.AddressEntryBoundaryIndex? entries = null;
 		foreach (var branch in _branches)
 		{
 			int at = branch.OpcodeOffset;
 			if (!branch.CanRelaxToShort || !_labels.TryGetValue(branch.Target, out int end) ||
-				end - at is < 6 or > 128 || end > (_buffer.DataStartOffset ?? Offset)) continue;
+				end - at is < -128 or > 132 or (>= 0 and < 6) || end > (_buffer.DataStartOffset ?? Offset)) continue;
 			var op = _buffer.ReadWord(at);
 			if (!IsWordBranchOpcode(op) || op == 0x6100) continue;
 			int region = GetAlignmentRegion(at, alignments);
@@ -2387,18 +2418,49 @@ internal sealed partial class M68kAssembler
 					  entry.Key.EndsWith(":end", StringComparison.Ordinal))) ||
 				_addresses.Count != 0 && (entries ??= new(_buffer)).BlocksReplacement(at, at + 4))
 				continue;
-			if (!pending.Remove((region, end), out int other))
+			yield return new(at, end, region);
+		}
+	}
+
+	// Short branches can span different headers. Each forward branch
+	// loses its own extension before its target, and a backward branch
+	// retains its PC base. Other removals can only reduce the distance.
+	// Pair by source region to preserve every later alignment. The last
+	// region can also shorten a single backward branch if no
+	// aligned BSS follows it.
+	private void CompactGuardPairs()
+	{
+		if (!_optimizeAlignedLoops || _longAlignmentLabels.Count == 0 ||
+			_relativeDataLongs.Any(data => data.Narrow && data.Addend != 0)) return;
+		var alignments = GetSortedAlignmentOffsets();
+		var pending = new Dictionary<int, AlignmentGuard>();
+		var removals = new List<(int Offset, int Count)>();
+		foreach (var guard in ShortGuardsAcrossAlignment(alignments))
+		{
+			int region = guard.Region;
+			if (region == alignments.Length && !_buffer.BssStartOffset.HasValue && guard.Fits(guard.At))
 			{
-				pending.Add((region, end), at);
+				Shorten(guard.At);
 				continue;
 			}
-			// The branch fixups supply the displacements after all removals.
-			_buffer.WriteWord(other, _buffer.ReadWord(other) | 2);
-			_buffer.WriteWord(at, op | 2);
-			removals.Add((other + 2, 2));
-			removals.Add((at + 2, 2));
+			if (!pending.TryGetValue(region, out var other) ||
+				!other.Fits(guard.At) || !guard.Fits(other.At))
+			{
+				// A branch that fits independently admits either ordering.
+				if (!pending.ContainsKey(region) || guard.Fits(guard.At)) pending[region] = guard;
+				continue;
+			}
+			pending.Remove(region);
+			Shorten(other.At);
+			Shorten(guard.At);
 		}
 		if (removals.Count != 0) _buffer.RemoveByteRanges(removals);
+
+		void Shorten(int at)
+		{
+			_buffer.WriteWord(at, _buffer.ReadWord(at) | 2);
+			removals.Add((at + 2, 2));
+		}
 	}
 
 	// A word guard normally cannot shrink across an alignment boundary.
@@ -2479,7 +2541,63 @@ internal sealed partial class M68kAssembler
 			new M68kPeepholeOptimizer(this, _buffer, M68kCpuTarget.M68020, M68kClrPolicy.Auto, [])
 				.PeelPaddedTransfers();
 		MoveLoopPaddingOffBackedges();
+		MovePaddingBeforePrologues();
 	}
+
+	// Keep an alignment word out of a straight-line method prologue.
+	// A return in the previous method already skips this gap. Shift the
+	// entry with its instructions, but leave the preceding end in place.
+	private void MovePaddingBeforePrologues()
+	{
+		if (!_optimizeAlignedLoops || _longAlignmentPaddingLabels.Count == 0) return;
+		foreach (var label in _longAlignmentPaddingLabels.ToArray())
+		{
+			int head = _labels[label], pad = head - 2;
+			if (pad < 4 || head > (_buffer.DataStartOffset ?? Offset) ||
+				_buffer.ReadWord(pad) != 0x4E71 || _buffer.HasLabelAt(pad) || _buffer.HasLabelAt(pad + 1) ||
+				_buffer.InstructionEffectOverrides.ContainsKey(pad) ||
+				_labels.MethodEndAtOrBefore(pad) is not int start || start < 2 || start >= pad ||
+				_buffer.ReadWord(start - 2) != 0x4E75 || HasRequestedAlignmentInRange(start, head) ||
+				HasReturnAddressInRange(start, head)) continue;
+			if (!_labels.MethodEndLabelNames.Any(name => name.StartsWith("method:", StringComparison.Ordinal) &&
+					_labels[name] >= head && _labels.TryGetValue(name[..^4], out int entry) && entry == start) ||
+				_labels.Any(pair => Moves(pair.Value) && !(pair.Value == start &&
+					pair.Key.StartsWith("method:", StringComparison.Ordinal)) &&
+					!M68kPeepholeOptimizer.IsLocalMethodMarker(pair.Key))) continue;
+
+			// A raw $4E75 extension word is not a return instruction.
+			int prior = _labels.MethodEndAtOrBefore(start - 1) ?? 0;
+			var previous = GetExecutableInstructionRange(prior, start);
+			if (previous.Count == 0 || previous[^1] is not
+				{ IsDecoded: true, Opcode: 0x4E75, Length: 2 } ret || ret.Offset != start - 2) continue;
+			var prefix = GetExecutableInstructionRange(start, pad);
+			if (prefix.Count == 0 || prefix[^1].Offset + prefix[^1].Length != pad ||
+				prefix.Any(op => !IsPrologue(op))) continue;
+
+			static bool IsPrologue(M68kEmittedInstruction op)
+			{
+				if (!op.IsDecoded || op.Kind != M68kInstructionKind.Normal) return false;
+				// Single-word instructions have no PC-relative operands.
+				// Allow MOVEM saves and MOVE/MOVEA/LEA from d16(SP).
+				return op.Length == 2 || op.Length == 4 && (op.Opcode == 0x48E7 ||
+					(op.Opcode & 0xF1FF) is 0x202F or 0x206F or 0x41EF);
+			}
+
+			// A forward BSR may already be at +126. No transfer or
+			// PC-relative operand may need an extra displacement word.
+			if (_pcRelative.Any(f => f.BriefIndexBias.HasValue || Moves(f.DisplacementOffset)) ||
+				_relativeDataLongs.Any(f => f.Addend != 0) ||
+				!RetainsFixupsAndAlignment(Place, name => Label(name, _labels[name]))) continue;
+			_buffer.RotateCodeRanges(start, pad, head, Place, Label, Label);
+			_longAlignmentPaddingLabels.Remove(label);
+
+			bool Moves(int at) => at >= start && at < head;
+			int Place(int at) => !Moves(at) ? at : at == pad ? start : at + 2;
+			int Label(string name, int at) =>
+				at == start && name.EndsWith(":end", StringComparison.Ordinal) ? start : Place(at);
+		}
+	}
+
 
 	// Put a surviving alignment word after a forward BRA, before the
 	// first instruction of the skipped body. Loop backedges then enter

@@ -10014,8 +10014,8 @@ public sealed partial class M68kLoadedCopyTests
     [Theory]
     [CpuBudget(22, 84, 18, 20, 22, 9, 22, 9, "PairGuardShort")]
     [CpuBudget(132, 524, 128, 130, 132, 64, 132, 64, "PairGuardExact")]
-    [CpuBudget(134, 532, 134, 134, 134, 65, 134, 65, "PairGuardTooFar")]
-    [CpuBudget(24, 92, 24, 23, 24, 10, 24, 10, "PairGuardOtherExit")]
+    [CpuBudget(134, 532, 130, 132, 134, 65, 134, 65, "PairGuardTooFar")]
+    [CpuBudget(24, 92, 20, 21, 24, 10, 24, 10, "PairGuardOtherExit")]
     [CpuBudget(26, 100, 26, 24, 26, 11, 26, 11, "PairGuardSeparated")]
     [CpuBudget(22, 100, 18, 28, 22, 9, 22, 9, "PairGuardCopy")]
     [CpuBudget(22, 84, 22, 22, 22, 9, 22, 9, "PairGuardOverride")]
@@ -10027,6 +10027,8 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(22, 84, 22, 22, 22, 9, 22, 9, "PairGuardInterior")]
     [CpuBudget(22, 84, 22, 22, 22, 9, 22, 9, "PairGuardUnknown")]
     [CpuBudget(22, 84, 22, 22, 22, 9, 22, 9, "PairGuardDisplaced")]
+    [CpuBudget(136, 540, 132, 134, 136, 66, 136, 66, "PairGuardSharedLimit")]
+    [CpuBudget(138, 548, 138, 138, 138, 67, 138, 67, "PairGuardOutOfRange")]
     public void PairedGuardsAcrossAnAlignedHeader(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape)
     {
@@ -10067,7 +10069,14 @@ public sealed partial class M68kLoadedCopyTests
         }
         a.Mark(loop);
         a.RequestLongAlignment(loop);
-        int count = shape == "PairGuardExact" ? 59 : shape == "PairGuardTooFar" ? 60 : 4;
+        int count = shape switch
+        {
+            "PairGuardExact" => 59,
+            "PairGuardTooFar" => 60, // Too far before removing the extension words.
+            "PairGuardSharedLimit" => 61,
+            "PairGuardOutOfRange" => 62,
+            _ => 4
+        };
         for (int j = 0; j < count; j++) a.EmitWord(shape == "PairGuardCopy" ? (ushort)0x12D8 : (ushort)0x12C0);
         if (shape == "PairGuardOtherExit")
         {
@@ -10076,6 +10085,7 @@ public sealed partial class M68kLoadedCopyTests
         }
         a.Mark(exit);
         bool fold = target == M68kCpuTarget.M68020 && shape is "PairGuardShort" or "PairGuardExact"
+            or "PairGuardTooFar" or "PairGuardSharedLimit" or "PairGuardOtherExit"
             or "PairGuardCopy" or "PairGuardFlags" or "PairGuardThree" or "PairGuardRepeat" or "PairGuardBlockEnd";
         var result = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All,
             31, keepLiteral: !fold);
@@ -10083,6 +10093,7 @@ public sealed partial class M68kLoadedCopyTests
         {
             Assert.NotEqual(0, result[3]);
             Assert.NotEqual(0, result[7]);
+            if (shape == "PairGuardSharedLimit") Assert.Equal(126, result[3]);
         }
         if (marked)
             Assert.Equal(fold ? 8 : shape == "PairGuardDisplaced" ? 11 : 10, a.AnalysisAnchors[anchor]);
@@ -10450,19 +10461,19 @@ public sealed partial class M68kLoadedCopyTests
     }
 
     [Theory]
-    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "ConsumeStackByte")]
-    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "ConsumeStackWord")]
+    [CpuBudget(6, 32, 6, 9, 6, 3, 6, 3, "ConsumeStackByte")]
+    [CpuBudget(6, 32, 6, 9, 6, 3, 6, 3, "ConsumeStackWord")]
     [CpuBudget(8, 44, 8, 10, 8, 4, 8, 4, "ConsumeStackLong")]
     [CpuBudget(8, 44, 8, 10, 8, 4, 8, 4, "ConsumeStackAddress")]
-    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "ConsumeStackSigned")]
-    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "ConsumeStackAddByte")]
-    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "ConsumeStackAddWord")]
+    [CpuBudget(6, 32, 6, 9, 6, 3, 6, 3, "ConsumeStackSigned")]
+    [CpuBudget(6, 32, 6, 9, 6, 3, 6, 3, "ConsumeStackAddByte")]
+    [CpuBudget(6, 32, 6, 9, 6, 3, 6, 3, "ConsumeStackAddWord")]
     [CpuBudget(8, 46, 8, 10, 8, 4, 8, 4, "ConsumeStackAddLong")]
-    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "ConsumeStackSubByte")]
-    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "ConsumeStackSubWord")]
+    [CpuBudget(6, 32, 6, 9, 6, 3, 6, 3, "ConsumeStackSubByte")]
+    [CpuBudget(6, 32, 6, 9, 6, 3, 6, 3, "ConsumeStackSubWord")]
     [CpuBudget(8, 46, 8, 10, 8, 4, 8, 4, "ConsumeStackSubLong")]
-    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "ConsumeStackCmpByte")]
-    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "ConsumeStackCmpWord")]
+    [CpuBudget(6, 32, 6, 9, 6, 3, 6, 3, "ConsumeStackCmpByte")]
+    [CpuBudget(6, 32, 6, 9, 6, 3, 6, 3, "ConsumeStackCmpWord")]
     [CpuBudget(8, 46, 8, 10, 8, 4, 8, 4, "ConsumeStackCmpLong")]
     [CpuBudget(8, 46, 8, 10, 8, 4, 8, 4, "ConsumeStackOrLong")]
     [CpuBudget(8, 46, 8, 10, 8, 4, 8, 4, "ConsumeStackAndLong")]
@@ -10470,27 +10481,27 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(10, 52, 10, 11, 10, 5, 10, 5, "ConsumeStackReadOverride")]
     [CpuBudget(10, 52, 10, 11, 10, 5, 10, 5, "ConsumeStackStepOverride")]
     [CpuBudget(10, 48, 10, 11, 10, 5, 10, 5, "ConsumeStackWrongSize")]
-    [CpuBudget(10, 52, 10, 11, 10, 5, 10, 5, "ConsumeStackOtherSize")]
+    [CpuBudget(8, 44, 8, 10, 8, 4, 8, 4, "ConsumeStackOtherSize")]
     [CpuBudget(10, 56, 10, 11, 10, 5, 10, 5, "ConsumeStackDestination")]
     [CpuBudget(12, 60, 12, 12, 12, 6, 12, 6, "ConsumeStackEarly")]
     [CpuBudget(12, 58, 12, 12, 12, 5, 12, 5, "ConsumeStackIndexed")]
     [CpuBudget(10, 52, 10, 11, 10, 5, 10, 5, "ConsumeStackReturn")]
     [CpuBudget(8, 44, 8, 10, 8, 4, 8, 4, "ConsumeStackWithAnchor")]
-    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "ConsumeStackOrByte")]
-    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "ConsumeStackOrWord")]
-    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "ConsumeStackAndByte")]
-    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "ConsumeStackAndWord")]
-    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "ConsumeStackTestByte")]
-    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "ConsumeStackTestWord")]
+    [CpuBudget(6, 32, 6, 9, 6, 3, 6, 3, "ConsumeStackOrByte")]
+    [CpuBudget(6, 32, 6, 9, 6, 3, 6, 3, "ConsumeStackOrWord")]
+    [CpuBudget(6, 32, 6, 9, 6, 3, 6, 3, "ConsumeStackAndByte")]
+    [CpuBudget(6, 32, 6, 9, 6, 3, 6, 3, "ConsumeStackAndWord")]
+    [CpuBudget(6, 32, 6, 9, 6, 3, 6, 3, "ConsumeStackTestByte")]
+    [CpuBudget(6, 32, 6, 9, 6, 3, 6, 3, "ConsumeStackTestWord")]
     [CpuBudget(8, 44, 8, 10, 8, 4, 8, 4, "ConsumeStackTestLong")]
-    [CpuBudget(8, 42, 8, 10, 8, 4, 8, 4, "ConsumeStackCmpAddrWord")]
+    [CpuBudget(6, 34, 6, 9, 6, 3, 6, 3, "ConsumeStackCmpAddrWord")]
     [CpuBudget(8, 46, 8, 10, 8, 4, 8, 4, "ConsumeStackCmpAddrLong")]
-    [CpuBudget(8, 44, 8, 10, 8, 4, 8, 4, "ConsumeStackAddAddrWord")]
+    [CpuBudget(6, 36, 6, 9, 6, 3, 6, 3, "ConsumeStackAddAddrWord")]
     [CpuBudget(8, 46, 8, 10, 8, 4, 8, 4, "ConsumeStackAddAddrLong")]
-    [CpuBudget(8, 44, 8, 10, 8, 4, 8, 4, "ConsumeStackSubAddrWord")]
+    [CpuBudget(6, 36, 6, 9, 6, 3, 6, 3, "ConsumeStackSubAddrWord")]
     [CpuBudget(8, 46, 8, 10, 8, 4, 8, 4, "ConsumeStackSubAddrLong")]
     [CpuBudget(10, 54, 10, 11, 10, 5, 10, 5, "ConsumeStackCmpStackLong")]
-    [CpuBudget(10, 50, 10, 11, 10, 5, 10, 5, "ConsumeStackCmpStackWord")]
+    [CpuBudget(8, 42, 8, 10, 8, 4, 8, 4, "ConsumeStackCmpStackWord")]
     [CpuBudget(10, 48, 10, 11, 10, 5, 10, 5, "ConsumeStackOtherTest")]
     [CpuBudget(10, 48, 10, 11, 10, 5, 10, 5, "ConsumeStackOtherLogic")]
     [CpuBudget(10, 52, 10, 11, 10, 5, 10, 5, "ConsumeStackOtherAddr")]
@@ -10551,10 +10562,17 @@ public sealed partial class M68kLoadedCopyTests
             or "ConsumeStackEarly" or "ConsumeStackIndexed" or "ConsumeStackReturn" or "ConsumeStackCmpStackLong"
             or "ConsumeStackCmpStackWord" or "ConsumeStackOtherTest" or "ConsumeStackOtherLogic" or "ConsumeStackOtherAddr");
         var result = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31,
-            keepLiteral: !fold);
-        if (!fold) return;
-        Assert.Equal(read | 8, BinaryPrimitives.ReadUInt16BigEndian(result.AsSpan(4)));
-        var pop = M68kInstructionDataflow.Analyze(a).Instructions.Single(op => op.Offset == 4);
+            keepLiteral: !fold && !small);
+        if (!fold && !small) return;
+        int offset = small ? 2 : 4;
+        if (small) Assert.Equal(0x3F00, BinaryPrimitives.ReadUInt16BigEndian(result)); // MOVE.W D0,-(A7)
+        Assert.Equal(fold ? read | 8 : read, BinaryPrimitives.ReadUInt16BigEndian(result.AsSpan(offset)));
+        if (!fold)
+        {
+            Assert.Equal(0x548F, BinaryPrimitives.ReadUInt16BigEndian(result.AsSpan(offset + 2)));
+            return;
+        }
+        var pop = M68kInstructionDataflow.Analyze(a).Instructions.Single(op => op.Offset == offset);
         Assert.Equal(step, M68kInstructionDataflow.GetEffects(pop).StackDelta);
         if (shape == "ConsumeStackWithAnchor") Assert.Equal(6, a.AnalysisAnchors["method:stack:BB2:end"]);
     }

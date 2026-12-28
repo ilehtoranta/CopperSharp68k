@@ -7,13 +7,58 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+	// A root can be republished on the fallthrough path after a guard.
+	// Keep the first write visible throughout. Only the duplicate can go,
+	// and only while the stack, stored register and memory are unchanged.
+	private bool TryDropRepeatedFrameStore(IReadOnlyList<M68kEmittedInstruction> code, int i,
+		M68kInstructionDataflow flow)
+	{
+		var store = code[i];
+		int source = store.Opcode & 15;
+		if (source == 15 || !(store.Length == 2 && (store.Opcode & 0xFFF0) == 0x2E80 ||
+				store.Length == 4 && (store.Opcode & 0xFFF0) == 0x2F40 && (store.ExtensionWord & 0x8001) == 0) ||
+			!PlainOperand(store) || flow.GetAddressAliasBefore(store.Offset, 7).Kind != M68kAddressAliasKind.Stack)
+			return false;
+		for (int j = i + 1; j < code.Count && j <= i + 6; j++)
+		{
+			var op = code[j];
+			var previous = code[j - 1];
+			if (!op.IsDecoded || op.Offset != previous.Offset + previous.Length ||
+				flow.PredecessorsOf(j) is not [var prior] || prior != j - 1 ||
+				!HasOnlyLocalEntries(op, code, flow.PredecessorsOf(j)) ||
+				_assembler.TryGetInstructionEffects(op.Offset, out _) || HasInternalLabel(op)) return false;
+			if (op.Kind == M68kInstructionKind.ConditionalBranch && (op.Opcode & 0xF000) == 0x6000 &&
+				TryGetBranch(op.Offset, out _) && op.TargetOffset is int) continue;
+			if (!PlainOperand(op) || !flow.TryGetFacts(op.Offset, out var facts)) return false;
+			var effects = facts.Effects;
+			if (op.Opcode == store.Opcode && op.Length == store.Length &&
+				(op.Length == 2 || op.ExtensionWord == store.ExtensionWord))
+			{
+				int end = op.Offset + op.Length;
+				if ((effects.WritesConditions & facts.LiveConditionsAfter) != 0 ||
+					!CanDiscardFlags(code, j + 1, end, flow, effects.WritesConditions) ||
+					previous.Length == 2 && previous.TargetOffset == end ||
+					_assembler.HasRequestedAlignmentInRange(op.Offset, end) || RisksLoopPadding(end, op.Length))
+					return false;
+				MoveLabelsToOffset(op.Offset, end, end);
+				_buffer.RemoveBytes(op.Offset, op.Length);
+				return true;
+			}
+			if (effects.IsBarrier || effects.StackDelta != 0 || effects.WritesMemory != M68kMemorySet.None ||
+				((effects.DefinesData | effects.DefinesAddress << 8) & (1 << source)) != 0 ||
+				(effects.DefinesAddress & 0x80) != 0) return false;
+		}
+		return false;
+	}
+
 	private bool TryReuseFrameLoad(M68kInstructionDataflow dataflow)
 	{
 		var code = ExecutableCandidates(dataflow);
 		for (int i = 0; i + 1 < code.Count; i++)
 		{
 			var load = code[i];
-			if (TryForwardFrameAddressStore(code, i, dataflow) ||
+			if (TryDropRepeatedFrameStore(code, i, dataflow) ||
+				TryForwardFrameAddressStore(code, i, dataflow) ||
 				TryFoldFrameStoreAddress(code, i, dataflow) ||
 				TryReuseGuardedFrameLoad(code, i, dataflow)) return true;
 			if (!IsFrameLoad(load) || _assembler.TryGetInstructionEffects(load.Offset, out _)) continue;
@@ -64,19 +109,66 @@ internal sealed partial class M68kPeepholeOptimizer
 			op.Opcode != 0x2E6F && (op.ExtensionWord & 0x8001) == 0;
 	}
 
+	private bool TryFoldInitialStackStore(M68kInstructionDataflow flow)
+	{
+		var code = ExecutableCandidates(flow);
+		for (int i = 0; i + 1 < code.Count; i++)
+			if (TryFoldInitialStackStore(code, i, flow)) return true;
+		return false;
+	}
+
+	// Reserve a stack slot at its first store. Register setup
+	// can stay in place since SUBQ on A7 leaves all flags alone.
+	// An initial clear is also dead if the same slot is overwritten
+	// before any read, call, branch or other observable instruction.
+	private bool TryFoldInitialStackStore(IReadOnlyList<M68kEmittedInstruction> code, int i,
+		M68kInstructionDataflow flow)
+	{
+		var first = code[i];
+		bool clearSlot = first.Opcode == 0x4297;
+		if (first.Length != 2 || !clearSlot && first.Opcode is not (0x598F or 0x558F)) return false;
+		bool full = first.Opcode != 0x558F;
+		for (int j = i + 1; j < code.Count && j <= i + 4; j++)
+		{
+			var op = code[j];
+			if (op.Length != 2) return false;
+			int bits = op.Opcode;
+			bool move = (bits & 15) != 15 && (full ? (bits & 0xFFF0) == 0x2E80 :
+				(bits & 0xFFF0) == 0x3E80 || (bits & 0xFFF8) == 0x1E80);
+			bool clear = full ? bits == 0x4297 : bits is 0x4257 or 0x4217;
+			if (move || clear)
+			{
+				bool adjacent = !clearSlot && full && j == i + 1 && !_buffer.HasLabelAt(op.Offset);
+				if ((adjacent ? !CanFoldOperands(first, op) :
+						RisksLoopPadding(op.Offset + 2, 2) || !CanRewriteRegisterWindow(code, i, j, flow)) ||
+					clearSlot && flow.GetAddressAliasBefore(first.Offset, 7).Kind != M68kAddressAliasKind.Stack)
+					return false;
+				if (!clearSlot) _buffer.WriteWord(op.Offset, bits + (clear ? 0x10 : 0x80));
+				_buffer.RemoveBytes(first.Offset, 2);
+				return true;
+			}
+			// MOVEQ and register MOVE.L / MOVEA.L. Neither the source
+			// nor the destination may read or overwrite the old SP.
+			if ((bits & 0xF100) != 0x7000 &&
+				((bits & 0xF1F0) is not (0x2000 or 0x2040) || (bits & 15) == 15 || (bits & 0xFFC0) == 0x2E40))
+				return false;
+		}
+		return false;
+	}
+
 	// Postincrement consumes a stack slot without changing any of
-	// the load or arithmetic flags. A byte on A7 occupies two bytes.
+	// the flags of the load, arithmetic operation or clear. A byte on A7 occupies two bytes.
 	private bool TryConsumeStackSlot(M68kEmittedInstruction read, M68kEmittedInstruction release)
 	{
 		if (release.Opcode is not (0x548F or 0x588F) || release.Length != 2 ||
 			(read.Opcode & 63) != 0x17 || read.Length != 2) return false;
-		int form = (read.Opcode & 0xFF00) == 0x4A00 ? read.Opcode : read.Opcode & 0xF1FF;
+		int form = (read.Opcode & 0xFF00) is 0x4200 or 0x4A00 ? read.Opcode : read.Opcode & 0xF1FF;
 		int step = form switch
 		{
-			0x1017 or 0x3017 or 0x3057 or 0x4A17 or 0x4A57 or
+			0x1017 or 0x3017 or 0x3057 or 0x4217 or 0x4257 or 0x4A17 or 0x4A57 or
 				0x8017 or 0x8057 or 0x9017 or 0x9057 or 0x90D7 or 0xB017 or 0xB057 or 0xB0D7 or
 				0xC017 or 0xC057 or 0xD017 or 0xD057 or 0xD0D7 => 2,
-			0x2017 or 0x2057 or 0x4A97 or 0x8097 or 0x9097 or 0x91D7 or 0xB097 or 0xB1D7 or
+			0x2017 or 0x2057 or 0x4297 or 0x4A97 or 0x8097 or 0x9097 or 0x91D7 or 0xB097 or 0xB1D7 or
 				0xC097 or 0xD097 or 0xD1D7 => 4,
 			_ => 0
 		};

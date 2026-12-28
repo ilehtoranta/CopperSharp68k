@@ -2002,7 +2002,8 @@ internal sealed partial class M68kCodeGenerator
 				FrameSlots = allocatedFunction.Frame.LocalOffsets.Select(pair => new M68kFrameSlotStatistics(
 					"local", pair.Key, pair.Value, allocatedFunction.Function.LocalHomes[pair.Key].Size,
 					allocatedFunction.Function.Blocks.SelectMany(block => block.Instructions).Any(instruction =>
-						instruction.Operation == M68kMachineOperation.LocalAddress && instruction.ArgumentIndex == pair.Key)))
+						instruction.Operation == M68kMachineOperation.LocalAddress && instruction.ArgumentIndex == pair.Key ||
+						instruction.PushedFrameAddress == (false, pair.Key))))
 					.Concat(allocatedFunction.Frame.ArgumentHomeOffsets.Select(pair => new M68kFrameSlotStatistics(
 						"argument", pair.Key, pair.Value, allocatedFunction.Function.ArgumentHomes[pair.Key].Size, true)))
 					.Concat(allocatedFunction.Frame.SpillOffsets.Select(pair => new M68kFrameSlotStatistics(
@@ -10459,6 +10460,13 @@ internal sealed partial class M68kCodeGenerator
 			}
 		}
 
+
+		// Identical private restore routines can share an entry without
+		// adding a branch or reading an extra descriptor. Preserve each
+		// method's descriptor, relocation name and exact saved order.
+		Dictionary<(int Frame, string Saved), string>? restores =
+			_request.PeepholeOptimization != M68kPeepholeOptimizationMode.Disabled &&
+			_request.CodeSizeOptimizations is null ? [] : null;
 		foreach (var layout in ReferencedApplicationUnwindLayouts())
 		{
 			_assembler.AlignWord();
@@ -10474,7 +10482,19 @@ internal sealed partial class M68kCodeGenerator
 					: 0u);
 			}
 
-			_assembler.Mark(RuntimeMethodUnwindRestoreLabel(layout.Method));
+			var restore = RuntimeMethodUnwindRestoreLabel(layout.Method);
+			if (restores != null)
+			{
+				var saved = layout.CalleeSavedRegisters;
+				var key = (saved.IsEmpty ? 0 : layout.FrameBytes, string.Join(",", saved));
+				if (restores.TryGetValue(key, out var existing))
+				{
+					_assembler.MarkAlias(restore, existing);
+					continue;
+				}
+				restores.Add(key, restore);
+			}
+			_assembler.Mark(restore);
 			EmitUnwindRestore(_assembler, _request.Cpu, layout.CalleeSavedRegisters, layout.FrameBytes,
 				UseFullExceptionSnapshot);
 		}

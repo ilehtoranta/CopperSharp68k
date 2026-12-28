@@ -137,6 +137,7 @@ internal static class M68kFrameInitializationAnalysis
 				}
 				continue;
 			}
+			if (instruction.PushedFrameAddress is (false, var exposed)) Observe(exposed);
 			// Observe sources before crediting a write: copying a local to itself
 			// must not make its original zero initialization appear dead.
 			foreach (var use in instruction.Uses)

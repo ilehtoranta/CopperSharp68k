@@ -402,7 +402,7 @@ internal sealed partial class M68kPeepholeOptimizer
             flow.GetDataValueBefore(add.Offset, reg).KnownZeroMask != uint.MaxValue ||
             !CanRewriteRegisterWindow(code, i, i + 1, flow) || !flow.TryGetFacts(sub.Offset, out var facts) ||
             facts.LiveConditionsAfter != M68kConditionCodeSet.None ||
-            !CanDiscardExtend(code, i + 2, sub.Offset + sub.Length, flow)) return false;
+            !CanDiscardFlags(code, i + 2, sub.Offset + sub.Length, flow)) return false;
         return ReplaceRegisterSequence(add.Offset, sub.Offset + sub.Length, [], null);
     }
 
@@ -421,7 +421,7 @@ internal sealed partial class M68kPeepholeOptimizer
         int end = op.Offset + 2;
         if ((flow.GetDataValueBefore(op.Offset, reg).KnownZeroMask & mask) != mask ||
             !flow.TryGetFacts(op.Offset, out var facts) || facts.LiveConditionsAfter != M68kConditionCodeSet.None ||
-            !PlainOperand(op) || RisksLoopPadding(end, 2) || !CanDiscardExtend(code, i + 1, end, flow) ||
+            !PlainOperand(op) || RisksLoopPadding(end, 2) || !CanDiscardFlags(code, i + 1, end, flow) ||
             _assembler.HasRequestedAlignmentInRange(op.Offset + 1, end) ||
             _assembler.HasReturnAddressInRange(op.Offset + 1, end)) return false;
         _buffer.RemoveBytes(op.Offset, 2);

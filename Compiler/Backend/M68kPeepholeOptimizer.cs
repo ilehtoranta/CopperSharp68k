@@ -317,8 +317,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				TryFoldDeadWordOperands(dataflow) ||
 				TryUseMoveQuickAndMask(dataflow) ||
 				TryNarrowLogicalImmediate(dataflow) ||
-				TryFoldStackAllocationIntoRegisterPush() ||
-				TryFoldStackAllocationIntoClearPush() ||
+				TryFoldInitialStackStore(dataflow) ||
 				TryGroupOrderedDataRegisterPushes(dataflow) ||
 				TryCanonicalizeAddressAdjustments() ||
 				TryRewriteStackPreservation(dataflow) ||
@@ -3934,55 +3933,38 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		return true;
 	}
 
-	private bool TryRemoveAddressRegisterRoundTrip(
-		M68kInstructionDataflow dataflow)
+	// ABI setup can separate a MOVEA and its inverse by argument
+	// pushes. MOVEA preserves all flags. Reads of the temporary keep
+	// the initial copy, but neither address may have been reassigned.
+	private bool TryRemoveAddressRegisterRoundTrip(M68kInstructionDataflow flow)
 	{
-		var instructions = _assembler.GetInstructionStream();
-		for (var index = 0; index + 1 < instructions.Count; index++)
+		var code = ExecutableCandidates(flow);
+		for (int i = 0; i + 1 < code.Count; i++)
 		{
-			var first = instructions[index];
-			var second = instructions[index + 1];
-			if ((first.Opcode & 0xF1F8) != 0x2048 ||
-				first.Length != 2 ||
-				(second.Opcode & 0xF1F8) != 0x2048 ||
-				second.Length != 2 ||
-				IsReferencedLabelAt(second.Offset))
+			var first = code[i];
+			int source = first.Opcode & 7, temp = first.Opcode >> 9 & 7;
+			if ((first.Opcode & 0xF1F8) != 0x2048 || first.Length != 2 || source == 7 ||
+				temp == 7 || temp == source || !PlainOperand(first)) continue;
+			bool used = false;
+			for (int j = i + 1; j < code.Count && j <= i + 6; j++)
 			{
-				continue;
+				var op = code[j];
+				if (!PlainOperand(op) || !flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier)
+					break;
+				if (op.Opcode == (0x2048 | source << 9 | temp))
+				{
+					if (!CanRewriteRegisterWindow(code, i, j, flow)) break;
+					bool keep = used || (facts.LiveAddressAfter & (1 << temp)) != 0 ||
+						IsAddressRegisterReadBeforeOverwrite(code, j + 1, temp, flow);
+					if (keep && RisksLoopPadding(op.Offset + 2, 2)) break;
+					MoveLabelsToOffset(op.Offset, op.Offset + 2, op.Offset + 2);
+					_buffer.RemoveBytes(op.Offset, 2);
+					if (!keep) _buffer.RemoveBytes(first.Offset, 2);
+					return true;
+				}
+				if ((facts.Effects.DefinesAddress & (1 << source | 1 << temp)) != 0) break;
+				used |= (facts.Effects.UsesAddress & (1 << temp)) != 0;
 			}
-
-			var sourceRegister = first.Opcode & 7;
-			var temporaryRegister = (first.Opcode >> 9) & 7;
-			if (sourceRegister > 6 ||
-				temporaryRegister > 6 ||
-				sourceRegister == temporaryRegister ||
-				(second.Opcode & 7) != temporaryRegister ||
-				((second.Opcode >> 9) & 7) != sourceRegister ||
-				!dataflow.TryGetFacts(second.Offset, out var facts))
-			{
-				continue;
-			}
-
-			var temporaryRemainsLive = IsAddressRegisterReadBeforeOverwrite(
-				instructions,
-				index + 2,
-				temporaryRegister,
-				dataflow);
-			if (!temporaryRemainsLive &&
-				!IsReferencedLabelAt(first.Offset))
-			{
-				MoveLabelsToOffset(
-					first.Offset + first.Length,
-					second.Offset + second.Length,
-					first.Offset);
-				_buffer.RemoveBytes(second.Offset, second.Length);
-				_buffer.RemoveBytes(first.Offset, first.Length);
-			}
-			else
-			{
-				_buffer.RemoveBytes(second.Offset, second.Length);
-			}
-			return true;
 		}
 		return false;
 	}
@@ -10365,59 +10347,6 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 
 	private void RelocateLabels(int sourceOffset, int destinationOffset)
 		=> _buffer.Labels.MoveOffsetsAt(sourceOffset, destinationOffset);
-
-	private bool TryFoldStackAllocationIntoRegisterPush()
-	{
-		var instructions = _assembler.GetInstructionStream();
-		for (var index = 0; index + 1 < instructions.Count; index++)
-		{
-			var allocation = instructions[index];
-			var store = instructions[index + 1];
-			if (allocation.Opcode != 0x598F || // SUBQ.L #4,A7
-				allocation.Length != 2 ||
-				(store.Opcode & 0xFFF0) != 0x2E80 || // MOVE.L Dn/An,(A7)
-				store.Length != 2 ||
-				(store.Opcode & 0x000F) == 0x000F || // A7 source changes semantics
-				HasLabelAt(store.Offset))
-			{
-				continue;
-			}
-
-			_buffer.WriteWord(
-				allocation.Offset,
-				(ushort)(0x2F00 | (store.Opcode & 0x000F))); // MOVE.L Dn/An,-(A7)
-			_buffer.RemoveBytes(store.Offset, store.Length);
-			return true;
-		}
-
-		return false;
-	}
-
-	private bool TryFoldStackAllocationIntoClearPush()
-	{
-		var instructions = _assembler.GetInstructionStream();
-		for (var index = 0; index + 1 < instructions.Count; index++)
-		{
-			var allocation = instructions[index];
-			var clear = instructions[index + 1];
-			if (allocation.Opcode != 0x598F || // SUBQ.L #4,A7
-				allocation.Length != 2 ||
-				clear.Opcode != 0x4297 || // CLR.L (A7)
-				clear.Length != 2 ||
-				HasLabelAt(clear.Offset))
-			{
-				continue;
-			}
-
-			// CLR.L -(A7) has the same final stack pointer, stored value, and
-			// condition codes as SUBQ.L #4,A7 followed by CLR.L (A7).
-			_buffer.WriteWord(allocation.Offset, 0x42A7); // CLR.L -(A7)
-			_buffer.RemoveBytes(clear.Offset, clear.Length);
-			return true;
-		}
-
-		return false;
-	}
 
 	private bool TryCanonicalizeAddressAdjustments()
 	{

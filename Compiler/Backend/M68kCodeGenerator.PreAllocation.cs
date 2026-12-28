@@ -10,6 +10,73 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kCodeGenerator
 {
+	// Form a single-use byref directly on the argument stack. An
+	// intermediate LEA would compete with the incoming address registers
+	// that still need to reach the callee. Keep the home, its address
+	// exposure and the call's logical arguments intact.
+	private static M68kMachineFunction? SelectFrameAddressPushes(M68kMachineFunction function)
+	{
+		if (function.HasDynamicStackAllocation || function.HasExceptionHandlers ||
+			function.LocalHomes.Count + function.ArgumentHomes.Count == 0) return null;
+		Dictionary<int, int>? counts = null;
+		M68kMachineFunction? original = null;
+		foreach (var block in function.Blocks)
+		{
+			var ops = block.Instructions;
+			for (int j = 1; j < ops.Count; j++)
+			{
+				int source = j - 1;
+				while (source > 0 && ops[source].PushedFrameAddress != null) source--;
+				if (ops[j] is not { Operation: M68kMachineOperation.OutgoingArgumentPush, ArgumentIndex: 4,
+						Uses: [var value], CopiesAggregateArgument: false, TransportsManagedByrefOwner: false } push ||
+					ops[source] is not { Operation: M68kMachineOperation.LocalAddress or M68kMachineOperation.ArgumentAddress,
+						ArgumentIndex: int index, Definitions: [var id], Uses.Length: 0, MemoryOffset: 0,
+						MayThrow: false, IsSafepoint: false, MemoryEffect: M68kMachineMemoryEffect.None,
+						ProducesConditionCodes: false, ConsumesConditionCodes: false, Clobbers.IsEmpty: true } address ||
+					id != value || address.SourceInstruction?.IsVolatile == true ||
+					function.Values[id] is not { Width: M68kMachineValueWidth.Long, IsGcReference: false } ||
+					(counts ??= M68kConditionFlowOptimizer.BuildUseCounts(function)).GetValueOrDefault(id) != 1)
+					continue;
+				bool argument = address.Operation == M68kMachineOperation.ArgumentAddress;
+				if (!(argument ? function.ArgumentHomes : function.LocalHomes).TryGetValue(index, out var home) ||
+					home.HasGcReferences) continue;
+				original ??= function.CopyForAllocation();
+				ops[j] = push with { Uses = [], PushedFrameAddress = (argument, index) };
+				ops.RemoveAt(source);
+				j--;
+			}
+		}
+		return original;
+	}
+
+	// PEA uses the stack depth at the push, which can differ from
+	// the depth at the original LEA. Check the actual allocated homes,
+	// including preceding pushes and reserved return buffers.
+	private static bool FramePushDisplacementsFit(M68kAllocatedFunction allocated)
+	{
+		foreach (var block in allocated.Function.Blocks)
+		{
+			long depth = 0;
+			foreach (var op in block.Instructions)
+			{
+				if (op.PushedFrameAddress is { } home)
+				{
+					var offsets = home.IsArgument ? allocated.Frame.ArgumentHomeOffsets : allocated.Frame.LocalOffsets;
+					if (depth + offsets[home.Index] is < 0 or > short.MaxValue) return false;
+				}
+				depth += op.Operation switch
+				{
+					M68kMachineOperation.OutgoingArgumentPush or
+						M68kMachineOperation.OutgoingArgumentReserve => op.ArgumentIndex!.Value,
+					M68kMachineOperation.IncomingArgumentPush => 4,
+					M68kMachineOperation.OutgoingArgumentCleanup => -op.ArgumentIndex!.Value,
+					_ => 0
+				};
+			}
+		}
+		return true;
+	}
+
 	private M68kAllocatedFunction AllocateMethod(
 		CilMethod method, M68kMachineFunction machineFunction, InternalCallAbi internalAbi)
 	{
@@ -28,7 +95,12 @@ internal sealed partial class M68kCodeGenerator
 		var beforeWordMasks = beforeWideArithmetic != null && _request.Cpu == M68kCpuTarget.M68000
 			? M68kMachineOptimizer.RemoveWordProductMasks(machineFunction) : null;
 		var beforeRelease = beforeWideArithmetic == null ? null : M68kMachineOptimizer.ReleaseWideProductScratch(machineFunction);
+		var beforeFramePushes = SelectFrameAddressPushes(machineFunction);
 		var (allocatedFunction, plans) = Allocate(machineFunction, true);
+		if (beforeFramePushes != null && !FramePushDisplacementsFit(allocatedFunction))
+			(allocatedFunction, plans) = Allocate(beforeFramePushes, true);
+		else
+			PreferLowerPressure(beforeFramePushes, true);
 		PreferLowerPressure(beforeRelease, true);
 		PreferLowerPressure(beforeWordMasks, true);
 		// Compare promotion against the same zero-test and division

@@ -87,7 +87,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(32, 62, 32, 16, 32, 8, 32, 8, "SelectLoopEmpty")]
     [CpuBudget(32, 122, 32, 31, 32, 16, 32, 16, "SelectLoopOnce")]
     [CpuBudget(34, 804, 34, 202, 34, 104, 34, 104, "SelectLoopNamed")]
-    [CpuBudget(42, 824, 42, 207, 42, 104, 42, 104, "SelectLoopAligned")]
+    [CpuBudget(42, 824, 36, 202, 42, 104, 42, 104, "SelectLoopAligned")]
     [CpuBudget(34, 804, 34, 202, 34, 104, 34, 104, "SelectLoopOverride")]
     [CpuBudget(38, 820, 38, 206, 38, 106, 38, 106, "SelectLoopExternal")]
     [CpuBudget(32, 774, 34, 196, 32, 100, 32, 100, "SelectLoopHeader")]
@@ -135,7 +135,8 @@ public sealed partial class M68kLoadedCopyTests
         bool blocked = shape is "SelectLoopNamed" or "SelectLoopAligned" or "SelectLoopOverride" or "SelectLoopExternal";
         // A separate return fold can still shorten the exit path.
         var result = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
-            M68kConditionCodeSet.All, 31, sameSize: blocked);
+            M68kConditionCodeSet.All, 31, sameSize: blocked &&
+                !(target == M68kCpuTarget.M68020 && shape == "SelectLoopAligned"));
         if (blocked) Assert.Contains("703F12C05282B4846C", Convert.ToHexString(result));
     }
 
@@ -176,11 +177,11 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(38, 946, 40, 221, 38, 113, 38, 113, "SelectIndexSub")]
     [CpuBudget(38, 930, 40, 221, 38, 105, 38, 105, "SelectIndexMin")]
     [CpuBudget(40, 994, 44, 241, 40, 125, 40, 125, "SelectIndexHigh")]
-    [CpuBudget(42, 1042, 52, 256, 42, 137, 42, 137, "SelectIndexReadAfter")]
+    [CpuBudget(42, 1042, 48, 251, 42, 137, 42, 137, "SelectIndexReadAfter")]
     [CpuBudget(40, 994, 44, 241, 40, 125, 40, 125, "SelectIndexIndexWord")]
     [CpuBudget(40, 978, 44, 233, 40, 117, 40, 117, "SelectIndexRange")]
     [CpuBudget(40, 1042, 44, 241, 40, 125, 40, 125, "SelectIndexLong")]
-    [CpuBudget(40, 996, 48, 237, 40, 122, 40, 122, "SelectIndexJoined")]
+    [CpuBudget(40, 996, 44, 232, 40, 122, 40, 122, "SelectIndexJoined")]
     [CpuBudget(42, 1066, 44, 245, 42, 125, 42, 125, "SelectIndexWideCompare")]
     public void RebaseOnlyNarrowSelectedLoads(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape)
@@ -221,8 +222,7 @@ public sealed partial class M68kLoadedCopyTests
         a.EmitBranch(M68kCondition.True, test);
         a.Mark("method:pick:BB7");
         var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All,
-            31, sameSize: target == M68kCpuTarget.M68020 && variant is "ReadAfter" or "Joined",
-            deadData: variant == "High" ? 0 : 1);
+            31, deadData: variant == "High" ? 0 : 1);
         string hex = Convert.ToHexString(code);
         if (variant is "Word" or "Byte" or "Sub" or "Min")
         {

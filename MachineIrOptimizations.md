@@ -1196,6 +1196,25 @@ frame bytes and saved registers. The wide arithmetic tests compare
 execution with the CLR and limit bytes and modeled cycles separately
 for each CPU, including the code and saved registers of called helpers.
 
+## Stack arguments, frame stores and aligned branches
+
+The allocator can pass an address-taken integer or unmanaged aggregate home directly on the stack. For a run of single-use local or argument addresses followed by the corresponding pushes in reverse order, it emits `PEA (A7)` or `PEA d16(A7)`. Each displacement includes earlier pushes and any reserved return buffer. The original home stays address-exposed for initialization, argument copies and frame reporting. A frame outside signed displacement range, a dynamic frame, an exception handler or a home containing GC references keeps the original address calculation. The allocation comparison rejects increases in spills, reloads, spill-frame bytes or saved registers.
+
+Stack stores can absorb a two- or four-byte reservation across independent register setup. The stack pointer steps by two for a byte. A repeated store is removable only on a path that preserves the source, address and memory. Incoming edges, flag consumers, opaque operations and observable stack adjustments block the rewrite. The flag check follows both sides of a forward conditional and checks a known callee's prefix before discarding a condition-code writer. An empty direct `System.Object` base-constructor call needs no ABI setup. Receiver evaluation, allocation, user constructors and collector-visible fields remain intact.
+
+The default optimized runtime keeps every unwind descriptor and relocation name. Identical private restore routines can share their first instruction when saved-register order and frame displacement agree. An empty restore is a single `RTS` independent of frame size. This adds no dispatch instruction. Explicit application size options retain their own metadata-sharing policy.
+
+On the 68020, two word branches in one alignment region can lose their extension words even when they have different targets. A PC-relative HUNK load can supply one of the two savings. The signed branch distance accounts for the partner only if it lies between the branch and its destination. A single backward branch in the last region can shrink if there is no aligned BSS to preserve. A remaining alignment word can precede a straight-line prologue after a verified `RTS`. Labels, range checks and the previous method's end are preserved. Tests cover the last legal displacements, different exits, relocated loads, return addresses, block-end markers, repeated linking and independently aligned entries.
+
+The console 64-bit formatting test includes unwind metadata. Its four CPU budgets also limit saves and require zero spills and reloads.
+
+| CPU | Code bytes before | Code bytes after | Modeled cycles before | Modeled cycles after | Saved bytes before | Saved bytes after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 68000 | 3668 | 3596 | 48510 | 48238 | 296 | 248 |
+| 68020 | 3700 | 3634 | 10995 | 10942 | 296 | 248 |
+| 68040 | 3654 | 3590 | 3865 | 3847 | 296 | 248 |
+| 68060 | 3654 | 3590 | 3865 | 3847 | 296 | 248 |
+
 ## Multiple accumulators, normalized returns and known bits
 
 For a loop with two accumulators feeding a final reduction, the allocator

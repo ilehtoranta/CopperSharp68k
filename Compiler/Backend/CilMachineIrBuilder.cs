@@ -4771,6 +4771,14 @@ internal static class CilMachineIrBuilder
 		var abiTarget = (useDefinitionSignature || target.IsConstructorFactory) && target.Definition is not null
 			? target with { Signature = target.Definition.Signature }
 			: target;
+		// Direct calls of the empty base constructor have no emitted body.
+		// The receiver has already been evaluated. Do not generate call
+		// clobbers, stack roots or ABI copies for this no-op. NEWOBJ still
+		// allocates and initializes the object on its own lowering path.
+		if (instruction.OpCode == OpCodes.Call && target.ImportName == "intrinsic:object-ctor" &&
+			target.Definition == null && uses.Count == 1 && definitions.Count == 0 &&
+			hasInstanceArgumentOverride != false && stackVarargsRegister == null)
+			return;
 		if (target.ImportName is "intrinsic:corelib-char-span-data" or "intrinsic:corelib-byte-span-data")
 		{
 			if (uses.Count != 1 || definitions.Count != 1)

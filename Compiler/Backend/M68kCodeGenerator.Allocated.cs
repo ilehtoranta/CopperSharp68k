@@ -2363,6 +2363,17 @@ internal sealed partial class M68kCodeGenerator
 
 			case M68kMachineOperation.OutgoingArgumentPush:
 			{
+				if (instruction.PushedFrameAddress is { } home)
+				{
+					var offsets = home.IsArgument ? allocated.Frame.ArgumentHomeOffsets : allocated.Frame.LocalOffsets;
+					int displacement = AllocatedFrameOffset(allocated, offsets[home.Index]);
+					ValidateAllocatedFrameDisplacement(displacement);
+					// PEA computes its effective address before decrementing SP.
+					_assembler.EmitWord((ushort)(displacement == 0 ? 0x4857 : 0x486F));
+					if (displacement != 0) _assembler.EmitWord((ushort)displacement);
+					_allocatedOutgoingStackBytes = checked(_allocatedOutgoingStackBytes + 4);
+					return;
+				}
 				if (_allocatedDirectImmediatePushes.TryGetValue(
 					instruction.Id, out var directImmediate))
 				{

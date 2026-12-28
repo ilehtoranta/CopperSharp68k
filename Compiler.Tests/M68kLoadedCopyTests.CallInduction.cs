@@ -218,7 +218,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(44, 724, 44, 173, 46, 69, 46, 69, "OuterExitStart")]
     [CpuBudget(44, 478, 44, 116, 46, 45, 46, 45, "OuterExitStep")]
     [CpuBudget(46, 510, 46, 120, 48, 49, 48, 49, "OuterExitWrites")]
-    [CpuBudget(44, 660, 50, 200, 44, 61, 44, 61, "OuterExitAligned")]
+    [CpuBudget(44, 660, 48, 192, 44, 61, 44, 61, "OuterExitAligned")]
     public void CountInnerCallsWithoutAnotherSave(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape)
     {
@@ -272,7 +272,8 @@ public sealed partial class M68kLoadedCopyTests
         a.Mark(stop);
         a.EmitWord(0xD280);
         var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.None, 0,
-            keepLiteral: !fold, sameSize: fold && shape != "OuterExitImmediate", method: entry);
+            keepLiteral: !fold && !aligned, sameSize: fold && shape != "OuterExitImmediate", method: entry);
+        if (aligned) Assert.Equal("600430C04E7548E724005285D885600A20024CDF00246000001474007008B4806CEE20026100FFDC528260F0D2804E75", Convert.ToHexString(code));
         string hex = Convert.ToHexString(code);
         Assert.Equal(fold, hex.Contains("51CD", StringComparison.Ordinal));
         if (fold)
