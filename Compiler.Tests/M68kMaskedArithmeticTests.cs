@@ -37,10 +37,42 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
     [CpuBudget(20, 72, 20, 15, 22, 7, 22, 7, "ReturnWord", 0, 0, 0, 0)]
     [CpuBudget(28, 108, 28, 22, 28, 10, 28, 10, "WordMaskSum", 4, 4, 4, 4)]
     public void CombineMasksWithoutExtraRegisters(M68kCpuTarget target, M68kCpuModel model,
-        int bytes, int cycles, string entry, int saved00, int saved20, int saved40, int saved60)
+        int bytes, int cycles, string entry, int saved00, int saved20, int saved40, int saved60) =>
+        CheckMask(target, model, bytes, cycles, entry, M68kPeepholeOptimizationMode.FixedPoint, model switch
+        {
+            M68kCpuModel.M68000 => saved00,
+            M68kCpuModel.M68020 => saved20,
+            M68kCpuModel.M68040 => saved40,
+            M68kCpuModel.M68060 => saved60,
+            _ => throw new ArgumentOutOfRangeException(nameof(model))
+        });
+
+    // Two literal reads precede the arithmetic in these entry points.
+    // The full sequence must fit within the bounded rewrite limit.
+    [Theory]
+    [CpuBudget(20, 68, 20, 15, 20, 7, 20, 7, "ClearThenSet", 0)]
+    [CpuBudget(20, 72, 20, 15, 20, 5, 20, 5, "ConvertShortConstant", 0)]
+    [CpuBudget(20, 68, 20, 15, 20, 7, 20, 7, "ClearBelowBit", 0)]
+    [CpuBudget(20, 72, 20, 15, 20, 5, 20, 5, "SetAboveBit", 0)]
+    [CpuBudget(16, 64, 16, 13, 16, 4, 16, 4, "OrBeforeTruncation", 0)]
+    [CpuBudget(16, 64, 16, 13, 16, 4, 16, 4, "XorBeforeTruncation", 0)]
+    [CpuBudget(40, 114, 40, 24, 40, 12, 40, 12, "BothPaths", 4)]
+    public void CombineMasksAfterBoundedLoads(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string entry, int savedBytes) =>
+        CheckMask(target, model, bytes, cycles, entry, M68kPeepholeOptimizationMode.Bounded, savedBytes);
+
+    [Theory]
+    [CpuBudget(42, 120, 42, 26, 42, 11, 42, 11, "OrBeforeTruncation")]
+    [CpuBudget(42, 120, 42, 26, 42, 11, 42, 11, "XorBeforeTruncation")]
+    public void KeepShortMasksWithoutPeepholes(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string entry) =>
+        CheckMask(target, model, bytes, cycles, entry, M68kPeepholeOptimizationMode.Disabled, 0);
+
+    private void CheckMask(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string entry,
+        M68kPeepholeOptimizationMode mode, int savedBytes)
     {
         using var program = new M68kIntegerTestProgram(typeof(MaskedArithmeticFixture), entry, target,
-            M68kPeepholeOptimizationMode.FixedPoint, freestanding: true);
+            mode, freestanding: true);
         long peak = 0;
         foreach (int a in new[] { 0, 1, -1, 15, 42, 127, 128, 255, 256, 32767, 32768, 65535, 65536,
             int.MinValue, int.MaxValue, -32769, 0x12345678, unchecked((int)0xFF00AA55) })
@@ -59,6 +91,12 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
                 "ConvertOr" => (byte)a | 4661,
                 "ConvertXor" => (byte)a ^ 4661,
                 "ConvertShortConstant" => (byte)a | 247,
+                "BothPaths" => b < 0 ? (a & 3) + a : (a & 3) - a,
+                "ClearThenSet" => (a & 240) | 7,
+                "ClearBelowBit" => (a & 240) | 8,
+                "SetAboveBit" => (byte)a | 248,
+                "OrBeforeTruncation" => a & 128,
+                "XorBeforeTruncation" => a & 128,
                 "ByteShiftTop" => (a & 63) | 0x8000,
                 "ByteMaskIdentity" => (byte)a,
                 "WideToByte" => 255,
@@ -77,17 +115,11 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
             peak = Math.Max(peak, program.Execute(a, b, expected));
         }
         var stats = program.Image.AllocationStatistics;
-        output.WriteLine($"BENCH {target} Masked{entry} {program.Image.Code.Length} {peak} " +
+        string prefix = mode == M68kPeepholeOptimizationMode.FixedPoint ? "Masked" : "Masked" + mode;
+        output.WriteLine($"BENCH {model} {prefix}{entry} {program.Image.Code.Length} {peak} " +
             $"{stats.Sum(m => m.SavedBytes)} {stats.Sum(m => m.SpilledValues)} " +
             $"{stats.Sum(m => m.Reloads)} {stats.Sum(m => m.SpillFrameBytes)}");
-        M68kBudgetChecks.AssertAllocation(program.Image, model switch
-        {
-            M68kCpuModel.M68000 => saved00,
-            M68kCpuModel.M68020 => saved20,
-            M68kCpuModel.M68040 => saved40,
-            M68kCpuModel.M68060 => saved60,
-            _ => throw new ArgumentOutOfRangeException(nameof(model))
-        });
+        M68kBudgetChecks.AssertAllocation(program.Image, savedBytes);
         Assert.InRange(program.Image.Code.Length, 1, bytes);
         Assert.InRange(peak, 1, cycles);
     }
@@ -138,6 +170,32 @@ public static unsafe class MaskedArithmeticFixture
     public static int ConvertShortConstant() => RunConvertShortConstant(*(int*)0x4000, *(int*)0x4004);
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int RunConvertShortConstant(int a, int b) => unchecked((ushort)((byte)(a | -16) | 7));
+
+    public static int BothPaths() => RunBothPaths(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunBothPaths(int a, int b) => unchecked(b < 0
+        ? ((byte)(a & 0x33333333) & 7) + a
+        : ((byte)(a & 0x33333333) & 7) - a);
+
+    public static int ClearThenSet() => RunClearThenSet(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunClearThenSet(int a, int b) => unchecked((ushort)((byte)(a & -16) | 7));
+
+    public static int ClearBelowBit() => RunClearBelowBit(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunClearBelowBit(int a, int b) => unchecked((ushort)((byte)(a & -8) | 8));
+
+    public static int SetAboveBit() => RunSetAboveBit(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunSetAboveBit(int a, int b) => unchecked((ushort)((byte)(a | -8) | 8));
+
+    public static int OrBeforeTruncation() => RunOrBeforeTruncation(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunOrBeforeTruncation(int a, int b) => unchecked((ushort)((byte)(a | 32768) & -128));
+
+    public static int XorBeforeTruncation() => RunXorBeforeTruncation(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunXorBeforeTruncation(int a, int b) => unchecked((ushort)((byte)(a ^ 32768) & -128));
 
     public static int ByteShiftTop() => RunByteShiftTop(*(int*)0x4000, *(int*)0x4004);
     [MethodImpl(MethodImplOptions.NoInlining)]

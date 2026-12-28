@@ -1079,8 +1079,13 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		}
 
 		var candidate = instructions[narrowCandidate];
-		if (_cpu == M68kCpuTarget.M68000 && narrowCandidate + 1 < instructions.Count &&
-			TryFoldZeroOffsetLong(instructions, narrowCandidate, dataflow, shortenLiveAddress: true)) return true;
+		// In bounded mode avoid spending separate rewrites on MOVEA.L,
+		// the zero displacement and the absolute read. Keep a live base
+		// available for loop recognition on the later processors.
+		if ((_cpu == M68kCpuTarget.M68000 || _rewriteBudget != int.MaxValue) &&
+			narrowCandidate + 1 < instructions.Count &&
+			TryFoldZeroOffsetLong(instructions, narrowCandidate, dataflow,
+				shortenLiveAddress: _cpu == M68kCpuTarget.M68000)) return true;
 
 		_buffer.WriteWord(
 			candidate.Offset,
@@ -9757,8 +9762,10 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 	private bool TryUseMoveQuickAndMask(
 		M68kInstructionDataflow dataflow)
 	{
-		foreach (var instruction in dataflow.Instructions)
+		var code = dataflow.Instructions;
+		for (int i = 0; i < code.Count; i++)
 		{
+			var instruction = code[i];
 			if ((instruction.Opcode & 0xFFF8) != 0x0280 ||
 				instruction.Length != 6 ||
 				HasAddressFixup(instruction) ||
@@ -9813,6 +9820,12 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			{
 				continue;
 			}
+
+			// A following MOVEQ can supply the combined mask directly.
+			// Avoid using a bounded rewrite on a temporary mask that
+			// would have to be removed again on the next iteration.
+			if (_rewriteBudget != int.MaxValue && TryFoldStagedImmediates(code, i, dataflow))
+				return true;
 
 			_buffer.WriteWord(
 				instruction.Offset,

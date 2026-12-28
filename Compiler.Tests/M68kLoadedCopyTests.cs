@@ -89,6 +89,34 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [CpuBudget(34, 144, 34, 28, 34, 9, 34, 9, "BoundedEightReads")]
+    [CpuBudget(8, 36, 8, 9, 8, 3, 8, 3, "BoundedLiveAddress")]
+    [CpuBudget(8, 36, 8, 9, 8, 3, 8, 3, "BoundedReadEntry")]
+    [CpuBudget(10, 40, 10, 10, 10, 3, 10, 3, "BoundedReadFixup")]
+    public void BoundedLiteralReadsPreserveAddressUses(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape)
+    {
+        var a = new M68kAssembler();
+        int reads = shape == "BoundedEightReads" ? 8 : 1;
+        for (int n = 0; n < reads; n++)
+        {
+            a.EmitWord(0x227C); // MOVEA.L #address,A1
+            if (shape == "BoundedReadFixup") a.EmitAddress("input", external: true);
+            else a.EmitLong((uint)(0x3040 + 4 * n));
+            if (shape == "BoundedReadEntry") a.Mark("external_entry");
+            a.EmitWord((ushort)(0x2029 | n << 9)); // MOVE.L 0(A1),Dn
+            a.EmitWord(0);
+        }
+        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
+            M68kConditionCodeSet.All, 31, deadBase: shape != "BoundedLiveAddress",
+            symbols: new Dictionary<string, uint> { ["input"] = 0x3040 },
+            mode: M68kPeepholeOptimizationMode.Bounded);
+        Assert.InRange(a.PeepholeOptimizationStatistics.Rewrites, 1, 8);
+        if (reads == 8) Assert.Equal(8, a.GetInstructionStream().Count(i => (i.Opcode & 0xF1FF) == 0x2038));
+        else Assert.Contains(a.GetInstructionStream(), i => i.Opcode == 0x2011);
+    }
+
+    [Theory]
     [InlineData("live")]
     [InlineData("entry")]
     [InlineData("effects")]
@@ -2664,7 +2692,7 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
     private byte[] CheckRegisterSequence(M68kAssembler a, M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape, bool scratch, M68kConditionCodeSet live, int mask, bool deadBase = false, bool sameSize = false,
         bool keepLiteral = false, int deadData = 0, IReadOnlyDictionary<string, uint>? symbols = null, uint[]? extra = null,
-        string? method = null)
+        string? method = null, M68kPeepholeOptimizationMode mode = M68kPeepholeOptimizationMode.FixedPoint)
     {
         if (scratch) deadData |= 2;
         a.SetInstructionEffects(a.Offset, new((ushort)(255 & ~deadData), 0, (ushort)(deadBase ? 125 : 127), 128, live,
@@ -2673,7 +2701,7 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
         if (method != null) a.Mark(method + ":end");
         symbols ??= new Dictionary<string, uint>();
         var before = a.Link(0x10000, symbols).Bytes;
-        a.OptimizeForCpu(target);
+        a.OptimizeForCpu(target, peepholeOptimization: mode);
         var code = a.Link(0x10000, symbols).Bytes;
         long peak = 0, prior = 0;
         var bus = new TraceBus();
