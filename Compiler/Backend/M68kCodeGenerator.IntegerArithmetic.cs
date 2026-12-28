@@ -32,7 +32,8 @@ internal sealed partial class M68kCodeGenerator
 					!CanEmitConstantDivision(divisor, IsSignedDivision(instruction))) continue;
 			}
 			else if (plan.Kind is M68kIntegerArithmeticKind.SignedWordMultiply or M68kIntegerArithmeticKind.UnsignedWordMultiply or
-				M68kIntegerArithmeticKind.SignedRegisterWordDivision or M68kIntegerArithmeticKind.UnsignedRegisterWordDivision)
+				M68kIntegerArithmeticKind.BoundedShiftCount ||
+				instruction.Operation is M68kMachineOperation.Divide or M68kMachineOperation.Remainder && plan.Constant == 0)
 				continue;
 			var constantOperand = plan?.Kind is M68kIntegerArithmeticKind.FactoredWordMultiply or
 				M68kIntegerArithmeticKind.PowerOfTwoMultiply or M68kIntegerArithmeticKind.ShiftSubtractMultiply or
@@ -113,6 +114,8 @@ internal sealed partial class M68kCodeGenerator
 	private bool TryEmitAllocatedIntegerDivide(M68kMachineInstruction instruction)
 	{
 		if (!_integerArithmeticPlans.TryGetValue(instruction.Id, out var plan)) return false;
+		if (plan.GuardDivisor && !_allocatedKnownNonNullValues.Contains(instruction.Uses[1]))
+			EmitDivisorGuard(plan.UsesWordDivisor);
 		var remainder = instruction.Operation == M68kMachineOperation.Remainder;
 		var paired = instruction.Definitions.Length == 2;
 		if (plan.Constant == 1 && plan.Kind is M68kIntegerArithmeticKind.SignedPowerOfTwoDivision or
@@ -130,6 +133,61 @@ internal sealed partial class M68kCodeGenerator
 		}
 		switch (plan.Kind)
 		{
+			case M68kIntegerArithmeticKind.SignedByUnsignedWord:
+			case M68kIntegerArithmeticKind.MixedShortDividend:
+				EmitMixedShortDividend(remainder, paired, plan.Kind == M68kIntegerArithmeticKind.SignedByUnsignedWord);
+				return true;
+			case M68kIntegerArithmeticKind.SignedUnitDividend:
+				// With zero excluded, adding one maps -1 and 1 to 0 and 2.
+				_assembler.EmitWord(0xD081); // ADD.L D1,D0
+				_assembler.EmitWord(0x5780); // SUBQ.L #3,D0
+				_assembler.EmitWord(0x9180); // SUBX.L D0,D0
+				if (paired)
+				{
+					_assembler.EmitWord(remainder ? (ushort)0x2400 : (ushort)0x2600); // MOVE.L D0,D2/D3
+					_assembler.EmitWord(remainder ? (ushort)0xC481 : (ushort)0x5283); // AND.L D1,D2 or ADDQ.L #1,D3
+				}
+				_assembler.EmitWord(remainder ? (ushort)0x5280 : (ushort)0xC081); // ADDQ.L #1,D0 or AND.L D1,D0
+				return true;
+			case M68kIntegerArithmeticKind.UnsignedUnitDividend:
+			{
+				var keep = UniqueLabel("div_unit");
+				if (paired) EmitAllocatedImmediate(0, remainder ? M68kRegister.D2 : M68kRegister.D3);
+				_assembler.EmitWord(0xB081); // CMP.L D1,D0
+				_assembler.EmitBranch(remainder ? M68kCondition.NotEqual : M68kCondition.Equal, keep);
+				if (paired) _assembler.EmitWord(remainder ? (ushort)0xC142 : (ushort)0xC143); // EXG D0,D2/D3
+				else _assembler.EmitWord(0x7000); // MOVEQ #0,D0
+				_assembler.Mark(keep);
+				return true;
+			}
+			case M68kIntegerArithmeticKind.ZeroDividend:
+				if (paired) EmitAllocatedImmediate(0, remainder || _request.Cpu != M68kCpuTarget.M68000
+					? M68kRegister.D2 : M68kRegister.D3);
+				return true;
+			case M68kIntegerArithmeticKind.SignedShortDividend:
+			case M68kIntegerArithmeticKind.UnsignedShortDividend:
+				EmitShortDividend(plan.Kind == M68kIntegerArithmeticKind.SignedShortDividend, remainder, paired);
+				return true;
+			case M68kIntegerArithmeticKind.SignedWordOverflow:
+			{
+				var fits = UniqueLabel("div_word_fits");
+				var done = UniqueLabel("div_word_done");
+				_assembler.EmitWord(0x81C1); // DIVS.W D1,D0
+				_assembler.EmitBranch(M68kCondition.OverflowClear, fits);
+				// Only -32768 / -1 overflows. V leaves the original dividend in D0.
+				if (!remainder || paired) _assembler.EmitWord(0x4480); // NEG.L D0
+				if (remainder && paired) _assembler.EmitWord(0x2400); // MOVE.L D0,D2
+				if (remainder) _assembler.EmitWord(0x7000); // MOVEQ #0,D0
+				else if (paired) _assembler.EmitWord(0x7600); // MOVEQ #0,D3
+				_assembler.EmitBranch(M68kCondition.True, done);
+				_assembler.Mark(fits);
+				EmitSignedHalves(remainder, paired);
+				_assembler.Mark(done);
+				return true;
+			}
+			case M68kIntegerArithmeticKind.UnsignedWordDivisor:
+				EmitUnsignedWordDivisor(remainder, paired);
+				return true;
 			case M68kIntegerArithmeticKind.SignedPowerOfTwoDivision:
 				if (plan.Constant == int.MinValue) EmitMinimumDivision(remainder, paired);
 				else if (paired) EmitSignedPowerPair(plan.Constant, remainder);
@@ -175,22 +233,17 @@ internal sealed partial class M68kCodeGenerator
 					_assembler.EmitWord(signed ? (ushort)0x81FC : (ushort)0x80FC);
 					_assembler.EmitWord(unchecked((ushort)plan.Constant));
 				}
-				if (paired)
+				if (signed) EmitSignedHalves(remainder, paired);
+				else if (!paired && !remainder && plan.Constant != 0)
+					// The quotient bound can fold this mask into MOVEA.W.
+					EmitMask(M68kRegister.D0, ushort.MaxValue);
+				else if (_request.Cpu == M68kCpuTarget.M68000) EmitUnsignedResult(remainder, paired);
+				else if (remainder)
 				{
-					var other = remainder ? M68kRegister.D2 : M68kRegister.D3;
-					if (!signed && _request.Cpu == M68kCpuTarget.M68000)
-					{
-						// DIVU.W packs the remainder above the quotient.
-						EmitUnsignedHalves(other, highInD0: remainder);
-						return true;
-					}
-					EmitAllocatedMove(M68kRegister.D0, other, M68kMachineValueWidth.Long);
-					if (remainder) _assembler.EmitWord(0x4840); // SWAP D0
-					else _assembler.EmitWord((ushort)(0x4840 | (int)other));
-					NormalizeWord(other, signed);
+					_assembler.EmitWord(0x4240); // CLR.W D0
+					_assembler.EmitWord(0x4840); // SWAP D0
 				}
-				else if (remainder) _assembler.EmitWord(0x4840); // SWAP D0
-				NormalizeWord(M68kRegister.D0, signed);
+				else EmitMask(M68kRegister.D0, ushort.MaxValue);
 				return true;
 			default:
 				return false;
@@ -210,11 +263,6 @@ internal sealed partial class M68kCodeGenerator
 				count -= part;
 			}
 		}
-		void NormalizeWord(M68kRegister register, bool signed)
-		{
-			if (signed) _assembler.EmitWord((ushort)(0x48C0 | (int)register)); // EXT.L Dn
-			else EmitMask(register, ushort.MaxValue);
-		}
 	}
 
 	// Split D0 into two unsigned words in the existing result registers.
@@ -226,6 +274,173 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.EmitWord((ushort)(0x3000 | (int)other << 9)); // MOVE.W D0,other
 		_assembler.EmitWord(0x4240); // CLR.W D0
 		_assembler.EmitWord(0x4840); // SWAP D0
+	}
+
+	private void EmitSignedHalves(bool remainder, bool paired)
+	{
+		if (paired)
+		{
+			var other = remainder ? M68kRegister.D2 : M68kRegister.D3;
+			EmitAllocatedMove(M68kRegister.D0, other, M68kMachineValueWidth.Long);
+			// Keep both extensions next to their users for word consumers.
+			_assembler.EmitWord((ushort)(0x4840 | (remainder ? 0 : (int)other))); // SWAP D0/D3
+			_assembler.EmitWord((ushort)(0x48C0 | (int)other)); // EXT.L Dn
+		}
+		else if (remainder) _assembler.EmitWord(0x4840); // SWAP D0
+		_assembler.EmitWord(0x48C0); // EXT.L D0
+	}
+
+	private void EmitMixedShortDividend(bool remainder, bool paired, bool unsignedWord)
+	{
+		// |D0| fits an unsigned word. If |D1| is larger the quotient
+		// is zero. Otherwise both magnitudes fit a single DIVU.W.
+		var dividend = UniqueLabel("div_input");
+		var divide = UniqueLabel("div_small");
+		var sign = UniqueLabel("div_sign");
+		var done = UniqueLabel("div_done");
+		_assembler.EmitWord(0x2800); // MOVE.L D0,D4
+		_assembler.EmitBranch(M68kCondition.Plus, dividend);
+		_assembler.EmitWord(0x4480); // NEG.L D0
+		_assembler.Mark(dividend);
+		if (unsignedWord) _assembler.EmitWord(0xB041); // CMP.W D1,D0
+		else
+		{
+			var divisor = UniqueLabel("divisor_ready");
+			_assembler.EmitWord(0x2601); // MOVE.L D1,D3
+			_assembler.EmitBranch(M68kCondition.Plus, divisor);
+			_assembler.EmitWord(0x4483); // NEG.L D3
+			_assembler.Mark(divisor);
+			_assembler.EmitWord(0xB083); // CMP.L D3,D0
+		}
+		if (remainder && !paired) _assembler.EmitBranch(M68kCondition.CarrySet, sign);
+		else
+		{
+			_assembler.EmitBranch(M68kCondition.CarryClear, divide);
+			if (paired)
+				EmitAllocatedMove(M68kRegister.D4, remainder ? M68kRegister.D0 : M68kRegister.D3, M68kMachineValueWidth.Long);
+			EmitAllocatedImmediate(0, remainder ? M68kRegister.D2 : M68kRegister.D0);
+			_assembler.EmitBranch(M68kCondition.True, done);
+			_assembler.Mark(divide);
+		}
+		_assembler.EmitWord(unsignedWord ? (ushort)0x80C1 : (ushort)0x80C3); // DIVU.W D1/D3,D0
+		EmitUnsignedResult(remainder, paired);
+		_assembler.Mark(sign);
+		if (unsignedWord)
+		{
+			_assembler.EmitWord(0x4A84); // TST.L D4
+			_assembler.EmitBranch(M68kCondition.Plus, done);
+			_assembler.EmitWord(0x4480); // NEG.L D0
+			if (paired) _assembler.EmitWord(remainder ? (ushort)0x4482 : (ushort)0x4483); // NEG.L D2/D3
+		}
+		else
+		{
+			if (remainder || paired)
+			{
+				var quotient = paired ? UniqueLabel("div_quotient") : done;
+				_assembler.EmitWord(0x4A84); // TST.L D4
+				_assembler.EmitBranch(M68kCondition.Plus, quotient);
+				_assembler.EmitWord(remainder ? (ushort)0x4480 : (ushort)0x4483); // NEG.L D0 or D3
+				if (paired) _assembler.Mark(quotient);
+			}
+			if (!remainder || paired)
+			{
+				_assembler.EmitWord(0xB384); // EOR.L D1,D4
+				_assembler.EmitBranch(M68kCondition.Plus, done);
+				_assembler.EmitWord(remainder ? (ushort)0x4482 : (ushort)0x4480); // NEG.L D2 or D0
+			}
+		}
+		_assembler.Mark(done);
+	}
+
+	private void EmitUnsignedResult(bool remainder, bool paired)
+	{
+		if (paired)
+		{
+			EmitUnsignedHalves(remainder ? M68kRegister.D2 : M68kRegister.D3, highInD0: remainder);
+			return;
+		}
+		if (!remainder) _assembler.EmitWord(0x4840); // SWAP D0
+		_assembler.EmitWord(0x4240); // CLR.W D0
+		_assembler.EmitWord(0x4840); // SWAP D0
+	}
+
+	private void EmitShortDividend(bool signed, bool remainder, bool paired)
+	{
+		var beyond = UniqueLabel("div_too_wide");
+		var done = UniqueLabel("div_small_done");
+		var outside = remainder && !paired ? done : beyond;
+		if (signed)
+		{
+			// A divisor that is not sign-extended from a word exceeds
+			// every possible dividend in [-32767,32767] in magnitude.
+			int other = paired && remainder ? 2 : 3;
+			_assembler.EmitWord((ushort)(0x3001 | other << 9)); // MOVE.W D1,Dn
+			_assembler.EmitWord((ushort)(0x48C0 | other)); // EXT.L Dn
+			_assembler.EmitWord((ushort)(0xB081 | other << 9)); // CMP.L D1,Dn
+			_assembler.EmitBranch(M68kCondition.NotEqual, outside);
+			_assembler.EmitWord(0x81C1); // DIVS.W D1,D0
+			EmitSignedHalves(remainder, paired);
+		}
+		else
+		{
+			_assembler.EmitWord(0xB081); // CMP.L D1,D0
+			_assembler.EmitBranch(M68kCondition.CarrySet, outside);
+			_assembler.EmitWord(0x80C1); // DIVU.W D1,D0
+			EmitUnsignedResult(remainder, paired);
+		}
+		if (!remainder || paired)
+		{
+			_assembler.EmitBranch(M68kCondition.True, done);
+			_assembler.Mark(beyond);
+			if (paired && !remainder) _assembler.EmitWord(0x2600); // MOVE.L D0,D3
+			EmitAllocatedImmediate(0, remainder ? M68kRegister.D2 : M68kRegister.D0);
+		}
+		_assembler.Mark(done);
+	}
+
+	private void EmitUnsignedWordDivisor(bool remainder, bool paired)
+	{
+		var fits = UniqueLabel("div_word_fits");
+		if (remainder && !paired)
+		{
+			_assembler.EmitWord(0x80C1); // DIVU.W D1,D0
+			_assembler.EmitBranch(M68kCondition.OverflowClear, fits);
+			_assembler.EmitWord(0x3600); // MOVE.W D0,D3
+			_assembler.EmitWord(0x4240); // CLR.W D0
+			_assembler.EmitWord(0x4840); // SWAP D0
+			_assembler.EmitWord(0x80C1); // DIVU.W D1,D0
+			_assembler.EmitWord(0x3003); // MOVE.W D3,D0
+			_assembler.EmitWord(0x80C1); // DIVU.W D1,D0
+			_assembler.Mark(fits);
+			_assembler.EmitWord(0x4240); // CLR.W D0
+			_assembler.EmitWord(0x4840); // SWAP D0
+			return;
+		}
+
+		// If V is set the original dividend is intact. Divide the high
+		// word first and carry its remainder into the low division.
+		int other = remainder ? 2 : 3;
+		_assembler.EmitWord((ushort)(0x7000 | other << 9)); // MOVEQ #0,Dn
+		_assembler.EmitWord(0x80C1); // DIVU.W D1,D0
+		_assembler.EmitBranch(M68kCondition.OverflowClear, fits);
+		_assembler.EmitWord(0x4840); // SWAP D0
+		_assembler.EmitWord((ushort)(0x3000 | other << 9)); // MOVE.W D0,Dn
+		_assembler.EmitWord((ushort)(0x80C1 | other << 9)); // DIVU.W D1,Dn
+		_assembler.EmitWord((ushort)(0x3000 | other)); // MOVE.W Dn,D0
+		_assembler.EmitWord(0x4840); // SWAP D0
+		_assembler.EmitWord((ushort)(0x3000 | other << 9)); // MOVE.W D0,Dn
+		_assembler.EmitWord((ushort)(0x80C1 | other << 9)); // DIVU.W D1,Dn
+		_assembler.EmitWord((ushort)(0xC140 | other)); // EXG D0,Dn
+		_assembler.Mark(fits);
+		// Dn has the high quotient. D0 holds remainder:low quotient.
+		_assembler.EmitWord((ushort)(0x3000 | other << 9)); // MOVE.W D0,Dn
+		if (!paired) _assembler.EmitWord(0x2003); // MOVE.L D3,D0
+		else
+		{
+			_assembler.EmitWord(0x4240); // CLR.W D0
+			_assembler.EmitWord(0x4840); // SWAP D0
+			if (!remainder) _assembler.EmitWord(0xC143); // EXG D0,D3
+		}
 	}
 
 	private void EmitMinimumDivision(bool remainder, bool paired)

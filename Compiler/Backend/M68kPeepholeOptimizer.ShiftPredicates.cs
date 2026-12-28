@@ -348,6 +348,37 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // ANDI #k,Dc and MOVEQ #0,Dr share a two-byte MOVEQ when a
+    // following byte/word move overwrites the low part of Dr. A shift
+    // using Dc can stay between them if it leaves Dr untouched.
+    private bool TryShareMaskWithExtension(IReadOnlyList<M68kEmittedInstruction> code, int i)
+    {
+        if (i + 2 >= code.Count) return false;
+        var mask = code[i];
+        int count = mask.Opcode & 7, size = mask.Opcode & 0xC0;
+        uint value = size == 0x80 ? mask.ExtensionLong : mask.ExtensionWord;
+        if (value is 0 or > 127) return false;
+        var next = code[i + 1];
+        bool shifted = (next.Opcode & 0xFE20) == (0xE020 | count << 9) && (next.Opcode & 0xC0) != 0xC0;
+        int at = i + (shifted ? 2 : 1);
+        if (at + 1 >= code.Count) return false;
+        var clear = code[at];
+        var move = code[at + 1];
+        int dest = clear.Opcode >> 9 & 7;
+        if ((clear.Opcode & 0xF1FF) != 0x7000 || count == dest ||
+            (move.Opcode & 0xDFF8) != (0x1000 | dest << 9) || (move.Opcode & 7) == dest ||
+            (shifted && ((next.Opcode & 7) == dest || !CanFoldOperands(next, clear))) ||
+            !CanFoldOperands(mask, next) || !CanFoldOperands(clear, move)) return false;
+
+        // Both forms set N/Z from the mask result and leave X intact.
+        _buffer.WriteWord(mask.Offset, 0x7000 | dest << 9 | (int)value);
+        _buffer.WriteWord(mask.Offset + 2, 0xC000 | count << 9 | size | dest);
+        MoveLabelsToOffset(clear.Offset, clear.Offset + 2, move.Offset);
+        _buffer.RemoveBytes(clear.Offset, 2);
+        if (mask.Length > 4) _buffer.RemoveBytes(mask.Offset + 4, 2);
+        return true;
+    }
+
     private bool TryFoldShiftPairs(M68kInstructionDataflow flow)
     {
         var code = ExecutableCandidates(flow);
@@ -356,6 +387,7 @@ internal sealed partial class M68kPeepholeOptimizer
             var first = code[i];
             var second = code[i + 1];
             int op = first.Opcode, kind = op & 0xF1F8;
+            if ((op & 0xFFF8) is 0x0200 or 0x0240 or 0x0280 && TryShareMaskWithExtension(code, i)) return true;
             if ((op & 0xF000) == 0xE000 && TryFoldExtractedBit(code, i, flow)) return true;
             if (((op & 0xFFF8) == 0x4840 || kind is 0xE088 or 0xE188 or 0xE098 or 0xE198) &&
                 TryComposeRotations(code, i, flow)) return true;

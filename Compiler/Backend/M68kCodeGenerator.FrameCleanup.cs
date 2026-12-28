@@ -3,6 +3,7 @@
 - SPDX-License-Identifier: MIT
  */
 
+using System.Reflection.Emit;
 using CopperSharp.Compiler.Metadata;
 
 namespace CopperSharp.Compiler.Backend;
@@ -12,7 +13,7 @@ internal sealed partial class M68kCodeGenerator
 	private bool IsIndependentEntryCall(CilMethod caller, M68kMachineInstruction instruction)
 	{
 		var source = instruction.Origin?.SourceInstruction ?? instruction.SourceInstruction;
-		if (source is not { Operand: int } || source.OpCode != System.Reflection.Emit.OpCodes.Call ||
+		if (source is not { Operand: int } || source.OpCode != OpCodes.Call ||
 			instruction.StackVarargsRegister != null || instruction.HasExplicitPlatformBase ||
 			instruction.PlatformBaseConvention != null) return false;
 		return ResolveAllocatedMachineMethod(caller, instruction).Definition is
@@ -100,7 +101,7 @@ internal sealed partial class M68kCodeGenerator
 	private (int Offset, int Size)? AllocatedEntryFieldStore(
 		CilMethod method, M68kAllocatedFunction allocated, M68kMachineInstruction instruction)
 	{
-		if (instruction.SourceInstruction?.OpCode != System.Reflection.Emit.OpCodes.Stfld ||
+		if (instruction.SourceInstruction?.OpCode != OpCodes.Stfld ||
 			allocated.Function.Values[instruction.Uses[1]] is not
 				{ Kind: CilStackValueKind.Int32, IsGcReference: false }) return null;
 		var field = ResolveAllocatedField(method, instruction);
@@ -111,6 +112,140 @@ internal sealed partial class M68kCodeGenerator
 		var offset = _module.IsTransparentScalarField(field) ? 0 : FieldDisplacement(field);
 		return (checked(offset + instruction.MemoryOffset),
 			(int)InstanceFieldAccessWidth(field, instruction.MemorySize));
+	}
+
+	// An explicit initobj can clear the same stack buffer as the entry
+	// initializer. Only remove complete transfers overwritten before the
+	// first possible read. Byte coverage keeps padding and partial fields.
+	private uint PrivateInitializerWrites(CilMethod method, M68kAllocatedFunction allocated,
+		M68kMachineBlock block, M68kMachineInstruction init, CilTypeLayout layout)
+	{
+		var function = allocated.Function;
+		if (layout.Size is < 4 or >= 32 || (layout.Size & 3) != 0 || layout.FieldAlignment < 2 ||
+			function.HasExceptionHandlers || function.HasDynamicStackAllocation || _emittingVolatileMethod ||
+			init.Uses is not [var address]) return 0;
+
+		bool AddressWidth(int id)
+		{
+			var value = function.Values[id];
+			return value.Width == M68kMachineValueWidth.Long && !CilStackValueLayout.IsSmall(value.Kind) &&
+				value.Kind is not (CilStackValueKind.Float32 or CilStackValueKind.Float64) && !value.IsGcReference;
+		}
+
+		var ops = block.Instructions;
+		int start = ops.IndexOf(init);
+		int source = start - 1;
+		while (source >= 0 && ops[source] is { Operation: M68kMachineOperation.Copy,
+			Definitions: [var copy], Uses: [var from] } && copy == address &&
+			AddressWidth(copy) && AddressWidth(from))
+		{
+			address = from;
+			source--;
+		}
+		if (source < 0 || ops[source] is not { Operation: M68kMachineOperation.LocalAddress,
+				ArgumentIndex: int home, Definitions: [var local] } || local != address ||
+			!function.LocalHomes.TryGetValue(home, out var slot) || slot.HasGcReferences ||
+			slot.Size < layout.Size) return 0;
+
+		var aliases = new HashSet<int> { address, init.Uses[0] };
+		var register = allocated.Allocation.Registers[init.Uses[0]].Register;
+		bool resident = true;
+		var candidates = new List<M68kMachineInstruction>();
+		Dictionary<int, int>? uses = null;
+		uint written = 0;
+		for (int n = start + 1; n < ops.Count; n++)
+		{
+			var op = ops[n];
+			if ((op.IsSafepoint && op.Operation != M68kMachineOperation.Call) ||
+				op.TransportsManagedByrefOwner || op.Definitions.Length > 1 ||
+				(op.MemoryEffect & M68kMachineMemoryEffect.Volatile) != 0) break;
+			if (op.Clobbers.Contains(register)) resident = false;
+			bool setsBase = op.Definitions is [var def] && allocated.Allocation.Registers.TryGetValue(def, out var where) &&
+				where.Register == register;
+			if (op.Operation == M68kMachineOperation.LocalAddress && op.ArgumentIndex == home &&
+				op.Definitions is [var next] && AddressWidth(next))
+			{
+				// Neither clearing nor a fixed-displacement store updates An.
+				if (resident && setsBase) _allocatedSuppressedInstructions.Add(op.Id);
+				aliases.Add(next);
+				continue;
+			}
+			if (op.Uses is [var original] && op.Definitions is [var result] &&
+				(op.Operation == M68kMachineOperation.Copy || IsAllocatedIdentityIntrinsic(method, op) ||
+				 op.Operation == M68kMachineOperation.Convert && op.SourceInstruction is { OpCode: var conversion } &&
+				 (conversion == OpCodes.Conv_U || conversion == OpCodes.Conv_U4 ||
+				  conversion == OpCodes.Conv_I || conversion == OpCodes.Conv_I4)))
+			{
+				if (aliases.Contains(original) && AddressWidth(original) && AddressWidth(result))
+				{
+					if (resident && !op.ProducesConditionCodes && !op.ConsumesConditionCodes && !op.MayThrow &&
+						!_allocatedSuppressedInstructions.Contains(op.Id) &&
+						// A promoted stloc is a register copy. The builder retains
+						// its IL write marker even though it has no stack home.
+						(op.MemoryEffect == M68kMachineMemoryEffect.None ||
+						 op is { Operation: M68kMachineOperation.Copy, MemoryEffect: M68kMachineMemoryEffect.Write,
+							 SourceInstruction: { } write } && TryGetStoreLocalIndex(write, out int index) &&
+						 !function.LocalHomes.ContainsKey(index)))
+					{
+						if (setsBase && op.Operation == M68kMachineOperation.Copy)
+						{
+							_allocatedSuppressedInstructions.Add(op.Id);
+							(uses ??= M68kConditionFlowOptimizer.BuildUseCounts(function))[original]--;
+						}
+						else if (op.Operation is M68kMachineOperation.Copy or M68kMachineOperation.Convert)
+							candidates.Add(op);
+					}
+					aliases.Add(result);
+				}
+				else if (setsBase) resident = false;
+				continue;
+			}
+			if (op.Operation is M68kMachineOperation.Constant or M68kMachineOperation.Argument)
+			{
+				if (setsBase) resident = false;
+				continue;
+			}
+			if (op.Definitions.Length != 0 || _allocatedSuppressedInstructions.Contains(op.Id)) break;
+			(int Offset, int Size)? store = null;
+			if (op.Operation == M68kMachineOperation.Store && op.Uses is [var obj, _] && aliases.Contains(obj))
+				store = op.SourceInstruction is { OpCode: var opcode } && IsIndirectStore(opcode) &&
+					opcode != OpCodes.Stobj && !function.Values[op.Uses[1]].IsRegisterPair
+					? (op.MemoryOffset, (int)AllocatedIndirectWidth(opcode))
+					: AllocatedEntryFieldStore(method, allocated, op);
+			else if (op.Operation == M68kMachineOperation.LocalStore && op.ArgumentIndex == home &&
+				op.Uses is [var value] && function.Values[value].Kind == CilStackValueKind.Int32)
+				store = (op.MemoryOffset, AllocatedEntryLocalWriteSize(method, allocated, op));
+			else if (op.Operation == M68kMachineOperation.Call && op.Uses is [var pointer, _] &&
+				aliases.Contains(pointer) && op.Immediate is int offset)
+			{
+				// The builder conservatively marks calls as safepoints.
+				// These intrinsics emit a single immediate-displacement store.
+				int width = ResolveAllocatedMachineMethod(method, op).ImportName switch
+				{
+					"intrinsic:aptr-write-uint32" => 4,
+					"intrinsic:aptr-write-uint16" => 2,
+					"intrinsic:aptr-write-uint8" => 1,
+					_ => 0
+				};
+				store = (offset, width);
+			}
+			if (store is not { Size: 1 or 2 or 4 } field || field.Offset < 0 ||
+				field.Offset > layout.Size - field.Size || field.Size > 1 && (field.Offset & 1) != 0) break;
+			written |= ((1u << field.Size) - 1) << field.Offset;
+		}
+		// Removing a MOVEA can make a chain of pointer casts unused.
+		// Check real consumers, including phi inputs and other blocks.
+		if (uses != null)
+		{
+			for (int n = candidates.Count - 1; n >= 0; n--)
+			{
+				var candidate = candidates[n];
+				if (uses.GetValueOrDefault(candidate.Definitions[0]) != 0) continue;
+				_allocatedSuppressedInstructions.Add(candidate.Id);
+				uses[candidate.Uses[0]]--;
+			}
+		}
+		return written;
 	}
 
 	private int AllocatedEntryLocalWriteSize(

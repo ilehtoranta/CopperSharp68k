@@ -1380,6 +1380,13 @@ internal sealed partial class M68kCodeGenerator
 		int consumedValue,
 		M68kMachineValueWidth width)
 	{
+		// Only the divisor is a word. The dividend always supplies all
+		// 32 bits, including when both operands have the same source.
+		if (instruction.Operation is M68kMachineOperation.Divide or M68kMachineOperation.Remainder)
+			return width == M68kMachineValueWidth.Word && instruction.Uses is [var first, var second] &&
+				second == consumedValue && first != consumedValue &&
+				_integerArithmeticPlans.GetValueOrDefault(instruction.Id)?.UsesWordDivisor == true;
+
 		// A checked product must observe the full inputs even when its
 		// result is narrowed. Only a selected word multiply ignores the
 		// input's high half, and a byte still needs extension to a word.
@@ -2225,6 +2232,7 @@ internal sealed partial class M68kCodeGenerator
 				EmitAllocatedAggregateIndirectOperation(
 					method,
 					allocated,
+					block,
 					instruction);
 				return;
 
@@ -2739,7 +2747,8 @@ internal sealed partial class M68kCodeGenerator
 						instruction.Immediate, UniqueLabel);
 				else
 					EmitShift(instruction.SourceInstruction!.OpCode,
-						allocated.Function.Values[instruction.Definitions[0]].Kind, instruction.Immediate);
+						allocated.Function.Values[instruction.Definitions[0]].Kind, instruction.Immediate,
+						_integerArithmeticPlans.GetValueOrDefault(instruction.Id)?.Kind == M68kIntegerArithmeticKind.BoundedShiftCount);
 				EmitAllocatedDefinitionNormalization(
 					allocated,
 					instruction,
@@ -4172,6 +4181,7 @@ internal sealed partial class M68kCodeGenerator
 	private void EmitAllocatedAggregateIndirectOperation(
 		CilMethod method,
 		M68kAllocatedFunction allocated,
+		M68kMachineBlock block,
 		M68kMachineInstruction instruction)
 	{
 		var type = TryGetLoadLocalIndex(instruction.SourceInstruction!, out var snapshotLocal) ? method.Locals[snapshotLocal] :
@@ -4202,6 +4212,8 @@ internal sealed partial class M68kCodeGenerator
 		if (instruction.Operation ==
 			M68kMachineOperation.AggregateIndirectInitialize)
 		{
+			var written = PrivateInitializerWrites(method, allocated, block, instruction, layout);
+			if (written != 0 && written == (1u << layout.Size) - 1) return;
 			var bulkSize = layout.Size >= 32 && layout.FieldAlignment >= 2 ? layout.Size & ~3 : 0;
 			if (bulkSize != 0)
 			{
@@ -4213,6 +4225,7 @@ internal sealed partial class M68kCodeGenerator
 			}
 			foreach (var (offset, width) in AggregateTransfers(layout, bulkSize))
 			{
+				if (written != 0 && ((written >> offset) & 15) == 15) continue;
 				if (UseClr && width == M68kMachineValueWidth.Long)
 				{
 					EmitAllocatedBaseClearLong(

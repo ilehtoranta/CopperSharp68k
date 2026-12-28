@@ -186,9 +186,11 @@ internal sealed partial class M68kCodeGenerator
 		// interpreter. Allow for the extra snapshot moves in both cursor
 		// entries and exits when sharing requires the full register set.
 		var thunks = new M68kAssembler();
+		bool hasRestores = layouts.Any(layout => !layout.CalleeSavedRegisters.IsEmpty);
 		foreach (var group in layouts.GroupBy(layout => string.Join(",", layout.CalleeSavedRegisters)))
 		{
 			var layout = group.First();
+			if (hasRestores && layout.CalleeSavedRegisters.IsEmpty) continue;
 			bool variableFrame = !layout.CalleeSavedRegisters.IsEmpty &&
 				group.Any(member => member.FrameBytes != layout.FrameBytes);
 			EmitUnwindRestore(thunks, _request.Cpu, layout.CalleeSavedRegisters,
@@ -258,23 +260,30 @@ internal sealed partial class M68kCodeGenerator
 
 		// Save order remains exact. Different frame sizes can share a restore by
 		// reading FrameBytes from the existing descriptor in the exception context.
-		// The shared routine adds eight bytes for the descriptor load and address adjustment.
+		// A restore with no saved registers can enter the final RTS of
+		// any nonempty routine. Keep this group last for a stable target.
+		bool shareReturn = _request.CodeSizeOptimizations!.ShareApplicationUnwindRestores &&
+			layouts.Any(layout => !layout.CalleeSavedRegisters.IsEmpty);
 		var restoreGroups = layouts.GroupBy(layout => string.Join(",", layout.CalleeSavedRegisters))
 			.SelectMany(group => _request.CodeSizeOptimizations!.ShareApplicationUnwindRestores || group.First().CalleeSavedRegisters.IsEmpty
 				? new[] { group.ToArray() }
 				: group.GroupBy(layout => layout.FrameBytes).Select(frames => frames.ToArray()))
-			.OrderBy(group => Array.IndexOf(layouts, group[0]));
+			.OrderBy(group => shareReturn && group[0].CalleeSavedRegisters.IsEmpty)
+			.ThenBy(group => Array.IndexOf(layouts, group[0]));
 		foreach (var group in restoreGroups)
 		{
 			var layout = group.First();
 			var variableFrame = !layout.CalleeSavedRegisters.IsEmpty && group.Any(member => member.FrameBytes != layout.FrameBytes);
+			bool reuseReturn = shareReturn && layout.CalleeSavedRegisters.IsEmpty;
 			foreach (var member in group)
 			{
 				originalBytes += 4 + layout.CalleeSavedRegisters.Length * 8;
-				if (!_useSharedApplicationUnwindHelper)
-					_assembler.Mark(RuntimeMethodUnwindRestoreLabel(member.Method));
+				if (_useSharedApplicationUnwindHelper) continue;
+				var label = RuntimeMethodUnwindRestoreLabel(member.Method);
+				if (reuseReturn) _assembler.MarkFinalReturn(label);
+				else _assembler.Mark(label);
 			}
-			if (_useSharedApplicationUnwindHelper) continue;
+			if (_useSharedApplicationUnwindHelper || reuseReturn) continue;
 			EmitUnwindRestore(_assembler, _request.Cpu, layout.CalleeSavedRegisters,
 				variableFrame ? null : layout.FrameBytes, UseFullExceptionSnapshot);
 		}

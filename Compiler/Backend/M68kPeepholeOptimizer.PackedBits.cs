@@ -72,16 +72,20 @@ internal sealed partial class M68kPeepholeOptimizer
         if (p.Scratch == 0 || (written & live) != 0) return null;
         int bits, result, shift;
         bool mask = false;
-        if (step - at == 10 && count is 8 or 16 or 32)
+        if (step - at is 8 or 10 && count is 8 or 16 or 32 &&
+            (code[at].Opcode & 0xF1FF) == (0x7000 | (count - 1)))
         {
             // (bits >> ((count - 1 - i) & 31)) & 1
             int distance = code[at].Opcode >> 9 & 7, temp = code[at + 2].Opcode >> 9 & 7;
-            int source = code[at + 4].Opcode & 15;
+            // The shift mask can disappear when range analysis proves
+            // that count - 1 - i is already in [0,31] on every iteration.
+            bool masked = step - at == 10;
+            int source = code[at + (masked ? 4 : 2)].Opcode & 15;
             if (distance == temp || (written & (1 << source)) != 0 || source == 15 ||
                 code[at++].Opcode != (0x7000 | distance << 9 | (count - 1)) ||
                 code[at++].Opcode != (0x9080 | distance << 9 | index) ||
-                code[at++].Opcode != (0x701F | temp << 9) ||
-                code[at++].Opcode != (0xC080 | distance << 9 | temp) ||
+                (masked && (code[at++].Opcode != (0x701F | temp << 9) ||
+                    code[at++].Opcode != (0xC080 | distance << 9 | temp))) ||
                 code[at++].Opcode != (0x2000 | temp << 9 | source) ||
                 code[at++].Opcode != (0xE0A8 | distance << 9 | temp) ||
                 !ReadLowBit(code, ref at, temp, distance, temp)) return null;

@@ -48,6 +48,76 @@ public sealed class M68kOperandCostTests(ITestOutputHelper output)
         Assert.InRange(peak, 1, cycles);
     }
 
+    [Theory]
+    [CpuBudget(10, 98, 10, 11, 10, 5, 10, 5, 0)]
+    [CpuBudget(10, 98, 10, 11, 10, 5, 10, 5, 0x40)]
+    [CpuBudget(10, 102, 10, 11, 10, 5, 10, 5, 0x80)]
+    public void MaskSuppliesZeroHighBits(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, int size)
+    {
+        long peak = 0;
+        int longest = 0;
+        var bus = new TestBus();
+        using var cpu = M68kCoreFactory.Default.Create(model, bus);
+        foreach (bool word in new[] { false, true })
+        {
+            var a = new M68kAssembler();
+            a.EmitWord((ushort)(0x0201 | size)); // ANDI #31,D1
+            if (size == 0x80) a.EmitWord(0);
+            a.EmitWord(31);
+            a.EmitWord(0xE3AA); // LSL.L D1,D2
+            a.EmitWord(0x7000);
+            a.EmitWord(word ? (ushort)0x3002 : (ushort)0x1002);
+            a.EmitWord(0x4E75);
+            a.OptimizeForCpu(target);
+            var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+            code.CopyTo(bus.Memory, 0x10000);
+            longest = Math.Max(longest, code.Length);
+            Assert.InRange(code.Length, 1, bytes);
+            foreach (uint value in new[] { 0u, 1u, 0xF123u, 0xFF80_FF7Fu, uint.MaxValue })
+            {
+                bus.WriteLong(0x200000, 0x1000);
+                cpu.Reset(0x10000, 0x200000);
+                cpu.State.D[0] = 0xFFFF_FFFF;
+                cpu.State.D[1] = value;
+                cpu.State.D[2] = 0x81FF;
+                for (int n = 0; n < 8 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
+                uint expected = (0x81FFu << (int)value) & (word ? 65535u : 255u);
+                Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+                Assert.Equal(expected, cpu.State.D[0]);
+                Assert.Equal(expected == 0, (cpu.State.StatusRegister & 4) != 0);
+                Assert.Equal((expected & (word ? 32768u : 128u)) != 0, (cpu.State.StatusRegister & 8) != 0);
+                peak = Math.Max(peak, (long)cpu.State.Cycles);
+            }
+        }
+        output.WriteLine($"BENCH {target} MaskSuppliesZeroHighBits{size} {longest} {peak}");
+        Assert.InRange(peak, 1, cycles);
+    }
+
+    [Theory]
+    [InlineData(0x0240, 31, 0xE1AA, 0x3002, 0x2468)] // count aliases the clear
+    [InlineData(0x0241, 31, 0xE3A8, 0x3000, 1)]      // shift writes the destination
+    [InlineData(0x0241, 31, 0xE3A8, 0x3002, 0x2469)] // upper bits must be cleared
+    [InlineData(0x0241, 128, 0xE3AA, 0x3002, 0x1234)] // MOVEQ would sign extend
+    public void MaskExtensionRequiresIndependentDestination(int op, int mask, int shift, int move, int expected)
+    {
+        var a = new M68kAssembler();
+        foreach (int w in new[] { op, mask, shift, 0x7000, move }) a.EmitWord((ushort)w);
+        if (shift == 0xE3A8) a.EmitWord(0xE390); // ROXL.L #1,D0 observes X from the shift
+        a.EmitWord(0x4E75);
+        a.OptimizeForCpu(M68kCpuTarget.M68000);
+        var bus = new TestBus();
+        a.Link(0x10000, new Dictionary<string, uint>()).Bytes.CopyTo(bus.Memory, 0x10000);
+        bus.WriteLong(0x200000, 0x1000);
+        using var cpu = M68kCoreFactory.Default.Create(M68kCpuModel.M68000, bus);
+        cpu.Reset(0x10000, 0x200000);
+        cpu.State.D[0] = 0x20000081;
+        cpu.State.D[1] = 0xFFFF0083;
+        cpu.State.D[2] = 0x1234;
+        for (int n = 0; n < 8 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
+        Assert.Equal(0x1000u, cpu.State.ProgramCounter);
+        Assert.Equal((uint)expected, cpu.State.D[0]);
+    }
+
     private static M68kAssembler ProductLoop(M68kCpuTarget target, string guard)
     {
         bool split = target == M68kCpuTarget.M68000;

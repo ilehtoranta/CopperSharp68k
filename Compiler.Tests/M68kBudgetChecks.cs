@@ -12,12 +12,12 @@ internal static class M68kBudgetChecks
     // Check the allocator before late stack cleanup. Sum across callees so
     // shifting a spill or save into a helper cannot evade the budget.
     internal static void AssertAllocation(M68kCompilationResult image, int savedBytes = 0,
-        int spills = 0, int spillBytes = 0)
+        int spills = 0, int spillBytes = 0, int? reloads = null)
     {
         var methods = image.AllocationStatistics;
         Assert.NotEmpty(methods);
         Assert.InRange(methods.Sum(m => m.SpilledValues), 0, spills);
-        Assert.InRange(methods.Sum(m => m.Reloads), 0, spills);
+        Assert.InRange(methods.Sum(m => m.Reloads), 0, reloads ?? spills);
         Assert.InRange(methods.Sum(m => m.SpillFrameBytes), 0, spillBytes);
         Assert.InRange(methods.Sum(m => m.SavedBytes), 0, savedBytes);
     }

@@ -7357,13 +7357,13 @@ public sealed partial class CompilerExecutionTests
 
 		Assert.Equal(42u, ExecuteHunk(result, M68kCpuModel.M68000));
 		Assert.Contains("\tmovea.l\ta7,a5", assembly.Text, StringComparison.Ordinal);
-		// The direct memory copy leaves SP unchanged, so incoming arguments do
-		// not include the former four-byte D7 scratch-preservation adjustment.
+		// The checked stack size uses no product scratch save. The two
+		// incoming words follow the 44-byte frame, D3, A5 and the return PC.
+		Assert.Contains("\tlea\t-44(a7),a7", assembly.Text, StringComparison.Ordinal);
 		Assert.DoesNotContain("\tmove.l\td7,-(a7)", assembly.Text, StringComparison.Ordinal);
-		Assert.Contains("\tmove.l\t60(a7),36(a5)", assembly.Text, StringComparison.Ordinal);
-		Assert.Contains("\tmove.l\t64(a7),40(a5)", assembly.Text, StringComparison.Ordinal);
+		Assert.Contains("\tmove.l\t56(a7),36(a5)\r\n\tmove.l\t60(a7),40(a5)", assembly.Text, StringComparison.Ordinal);
 		Assert.DoesNotContain("\tmove.l\td7,36(a5)", assembly.Text, StringComparison.Ordinal);
-		Assert.DoesNotContain("\tmove.l\t72(a7),44(a5)", assembly.Text, StringComparison.Ordinal);
+		Assert.DoesNotContain("\tmove.l\t64(a7),44(a5)", assembly.Text, StringComparison.Ordinal);
 		Assert.DoesNotContain("\tmove.l\t(a7)+,d7", assembly.Text, StringComparison.Ordinal);
 	}
 
@@ -8364,11 +8364,11 @@ public sealed partial class CompilerExecutionTests
 	}
 
 	[Theory]
-	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000, true)]
-	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020, true)]
-	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040, false)]
-	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060, false)]
-	public void SelectsLargeConstantShiftCountsByCpu(M68kCpuTarget target, M68kCpuModel model, bool registerCount)
+	[InlineData(M68kCpuTarget.M68000, M68kCpuModel.M68000)]
+	[InlineData(M68kCpuTarget.M68020, M68kCpuModel.M68020)]
+	[InlineData(M68kCpuTarget.M68040, M68kCpuModel.M68040)]
+	[InlineData(M68kCpuTarget.M68060, M68kCpuModel.M68060)]
+	public void SelectsLargeConstantShiftCountsByCpu(M68kCpuTarget target, M68kCpuModel model)
 	{
 		var result = Compile(
 			target,
@@ -8378,8 +8378,17 @@ public sealed partial class CompilerExecutionTests
 		Assert.Equal(2u, ExecuteHunk(result, model));
 		const string counted = "\tmoveq\t#9,d1\r\n\tlsr.l\td1,d0";
 		const string split = "\tlsr.l\t#8,d0\r\n\tlsr.l\t#1,d0";
-		Assert.Contains(registerCount ? counted : split, result.Text, StringComparison.Ordinal);
-		Assert.DoesNotContain(registerCount ? split : counted, result.Text, StringComparison.Ordinal);
+		const string extract = "\tbfextu\td0{0:23},d0";
+		string selected = target switch
+		{
+			M68kCpuTarget.M68000 => counted,
+			M68kCpuTarget.M68020 => extract,
+			_ => split
+		};
+		Assert.Contains(selected, result.Text, StringComparison.Ordinal);
+		foreach (string alternative in new[] { counted, split, extract })
+			if (alternative != selected) Assert.DoesNotContain(alternative, result.Text, StringComparison.Ordinal);
+		Assert.DoesNotContain("\tandi.w\t#$001F,d1", result.Text, StringComparison.Ordinal);
 		Assert.DoesNotContain("\tandi.l\t#$0000001F,d1", result.Text, StringComparison.Ordinal);
 	}
 
@@ -11373,7 +11382,7 @@ public sealed partial class CompilerExecutionTests
 		Assert.Equal(
 			"Console input/output example\nType text: ",
 			System.Text.Encoding.Latin1.GetString(eofOutput));
-		Assert.Equal((29_312L, 2_903L, 16_412L, 1_709L),
+		Assert.Equal((29_224L, 2_897L, 16_412L, 1_709L),
 			(input.Cycles, input.Instructions, eof.Cycles, eof.Instructions));
 	}
 

@@ -91,16 +91,20 @@ public sealed partial class CompilerExecutionTests
 		var after = AmigaM68kCompiler.Compile(request with { CodeSizeOptimizations = new() { RelativeApplicationUnwindRestores = false, ShareApplicationUnwindHelper = false } });
 		Assert.True(after.Image.Length < before.Image.Length);
 		var restores = after.Relocations.Where(relocation => relocation.Target.StartsWith("runtime:method-unwind-restore:", StringComparison.Ordinal)).ToArray();
-		Assert.Contains(restores.GroupBy(relocation => Read(after, relocation.Offset)), group =>
+		Assert.Contains(restores.Where(r => Read(after, r.Offset - 4) != 0)
+			.GroupBy(relocation => Read(after, relocation.Offset)), group =>
 			group.Select(relocation => Read(after, relocation.Offset - 8)).Distinct().Count() > 1);
+		var empty = Assert.Single(restores.Where(r => Read(after, r.Offset - 4) == 0)
+			.Select(r => Read(after, r.Offset)).Distinct());
+		Assert.Equal(0x4E75, BinaryPrimitives.ReadUInt16BigEndian(after.Code.AsSpan((int)empty, 2)));
 		foreach (var relocation in restores)
-		foreach (var model in new[] { M68kCpuModel.M68000, M68kCpuModel.M68020, M68kCpuModel.M68040 })
+		foreach (var model in new[] { M68kCpuModel.M68000, M68kCpuModel.M68020, M68kCpuModel.M68040, M68kCpuModel.M68060 })
 		{
 			var old = before.Relocations.Single(item => item.Target == relocation.Target);
 			Assert.Equal(Run(before, old.Offset, model), Run(after, relocation.Offset, model));
 		}
 		static uint Read(M68kCompilationResult result, int offset) => BinaryPrimitives.ReadUInt32BigEndian(result.Code.AsSpan(offset, 4));
-		byte[] Run(M68kCompilationResult result, int pointerOffset, M68kCpuModel model)
+		uint[] Run(M68kCompilationResult result, int pointerOffset, M68kCpuModel model)
 		{
 			const uint load = 0x10000, context = 0x50000, frame = 0x52000;
 			var bus = LoadApplicationSizeHunk(result.Image, load, 0x40000);
@@ -111,12 +115,24 @@ public sealed partial class CompilerExecutionTests
 				bus.WriteLong(frame + frameBytes + i * 4, 0x12340000 + i);
 				bus.WriteLong(context + 24 + i * 4, 0x76540000 + i);
 			}
+			// Private thunks restore registers directly. A6 points at the
+			// exception context until the saved A6 itself is restored.
+			var values = new uint[22];
+			const uint cursor = 0x11223344;
 			Execute(bus, model, load + Read(result, pointerOffset), initialize: state => {
-				state.D[1] = context; state.A[1] = frame;
+				state.D[1] = cursor; state.A[1] = frame; state.A[6] = context;
 			}, afterReturn: state => {
-				Assert.Equal(context, state.D[1]); Assert.Equal(StackPointer + 4, state.A[7]);
+				Assert.Equal(cursor, state.D[1]); Assert.Equal(StackPointer + 4, state.A[7]);
+				for (int i = 0; i < 11; i++)
+				{
+					values[i] = i < 6 ? state.D[i + 2] : state.A[i - 4];
+					values[11 + i] = bus.ReadLong(context + 24 + (uint)i * 4);
+				}
 			});
-			return bus.Memory.AsSpan((int)context + 24, 44).ToArray();
+			int saved = (int)Read(result, pointerOffset - 4) / 4;
+			for (int i = 0; i < saved; i++)
+				Assert.Contains(0x12340000u + (uint)i, values.Take(11));
+			return values;
 		}
 	}
 

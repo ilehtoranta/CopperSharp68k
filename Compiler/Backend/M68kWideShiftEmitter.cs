@@ -55,28 +55,30 @@ internal static class M68kWideShiftEmitter
 		var general = uniqueLabel("wide_shift_general");
 		var wide = uniqueLabel("wide_shift_high_half");
 		var smallLoop = uniqueLabel("wide_shift_small");
-		assembler.EmitWord(0x0282); assembler.EmitLong(63); // ANDI.L #63,D2
+		// D2 is scratch. The tests and count arithmetic need only six
+		// low bits, including the complementary shift of the other half.
+		assembler.EmitWord(0x0242); assembler.EmitWord(63); // ANDI.W #63,D2
 		assembler.EmitBranch(M68kCondition.Equal, done);
-		assembler.EmitWord(0x0C82); assembler.EmitLong(4); // CMPI.L #4,D2
+		assembler.EmitWord(0x0C42); assembler.EmitWord(4); // CMPI.W #4,D2
 		assembler.EmitBranch(M68kCondition.CarryClear, general);
 		assembler.Mark(smallLoop);
 		PairBit();
-		assembler.EmitWord(0x5382); // SUBQ.L #1,D2
+		assembler.EmitWord(0x5342); // SUBQ.W #1,D2
 		assembler.EmitBranch(M68kCondition.NotEqual, smallLoop);
 		assembler.EmitBranch(M68kCondition.True, done);
 		assembler.Mark(general);
-		assembler.EmitWord(0x0C82); assembler.EmitLong(32); // CMPI.L #32,D2
+		assembler.EmitWord(0x0C42); assembler.EmitWord(32); // CMPI.W #32,D2
 		assembler.EmitBranch(M68kCondition.CarryClear, wide);
 		assembler.EmitWord(left ? (ushort)0x2601 : (ushort)0x2600); // MOVE.L D1/D0,D3
 		HalfRegister(left ? OpCodes.Shl : operation, 0);
 		HalfRegister(left ? OpCodes.Shl : OpCodes.Shr_Un, 1);
-		assembler.EmitWord(0x4482); // NEG.L D2
-		assembler.EmitWord(0x0682); assembler.EmitLong(32); // ADDI.L #32,D2
+		assembler.EmitWord(0x4442); // NEG.W D2
+		assembler.EmitWord(0x0642); assembler.EmitWord(32); // ADDI.W #32,D2
 		HalfRegister(left ? OpCodes.Shr_Un : OpCodes.Shl, 3);
 		assembler.EmitWord(left ? (ushort)0x8083 : (ushort)0x8283); // OR.L D3,D0/D1
 		assembler.EmitBranch(M68kCondition.True, done);
 		assembler.Mark(wide);
-		assembler.EmitWord(0x0482); assembler.EmitLong(32); // SUBI.L #32,D2
+		assembler.EmitWord(0x0442); assembler.EmitWord(32); // SUBI.W #32,D2
 		assembler.EmitWord(left ? (ushort)0x2001 : (ushort)0x2200);
 		HalfRegister(left ? OpCodes.Shl : operation, left ? 0 : 1);
 		if (left) assembler.EmitWord(0x4281);

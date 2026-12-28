@@ -947,7 +947,7 @@ internal sealed class M68kInstructionDataflow
 				_canRemoveWhenOutputsDead = true;
 				return;
 			}
-			if (opcode is 0x4C41 or 0x4C7C && (extensionWord & 0xF7FF) == 0x0002)
+			if (opcode is 0x4C41 or 0x4C7C && (extensionWord & 0xF7FD) == 0)
 			{
 				UseData(0);
 				if (opcode == 0x4C41) UseData(1);
@@ -955,8 +955,11 @@ internal sealed class M68kInstructionDataflow
 				WriteMoveConditions();
 				// Keep division observable. The divisor may be zero and
 				// overflow can leave the old remainder and N/Z in place.
-				UseData(2);
-				DefineData(2);
+				if ((extensionWord & 2) != 0)
+				{
+					UseData(2);
+					DefineData(2);
+				}
 				_readsConditions |= M68kConditionCodeSet.Negative | M68kConditionCodeSet.Zero;
 				_barrier = true;
 				return;

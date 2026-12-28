@@ -21,7 +21,7 @@ internal sealed partial class M68kPeepholeOptimizer
         if ((op.Opcode & 0xFFF8) == 0x4C00 && dest == temp && TryFoldLeftProduct(code, i, flow))
             return true;
         bool multiply = op.Opcode == (0x4C00 | temp) && (op.ExtensionWord & 0x8FFF) == 0x0800;
-        bool divide = temp == 1 && op.Opcode == 0x4C41 && (op.ExtensionWord & 0xF7FF) == 2;
+        bool divide = temp == 1 && op.Opcode == 0x4C41 && (op.ExtensionWord & 0xF7FD) == 0;
         if ((!multiply && !divide) || op.Length != 4 || dest == temp ||
             !CanFoldOperands(load, op) || _assembler.HasRequestedAlignmentInRange(load.Offset + 1, op.Offset + 4) ||
             !flow.TryGetFacts(op.Offset, out var output) || (output.LiveDataAfter & (1 << temp)) != 0)
@@ -65,8 +65,8 @@ internal sealed partial class M68kPeepholeOptimizer
 
             // Truncation toward zero needs a bias only for negative
             // inputs. Reuse the dividend's N and leave live remainders alone.
-            if (divide && op.ExtensionWord == 0x0802 && value is 2 or 4 or 8 && quick &&
-                (output.LiveDataAfter & 4) == 0 && i > 0 &&
+            if (divide && op.ExtensionWord is 0x0800 or 0x0802 && value is 2 or 4 or 8 && quick &&
+                (op.ExtensionWord == 0x0800 || (output.LiveDataAfter & 4) == 0) && i > 0 &&
                 SuppliesTestFlags(code[i - 1].Opcode, 0, 2) && CanFoldOperands(code[i - 1], load))
             {
                 string label = $"generated:quotient-shift:{start:X}";

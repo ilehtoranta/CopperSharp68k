@@ -1905,7 +1905,10 @@ internal sealed partial class M68kCodeGenerator
 		FoldNativeMemoryLogicalOperands(method, machineFunction);
 		SelectLiveBitBranch(method, machineFunction);
 		_integerArithmeticPlans = M68kMachineArithmeticOptimizer.Run(machineFunction, _request.Cpu, _module,
-			SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.NarrowOperations);
+			SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.NarrowOperations,
+			SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.ShareArithmeticCores &&
+			!machineFunction.HasExceptionHandlers &&
+			!machineFunction.HasDynamicStackAllocation);
 		var allocatedFunction = M68kRegisterAllocatorPipeline.Run(
 			machineFunction,
 			!M68kCompiler.IsManagedRuntime(_request) ||
@@ -5442,25 +5445,28 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.EmitWord(0xD082); // ADD.L D2,D0
 	}
 
+	private void EmitDivisorGuard(bool word = false)
+	{
+		var divisorReady = UniqueLabel("div_nonzero");
+		_assembler.EmitWord(word ? (ushort)0x4A41 : (ushort)0x4A81); // TST.W/L D1
+		_assembler.EmitBranch(M68kCondition.NotEqual, divisorReady);
+		EmitExceptionRaise(reason: 3, hasException: false);
+		_assembler.Mark(divisorReady);
+	}
+
 	private void EmitDivide(
 		bool signed,
 		bool remainder,
 		bool divisorKnownNonZero = false,
 		bool paired = false)
 	{
-		if (!divisorKnownNonZero)
-		{
-			var divisorReady = UniqueLabel("div_nonzero");
-			_assembler.EmitWord(0x4A81); // TST.L D1
-			_assembler.EmitBranch(M68kCondition.NotEqual, divisorReady);
-			EmitExceptionRaise(reason: 3, hasException: false);
-			_assembler.Mark(divisorReady);
-		}
+		if (!divisorKnownNonZero) EmitDivisorGuard();
 
 		if (_request.Cpu != M68kCpuTarget.M68000)
 		{
-			_assembler.EmitWord(0x4C41); // DIV[SU].L D1,D2:D0
-			_assembler.EmitWord((ushort)((signed ? 0x0800 : 0) | 0x0002));
+			// Equal quotient and remainder fields discard the remainder.
+			_assembler.EmitWord(0x4C41); // DIV[SU].L D1,D0 or D1,D2:D0
+			_assembler.EmitWord((ushort)((signed ? 0x0800 : 0) | (remainder || paired ? 2 : 0)));
 			if (remainder)
 			{
 				_assembler.EmitWord(0x2002); // MOVE.L D2,D0
@@ -5600,7 +5606,7 @@ internal sealed partial class M68kCodeGenerator
 	private void EmitShift(
 		OpCode op,
 		CilStackValueKind resultKind,
-		int? immediate = null)
+		int? immediate = null, bool boundedCount = false)
 	{
 		if (resultKind == CilStackValueKind.Int64)
 		{
@@ -5652,8 +5658,13 @@ internal sealed partial class M68kCodeGenerator
 			return;
 		}
 
-		_assembler.EmitWord(0x0281); // ANDI.L #31,D1
-		_assembler.EmitLong(31);
+		// A register count uses the low six bits. Masking the low
+		// word leaves the same count without a long immediate.
+		if (!boundedCount)
+		{
+			_assembler.EmitWord(0x0241); // ANDI.W #31,D1
+			_assembler.EmitWord(31);
+		}
 		_assembler.EmitWord((ushort)(ShiftOpcode(op, width) | 0x0020));
 	}
 

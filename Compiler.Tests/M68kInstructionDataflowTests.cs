@@ -7019,6 +7019,8 @@ public sealed class M68kInstructionDataflowTests
 	[Theory]
 	[InlineData(0x4C01, 0x0000, false)]
 	[InlineData(0x4C01, 0x0800, false)]
+	[InlineData(0x4C41, 0x0800, true)]
+	[InlineData(0x4C41, 0x0000, true)]
 	[InlineData(0x4C41, 0x0802, true)]
 	[InlineData(0x4C41, 0x0002, true)]
 	public void LongArithmeticHasExplicitDataOperands(int opcode, int extension, bool divide)
@@ -7029,8 +7031,9 @@ public sealed class M68kInstructionDataflowTests
 		var op = Assert.Single(assembler.GetInstructionStream());
 		Assert.True(op.IsDecoded);
 		var effects = M68kInstructionDataflow.GetEffects(op);
-		Assert.Equal(divide ? 7 : 3, effects.UsesData);
-		Assert.Equal(divide ? 5 : 1, effects.DefinesData);
+		bool paired = divide && (extension & 2) != 0;
+		Assert.Equal(paired ? 7 : 3, effects.UsesData);
+		Assert.Equal(paired ? 5 : 1, effects.DefinesData);
 		Assert.Equal(0, effects.UsesAddress | effects.DefinesAddress);
 		Assert.Equal(M68kMemorySet.None, effects.ReadsMemory | effects.WritesMemory);
 		Assert.Equal(M68kConditionCodeSet.All & ~M68kConditionCodeSet.Extend, effects.WritesConditions);
@@ -7038,6 +7041,29 @@ public sealed class M68kInstructionDataflowTests
 			: M68kConditionCodeSet.None, effects.ReadsConditions);
 		Assert.Equal(divide, effects.IsBarrier);
 		Assert.Equal(!divide, effects.CanRemoveWhenOutputsDead);
+	}
+
+	[Theory]
+	[InlineData(0x4C41, 0x0000, "divu.l\td1,d0")]
+	[InlineData(0x4C41, 0x0800, "divs.l\td1,d0")]
+	[InlineData(0x4C7C, 0x0000, "divu.l\t#$00002710,d0")]
+	[InlineData(0x4C7C, 0x0800, "divs.l\t#$00002710,d0")]
+	public void LongQuotientLeavesD2Available(int opcode, int extension, string mnemonic)
+	{
+		var assembler = new M68kAssembler();
+		assembler.EmitWord((ushort)opcode);
+		assembler.EmitWord((ushort)extension);
+		bool immediate = opcode == 0x4C7C;
+		if (immediate) assembler.EmitLong(10000);
+		var op = Assert.Single(assembler.GetInstructionStream());
+		Assert.True(op.IsDecoded);
+		Assert.Equal(immediate ? 8 : 4, op.Length);
+		var effects = M68kInstructionDataflow.GetEffects(op);
+		Assert.Equal(immediate ? 1 : 3, effects.UsesData);
+		Assert.Equal(1, effects.DefinesData);
+		Assert.True(effects.IsBarrier);
+		Assert.False(effects.CanRemoveWhenOutputsDead);
+		Assert.Contains(mnemonic, assembler.RenderAssembly(M68kCpuTarget.M68020), StringComparison.Ordinal);
 	}
 
 	[Theory]

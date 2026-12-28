@@ -965,6 +965,13 @@ internal static class CilStackAnalyzer
 				throw Unsupported(method, instruction, "floating-point bitwise complement");
 			}
 
+			// A byte or word is promoted before a CIL unary operation.
+			// NEG can overflow even a signed small input, and NOT of an
+			// unsigned input needs its leading ones. Complementing a signed
+			// value preserves sign extension. Keep explicit truncation cheap.
+			if (CilStackValueLayout.IsSmall(unaryKind) &&
+				(op == OpCodes.Neg || unaryKind is not (CilStackValueKind.SignedByte or CilStackValueKind.SignedWord)))
+				unaryKind = CilStackValueKind.Int32;
 			return PushValue(
 				Pop(method, instruction, stack, unaryKind == CilStackValueKind.Float64 ? 2 : 1),
 				TryGetNarrowArithmeticResult(method, instruction, stack, op, out var narrowResult)

@@ -459,9 +459,18 @@ internal sealed partial class M68kAssembler
 		}
 	}
 
-	public void Mark(string label)
+	public void Mark(string label) => MarkAt(label, Offset);
+
+	internal void MarkFinalReturn(string label)
 	{
-		if (!_labels.TryAdd(label, Offset))
+		if (Offset < 2 || _buffer.ReadWord(Offset - 2) != 0x4E75)
+			throw new InvalidOperationException("The preceding routine must end in RTS.");
+		MarkAt(label, Offset - 2);
+	}
+
+	private void MarkAt(string label, int offset)
+	{
+		if (!_labels.TryAdd(label, offset))
 		{
 			throw new InvalidOperationException($"Duplicate assembler label '{label}'.");
 		}
@@ -3573,7 +3582,7 @@ internal sealed partial class M68kAssembler
 		bool immediate = op is 0x4C3C or 0x4C7C;
 		if ((multiply || op is 0x4C41 or 0x4C7C) &&
 			TryReadWord(context.Offset + 2, out var extension) &&
-			(multiply ? (extension & 0x87FF) == 0 : (extension & 0xF7FF) == 2))
+			(multiply ? (extension & 0x87FF) == 0 : (extension & 0xF7FD) == 0))
 		{
 			uint value = 0;
 			if (!immediate || TryReadLong(context.Offset + 4, out value))
@@ -3584,7 +3593,8 @@ internal sealed partial class M68kAssembler
 					string source = immediate ? $"#${value:X8}" : $"d{op & 7}";
 					bool signed = (extension & 0x0800) != 0;
 					string operation = multiply ? (signed ? "muls.l" : "mulu.l") : (signed ? "divs.l" : "divu.l");
-					text = multiply ? $"{operation}\t{source},d{extension >> 12}" : $"{operation}\t{source},d2:d0";
+					text = multiply || (extension & 2) == 0
+						? $"{operation}\t{source},d{extension >> 12}" : $"{operation}\t{source},d2:d0";
 				}
 				instruction = new(text, immediate ? 8 : 4);
 				return true;

@@ -239,6 +239,11 @@ public sealed class M68kWindowTests(ITestOutputHelper output)
     [InlineData("pack", "live-flags", false)]
     [InlineData("pack", "live-temp", false)]
     [InlineData("pack", "other-cpu", true)]
+    [InlineData("unpack", "", true)]
+    [InlineData("unpack", "masked", true)]
+    [InlineData("unpack", "wrong-count", false)]
+    [InlineData("unpack", "wrong-direction", false)]
+    [InlineData("unpack", "live-bits", false)]
     [InlineData("expand", "", true)]
     [InlineData("expand", "live-bits", false)]
     [InlineData("expand", "wrong-mask", false)]
@@ -254,7 +259,7 @@ public sealed class M68kWindowTests(ITestOutputHelper output)
         int index = roll ? 5 : 1;
         Words(0x7000 | index << 9 | (roll ? variant == "wrong-origin" ? 7 : 8 : 0));
         a.Mark("method:window:BB1");
-        Words(0x0C80 | index, 0, 64);
+        Words(0x0C80 | index, 0, operation == "unpack" ? 8 : 64);
         a.EmitBranch(M68kCondition.GreaterOrEqual, "exit");
         int mask, expected;
         switch (operation)
@@ -272,6 +277,12 @@ public sealed class M68kWindowTests(ITestOutputHelper output)
                 Words(0x2001, variant == "wrong-tap" ? 0x5680 : 0x5480,
                     variant == "wrong-base" ? 0x2043 : 0x2044, 0xD1C0, 0xDA10, 0x1285);
                 (mask, expected) = (0xF1F8, 0xD028); // ADD.B d16(An),Dn
+                break;
+            case "unpack":
+                Words(0x2043, 0xD1C1, variant == "wrong-count" ? 0x7406 : 0x7407, 0x9481);
+                if (variant == "masked") Words(0x701F, 0xC480);
+                Words(0x2004, variant == "wrong-direction" ? 0xE5A8 : 0xE4A8, 0x1400, 0x7001, 0xC400, 0x1082);
+                (mask, expected) = (0xF1F8, 0xD100); // ADDX.B
                 break;
             case "pack":
                 int prefix = variant switch
@@ -293,6 +304,7 @@ public sealed class M68kWindowTests(ITestOutputHelper output)
         a.Mark("exit");
         if (roll) Words(0x2009);
         int live = variant == "live-bits" ? 8 : variant == "live-temp" ? 1 : 0;
+        if (operation == "unpack" && variant == "live-bits") live |= 4;
         if (operation == "pack") live |= 4;
         if (roll) live |= 1;
         a.SetInstructionEffects(a.Offset, new((ushort)live, 0, 128, 128,

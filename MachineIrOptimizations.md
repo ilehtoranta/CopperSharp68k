@@ -714,6 +714,59 @@ throwing operations may still need that code.
 | KeepLeft | 30/152 → 26/144 | 30/32 → 26/30 | 30/13 → 26/11 | 30/13 → 26/11 |
 | Base | 62/222 → 56/210 | 62/49 → 56/46 | 62/17 → 56/16 | 62/17 → 56/16 |
 
+## Variable division, masked shifts and private stack buffers
+
+A quotient and remainder can share one divide when both operands have
+the same value numbers. Within a basic block the comparison includes
+pure integer casts, masks, shifts and arithmetic. It distinguishes widths,
+signedness, operand versions and immediate counts. The first division
+retains its position and divide-by-zero check. The second result has a
+physical register constraint visible to the allocator.
+
+On the 68000, word operands can select `DIVS.W` or `DIVU.W` with a
+zero check when required. For two signed words, the overflow path
+recovers the 32-bit quotient of −32,768 divided by −1. A full unsigned
+dividend can use two word divisions when its high word would overflow
+a single quotient. The 68020 also uses bounded word forms where the
+conversion cost is small. A native long division that only needs the
+quotient uses equal register fields to discard the remainder
+([Motorola programmer’s reference](https://www.nxp.com/docs/en/reference-manual/M68000PRM.pdf#page=199)).
+The allocator can then keep other values in D2 in an isolated leaf.
+On the 68040 and 68060 it retains the conservative assignment when
+several values span the divide and changing the save sequence could
+increase modeled cycles.
+
+The shift emitter absorbs a single-use CIL count mask. It omits the
+mask when the count is already in range. Otherwise only the low word
+of a register count needs masking. A small mask can supply the zero
+upper bits of a later byte or word conversion. Packed-bit loops accept
+both the masked and range-proven forms. Unary negation and unsigned
+complement respect CIL integer promotion, including narrow inputs at
+their signed limits.
+
+For a fixed private stack buffer, initialization tracks bytes covered by
+stores at known offsets. A longword clear disappears only when all four
+bytes will be written before an observation. Partial coverage, dynamic
+offsets and reads preserve any required clears. The scan stops at
+unknown calls and volatile operations. Reuse of the buffer address also
+requires the original address register to remain intact. Independently,
+a shared unwind table can direct methods with no saved registers to the
+last `RTS` of an existing restore routine.
+
+The comparisons below use bounded mode against revision `b498c0ab0`.
+`SignedPair` adds a signed-word quotient and remainder with a local
+zero-divisor handler. Its 68000 allocation drops from 24 to 4 saved
+bytes and eliminates one spill. `Whole` overwrites and then reads all
+five longwords of a private buffer. Cycle counts come from Copper68k.
+Each test checks its target's code size and cycles independently.
+
+| CPU | SignedPair bytes | Cycles for 7 and 13 | Cycles for 0 and 0 | Whole bytes | Whole cycles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 68000 | 636 → 456 | 850 → 336 | 972 → 802 | 146 → 108 | 546 → 430 |
+| 68020 | 504 → 430 | 157 → 77 | 204 → 181 | 132 → 96 | 177 → 151 |
+| 68040 | 502 → 430 | 34 → 16 | 78 → 70 | 132 → 96 | 40 → 32 |
+| 68060 | 502 → 430 | 34 → 16 | 78 → 70 | 132 → 96 | 40 → 32 |
+
 ## Multiple accumulators, normalized returns and known bits
 
 For a loop with two accumulators feeding a final reduction, the allocator
