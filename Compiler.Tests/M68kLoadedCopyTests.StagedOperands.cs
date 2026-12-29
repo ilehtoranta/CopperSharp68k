@@ -16,6 +16,10 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(6, 34, 6, 8, 6, 3, 6, 3, "SplitCount", "7203", "E2A8")]
     [CpuBudget(6, 38, 6, 12, 6, 3, 6, 3, "SplitShifts", "E548", "E748")]
     [CpuBudget(18, 52, 18, 12, 18, 6, 18, 6, "SplitZeroExtend", "72001200", "303C8080C04102800000FFFF")]
+    [CpuBudget(16, 52, 16, 11, 16, 6, 16, 6, "SplitLoadedMasks", "720F7407", "C0010280000000FFC082")]
+    [CpuBudget(10, 36, 10, 8, 10, 5, 10, 5, "SplitHeldOperand", "720F", "7407C0010280000000FFC082")]
+    [CpuBudget(16, 52, 16, 11, 16, 6, 16, 6, "SplitLoopClip", "720F7407C001", "0280000000FFC082")]
+    [CpuBudget(12, 40, 12, 9, 12, 4, 12, 4, "SplitHighWord", "700F", "B34002800000FFFF")]
     public void KeepIndependentEntryToStagedOperation(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string shape, string first, string last)
     {
@@ -23,9 +27,64 @@ public sealed partial class M68kLoadedCopyTests
         EmitSequence(a, first);
         a.Mark("other_entry");
         EmitSequence(a, last);
-        CheckRegisterSequence(a, target, model, bytes, cycles, shape, true, M68kConditionCodeSet.All, 31,
-            keepLiteral: true);
+        // A mask defined after the second entry can still replace the
+        // truncation, but the operation reading D1 must survive.
+        bool foldTail = shape == "SplitHeldOperand";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, true, M68kConditionCodeSet.All, 31,
+            keepLiteral: !foldTail);
+        if (foldTail) Assert.Equal("720F7407C001C0824E75", Convert.ToHexString(code));
         Assert.Equal(first.Length / 2, a.Labels["other_entry"]);
+    }
+
+    [Theory]
+    [CpuBudget(22, 68, 22, 15, 22, 9, 22, 9, "PathChange", "720F74074A806B027402C0010280000000FFC0824E75")]
+    [CpuBudget(14, 48, 14, 11, 14, 7, 14, 7, "PathSame", "720F74074A806B027407C0824E75")]
+    [CpuBudget(18, 56, 18, 12, 18, 7, 18, 7, "NotEntry", "720F74074602C0010280000000FFC0824E75")]
+    [CpuBudget(16, 76, 16, 22, 16, 10, 16, 10, "BackEdgeSame", "720F74077601C082740751CBFFFA4E75")]
+    [CpuBudget(24, 116, 24, 30, 24, 14, 24, 14, "BackEdgeChange", "720F74077601C0010280000000FFC082740251CBFFF24E75")]
+    [CpuBudget(18, 84, 18, 24, 18, 12, 18, 12, "BackEdgeLeft", "720F74077601C001C082720251CBFFF84E75")]
+    public void CheckMaskDefinitionsOnEveryEdge(M68kCpuTarget target, M68kCpuModel model,
+        int bytes, int cycles, string shape, string expected)
+    {
+        var a = new M68kAssembler();
+        EmitMaskPaths(a, shape);
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, M68kConditionCodeSet.All, 31,
+            keepLiteral: shape is "PathChange" or "NotEntry" or "BackEdgeChange");
+        Assert.Equal(expected, Convert.ToHexString(code));
+    }
+
+    private static void EmitMaskPaths(M68kAssembler a, string shape)
+    {
+        const string join = "method:masks:BB2";
+        EmitSequence(a, "720F7407");
+        switch (shape)
+        {
+            case "PathChange":
+            case "PathSame":
+                a.EmitWord(0x4A80); // TST.L D0
+                a.EmitBranch(M68kCondition.Minus, join);
+                a.EmitWord((ushort)(shape == "PathChange" ? 0x7402 : 0x7407));
+                break;
+            case "NotEntry":
+                a.Mark("other_entry");
+                a.EmitWord(0x4602);
+                break;
+            default:
+                a.EmitWord(0x7601); // two iterations
+                break;
+        }
+        a.Mark(join);
+        EmitSequence(a, "C0010280000000FFC082");
+        if (shape is "BackEdgeSame" or "BackEdgeChange" or "BackEdgeLeft")
+        {
+            a.EmitWord((ushort)(shape switch
+            {
+                "BackEdgeChange" => 0x7402,
+                "BackEdgeLeft" => 0x7202,
+                _ => 0x7407
+            }));
+            a.EmitDbra(3, join);
+        }
     }
 
     // The effect on RTS distinguishes consumed flags and observable
@@ -105,6 +164,68 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(12, 40, 12, 9, 12, 3, 12, 3, "ClipWideToByte", "72003200303C7FFF80410280000000FF", 31, 2, "0280000000FF004000FF")]
     [CpuBudget(12, 36, 12, 9, 12, 6, 12, 6, "ClipIdentity", "72001200700F804102800000FFFF", 31, 2, "72001200700F80414A80")]
     [CpuBudget(18, 52, 18, 12, 18, 6, 18, 6, "ClipPreserveHigh", "72FF1200303C8000804102800000FFFF", 0, 2, "72FF1200303C8000804102800000FFFF")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "MaskPairAnd", "720F7407C0010280000000FFC082", 31, 0, "720F7407C082")]
+    [CpuBudget(12, 40, 12, 9, 12, 4, 12, 4, "MaskPairOrAnd", "720F74F080010280000000FFC082", 31, 0, "720F74F00280000000F0")]
+    [CpuBudget(12, 40, 12, 9, 12, 4, 12, 4, "MaskPairXorAnd", "720F74F0B3000280000000FFC082", 31, 0, "720F74F00280000000F0")]
+    [CpuBudget(12, 40, 12, 9, 12, 4, 12, 4, "MaskPairClear", "7201740180010280000000FFB580", 31, 0, "720174010280000000FE")]
+    [CpuBudget(16, 48, 16, 11, 16, 4, 16, 4, "MaskPairHigh", "72F0243C00001234C0010280000000FFC082", 31, 0, "72F0243C00001234028000000030")]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "MaskPairSame", "720FC04102800000FFFFC081", 31, 0, "720FC081")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "MaskPairConstant", "720F74F0C0010280000000FFC082", 31, 0, "720F74F07000")]
+    [CpuBudget(12, 36, 12, 9, 12, 4, 12, 4, "MaskPairOnes", "72FF7401804102800000FFFF8082", 31, 0, "72FF7401203C0000FFFF")]
+    [CpuBudget(14, 48, 14, 10, 14, 5, 14, 5, "MaskPairForce", "720F740780010280000000FF8082", 31, 0, "720F74070280000000FF8081")]
+    [CpuBudget(14, 48, 14, 10, 14, 5, 14, 5, "MaskPairFlip", "7200740FB34002800000FFFFB580", 31, 0, "7200740F02800000FFFFB580")]
+    [CpuBudget(16, 52, 16, 11, 16, 6, 16, 6, "MaskPairSigned", "720F74F080010280000000FFB580", 31, 0, "720F74F080010280000000FFB580")]
+    [CpuBudget(10, 36, 10, 8, 10, 5, 10, 5, "MaskPairTooNarrow", "720F7407C00102800000FFFFC082", 31, 0, "720F7407C001C082")]
+    [CpuBudget(10, 36, 10, 8, 10, 5, 10, 5, "MaskPairWrongResult", "720F7407C2000280000000FFC082", 31, 0, "720F7407C200C082")]
+    [CpuBudget(14, 48, 14, 10, 14, 5, 14, 5, "MaskPairUnknown", "720FC0010280000000FFC082", 31, 0, "720FC0010280000000FFC082")]
+    [CpuBudget(16, 52, 16, 11, 16, 6, 16, 6, "MaskPairSelf", "720F7407C0010280000000FFC080", 31, 0, "720F7407C0010280000000FFC080")]
+    [CpuBudget(18, 60, 18, 12, 18, 7, 18, 7, "MaskPairChange", "720F7407C0010280000000FF5282C082", 31, 0, "720F7407C0010280000000FF5282C082")]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "MaskPairDead", "720F7407C0010280000000FFC082", 0, 6, "7407C082")]
+    [CpuBudget(10, 40, 10, 8, 10, 5, 10, 5, "MaskPairReuse", "720F7407C0010280000000FFC082D081", 12, 4, "720F7407C082D081")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "WordHighXor", "700FB34002800000FFFF", 31, 0, "700FB3404A80")]
+    [CpuBudget(6, 24, 6, 6, 6, 3, 6, 3, "WordHighOr", "700F804102800000FFFF", 0, 0, "700F8041")]
+    [CpuBudget(6, 24, 6, 6, 6, 3, 6, 3, "WordHighSub", "7011904102800000FFFF", 16, 0, "70119041")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "WordHighAdd", "7001D04102800000FFFF", 31, 0, "7001D0414A80")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "WordHighCarry", "7001D04102800000FFFF", 1, 0, "7001D0414A80")]
+    [CpuBudget(8, 32, 8, 9, 8, 4, 8, 4, "WordHighByteRotate", "70F0E3180080FFFFFF00", 31, 0, "70F0E3184A80")]
+    [CpuBudget(8, 126, 8, 10, 8, 4, 8, 4, "WordHighVariable", "70F0E2380080FFFFFF00", 31, 0, "70F0E2384A80")]
+    [CpuBudget(12, 40, 12, 9, 12, 4, 12, 4, "WordHighDirty", "70FFB34002800000FFFF", 31, 0, "70FFB34002800000FFFF")]
+    [CpuBudget(12, 40, 12, 9, 12, 4, 12, 4, "WordHighOverlapping", "7001B3400280000000FF", 31, 0, "7001B3400280000000FF")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "WordHighPartial", "7001B30002800000FFFF", 31, 0, "7001B3004A80")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "ForceSignedOr", "720F74F0C0010280000000FF8082", 31, 0, "720F74F08082")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "ForceSignedXor", "720F74F0C0010280000000FFB580", 31, 0, "720F74F08082")]
+    [CpuBudget(14, 46, 14, 10, 14, 5, 14, 5, "ForceSignedNot", "720F74F0B3000280000000FFB580", 31, 0, "720F74F00280000000FF4680")]
+    [CpuBudget(16, 52, 16, 11, 16, 6, 16, 6, "ForceSignedLeft", "72F0740180010280000000FF8082", 31, 0, "72F0740180010280000000FF8082")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "ForceSignedAll", "72FF74F080010280000000FF8082", 31, 0, "72FF74F070FF")]
+    [CpuBudget(16, 44, 16, 11, 16, 4, 16, 4, "ForceWideConstant", "72FF243C1234000080010280000000FF8082", 31, 0, "72FF243C12340000203C123400FF")]
+    [CpuBudget(20, 60, 20, 13, 20, 6, 20, 6, "MixedHighXor", "720F243C00008000B3000280000000FFB580", 31, 0, "720F243C00008000B3000280000000FFB580")]
+    [CpuBudget(20, 60, 20, 13, 20, 6, 20, 6, "MixedHighAnd", "720F243C00008000C0010280000000FF8082", 31, 0, "720F243C00008000C0010280000000FF8082")]
+    [CpuBudget(20, 60, 20, 13, 20, 6, 20, 6, "HighMaskNotAll", "720F243C0000800080010280000000FF8082", 31, 0, "720F243C0000800080010280000000FF8082")]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "NarrowSourceMask", "720F0280000000FFC081", 31, 0, "720FC081")]
+    [CpuBudget(10, 36, 10, 8, 10, 3, 10, 3, "SignedSourceMask", "72F00280000000FFC081", 31, 0, "72F00280000000F0")]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "FullSignMask", "72F00280000000FF8081", 31, 0, "72F08081")]
+    [CpuBudget(10, 32, 10, 8, 10, 3, 10, 3, "HighOrConstant", "223C123400FF0280000000FF8081", 31, 0, "223C123400FF2001")]
+    [CpuBudget(8, 28, 8, 7, 8, 2, 8, 2, "HighOrDead", "223C123400FF0280000000FF8081", 31, 2, "203C123400FF")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "LowClipOnes", "720046010280000000FFC081", 31, 0, "72004601C081")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "HighClipOnes", "7200464102800000FFFF8081", 31, 0, "720046412001")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "LowClipDirty", "720146010280000000FFC081", 31, 0, "72014601C081")]
+    [CpuBudget(8, 28, 8, 7, 8, 4, 8, 4, "HighClipCarry", "720046410280000000FF8081", 1, 0, "720046412001")]
+    [CpuBudget(14, 48, 14, 10, 14, 5, 14, 5, "SelfClipOnes", "720046410280000000FFC080", 31, 0, "720046410280000000FFC080")]
+    [CpuBudget(12, 40, 12, 9, 12, 4, 12, 4, "OverlappingClip", "720046410280000000FFC081", 31, 0, "720046410280000000FF")]
+    [CpuBudget(12, 36, 12, 9, 12, 6, 12, 6, "ClippedTwice", "720046017400464280010280000000FFC082", 31, 0, "72004601740046422001")]
+    [CpuBudget(14, 52, 14, 10, 14, 5, 14, 5, "DirtyMaskFlow", "720F52810280000000FFC081", 31, 0, "720F52810280000000FFC081")]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "ClipRepeated", "720F0280000000FFC081D081", 12, 0, "720FC081D081")]
+    [CpuBudget(12, 44, 12, 9, 12, 4, 12, 4, "ClipMaskWrong", "720F0280000000FFC280", 31, 0, "720F0280000000FFC280")]
+    [CpuBudget(12, 40, 12, 9, 12, 4, 12, 4, "ClipMaskPartial", "720F0280000000FFC041", 31, 0, "720F0280000000FFC041")]
+    [CpuBudget(12, 44, 12, 9, 12, 4, 12, 4, "ClipMaskDirtyOr", "728002800000FFFFB380", 31, 0, "728002800000FFFFB380")]
+    [CpuBudget(14, 50, 14, 11, 14, 5, 14, 5, "ClipMaskSwap", "7200C1410280000000FFC081", 31, 0, "7200C1410280000000FFC081")]
+    [CpuBudget(10, 32, 10, 8, 10, 4, 10, 4, "NarrowAndCost", "7E001E00223CFFA40000283CC54D404E8E810287000000FFCE84", 0, 18, "7E001E000247404E")]
+    [CpuBudget(14, 44, 14, 10, 14, 7, 14, 7, "KnownWordOr", "7E001E00741A7AFC8E4202870000FFFFCE85", 4, 0, "7E001E00741A7AFC8E42CE85")]
+    [CpuBudget(12, 40, 12, 9, 12, 6, 12, 6, "KnownByteFirst", "7A677C8E708A8A0602850000FFFFCA80", 4, 0, "7A677C8E708A8A06CA80")]
+    [CpuBudget(10, 36, 10, 8, 10, 5, 10, 5, "ClipKnownNegative", "74001403223CFFD4000070EBB3820282000000FFC480", 2, 2, "7400140370EBC480")]
+    [CpuBudget(14, 44, 14, 10, 14, 5, 14, 5, "PreserveLongSource", "780018052C3CFFDE0000243C7CF24F3B88860284000000FFC882", 2, 64, "78001805243C7CF24F3BC882")]
+    [CpuBudget(10, 36, 10, 8, 10, 5, 10, 5, "RetainSignedMask", "760016062A3CFFA2000078D4BB830283000000FFC684", 1, 32, "7600160678D4C684")]
+    [CpuBudget(14, 44, 14, 10, 14, 3, 14, 3, "PreferHeldWordDead", "223C0000FFFF2A3CBF97386002800000FFFFC085", 31, 2, "2A3CBF973860028000003860")]
     public void CombineStagedOperands(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
         string shape, string input, int flags, int dead, string expected) =>
         CheckStaged(target, model, bytes, cycles, shape, input, flags, dead, expected);
@@ -126,6 +247,28 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(14, 44, 14, 10, 14, 3, 14, 3, "ClipInputWord", "72003200303C1234804102800000FFFF", 31, 2, "02800000FFFF004012344A80", "02800000FFFF008000001234", "02800000FFFF008000001234")]
     [CpuBudget(14, 44, 14, 10, 14, 3, 14, 3, "ClipInputSign", "72001200303C8080804102800000FFFF", 31, 2, "0280000000FF004080804A80", "0280000000FF008000008080", "0280000000FF008000008080")]
     [CpuBudget(14, 44, 14, 10, 14, 3, 14, 3, "ClipBitwiseFlip", "720032007080B34002800000FFFF", 12, 2, "02800000FFFF0A40FF804A80", "02800000FFFF0A800000FF80", "02800000FFFF0A800000FF80")]
+    [CpuBudget(8, 28, 12, 9, 12, 4, 12, 4, "WordHighLong", "7001B38002800000FFFF", 31, 0, "7001B3404A80", "7001B38002800000FFFF", "7001B38002800000FFFF")]
+    [CpuBudget(12, 40, 12, 9, 14, 5, 14, 5, "ForceWideOr", "720F243CFFFF0000800102800000FFFF8082", 31, 0, "720F74FF464280018082", "720F74FF464280018082", "720F243CFFFF000080018082")]
+    [CpuBudget(10, 36, 10, 8, 12, 4, 12, 4, "ForceFromHigh", "7200243CFFFFFF00B3000280000000FFB580", 31, 0, "720074FF46028082", "720074FF46028082", "7200243CFFFFFF008082")]
+    [CpuBudget(18, 52, 22, 14, 22, 7, 22, 7, "NarrowBeforeClip", "7A001A06203C7851F35176C68A8002850000FFFFCA83", 0, 0, "7A001A06203C7851F35176C68A40CA83", "7A001A06203C7851F35176C68A8002850000FFC6", "7A001A06203C7851F35176C68A8002850000FFC6")]
+    [CpuBudget(16, 48, 16, 11, 20, 6, 20, 6, "KeepKnownWord", "7A742C3C0000FFAA283C0000FFEC8A8602850000FFFFCA84", 1, 0, "7A747C554646781346448A46CA84", "7A747C554646781346448A86CA84", "7A742C3C0000FFAA283C0000FFEC8A86CA84")]
+    [CpuBudget(14, 44, 16, 11, 16, 6, 16, 6, "NarrowBeforeAnd", "7E001E007A1972CE8E8502870000FFFFCE81", 12, 2, "7E001E007A1972CE8E45CE81", "7E001E007A198E8502870000FFCE", "7E001E007A198E8502870000FFCE")]
+    [CpuBudget(14, 44, 14, 10, 14, 7, 14, 7, "KeepFasterWord", "70001001763A7A42808302800000FFFFC085", 12, 0, "70001001763A7A428043C085", "70001001763A7A428083C085", "70001001763A7A428083C085")]
+    [CpuBudget(14, 44, 18, 12, 20, 6, 20, 6, "DropOnlyClearedBits", "7E04724C263CFFFF007C8E8102870000FFFFCE83", 12, 0, "7E04724C768346438E41CE83", "7E04724C768346438E8102870000007C", "7E04724C263CFFFF007C8E8102870000007C")]
+    [CpuBudget(14, 44, 18, 12, 20, 6, 20, 6, "PriorLongOr", "7C112E3CFFFF007078A98C8702860000FFFFCC84", 4, 0, "7C117E8F464778A98C47CC84", "7C117E8F464778A98C8702860000FFA9", "7C112E3CFFFF007078A98C8702860000FFA9")]
+    [CpuBudget(12, 40, 14, 10, 14, 5, 14, 5, "PreferWordOverImmediate", "7A7A72A370D48A8102850000FFFF8A80", 1, 0, "7A7A72A370D48A418A80", "7A7A72A370D40085FFFFFFF7", "7A7A72A370D40085FFFFFFF7")]
+    [CpuBudget(14, 44, 16, 11, 18, 5, 18, 5, "PreferWordOverSignedMask", "76097A4D243CFFFF0064868502830000FFFF8682", 16, 0, "76097A4D749B464286458682", "76097A4D749B46420083FFFF006D", "76097A4D243CFFFF00640083FFFF006D")]
+    [CpuBudget(12, 40, 14, 10, 14, 5, 14, 5, "PreferShortPair", "741B7EBC7CE2848702820000FFFF8486", 0, 0, "741B7EBC7CE284478486", "741B7EBC7CE20082FFFFFFFE", "741B7EBC7CE20082FFFFFFFE")]
+    [CpuBudget(14, 44, 16, 11, 18, 5, 18, 5, "PreferNarrowMask", "76722C3CFFFF001E789C868602830000FFFF8684", 12, 0, "76727CE14646789C86468684", "76727CE14646789C0083FFFFFF9E", "76722C3CFFFF001E789C0083FFFFFF9E")]
+    [CpuBudget(18, 52, 18, 12, 18, 5, 18, 5, "PreferHeldWord", "223C0000FFFF2A3CBF97386002800000FFFFC085", 31, 0, "720046412A3CBF973860028000003860", "720046412A3CBF973860028000003860", "223C0000FFFF2A3CBF973860C081C085")]
+    [CpuBudget(18, 52, 18, 12, 18, 5, 18, 5, "PreferHeldByte", "223C000000FF2A3CBF9738600280000000FFC085", 31, 0, "720046012A3CBF973860028000000060", "720046012A3CBF973860028000000060", "223C000000FF2A3CBF973860C081C085")]
+    [CpuBudget(10, 36, 10, 8, 18, 5, 18, 5, "PreferHeldByteDead", "223C000000FF2A3CBF9738600280000000FFC085", 31, 32, "720046017A60C085", "720046017A60C085", "223C000000FF2A3CBF973860C081C085")]
+    [CpuBudget(10, 36, 10, 8, 12, 4, 12, 4, "PreferAndRegister", "223C0000FFFF7A0F02800000FFFFC085", 31, 0, "720046417A0FC085", "720046417A0FC085", "223C0000FFFF7A0FC085")]
+    [CpuBudget(10, 36, 10, 8, 12, 4, 12, 4, "PreferOrRegister", "223C000000FF7AF00280000000FF8085", 31, 0, "720046017AF08085", "720046017AF08085", "223C000000FF7AF08085")]
+    [CpuBudget(14, 40, 14, 10, 16, 4, 16, 4, "PreferHeldOr", "223C000000FF2A3C012300FF0280000000FF8085", 31, 0, "720046012A3C012300FF2005", "720046012A3C012300FF2005", "223C000000FF2A3C012300FF2005")]
+    [CpuBudget(16, 44, 16, 11, 18, 5, 18, 5, "PreferHeldPair", "223C000000FF2A3C0123000776F0C0030280000000FFC085", 31, 0, "720046012A3C0123000776F07000", "720046012A3C0123000776F07000", "223C000000FF2A3C0123000776F07000")]
+    [CpuBudget(10, 36, 10, 8, 12, 4, 12, 4, "PreferHighOr", "223C0000FFFF7AF002800000FFFF8085", 31, 0, "720046417AF08085", "720046417AF08085", "223C0000FFFF7AF08085")]
+    [CpuBudget(16, 48, 16, 11, 18, 5, 18, 5, "PreferReuseKnown", "223C000000FF7A7F2C3C0123007F0280000000FFC086", 31, 0, "720046017A7F2C3C0123007FC085", "720046017A7F2C3C0123007FC085", "223C000000FF7A7F2C3C0123007FC085")]
     public void SelectStagedOperands(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
         string shape, string input, int flags, int dead, string classic, string twenty, string later) =>
         CheckStaged(target, model, bytes, cycles, shape, input, flags, dead, target switch

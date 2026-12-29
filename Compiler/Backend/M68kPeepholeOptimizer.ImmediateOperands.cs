@@ -248,6 +248,146 @@ internal sealed partial class M68kPeepholeOptimizer
         return false;
     }
 
+    // The allocator may hoist two masks on opposite sides of a
+    // conversion into different registers. Compose their low bits in
+    // the existing destination. No new loop-carried register is needed.
+    private bool TryFoldRegisterMasks(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        int clipAt = (code[i].Opcode & 0xFFF8) == 0x0280 ? i : i + 1;
+        if (clipAt + 1 >= code.Count) return false;
+        var clip = code[clipAt];
+        if ((clip.Opcode & 0xFFF8) != 0x0280 || clip.Length != 6 ||
+            clip.ExtensionLong is not (255 or 65535)) return false;
+        int reg = clip.Opcode & 7;
+        uint mask = clip.ExtensionLong;
+        var first = code[i];
+        var last = code[clipAt + 1];
+        // Without a preceding operation, compose with the identity (OR zero).
+        int a = 0, x = -1;
+        uint left = 0;
+        int size = first.Opcode >> 6 & 3;
+        if ((last.Opcode & 0xC0) != 0x80 || !Logical(last, reg, out int b, out int y) ||
+            clipAt != i && (size == 3 || size == 0 && mask != 255 || !Logical(first, reg, out a, out x)) ||
+            !CanRewriteRegisterWindow(code, i, clipAt + 1, flow) || !Literal(y, out uint right)) return false;
+        if (x == y) left = right;
+        else if (x >= 0 && !Literal(x, out left)) return false;
+        if (!TryCombineLogic(a, left, b, right, mask, out int kind, out uint value)) return false;
+
+        // Above the conversion width the input to the second
+        // operation is zero. OR and EOR copy the high literal bits.
+        uint high = b == 0x200 ? 0 : right & ~mask;
+        if (kind == 0x200 && value == mask && high != 0)
+            (kind, value) = (0, 0);
+        value |= high;
+        int end = last.Offset + last.Length;
+        int src = value == right ? y : value == left ? x : -1;
+        if (src < 0 && kind == 0x200 && high == 0 && (right & mask) == value && Fits(i))
+            src = y;
+        // A different live register may already hold the entire result
+        // mask. Do not retain an otherwise dead literal to use it here.
+        if (src < 0 && kind == 0x200 && high == 0 && flow.TryGetFacts(last.Offset, out var output))
+        {
+            int holders = KnownDataRegisters(code, i, flow, 4, value) &
+                output.LiveDataAfter & ~(1 << reg);
+            if (holders != 0) src = System.Numerics.BitOperations.TrailingZeroCount((uint)holders);
+        }
+        List<int> words;
+        if (kind == LiteralResult)
+        {
+            int move = LiteralOpcode(2, reg, value, out int length);
+            words = length == 2 ? [move] : src >= 0 ? [0x2000 | reg << 9 | src] :
+                [move, (int)(value >> 16), (ushort)value];
+        }
+        else
+        {
+            if (kind == 0x200 && high == 0)
+                words = src < 0 ? [0x0280 | reg, 0, (int)value] : [0xC080 | reg << 9 | src];
+            else if (kind == 0 && high == ~mask)
+                words = src < 0 ? [0x0080 | reg, (int)(value >> 16), (ushort)value] : [0x8080 | reg << 9 | src];
+            else if (kind == 0xA00 && value == uint.MaxValue)
+                words = [0x0280 | reg, 0, (int)mask, 0x4680 | reg];
+            else if (src >= 0 && kind != 0x200)
+                words = [0x0280 | reg, 0, (int)mask,
+                    kind == 0 ? 0x8080 | reg << 9 | src : 0xB180 | src << 9 | reg];
+            else return false;
+        }
+        int saved = end - first.Offset - 2 * words.Count;
+        // A later pass may remove the ANDI entirely or reuse a mask
+        // already in a register. Keep the cheaper of those alternatives.
+        if (saved <= 0 ||
+            saved < clip.Length - 2 && TryPlanValueEdit(code, clipAt, flow, out _) ||
+            saved <= clip.Length && (Fits(clipAt) || CanNarrowBeforeClip())) return false;
+        return !RisksLoopPadding(end, saved) && ReplaceRegisterSequence(first.Offset, end, words, null);
+
+        // On the 68000 narrowing the preceding operation to a word
+        // can also make the conversion redundant. Keep both options.
+        bool CanNarrowBeforeClip() => _cpu == M68kCpuTarget.M68000 && clipAt > 0 &&
+            (code[clipAt - 1].Opcode & 0xC0) == 0x80 &&
+            Logical(code[clipAt - 1], reg, out _, out _) && Fits(clipAt - 1);
+
+        bool Fits(int at) => ProvesBits(code, flow, at, reg, ~mask, 0) ||
+            BoundsBefore(code, at, flow, reg).High <= mask;
+
+        static bool Logical(M68kEmittedInstruction op, int reg, out int kind, out int src)
+        {
+            int word = op.Opcode;
+            kind = (word & 0xF138) switch { 0x8000 => 0, 0xC000 => 0x200, 0xB100 => 0xA00, _ => -1 };
+            int high = word >> 9 & 7, low = word & 7;
+            src = kind == 0xA00 ? high : low;
+            return op.Length == 2 && kind >= 0 && src != reg && (kind == 0xA00 ? low : high) == reg;
+        }
+
+        // Verify the exact value at each reaching definition, including
+        // all back edges. An alternate entry can bypass the literal.
+        bool Literal(int source, out uint expected)
+        {
+            expected = 0;
+            var pending = new Stack<int>();
+            var seen = new HashSet<int>();
+            pending.Push(i);
+            bool defined = false;
+            while (pending.TryPop(out int at))
+            {
+                if (!seen.Add(at)) continue;
+                var incoming = flow.PredecessorsOf(at);
+                if (seen.Count > 32 || at == 0 || incoming.Count == 0 ||
+                    !HasOnlyLocalEntries(code[at], code, incoming)) return false;
+                foreach (int p in incoming)
+                {
+                    var op = code[p];
+                    if (!op.IsDecoded || HasInternalLabel(op) ||
+                        _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                        !flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier) return false;
+                    if ((facts.Effects.DefinesData & (1 << source)) == 0)
+                    {
+                        pending.Push(p);
+                        continue;
+                    }
+                    if (!PlainOperand(op)) return false;
+                    uint literal;
+                    if ((op.Opcode & 0xFF00) == (0x7000 | source << 9))
+                        literal = unchecked((uint)(sbyte)op.Opcode);
+                    else if (op.Opcode == (0x203C | source << 9))
+                        literal = op.ExtensionLong;
+                    else if ((op.Opcode & 0xFF3F) == (0x4600 | source) && (op.Opcode & 0xC0) != 0xC0 &&
+                        p > 0 && (code[p - 1].Opcode & 0xFF00) == (0x7000 | source << 9) &&
+                        CanRewriteRegisterWindow(code, p - 1, p, flow))
+                    {
+                        // A short literal can be a MOVEQ followed by NOT.B/W/L.
+                        uint seed = unchecked((uint)(sbyte)code[p - 1].Opcode);
+                        literal = seed ^ WidthMask(1 << (op.Opcode >> 6 & 3));
+                    }
+                    else return false;
+                    if (defined && expected != literal) return false;
+                    expected = literal;
+                    defined = true;
+                }
+            }
+            return defined;
+        }
+    }
+
     // An unsigned conversion may move the input to a temporary
     // while the result register is reused for a literal. Do both
     // masks in the input register if the temporary dies here.

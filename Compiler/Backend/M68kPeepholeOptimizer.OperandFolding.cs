@@ -311,6 +311,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryFoldScaledDisplacement(code, i, flow) ||
                 TryFoldModularImmediate(code, i, flow) ||
                 TryFoldNarrowLiteral(code, i, flow) ||
+                TryFoldRegisterMasks(code, i, flow) ||
                 TryFoldTruncatedLogic(code, i, flow) ||
                 TryFoldStagedImmediates(code, i, flow) ||
                 TryFoldImmediateChain(code, i, flow) ||

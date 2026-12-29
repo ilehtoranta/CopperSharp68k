@@ -93,15 +93,28 @@ internal static partial class M68kMachineOptimizer
 					code[i + 2] = AsConstant(last, M68kMachineConstant.Int32(value));
 				else
 				{
-					// Prefer a shared narrow input or a simple zero extension.
-					if (kind == Op.And && value == mask ||
-						i >= 3 && code[i - 3] is { Operation: Op.Copy, Definitions: [var copy], Uses: [var source] } &&
-						copy == x && uses[source] != 1) continue;
-					// AND ignores every zero-filled bit. Retain a signed
-					// MOVEQ mask when truncating it would need a long literal.
-					if (kind == Op.And && right is >= -128 and < 0 && value == (right & mask))
-						value = right;
-					code[i] = truncate with { Uses = [x] };
+					if (kind == Op.And && value == mask) continue;
+					if (i >= 3 && code[i - 3] is { Operation: Op.Copy, Definitions: [var copy], Uses: [var source] } &&
+						copy == x && uses[source] != 1)
+					{
+						// AND clears the high bits itself. Reuse an already shared
+						// full-width input if every needed bit survived the copy.
+						// In loops the new literal can cost a saved register.
+						if (kind != Op.And || block.LoopDepth != 0 ||
+							!IsPlainInteger(function, code[i - 3], allowNarrow: true) ||
+							function.Values[x].Width == M68kMachineValueWidth.Byte && value > 255 ||
+							function.Values[source].Width != M68kMachineValueWidth.Long ||
+							!CanSubstitute(function, last.Definitions[0], source)) continue;
+						last = last with { Uses = [source, b] };
+					}
+					else
+					{
+						// AND ignores every zero-filled bit. Retain a signed
+						// MOVEQ mask when truncating it would need a long literal.
+						if (kind == Op.And && right is >= -128 and < 0 && value == (right & mask))
+							value = right;
+						code[i] = truncate with { Uses = [x] };
+					}
 					code[i + 1] = AsConstant(code[i + 1], M68kMachineConstant.Int32(value));
 					code[i + 2] = AsLogical(last, kind);
 				}

@@ -36,6 +36,21 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
     [CpuBudget(18, 68, 18, 14, 18, 7, 18, 7, "ReturnByte", 0, 0, 0, 0)]
     [CpuBudget(20, 72, 20, 15, 22, 7, 22, 7, "ReturnWord", 0, 0, 0, 0)]
     [CpuBudget(28, 108, 28, 22, 28, 10, 28, 10, "WordMaskSum", 4, 4, 4, 4)]
+    [CpuBudget(36, 110, 36, 23, 36, 11, 36, 11, "BranchMask", 4, 4, 4, 4)]
+    [CpuBudget(26, 112, 26, 21, 26, 11, 26, 11, "SharedWord", 4, 4, 4, 4)]
+    [CpuBudget(18, 64, 18, 14, 18, 7, 18, 7, "EorAfterByte", 0, 0, 0, 0)]
+    [CpuBudget(52, 524, 52, 107, 52, 64, 52, 64, "CountLowBit", 16, 16, 16, 16)]
+    [CpuBudget(52, 518, 52, 104, 52, 56, 52, 56, "ClearLowBit", 16, 16, 16, 16)]
+    [CpuBudget(52, 518, 52, 104, 52, 56, 52, 56, "ExtractSignBit", 16, 16, 16, 16)]
+    [CpuBudget(50, 482, 58, 117, 52, 56, 52, 56, "MaskWordLiteral", 16, 16, 16, 16)]
+    [CpuBudget(50, 482, 52, 106, 52, 56, 52, 56, "MaskTwoLiterals", 16, 16, 16, 16)]
+    [CpuBudget(52, 524, 52, 107, 52, 64, 52, 64, "OrUpperBits", 16, 16, 16, 16)]
+    [CpuBudget(52, 524, 52, 107, 52, 64, 52, 64, "XorUpperBits", 16, 16, 16, 16)]
+    [CpuBudget(56, 606, 58, 126, 56, 68, 56, 68, "InvertByte", 16, 16, 16, 16)]
+    [CpuBudget(48, 528, 50, 110, 48, 62, 48, 62, "ClipLowBits", 20, 20, 20, 20)]
+    [CpuBudget(50, 526, 50, 107, 50, 55, 50, 55, "ClipByteTwice", 20, 20, 20, 20)]
+    [CpuBudget(56, 564, 58, 118, 56, 70, 56, 70, "FlipLowBit", 16, 16, 16, 16)]
+    [CpuBudget(56, 580, 64, 125, 58, 69, 58, 69, "ForceBitsAfterClip", 16, 16, 16, 16)]
     public void CombineMasksWithoutExtraRegisters(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string entry, int saved00, int saved20, int saved40, int saved60) =>
         CheckMask(target, model, bytes, cycles, entry, M68kPeepholeOptimizationMode.FixedPoint, model switch
@@ -56,7 +71,22 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
     [CpuBudget(20, 72, 20, 15, 20, 5, 20, 5, "SetAboveBit", 0)]
     [CpuBudget(16, 64, 16, 13, 16, 4, 16, 4, "OrBeforeTruncation", 0)]
     [CpuBudget(16, 64, 16, 13, 16, 4, 16, 4, "XorBeforeTruncation", 0)]
-    [CpuBudget(40, 114, 40, 24, 40, 12, 40, 12, "BothPaths", 4)]
+    [CpuBudget(36, 110, 36, 23, 36, 11, 36, 11, "BothPaths", 4)]
+    [CpuBudget(36, 110, 36, 23, 36, 11, 36, 11, "BranchMask", 4)]
+    [CpuBudget(26, 112, 26, 21, 26, 11, 26, 11, "SharedWord", 4)]
+    [CpuBudget(18, 64, 18, 14, 18, 7, 18, 7, "EorAfterByte", 0)]
+    [CpuBudget(52, 524, 56, 112, 52, 64, 52, 64, "CountLowBit", 16)]
+    [CpuBudget(52, 518, 60, 122, 52, 56, 52, 56, "ClearLowBit", 16)]
+    [CpuBudget(52, 518, 60, 122, 52, 56, 52, 56, "ExtractSignBit", 16)]
+    [CpuBudget(52, 556, 64, 124, 52, 56, 52, 56, "MaskWordLiteral", 16)]
+    [CpuBudget(60, 588, 68, 126, 60, 64, 60, 64, "MaskTwoLiterals", 16)]
+    [CpuBudget(52, 524, 56, 112, 52, 64, 52, 64, "OrUpperBits", 16)]
+    [CpuBudget(52, 524, 56, 112, 52, 64, 52, 64, "XorUpperBits", 16)]
+    [CpuBudget(56, 606, 62, 127, 56, 68, 56, 68, "InvertByte", 16)]
+    [CpuBudget(48, 528, 52, 114, 48, 62, 48, 62, "ClipLowBits", 20)]
+    [CpuBudget(50, 526, 56, 124, 50, 55, 50, 55, "ClipByteTwice", 20)]
+    [CpuBudget(56, 564, 58, 117, 56, 70, 56, 70, "FlipLowBit", 16)]
+    [CpuBudget(56, 580, 66, 129, 58, 69, 58, 69, "ForceBitsAfterClip", 16)]
     public void CombineMasksAfterBoundedLoads(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string entry, int savedBytes) =>
         CheckMask(target, model, bytes, cycles, entry, M68kPeepholeOptimizationMode.Bounded, savedBytes);
@@ -67,6 +97,17 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
     public void KeepShortMasksWithoutPeepholes(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string entry) =>
         CheckMask(target, model, bytes, cycles, entry, M68kPeepholeOptimizationMode.Disabled, 0);
+
+    private static int MaskedSum(int a, int b, int mask, int toggle = 0)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (a & mask) ^ toggle;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
 
     private void CheckMask(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string entry,
         M68kPeepholeOptimizationMode mode, int savedBytes)
@@ -91,6 +132,21 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
                 "ConvertOr" => (byte)a | 4661,
                 "ConvertXor" => (byte)a ^ 4661,
                 "ConvertShortConstant" => (byte)a | 247,
+                "BranchMask" => b < 0 ? (a & 1) + a : (a & 1) - a,
+                "SharedWord" => ((a & 1) + (a + b)) ^ (a + b),
+                "EorAfterByte" => (byte)a ^ 15,
+                "CountLowBit" => MaskedSum(a, b, 1),
+                "ClearLowBit" => MaskedSum(a, b, 254),
+                "ExtractSignBit" => MaskedSum(a, b, 128),
+                "MaskWordLiteral" => MaskedSum(a, b, 48),
+                "MaskTwoLiterals" => MaskedSum(a, b, 64),
+                "OrUpperBits" => MaskedSum(a, b, 15, -16),
+                "XorUpperBits" => MaskedSum(a, b, 127, -128),
+                "InvertByte" => MaskedSum(a, b, 255, -1),
+                "ClipLowBits" => MaskedSum(a, b, 7),
+                "ClipByteTwice" => MaskedSum(a, b, 255),
+                "FlipLowBit" => MaskedSum(a, b, 1, 1),
+                "ForceBitsAfterClip" => MaskedSum(a, b, 4, 48),
                 "BothPaths" => b < 0 ? (a & 3) + a : (a & 3) - a,
                 "ClearThenSet" => (a & 240) | 7,
                 "ClearBelowBit" => (a & 240) | 8,
@@ -170,6 +226,180 @@ public static unsafe class MaskedArithmeticFixture
     public static int ConvertShortConstant() => RunConvertShortConstant(*(int*)0x4000, *(int*)0x4004);
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int RunConvertShortConstant(int a, int b) => unchecked((ushort)((byte)(a | -16) | 7));
+
+    public static int BranchMask() => RunBranchMask(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunBranchMask(int a, int b) => unchecked(b < 0 ? ((byte)(a & 1) & 1) + a : ((byte)(a & 1) & 1) - a);
+
+    public static int SharedWord() => RunSharedWord(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunSharedWord(int a, int b)
+    {
+        int p = unchecked(a + b), q = a ^ b;
+        int t = unchecked(p - q);
+        int d = (ushort)(a & 1) & 1;
+        return unchecked((d + p) ^ (q + t));
+    }
+
+    public static int EorAfterByte() => RunEorAfterByte(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunEorAfterByte(int a, int b) => unchecked((ushort)((byte)a ^ 15));
+
+    public static int CountLowBit() => RunCountLowBit(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunCountLowBit(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (byte)(a & 1) & 1;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
+
+    public static int ClearLowBit() => RunClearLowBit(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunClearLowBit(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (byte)(a | 1) ^ 1;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
+
+    public static int ExtractSignBit() => RunExtractSignBit(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunExtractSignBit(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (byte)(a | 127) & -128;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
+
+    public static int MaskWordLiteral() => RunMaskWordLiteral(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunMaskWordLiteral(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (byte)(a & -16) & 0x1234;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
+
+    public static int MaskTwoLiterals() => RunMaskTwoLiterals(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunMaskTwoLiterals(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (byte)(a & 837) & 1088;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
+
+    public static int OrUpperBits() => RunOrUpperBits(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunOrUpperBits(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (byte)(a & 15) | -16;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
+
+    public static int XorUpperBits() => RunXorUpperBits(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunXorUpperBits(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (byte)(a & 127) ^ -128;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
+
+    public static int InvertByte() => RunInvertByte(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunInvertByte(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (byte)(a ^ 15) ^ -16;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
+
+    public static int ClipLowBits() => RunClipLowBits(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunClipLowBits(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (byte)(a & 255) & 7;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
+
+    public static int ClipByteTwice() => RunClipByteTwice(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunClipByteTwice(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (byte)(a & 1023) & 65535;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
+
+    public static int FlipLowBit() => RunFlipLowBit(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunFlipLowBit(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (byte)(a ^ 1) & 1;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
+
+    public static int ForceBitsAfterClip() => RunForceBitsAfterClip(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunForceBitsAfterClip(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (byte)(a | -16) & 0x1234;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
 
     public static int BothPaths() => RunBothPaths(*(int*)0x4000, *(int*)0x4004);
     [MethodImpl(MethodImplOptions.NoInlining)]

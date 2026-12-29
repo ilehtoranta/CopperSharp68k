@@ -499,6 +499,14 @@ internal sealed partial class M68kPeepholeOptimizer
                 return Before(p, register, mask, expected);
             if ((word & 0xF100) == 0x7000) return (unchecked((uint)(sbyte)word) & mask) == expected;
             if ((word & 0xFFF8) == 0x4280) return expected == 0;
+            // A narrow register update cannot affect a proof about
+            // untouched high bits. Keep this in the late bit proof so
+            // a complete conversion and mask can be selected first.
+            if (prior.Length == 2 && (word & 0xC0) <= 0x40 &&
+                ((word & 0xF138) is 0x8000 or 0x9000 or 0xB100 or 0xC000 or 0xD000 ||
+                 (word & 0xF000) == 0xE000) &&
+                (mask & ((word & 64) == 0 ? 255u : 65535u)) == 0)
+                return Before(p, register, mask, expected);
             int width = DataMoveWidth(word);
             if (width != 0)
             {
