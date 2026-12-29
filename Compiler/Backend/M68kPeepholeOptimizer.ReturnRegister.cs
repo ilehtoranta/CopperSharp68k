@@ -972,9 +972,30 @@ internal sealed partial class M68kPeepholeOptimizer
                     code[n + 1].Kind == M68kInstructionKind.ConditionalBranch &&
                     code[n + 2].Opcode == copy.Opcode) return false;
             }
+            int last = returnsToSource ? n - 1 : n;
+            // A read-only copy can feed a commutative update of its source.
+            // Retarget the update and remove both transfers together.
+            int kind = op.Opcode & 0xF1F8;
+            if (!returnsToSource && !writes && n + 1 < code.Count &&
+                kind is 0x8080 or 0xC080 or 0xB180 or 0xD080)
+            {
+                var (input, result) = LongOperands(op.Opcode);
+                var back = code[n + 1];
+                if (input == dst && result != dst && back.Opcode == (0x2000 | src << 9 | result) &&
+                    CanFoldRegisterTransfer(code, n, n + 1) &&
+                    flow.TryGetFacts(back.Offset, out var tail) && (tail.LiveDataAfter & (1 << result)) == 0 &&
+                    (kind != 0xD080 || (tail.LiveConditionsAfter &
+                        (M68kConditionCodeSet.Carry | M68kConditionCodeSet.Overflow)) == 0))
+                {
+                    int fields = kind == 0xB180 ? result << 9 | src : src << 9 | result;
+                    words[n - i - 1] = (kind | fields, -1);
+                    returnsToSource = true;
+                    op = back;
+                    end = op.Offset + 2;
+                }
+            }
             if (_assembler.HasRequestedAlignmentInRange(copy.Offset + 1, end) ||
                 RisksLoopPadding(end, returnsToSource ? 4 : 2)) return false;
-            int last = returnsToSource ? n - 1 : n;
             for (int p = i + 1; p <= last; p++)
                 ApplyDataExchange(code[p], words[p - i - 1]);
             if (returnsToSource)

@@ -234,6 +234,31 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(10, 38, 10, 8, 10, 3, 10, 3, "InvertFlags", "720F74F0B34002800000FFFFB580", 31, 6, "02800000FFFF4680")]
     [CpuBudget(16, 52, 16, 11, 16, 6, 16, 6, "InvertTooNarrow", "72F0740FB30002800000FFFFB580", 31, 0, "72F0740FB30002800000FFFFB580")]
     [CpuBudget(20, 60, 20, 13, 20, 6, 20, 6, "InvertPreserveHigh", "72F0243C0001000FB34002800000FFFFB580", 31, 0, "72F0243C0001000FB34002800000FFFFB580")]
+    [CpuBudget(8, 30, 8, 7, 8, 4, 8, 4, "InvertCopiedByte", "72F0740F1003B3000280000000FFB580", 31, 6, "70FF10034680")]
+    [CpuBudget(12, 38, 12, 9, 12, 6, 12, 6, "InvertCopiedWord", "72F0740F3003B34002800000FFFFB580", 31, 0, "72F0740F70FF30034680")]
+    [CpuBudget(8, 30, 8, 7, 8, 4, 8, 4, "CopyThenInvertLong", "720F74F01003B3000280000000FFB580", 31, 6, "700010034680")]
+    [CpuBudget(12, 38, 12, 9, 12, 6, 12, 6, "CopyThenInvertLongWord", "720F74F03003B34002800000FFFFB580", 31, 0, "720F74F0700030034680")]
+    [CpuBudget(16, 48, 16, 11, 16, 6, 16, 6, "KeepPartialWord", "72F0740F1003B34002800000FFFFB580", 31, 0, "72F0740F1003464002800000FFFF")]
+    [CpuBudget(10, 36, 10, 8, 10, 3, 10, 3, "PreserveSelfCopy", "72F0740F1000B3000280000000FFB580", 31, 6, "46000280000000FF")]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "CopyXorBack", "2A004601BB812001", 31, 34, "4601B380")]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "CopyOrBack", "2A00460182852001", 31, 34, "46018081")]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "CopyAndBack", "2A004601C2852001", 31, 34, "4601C081")]
+    [CpuBudget(6, 28, 6, 6, 6, 3, 6, 3, "CopyAddBack", "2A004601D2852001", 16, 34, "4601D081")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "CopyBackCarry", "2A004601D2852001", 1, 34, "4601D2802001")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "CopyBackOverflow", "2A004601D2852001", 2, 34, "4601D2802001")]
+    [CpuBudget(10, 36, 10, 8, 10, 5, 10, 5, "CopyBackLiveTemp", "2A004601BB812001", 31, 2, "2A004601BB812001")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "CopyBackLiveResult", "2A004601BB812001", 31, 32, "4601B1812001")]
+    [CpuBudget(10, 40, 10, 8, 10, 5, 10, 5, "CopyBackTouchInput", "2A005280BB812001", 31, 34, "2A005280BB812001")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "CopyBackNonCommutative", "2A00460192852001", 31, 34, "460192802001")]
+    [CpuBudget(14, 44, 14, 10, 14, 5, 14, 5, "KeepConstantCopy", "72F674091001B3000280000000FFB580", 31, 6, "72F6100146000280000000FF")]
+    [CpuBudget(14, 44, 14, 10, 14, 5, 14, 5, "UseRightLiteral", "72F974061002B3000280000000FFB580", 31, 6, "7406100246000280000000FF")]
+    [CpuBudget(14, 44, 14, 10, 14, 5, 14, 5, "KeepKnownSource", "76F672F674091003B3000280000000FFB580", 31, 14, "76F6100346000280000000FF")]
+    [CpuBudget(14, 44, 14, 10, 14, 5, 14, 5, "KeepKnownWordSource", "76F672F674093003B34002800000FFFFB580", 31, 14, "76F63003464002800000FFFF")]
+    [CpuBudget(8, 30, 8, 7, 8, 4, 8, 4, "InvertSourceWord", "72F0740F3003B34002800000FFFFB580", 31, 6, "70FF30034680")]
+    [CpuBudget(16, 48, 16, 11, 16, 6, 16, 6, "SharedClipLiteral", "160570004600B1030283000000FFC680", 31, 0, "16057000460046030283000000FF")]
+    [CpuBudget(8, 30, 8, 7, 8, 4, 8, 4, "SharedClipDead", "160570004600B1030283000000FFC680", 31, 1, "76FF16054683")]
+    [CpuBudget(8, 30, 8, 7, 8, 4, 8, 4, "CopyThenInvertSameMask", "72FF1003B3000280000000FFC081", 31, 2, "70FF10034680")]
+    [CpuBudget(14, 44, 14, 10, 14, 5, 14, 5, "CopiedSelfWord", "72F0740F3000B34002800000FFFFB580", 31, 0, "72F0740F464002800000FFFF")]
     public void CombineStagedOperands(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
         string shape, string input, int flags, int dead, string expected) =>
         CheckStaged(target, model, bytes, cycles, shape, input, flags, dead, expected);
@@ -286,8 +311,21 @@ public sealed partial class M68kLoadedCopyTests
             _ => later
         });
 
+    [Theory]
+    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "BoundedKnownByte", "72F674091001B3000280000000FFB580", 1, 6, "7009")]
+    [CpuBudget(14, 44, 14, 10, 14, 5, 14, 5, "BoundedKnownWord", "72F674093001B34002800000FFFFB580", 31, 6, "72F63001464002800000FFFF")]
+    [CpuBudget(14, 44, 14, 10, 14, 5, 14, 5, "BoundedIndependentSource", "76F672F674091003B3000280000000FFB580", 31, 14, "76F6100346000280000000FF")]
+    [CpuBudget(14, 44, 14, 10, 14, 5, 14, 5, "BoundedKnownRight", "72F974061002B3000280000000FFB580", 31, 6, "7406100246000280000000FF")]
+    [CpuBudget(22, 76, 22, 14, 22, 9, 22, 9, "BoundedCopyPair", "2A071200B9010281000000FFB781BB812E012A002207D288BB812001", 31, 34, "1200B9010281000000FFB781B3872207D288B380")]
+    [CpuBudget(16, 58, 16, 11, 16, 8, 16, 8, "BoundedFoldXor", "78FE76012A071200B9010281000000FFB781BB812E012A002207D288BB812001", 31, 58, "72FF12004681B3872207D288B380")]
+    public void CombineStagedOperandsWithinBudget(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        string shape, string input, int flags, int dead, string expected) =>
+        CheckStaged(target, model, bytes, cycles, shape, input, flags, dead, expected,
+            M68kPeepholeOptimizationMode.Bounded);
+
     private void CheckStaged(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
-        string shape, string input, int flags, int dead, string expected)
+        string shape, string input, int flags, int dead, string expected,
+        M68kPeepholeOptimizationMode mode = M68kPeepholeOptimizationMode.FixedPoint)
     {
         var a = new M68kAssembler();
         EmitSequence(a, input);
@@ -305,7 +343,7 @@ public sealed partial class M68kLoadedCopyTests
         var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, live, flags,
             sameSize: input != expected && input.Length == expected.Length,
             keepLiteral: input == expected, deadData: dead,
-            extra: [0x80000001, 0x7FFFFFFE, 0xFFFF0000, 0xAAAA5555, 0xFFFFFF80]);
+            extra: [0x80000001, 0x7FFFFFFE, 0xFFFF0000, 0xAAAA5555, 0xFFFFFF80], mode: mode);
         Assert.Equal(expected + "4E75", Convert.ToHexString(code));
         Assert.All(a.GetInstructionStream(), op => Assert.True(op.IsDecoded));
     }

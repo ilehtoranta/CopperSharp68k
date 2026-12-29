@@ -305,8 +305,25 @@ internal sealed partial class M68kPeepholeOptimizer
                 words = src < 0 ? [0x0280 | reg, 0, (int)value] : [0xC080 | reg << 9 | src];
             else if (kind == 0 && high == ~mask)
                 words = src < 0 ? [0x0080 | reg, (int)(value >> 16), (ushort)value] : [0x8080 | reg << 9 | src];
-            // Invert before zero extension for a narrow complement,
-            // after it for a long complement. The last operation sets NZVC.
+            // Initialize the untouched bits of a partial copy to the
+            // opposite of the desired high bits. A long NOT then produces
+            // the entire result and its NZVC without a separate ANDI.
+            else if (kind == 0xA00 && (value == mask || value == uint.MaxValue) &&
+                CanSeedPartialCopy(out int copyAt))
+            {
+                first = code[copyAt];
+                // Coalesce the next use of the input before mask cleanup
+                // can consume the remaining bounded rewrites. The copy
+                // follows the instruction that consumes the masked result.
+                int next = clipAt + 3;
+                if (_rewriteBudget != int.MaxValue && next + 1 < code.Count &&
+                    (code[next].Opcode & 0xF1FF) == (0x2000 | (first.Opcode & 7)) &&
+                    flow.TryGetFacts(code[next - 1].Offset, out var consumer) &&
+                    (consumer.Effects.UsesData & (1 << reg)) != 0 &&
+                    CanRewriteRegisterWindow(code, clipAt + 1, next, flow) &&
+                    TryCoalesceLastUse(code, next, flow)) return true;
+                words = [0x7000 | reg << 9 | (value == mask ? 255 : 0), first.Opcode, 0x4680 | reg];
+            }
             else if (kind == 0xA00 && value == mask && CanInvertBeforeClip())
                 words = [(mask == 255 ? 0x4600 : 0x4640) | reg, 0x0280 | reg, 0, (int)mask];
             else if (kind == 0xA00 && value == uint.MaxValue)
@@ -323,6 +340,29 @@ internal sealed partial class M68kPeepholeOptimizer
             saved < clip.Length - 2 && TryPlanValueEdit(code, clipAt, flow, out _) ||
             saved <= clip.Length && (Fits(clipAt) || CanNarrowBeforeClip())) return false;
         return !RisksLoopPadding(end, saved) && ReplaceRegisterSequence(first.Offset, end, words, null);
+
+        bool CanSeedPartialCopy(out int at)
+        {
+            at = i - 1;
+            // A shared mask may be materialized between the copy and
+            // the first logical operation. Only absorb a private load.
+            if (x == y && at > 0 && flow.TryGetFacts(last.Offset, out var facts) &&
+                (facts.LiveDataAfter & (1 << y)) == 0)
+            {
+                if (code[at].Opcode == (0x203C | y << 9)) at--;
+                else if (at >= 2 && (code[at].Opcode & 0xFF3F) == (0x4600 | y) &&
+                    (code[at].Opcode & 0xC0) != 0xC0 &&
+                    (code[at - 1].Opcode & 0xFF00) == (0x7000 | y << 9)) at -= 2;
+            }
+            if (at < 0) return false;
+            var move = code[at];
+            int input = move.Opcode & 7;
+            // Keep a known source available for constant folding.
+            return (move.Opcode & 0xFFF8) == ((mask == 255 ? 0x1000 : 0x3000) | reg << 9) &&
+                input != reg && input != x && input != y &&
+                !flow.GetDataValueBefore(move.Offset, input).IsExact(out _) &&
+                CanRewriteRegisterWindow(code, at, i, flow);
+        }
 
         bool CanInvertBeforeClip()
         {

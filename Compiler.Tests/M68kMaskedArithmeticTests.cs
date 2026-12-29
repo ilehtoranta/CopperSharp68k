@@ -54,6 +54,12 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
     [CpuBudget(56, 596, 58, 126, 56, 68, 56, 68, "ComplementByte", 16, 16, 16, 16)]
     [CpuBudget(56, 596, 58, 125, 56, 68, 56, 68, "KeepAlignedMask", 16, 16, 16, 16)]
     [CpuBudget(56, 596, 62, 127, 56, 68, 56, 68, "TwoWideMasks", 16, 16, 16, 16)]
+    [CpuBudget(54, 500, 62, 110, 54, 58, 54, 58, "FoldByteMask", 20, 20, 20, 20)]
+    [CpuBudget(54, 500, 54, 105, 54, 58, 54, 58, "FoldByteComplement", 20, 20, 20, 20)]
+    [CpuBudget(54, 500, 54, 105, 54, 58, 54, 58, "FoldInvertedByte", 20, 20, 20, 20)]
+    [CpuBudget(54, 500, 54, 105, 54, 58, 54, 58, "FoldWordMask", 20, 20, 20, 20)]
+    [CpuBudget(54, 500, 54, 105, 54, 58, 54, 58, "FoldWordComplement", 20, 20, 20, 20)]
+    [CpuBudget(54, 500, 54, 105, 54, 58, 54, 58, "FoldInvertedWord", 20, 20, 20, 20)]
     public void CombineMasksWithoutExtraRegisters(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string entry, int saved00, int saved20, int saved40, int saved60) =>
         CheckMask(target, model, bytes, cycles, entry, M68kPeepholeOptimizationMode.FixedPoint, model switch
@@ -93,6 +99,12 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
     [CpuBudget(56, 596, 62, 127, 56, 68, 56, 68, "ComplementByte", 16)]
     [CpuBudget(58, 600, 66, 129, 58, 69, 58, 69, "KeepAlignedMask", 16)]
     [CpuBudget(62, 608, 70, 131, 58, 69, 58, 69, "TwoWideMasks", 16)]
+    [CpuBudget(64, 536, 80, 138, 64, 65, 64, 65, "FoldByteMask", 20)]
+    [CpuBudget(60, 528, 76, 136, 60, 65, 60, 65, "FoldByteComplement", 20)]
+    [CpuBudget(60, 528, 76, 136, 60, 65, 60, 65, "FoldInvertedByte", 20)]
+    [CpuBudget(64, 536, 80, 138, 64, 65, 64, 65, "FoldWordMask", 20)]
+    [CpuBudget(60, 528, 76, 136, 60, 65, 60, 65, "FoldWordComplement", 20)]
+    [CpuBudget(60, 528, 76, 136, 60, 65, 60, 65, "FoldInvertedWord", 20)]
     public void CombineMasksAfterBoundedLoads(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string entry, int savedBytes) =>
         CheckMask(target, model, bytes, cycles, entry, M68kPeepholeOptimizationMode.Bounded, savedBytes);
@@ -113,6 +125,17 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
             a = unchecked(a + (b ^ total));
         }
         return total;
+    }
+
+    private static int XorReduction(int a, int b, int mask, int toggle)
+    {
+        int total = unchecked(a + b);
+        for (int i = 0; i < 4; i++)
+        {
+            total ^= (a & mask) ^ toggle;
+            a ^= unchecked(b + total);
+        }
+        return unchecked(a + total);
     }
 
     private void CheckMask(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles, string entry,
@@ -154,6 +177,10 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
                 "FlipLowBit" => MaskedSum(a, b, 1, 1),
                 "ForceBitsAfterClip" => MaskedSum(a, b, 4, 48),
                 "ComplementByte" or "KeepAlignedMask" or "TwoWideMasks" => MaskedSum(a, b, 255, 255),
+                "FoldByteMask" or "FoldByteComplement" => XorReduction(a, b, 255, 255),
+                "FoldInvertedByte" => XorReduction(a, b, 255, -1),
+                "FoldWordMask" or "FoldWordComplement" => XorReduction(a, b, 65535, 65535),
+                "FoldInvertedWord" => XorReduction(a, b, 65535, -1),
                 "BothPaths" => b < 0 ? (a & 3) + a : (a & 3) - a,
                 "ClearThenSet" => (a & 240) | 7,
                 "ClearBelowBit" => (a & 240) | 8,
@@ -445,6 +472,84 @@ public static unsafe class MaskedArithmeticFixture
             a = unchecked(a + (b ^ total));
         }
         return total;
+    }
+
+    public static int FoldByteMask() => RunFoldByteMask(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunFoldByteMask(int a, int b)
+    {
+        int total = unchecked(a + b);
+        for (int i = 0; i < 4; i++)
+        {
+            total ^= (byte)(a ^ -1) & 0x100FF;
+            a ^= unchecked(b + total);
+        }
+        return unchecked(a + total);
+    }
+
+    public static int FoldByteComplement() => RunFoldByteComplement(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunFoldByteComplement(int a, int b)
+    {
+        int total = unchecked(a + b);
+        for (int i = 0; i < 4; i++)
+        {
+            total ^= (byte)(a ^ -2) ^ 1;
+            a ^= unchecked(b + total);
+        }
+        return unchecked(a + total);
+    }
+
+    public static int FoldInvertedByte() => RunFoldInvertedByte(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunFoldInvertedByte(int a, int b)
+    {
+        int total = unchecked(a + b);
+        for (int i = 0; i < 4; i++)
+        {
+            total ^= (byte)(a ^ 1) ^ -2;
+            a ^= unchecked(b + total);
+        }
+        return unchecked(a + total);
+    }
+
+    public static int FoldWordMask() => RunFoldWordMask(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunFoldWordMask(int a, int b)
+    {
+        int total = unchecked(a + b);
+        for (int i = 0; i < 4; i++)
+        {
+            total ^= (ushort)(a ^ -1) & 65535;
+            a ^= unchecked(b + total);
+        }
+        return unchecked(a + total);
+    }
+
+    public static int FoldWordComplement() => RunFoldWordComplement(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunFoldWordComplement(int a, int b)
+    {
+        int total = unchecked(a + b);
+        for (int i = 0; i < 4; i++)
+        {
+            total ^= (ushort)(a ^ -2) ^ 1;
+            a ^= unchecked(b + total);
+        }
+        return unchecked(a + total);
+    }
+
+    public static int FoldInvertedWord() => RunFoldInvertedWord(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunFoldInvertedWord(int a, int b)
+    {
+        int total = unchecked(a + b);
+        for (int i = 0; i < 4; i++)
+        {
+            total ^= (ushort)(a ^ 1) ^ -2;
+            a ^= unchecked(b + total);
+        }
+        return unchecked(a + total);
     }
 
     public static int BothPaths() => RunBothPaths(*(int*)0x4000, *(int*)0x4004);

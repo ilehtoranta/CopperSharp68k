@@ -1206,20 +1206,24 @@ Outside loops, a combined AND can use a shared longword if the copy preserved ev
 
 Complementary XOR masks can become a byte or word `NOT` before zero extension. For example, `(byte)(a ^ -16) ^ 15` becomes `(byte)~a`. The pass keeps the original operands if bounded cleanup could leave a long literal behind or a 68020 loop could trade a hoisted `MOVEQ` for a slower alignment `NOP`.
 
+When a byte or word is copied into a temporary, `MOVEQ` can initialize its high bits before the copy. A final `NOT.L` then produces the complemented value and sets the flags without a separate `ANDI.L`. The pass leaves known inputs available for constant folding. It can remove a mask loaded between the copy and the operation if the register is dead afterwards and control cannot enter the sequence.
+
+In bounded mode, the optimizer coalesces the next copy of the input before spending rewrites on dead mask loads. It can remove both transfers around a commutative update together when both temporaries are dead. For addition, the copy back stays if carry or overflow is live.
+
 The pass preserves high bits set by OR and XOR. For example, `(byte)(a & 15) | -16` reduces to `a | -16`. It recognizes a literal built with `MOVEQ` and `NOT` only when control cannot enter between them. A combined AND can use a third register if its value is already live after the sequence. Before replacing a mask, the pass checks whether another pass could remove the conversion or replace its immediate with an existing register. On the 68000 it also leaves room for a cheaper word operation. A byte or word update preserves the higher bits of a register. When those bits make a later mask redundant, `TST` can still supply live condition codes.
 
 After allocation the same reasoning applies to direct immediates and constants loaded with `MOVEQ`. The operand order can change when a commutative long operation uses the literal register as its destination. A byte or word write must preserve the untouched lanes of its destination. The pass drops a temporary only when it has no later reader and checks X, C and V before combining modular additions or subtractions.
 
 The shift pass uses the low six bits of a register count. Rotations through X have a period one bit longer than ordinary rotations. Reversing an ordinary rotation requires dead carry. Two narrow doublings remain separate on the 68000 when two adds beat one shift. The 68020 can still use a field extract, and the 68040 and 68060 retain single-instruction masks where a shorter sequence would cost another modeled cycle. A separate entry into an instruction sequence or an intervening alignment request blocks fusion.
 
-`M68kLoadedCopyTests.StagedOperands` checks the encoding, memory accesses, live registers, live condition codes and modeled costs. `M68kMaskedArithmeticTests` checks 42 C# functions in fixed-point mode, 25 in bounded mode and two with peepholes disabled. The table totals code bytes, peak modeled cycles and allocator-reported saved bytes for the 42 fixed-point functions before and after the mask and shift changes. The tests enforce each limit per function and CPU. The sample needs no spills, reloads or spill frames.
+`M68kLoadedCopyTests.StagedOperands` checks the encoding, memory accesses, live registers, live condition codes and modeled costs. `M68kMaskedArithmeticTests` checks 48 C# functions in fixed-point mode, 31 in bounded mode and two with peepholes disabled. The table totals code bytes, peak modeled cycles and allocator-reported saved bytes for the 48 fixed-point functions before and after the mask and shift changes. The tests enforce each limit per function and CPU. The sample needs no spills, reloads or spill frames.
 
 | CPU | Code bytes | Peak cycles summed | Saved bytes |
 | --- | ---: | ---: | ---: |
-| 68000 | 1,702 → 1,378 | 12,298 → 10,306 | 300 → 280 |
-| 68020 | 1,756 → 1,422 | 2,565 → 2,169 | 300 → 280 |
-| 68040 | 1,722 → 1,398 | 1,379 → 1,144 | 300 → 280 |
-| 68060 | 1,722 → 1,398 | 1,379 → 1,144 | 300 → 280 |
+| 68000 | 2,104 → 1,702 | 15,910 → 13,306 | 420 → 400 |
+| 68020 | 2,160 → 1,754 | 3,313 → 2,804 | 420 → 400 |
+| 68040 | 2,126 → 1,722 | 1,793 → 1,492 | 420 → 400 |
+| 68060 | 2,126 → 1,722 | 1,793 → 1,492 | 420 → 400 |
 
 ## Stack arguments, frame stores and aligned branches
 
