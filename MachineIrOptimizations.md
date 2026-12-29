@@ -1475,6 +1475,27 @@ and cover a changed address, a different stride and inclusive comparisons.
 | CarryFlag | 30/148 → 28/142 | 30/34 → 28/33 | 30/13 → 28/12 | 30/13 → 28/12 |
 | BorrowFlag | 34/156 → 32/150 | 34/36 → 32/35 | 34/15 → 32/14 | 34/15 → 32/14 |
 
+## Runtime loop results, RAM tests and shared branch tails
+
+For a loop entered through DBRA, the low word of the incoming counter
+gives the exact trip count. When the upper word is proven zero, a private
+zero-based unit counter can start with that count and omit its increment.
+For strides of two, four or eight, a bounded ADDQ bias must guarantee at
+least four iterations without word overflow. The removed update then
+pays for a single doubling or shift after DBRA. The body must leave the
+counter intact and cannot observe the reconstructed result or depend on
+the changed flags.
+
+Within generated ranges opted into `FoldNativeRamUpdates`, MOVE to or
+from ordinary RAM already sets the flags of an immediately following
+same-width TST at the same address. Removing that read requires stable
+RAM. Keep the option disabled for volatile, synchronized or device memory.
+
+A forward branch can share a suffix even when the arms used different
+scratch data registers. The pass retargets a full-width definition, checks
+the intermediate operations and common destination, and requires both
+temporaries dead at the join. It adds no moves, branches or stack slots.
+
 ## Shared addresses, return widths and private frame slots
 
 When an indexed LEA feeds a single load or store, the optimizer can

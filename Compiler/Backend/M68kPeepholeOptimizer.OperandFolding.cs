@@ -262,7 +262,8 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             var first = code[i];
             var use = code[i + 1];
-            if (TryFoldLoadedChoice(code, i, flow) ||
+            if (TryReuseNativeRamFlags(first, use) ||
+                TryFoldLoadedChoice(code, i, flow) ||
                 TryFoldShiftedBitChoice(code, i, flow) ||
                 TryReverseIndexReduction(code, i, flow) ||
                 TryFoldRepeatedUpdate(code, i, flow) ||
@@ -285,6 +286,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryFoldFinalStride(code, i, flow) ||
                 TryReconstructDbraResult(code, i, flow) ||
                 TryDropUnusedIndex(code, i, flow) ||
+                TryReconstructRuntimeResult(code, i, flow) ||
                 TryFoldIndexTerms(code, i, flow) ||
                 TryFoldScaledBound(code, i, flow) ||
                 TryFoldSavedBound(code, i, flow) ||
@@ -304,7 +306,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryFoldSignBit(code, i, flow) ||
                 TryHoistBranchOperation(code, i, flow) ||
                 TryFoldBranchFallthrough(code, i) ||
-                TryMergeBranchSuffix(code, i) ||
+                TryMergeBranchSuffix(code, i, flow) ||
                 TryFoldReturnOperand(code, i, flow) ||
                 TryReassignCommutativeDestination(code, i, flow) ||
                 TryPropagateUnaryOperand(code, i, flow) ||

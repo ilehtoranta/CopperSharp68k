@@ -662,7 +662,7 @@ public sealed record M68kCodeSizeOptions
 	/// <summary>Move a function-address lookup and its table behind the HUNK entry jump when more relocations can use short offsets without changing instruction widths.</summary>
 	public bool PackFunctionAddressTables { get; init; }
 
-	/// <summary>Fold ordinary native RAM updates into memory-destination instructions and adjacent stores/pointer increments into post-increment stores. Enable only for images whose matching accesses do not target MMIO or synchronized memory.</summary>
+	/// <summary>Fold ordinary native RAM updates and post-increment stores, and omit repeated tests of just-loaded or stored RAM. Enable only for stable RAM without volatile, MMIO or synchronized accesses.</summary>
 	public bool FoldNativeRamUpdates { get; init; }
 
 	/// <summary>Allow longword transfers in fixed and unsigned word-length copy and fill loops,

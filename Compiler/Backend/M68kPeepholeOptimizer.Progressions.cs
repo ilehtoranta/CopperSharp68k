@@ -605,9 +605,67 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
-    // Entering a word countdown through its latch executes the body exactly
-    // length times, including zero. A private repeated update can use the
-    // original length directly, even when the update wraps around 32 bits.
+    // BRA to DBRA executes the body exactly lowWord(count) times, including
+    // zero. Capture the count in the existing result register before DBRA.
+    private bool TryReconstructRuntimeResult(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var seed = code[i];
+        var entry = code[i + 1];
+        if (i == 0 || (seed.Opcode & 0xF1FF) != 0x7000 || !PlainOperand(seed) ||
+            (entry.Opcode & 0xFF00) != 0x6000 || entry.TargetOffset is not int latch ||
+            !TryGetBranch(entry.Offset, out _) || !TryGetInstructionIndex(code, latch, out int back) ||
+            back < i + 4 || back > i + 26 || back + 1 >= code.Count) return false;
+        var tail = code[back];
+        var step = code[back - 1];
+        int counter = tail.Opcode & 7, result = seed.Opcode >> 9 & 7, end = latch + 4;
+        if (counter == result || tail.Opcode != (0x51C8 | counter) || tail.Length != 4 ||
+            tail.TargetOffset != code[i + 2].Offset || !TryGetBranch(latch, out var repeat) ||
+            (step.Opcode & 0xF1FF) != (0x5080 | result) || step.Length != 2 || !PlainOperand(step) ||
+            !flow.TryGetFacts(end, out var after) || (after.LiveDataBefore & (1 << result)) == 0 ||
+            !flow.TryGetFacts(seed.Offset, out var init) || init.LiveConditionsAfter != M68kConditionCodeSet.None ||
+            !flow.TryGetFacts(step.Offset, out var update) || update.LiveConditionsAfter != M68kConditionCodeSet.None ||
+            !HasSingleLoopEntry(seed.Offset, end, repeat, seed.Offset, latch) || HasNamedEntry(seed.Offset, end) ||
+            _assembler.HasRequestedAlignmentInRange(step.Offset, end)) return false;
+
+        int stride = QuickCount(step.Opcode);
+        var bias = code[i - 1];
+        bool biased = (bias.Opcode & 0xF1FF) == (0x5080 | counter);
+        // A shift can cost more than a single ADDQ. Only spend the removed
+        // instruction word when at least four iterations are guaranteed.
+        if (stride is not (1 or 2 or 4 or 8) ||
+            stride != 1 && (!biased || QuickCount(bias.Opcode) < 4) ||
+            biased && !CanFoldOperands(bias, seed) ||
+            !HasUnsignedWordBound(code, biased ? i - 1 : i, counter, flow, out int max, acceptQuickMask: true) ||
+            biased && max + QuickCount(bias.Opcode) > ushort.MaxValue ||
+            stride == 1 && RisksLoopPadding(end, 2)) return false;
+
+        for (int n = i; n <= back; n++)
+        {
+            var op = code[n];
+            if (!op.IsDecoded || op.Offset + op.Length != code[n + 1].Offset || HasInternalLabel(op) ||
+                HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+            if (n < i + 2 || n >= back - 1) continue;
+            if (op.Kind != M68kInstructionKind.Normal || !flow.TryGetFacts(op.Offset, out var facts) ||
+                facts.Effects.IsBarrier || (facts.Effects.DefinesData & (1 << counter)) != 0 ||
+                ((facts.Effects.UsesData | facts.Effects.DefinesData) & (1 << result)) != 0) return false;
+        }
+        _buffer.WriteWord(seed.Offset, 0x2000 | result << 9 | counter);
+        if (stride == 1) _buffer.RemoveBytes(step.Offset, 2);
+        else
+        {
+            MoveLabelsToOffset(latch, end, step.Offset);
+            _buffer.Branches[_buffer.Branches.IndexOf(repeat)] = repeat with { OpcodeOffset = step.Offset };
+            _buffer.WriteWord(step.Offset, tail.Opcode);
+            _buffer.WriteWord(step.Offset + 2, 0);
+            _buffer.WriteWord(end - 2, (stride == 2 ? 0xD080 | result << 9 :
+                stride == 4 ? 0xE588 : 0xE788) | result);
+        }
+        return true;
+    }
+
+    // A private repeated update can use the original length directly,
+    // even when the update wraps around 32 bits.
     private bool TryFoldFinalStride(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow)
     {

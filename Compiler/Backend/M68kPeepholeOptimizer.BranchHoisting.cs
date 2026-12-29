@@ -424,7 +424,8 @@ internal sealed partial class M68kPeepholeOptimizer
     // A forward BRA skips the other arm. Redirect it to that arm's
     // identical suffix and delete the copy immediately before the BRA.
     // The branch preserves flags and neither path gains an instruction.
-    private bool TryMergeBranchSuffix(IReadOnlyList<M68kEmittedInstruction> code, int i)
+    private bool TryMergeBranchSuffix(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
     {
         var jump = code[i];
         if (i == 0 || (jump.Opcode & 0xFF00) != 0x6000 ||
@@ -450,7 +451,40 @@ internal sealed partial class M68kPeepholeOptimizer
                  (op & 0xFFF8) is not (0x4480 or 0x4680 or 0x4880 or 0x48C0))) break;
             count++;
         }
-        if (count == 0) return false;
+        int rename = -1;
+        if (count == 0)
+        {
+            // Reuse the other arm's scratch for a private computation
+            // ending in a common destination. Only change the left seed.
+            if (i < 3 || join < i + 4 || !flow.TryGetFacts(target, out var after)) return false;
+            int left = code[i - 1].Opcode, right = code[join - 1].Opcode;
+            int from = left & 7, to = right & 7, dest = left >> 9 & 7;
+            if ((left & 0xF1F8) is not (0x2000 or 0xD080 or 0x9080 or 0x8080 or 0xC080) ||
+                (left & ~7) != (right & ~7) || !RunBody.Distinct(from, to, dest) ||
+                (after.LiveDataBefore & ((1 << from) | (1 << to))) != 0 ||
+                !PlainOperand(code[i - 1]) || !PlainOperand(code[join - 1])) return false;
+            count = 1;
+            while (count < 8 && i > count && join - count >= i + 2)
+            {
+                var a = code[i - count - 1];
+                var b = code[join - count - 1];
+                if (!PlainOperand(a) || !PlainOperand(b) || a.Length != 2 || b.Length != 2 ||
+                    a.Offset + 2 != code[i - count].Offset || b.Offset + 2 != code[join - count].Offset)
+                    return false;
+                if ((a.Opcode & 0xF100) == 0x7000 || (a.Opcode & 0xF1F8) == 0x2000)
+                {
+                    if ((a.Opcode >> 9 & 7) != from || count < 2 ||
+                        (a.Opcode & 0xF000) == 0x2000 && (a.Opcode & 7) == to) return false;
+                    rename = (a.Opcode & 0xF1FF) | to << 9;
+                    break;
+                }
+                if ((a.Opcode & 7) != from || b.Opcode != ((a.Opcode & ~7) | to) ||
+                    (a.Opcode & 0xF0F8) is not (0x5080 or 0xE088) &&
+                    (a.Opcode & 0xFFF8) is not (0x4480 or 0x4680 or 0x4880 or 0x48C0)) return false;
+                count++;
+            }
+            if (rename < 0) return false;
+        }
         int saved = count * 2, start = jump.Offset - saved, shared = target - saved;
         if (!CanFoldAcrossUnreferencedIlLabels(start - 1, jump.Offset + jump.Length) ||
             _assembler.HasReturnAddressInRange(start, jump.Offset + jump.Length) ||
@@ -459,6 +493,7 @@ internal sealed partial class M68kPeepholeOptimizer
 
         string label = $"generated:common-suffix:{shared:X}";
         if (_buffer.Labels.ContainsKey(label)) return false;
+        if (rename >= 0) _buffer.WriteWord(start - 2, rename);
         _assembler.AddGeneratedBranchLabel(label, shared);
         _buffer.Branches[_buffer.Branches.IndexOf(branch)] = branch with { Target = label };
         _referencedLabelNames.Add(label);
