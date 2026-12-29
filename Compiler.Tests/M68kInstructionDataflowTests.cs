@@ -4926,6 +4926,39 @@ public sealed class M68kInstructionDataflowTests
 				StringSplitOptions.None).Length - 1);
 	}
 
+	[Theory]
+	[InlineData("local", 1)]
+	[InlineData("named", 2)]
+	[InlineData("pc-relative", 2)]
+	public void AddressReloadChecksAllLabelsAtTheSameEntryOffset(string entryKind, int expectedMoves)
+	{
+		const string block = "method:reload:BB1";
+		const string alias = "method:reload:IL_0004";
+		var assembler = new M68kAssembler();
+		assembler.EmitWord(0x2044); // MOVEA.L D4,A0
+		assembler.EmitWord(0x2628); // MOVE.L 8(A0),D3
+		assembler.EmitWord(8);
+		assembler.Mark(block);
+		assembler.Mark(alias);
+		if (entryKind == "named") assembler.Mark("exportedReload");
+		assembler.EmitWord(0x2044); // MOVEA.L D4,A0
+		assembler.EmitWord(0x2428); // MOVE.L 12(A0),D2
+		assembler.EmitWord(12);
+		assembler.EmitWord(0x4E75); // RTS
+		if (entryKind == "pc-relative")
+		{
+			assembler.Mark("getReloadAddress");
+			assembler.EmitWord(0x41FA); // LEA alias(PC),A0
+			assembler.EmitPcRelativeWord(alias);
+			assembler.EmitWord(0x4E75);
+		}
+
+		assembler.OptimizeForM68000();
+
+		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
+		Assert.Equal(expectedMoves, assembly.Split("movea.l\td4,a0", StringSplitOptions.None).Length - 1);
+	}
+
 	[Fact]
 	public void ForwardsAbsoluteMemoryLoadDirectlyToCallAddressRegister()
 	{

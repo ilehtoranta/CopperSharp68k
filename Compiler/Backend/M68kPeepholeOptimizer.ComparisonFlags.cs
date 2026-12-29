@@ -649,6 +649,13 @@ internal sealed partial class M68kPeepholeOptimizer
         if (!_buffer.Labels.HasOffset(at)) return true;
         // Named entries, indirect destinations and branches from outside this
         // analysis range can arrive with independent register and flag values.
+        if (generatedMarker == null && !afterRaise)
+        {
+            var localEntries = entries.LocalEntries ??= new LocalEntryIndex(_buffer);
+            return localEntries.Allows(at, code, incoming);
+        }
+
+        // Generated markers and unwind sites have caller-specific entry rules.
         bool Here(string name) => _buffer.Labels.TryGetValue(name, out int offset) && offset == at;
         foreach (var (name, offset) in _buffer.Labels)
             if (offset == at && !(afterRaise && name.StartsWith("generated:unwind_site:", StringComparison.Ordinal)) &&
@@ -660,5 +667,54 @@ internal sealed partial class M68kPeepholeOptimizer
         return !_buffer.Branches.Any(b => Here(b.Target) && !incoming.Any(p => code[p].Offset == b.OpcodeOffset)) &&
             !_buffer.PcRelative.Any(p => Here(p.Target)) &&
             !_buffer.InstructionEffectOverrides.Values.Any(e => e.IndirectBranchTargets?.Any(Here) == true);
+    }
+
+    // Targets and source offsets are stable within an analysis round. Each query
+    // still checks its own CFG predecessors, which can differ between analyses.
+    internal sealed class LocalEntryIndex
+    {
+        private readonly HashSet<int> _independentEntries = new();
+        private readonly Dictionary<int, List<int>> _branchSources = new();
+
+        internal LocalEntryIndex(M68kAssemblyBuffer buffer)
+        {
+            foreach (var (name, offset) in buffer.Labels)
+            {
+                if (!name.StartsWith("method:", StringComparison.Ordinal) ||
+                    !(name.Contains(":IL_", StringComparison.Ordinal) || name.Contains(":BB", StringComparison.Ordinal)))
+                    _independentEntries.Add(offset);
+            }
+            foreach (var reference in buffer.PcRelative) AddIndependentTarget(reference.Target);
+            foreach (var effect in buffer.InstructionEffectOverrides.Values)
+                if (effect.IndirectBranchTargets is { } targets)
+                    foreach (var target in targets) AddIndependentTarget(target);
+
+            foreach (var branch in buffer.Branches)
+            {
+                if (!buffer.Labels.TryGetValue(branch.Target, out var offset)) continue;
+                if (!_branchSources.TryGetValue(offset, out var sources))
+                    _branchSources.Add(offset, sources = new List<int>());
+                sources.Add(branch.OpcodeOffset);
+            }
+
+            void AddIndependentTarget(string target)
+            {
+                if (buffer.Labels.TryGetValue(target, out var offset))
+                    _independentEntries.Add(offset);
+            }
+        }
+
+        internal bool Allows(int offset, IReadOnlyList<M68kEmittedInstruction> code, IReadOnlyList<int> incoming)
+        {
+            if (_independentEntries.Contains(offset)) return false;
+            if (!_branchSources.TryGetValue(offset, out var sources)) return true;
+            foreach (var source in sources)
+            {
+                var i = 0;
+                while (i < incoming.Count && code[incoming[i]].Offset != source) i++;
+                if (i == incoming.Count) return false;
+            }
+            return true;
+        }
     }
 }

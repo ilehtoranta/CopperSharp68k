@@ -107,6 +107,7 @@ internal sealed partial class M68kPeepholeOptimizer
 
 	internal sealed class AddressEntryBoundaryIndex
 	{
+		internal LocalEntryIndex? LocalEntries { get; set; }
 		private readonly long[] _destinations;
 		private readonly long[] _spanStarts;
 		private readonly long[] _spanMaximumEnds;
