@@ -805,9 +805,126 @@ internal sealed partial class M68kPeepholeOptimizer
         _buffer.RemoveBytes(edit.Offset + edit.Length - edit.Saving, edit.Saving);
     }
 
+    // One bit of a longword expression has eight possible input rows for
+    // three independent operands. Track all rows at once, including copies
+    // through scratch registers. These instructions preserve X and set NZVC
+    // solely from the last result.
+    private bool TryMinimizeRegisterLogic(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var first = code[i];
+        if ((first.Opcode & 0xF1F8) != 0x2000 || first.Length != 2 || !PlainOperand(first)) return false;
+        Span<int> values = stackalloc int[8];
+        values.Fill(-1);
+        Span<int> inputs = stackalloc int[3];
+        ReadOnlySpan<int> rows = [0xAA, 0xCC, 0xF0];
+        int count = 0, written = 0;
+        for (int j = i; j < code.Count && j <= i + 6; j++)
+        {
+            var op = code[j];
+            int kind = op.Opcode & 0xF1F8;
+            bool invert = (op.Opcode & 0xFFF8) == 0x4680;
+            if (op.Length != 2 || !invert && kind is not (0x2000 or 0x8080 or 0xC080 or 0xB180) ||
+                j > i && (!CanFoldOperands(code[j - 1], op) || HasLabelAt(op.Offset) ||
+                    _assembler.HasRequestedAlignmentInRange(op.Offset, op.Offset + 2))) break;
+            int src = op.Opcode & 7, dst = op.Opcode >> 9 & 7;
+            if (invert) dst = src;
+            else if (kind == 0xB180) (src, dst) = (dst, src);
+            if (values[src] < 0)
+            {
+                if (count == 3) break;
+                inputs[count] = src;
+                values[src] = rows[count++];
+            }
+            if (kind != 0x2000 && values[dst] < 0)
+            {
+                if (count == 3) break;
+                inputs[count] = dst;
+                values[dst] = rows[count++];
+            }
+            int x = values[src], y = values[dst];
+            int result = values[dst] = kind switch
+            {
+                0x2000 => x, 0x8080 => x | y, 0xC080 => x & y,
+                0xB180 => x ^ y, _ => x ^ 255
+            };
+            written |= 1 << dst;
+            if (j < i + 2 || kind == 0x2000 || !flow.TryGetFacts(op.Offset, out var facts) ||
+                (facts.LiveDataAfter & written & ~(1 << dst)) != 0 ||
+                !CanRewriteRegisterWindow(code, i, j, flow)) continue;
+
+            int end = op.Offset + 2;
+            if (RisksLoopPadding(end, end - first.Offset - 2)) continue;
+            for (int a = 0; a < count; a++)
+            {
+                int source = inputs[a];
+                int word = result == rows[a] ? 0x2000 | dst << 9 | source : 0;
+                if (source == dst && result == (rows[a] ^ 255)) word = 0x4680 | dst;
+                for (int b = 0; b < count && word == 0; b++)
+                {
+                    if (inputs[b] != dst) continue;
+                    if (result == (rows[a] & rows[b])) word = 0xC080 | dst << 9 | source;
+                    else if (result == (rows[a] | rows[b])) word = 0x8080 | dst << 9 | source;
+                    else if (result == (rows[a] ^ rows[b])) word = 0xB180 | source << 9 | dst;
+                }
+                if (word == 0) continue;
+                _buffer.WriteWord(first.Offset, word);
+                _buffer.RemoveBytes(first.Offset + 2, end - first.Offset - 2);
+                return true;
+            }
+            // Blend into an existing input without a mask copy or complement.
+            // The final XOR restores the unselected bits of the other input.
+            if (count != 3 || j < i + 3) continue;
+            for (int a = 0; a < 3; a++)
+            {
+                if (inputs[a] != dst) continue;
+                for (int b = 0; b < 3; b++)
+                {
+                    if (a == b) continue;
+                    int mask = 3 - a - b;
+                    if (result != (((rows[a] ^ rows[b]) & rows[mask]) ^ rows[b])) continue;
+                    int xor = 0xB180 | inputs[b] << 9 | dst;
+                    _buffer.WriteWord(first.Offset, xor);
+                    _buffer.WriteWord(first.Offset + 2, 0xC080 | dst << 9 | inputs[mask]);
+                    _buffer.WriteWord(first.Offset + 4, xor);
+                    _buffer.RemoveBytes(first.Offset + 6, end - first.Offset - 6);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private bool TryReuseRegisterValue(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow)
     {
+        var seed = code[i];
+        if (i > 0 && seed.Length == 2 && (seed.Opcode & 0xF100) == 0x7000 &&
+            PlainOperand(seed) && flow.TryGetFacts(seed.Offset, out var seedFacts) &&
+            (seedFacts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) == 0 &&
+            !RisksLoopPadding(seed.Offset + 2, 2))
+        {
+            // Intersect incoming holders, including paths that copied the literal.
+            int temp = seed.Opcode >> 9 & 7;
+            int holders = KnownDataRegisters(code, i, flow, 4, unchecked((uint)(sbyte)seed.Opcode));
+            if ((holders & (1 << temp)) != 0)
+            {
+                ApplyValueEdit(new(seed.Offset, 2, 0));
+                return true;
+            }
+            if (holders != 0 && i + 1 < code.Count && code[i + 1] is { Length: 2 } use &&
+                (use.Opcode & 0xF1F8) is 0xD080 or 0x9080 or 0xC080 or 0x8080 or 0xB080 &&
+                (use.Opcode & 7) == temp && (use.Opcode >> 9 & 7) != temp &&
+                CanFoldOperands(seed, use) && !_assembler.HasRequestedAlignmentInRange(use.Offset, use.Offset + 2) &&
+                flow.TryGetFacts(use.Offset, out var result) && (result.LiveDataAfter & (1 << temp)) == 0)
+            {
+                int source = System.Numerics.BitOperations.TrailingZeroCount((uint)holders);
+                _buffer.WriteWord(seed.Offset, (use.Opcode & ~7) | source);
+                MoveLabelsToOffset(use.Offset, use.Offset + 2, seed.Offset);
+                _buffer.RemoveBytes(use.Offset, 2);
+                return true;
+            }
+        }
         if (!TryPlanValueEdit(code, i, flow, out var edit)) return false;
         if (!RisksLoopPadding(edit.Offset + edit.Length, edit.Saving))
         {

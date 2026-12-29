@@ -1475,6 +1475,31 @@ and cover a changed address, a different stride and inclusive comparisons.
 | CarryFlag | 30/148 → 28/142 | 30/34 → 28/33 | 30/13 → 28/12 | 30/13 → 28/12 |
 | BorrowFlag | 34/156 → 32/150 | 34/36 → 32/35 | 34/15 → 32/14 | 34/15 → 32/14 |
 
+## Constants at joins, register logic and loop results
+
+The allocated optimizer reuses a signed `MOVEQ` literal only when the
+same register holds all 32 bits on every incoming path. It can drop a
+reload into that register or redirect a longword arithmetic or comparison
+operand when the temporary dies. A live flag set by the load, an
+independent entry or an unresolved predecessor prevents the rewrite.
+
+For up to seven longword register instructions starting with a copy,
+the optimizer evaluates all eight bit combinations of up to three
+inputs. It can replace the expression with one instruction or blend
+into an existing input using `EOR`, `AND`, `EOR`. The last instruction
+must produce the same result and flags. Other modified registers must
+be dead. Both rewrites preserve the 68020 loop alignment guard.
+
+A single-entry fixed-count `DBRA` loop can compute a final longword
+offset directly when only the last quick addition or subtraction
+touches it in the loop. The optimizer uses the unsigned low word of
+the initial counter plus one, with 32-bit wrapping arithmetic. The
+body must leave the counter alone and the step's flags must be dead
+on both paths. If the result fits the original initialization, the
+step disappears. For a larger result such as 400 after 100 steps of
+four, the same space can hold a single shift after the loop. That
+form requires at least four trips and keeps the original exit address.
+
 ## Address register arithmetic
 
 The optimizer follows up to 32 adjacent updates to the same address register. It reads only decoded instructions. A word inside an immediate can look like an opcode, and a relocation, independent entry or requested alignment can make a fold unsafe. Word operands of `ADDA` and `SUBA` are sign extended before accumulating the displacement modulo 2^32. The final displacement decides the encoding even if an intermediate result did not fit in a word.

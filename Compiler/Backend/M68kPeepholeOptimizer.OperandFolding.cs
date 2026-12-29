@@ -283,6 +283,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryPruneLeafSaves(code, i, flow) ||
                 TryFoldCappedReduction(code, i, flow) ||
                 TryFoldFinalStride(code, i, flow) ||
+                TryReconstructDbraResult(code, i, flow) ||
                 TryDropUnusedIndex(code, i, flow) ||
                 TryFoldIndexTerms(code, i, flow) ||
                 TryFoldScaledBound(code, i, flow) ||
@@ -312,6 +313,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryFoldModularImmediate(code, i, flow) ||
                 TryFoldNarrowLiteral(code, i, flow) ||
                 TryFoldRegisterMasks(code, i, flow) ||
+                TryMinimizeRegisterLogic(code, i, flow) ||
                 TryFoldTruncatedLogic(code, i, flow) ||
                 TryFoldStagedImmediates(code, i, flow) ||
                 TryFoldImmediateChain(code, i, flow) ||

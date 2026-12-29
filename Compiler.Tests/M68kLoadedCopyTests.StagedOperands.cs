@@ -41,7 +41,7 @@ public sealed partial class M68kLoadedCopyTests
 
     [Theory]
     [CpuBudget(22, 68, 22, 15, 22, 9, 22, 9, "PathChange", "720F74074A806B027402C0010280000000FFC0824E75")]
-    [CpuBudget(14, 48, 14, 11, 14, 7, 14, 7, "PathSame", "720F74074A806B027407C0824E75")]
+    [CpuBudget(8, 32, 8, 7, 8, 4, 8, 4, "PathSame", "720F7407C0824E75")]
     [CpuBudget(18, 56, 18, 12, 18, 7, 18, 7, "NotEntry", "720F74074602C0010280000000FFC0824E75")]
     [CpuBudget(16, 76, 16, 22, 16, 10, 16, 10, "BackEdgeSame", "720F74077601C082740751CBFFFA4E75")]
     [CpuBudget(24, 116, 24, 30, 24, 14, 24, 14, "BackEdgeChange", "720F74077601C0010280000000FFC082740251CBFFF24E75")]

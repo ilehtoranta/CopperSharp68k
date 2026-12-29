@@ -455,6 +455,81 @@ internal sealed partial class M68kPeepholeOptimizer
             [initial, done, bypass, back], testLongLength: true);
     }
 
+    // A fixed DBRA executes (unsigned low word + 1) times. If only the
+    // exit needs an independent induction variable, initialize it directly
+    // to the final value. Keep the header and its alignment in place.
+    private bool TryReconstructDbraResult(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var init = code[i];
+        var count = code[i + 1];
+        bool quick = (init.Opcode & 0xF100) == 0x7000 && init.Length == 2;
+        if (i + 5 >= code.Count || !quick && ((init.Opcode & 0xF1FF) != 0x203C || init.Length != 6) ||
+            (count.Opcode & 0xF100) != 0x7000 || count.Length != 2 || !CanFoldOperands(init, count) ||
+            count.Offset + 2 != code[i + 2].Offset) return false;
+        int reg = init.Opcode >> 9 & 7, counter = count.Opcode >> 9 & 7;
+        var head = code[i + 2];
+        if (reg == counter || flow.PredecessorsOf(i + 2) is not { Count: 2 } incoming ||
+            !incoming.Contains(i + 1)) return false;
+        int back = incoming[0] == i + 1 ? incoming[1] : incoming[0];
+        if (back < i + 4 || back > i + 26 || back + 1 >= code.Count) return false;
+        var tail = code[back];
+        var step = code[back - 1];
+        int end = tail.Offset + tail.Length;
+        if (tail.Kind != M68kInstructionKind.Dbcc || tail.Opcode != (0x51C8 | counter) ||
+            tail.TargetOffset != head.Offset || !TryGetBranch(tail.Offset, out var repeat) ||
+            (step.Opcode & 0xF0FF) != (0x5080 | reg) || step.Length != 2 ||
+            !PlainOperand(step) || step.Offset + 2 != tail.Offset ||
+            !flow.TryGetFacts(step.Offset, out var update) ||
+            update.LiveConditionsAfter != M68kConditionCodeSet.None ||
+            !HasSingleLoopEntry(init.Offset, end, repeat, head.Offset, tail.Offset) ||
+            _assembler.TryGetInstructionEffects(tail.Offset, out _) || HasInternalLabel(tail) ||
+            _assembler.HasRequestedAlignmentInRange(step.Offset, end)) return false;
+        for (int n = i + 2; n < back - 1; n++)
+        {
+            var op = code[n];
+            if (!PlainOperand(op) || op.Offset + op.Length != code[n + 1].Offset ||
+                !flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier ||
+                (facts.Effects.DefinesData & (1 << counter)) != 0 ||
+                ((facts.Effects.UsesData | facts.Effects.DefinesData) & (1 << reg)) != 0) return false;
+        }
+        int trips = unchecked((ushort)(sbyte)count.Opcode) + 1;
+        int stride = QuickCount(step.Opcode) * ((step.Opcode & 0x100) == 0 ? 1 : -1);
+        int initial = quick ? unchecked((sbyte)init.Opcode) : unchecked((int)init.ExtensionLong);
+        int result = unchecked(initial + trips * stride);
+        if (quick && (result < -128 || result > 127))
+        {
+            // Spend the removed step's word on one shift *after* DBRA.
+            // The back edge skips it and the original exit PC stays fixed.
+            if (trips < 4 || tail.Length != 4 || HasLabelAt(tail.Offset) ||
+                HasLabelAt(step.Offset) || !tail.IsDecoded || HasAddressFixup(tail)) return false;
+            for (int shift = 1; shift <= 8 && (result & ((1 << shift) - 1)) == 0; shift++)
+            {
+                int factor = result >> shift;
+                if (factor is < -128 or > 127) continue;
+                _buffer.WriteWord(init.Offset, (init.Opcode & 0xFF00) | (factor & 255));
+                _buffer.Branches[_buffer.Branches.IndexOf(repeat)] = repeat with { OpcodeOffset = step.Offset };
+                _buffer.WriteWord(step.Offset, tail.Opcode);
+                _buffer.WriteWord(step.Offset + 2, 0);
+                _buffer.WriteWord(end - 2, 0xE188 | (shift & 7) << 9 | reg);
+                return true;
+            }
+            return false;
+        }
+        if (RisksLoopPadding(end, 2)) return false;
+        if (quick)
+        {
+            _buffer.WriteWord(init.Offset, (init.Opcode & 0xFF00) | (result & 255));
+        }
+        else
+        {
+            _buffer.WriteWord(init.Offset + 2, (result >> 16) & 65535);
+            _buffer.WriteWord(init.Offset + 4, result & 65535);
+        }
+        _buffer.RemoveBytes(step.Offset, 2);
+        return true;
+    }
+
     // Strength reduction can leave the old zero-based index with
     // nothing to do except increment. Keep the existing latch entry,
     // so an empty loop still bypasses every operation in the body.
