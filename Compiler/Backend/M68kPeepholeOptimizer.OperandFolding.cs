@@ -262,7 +262,7 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             var first = code[i];
             var use = code[i + 1];
-            if (TryReuseNativeRamFlags(first, use) ||
+            if (TryReuseNativeRamFlags(code, i + 1, flow) ||
                 TryFoldLoadedChoice(code, i, flow) ||
                 TryFoldShiftedBitChoice(code, i, flow) ||
                 TryReverseIndexReduction(code, i, flow) ||

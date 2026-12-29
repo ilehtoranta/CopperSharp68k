@@ -1480,21 +1480,32 @@ and cover a changed address, a different stride and inclusive comparisons.
 For a loop entered through DBRA, the low word of the incoming counter
 gives the exact trip count. When the upper word is proven zero, a private
 zero-based unit counter can start with that count and omit its increment.
-For strides of two, four or eight, a bounded ADDQ bias must guarantee at
-least four iterations without word overflow. The removed update then
-pays for a single doubling or shift after DBRA. The body must leave the
-counter intact and cannot observe the reconstructed result or depend on
-the changed flags.
+Two consecutive private unit counters can share the count. For strides
+of two, four or eight, a preceding copy and left shift can supply the
+scaled length even on a zero-trip path.
+
+A bounded ADDQ bias or an unsigned lower-bound guard can prove at least
+four iterations without word overflow. In that case the removed update
+can pay for a doubling or shift after DBRA, or for adding or subtracting
+the available length from a MOVEQ seed before the loop. The body must
+leave the counter intact and cannot observe the reconstructed results
+or depend on changed flags. Dead indices are removed first.
 
 Within generated ranges opted into `FoldNativeRamUpdates`, MOVE to or
-from ordinary RAM already sets the flags of an immediately following
-same-width TST at the same address. Removing that read requires stable
-RAM. Keep the option disabled for volatile, synchronized or device memory.
+from ordinary RAM already sets the flags of a same-width TST at the same
+address. Up to six intervening instructions may preserve those flags and
+the base register without accessing memory, changing A7 or crossing an
+entry point. Keep the option disabled for volatile, synchronized or
+device memory.
 
 A forward branch can share a suffix even when the arms used different
 scratch data registers. The pass retargets a full-width definition, checks
 the intermediate operations and common destination, and requires both
-temporaries dead at the join. It adds no moves, branches or stack slots.
+temporaries dead at the join. Binary operations can consume the same
+independent register on both paths. At the first ADD, AND, OR or EOR
+the inputs may also exchange places by changing the source of the
+initial MOVE. SUB keeps its operand order. This adds no moves, branches
+or stack slots.
 
 ## Shared addresses, return widths and private frame slots
 

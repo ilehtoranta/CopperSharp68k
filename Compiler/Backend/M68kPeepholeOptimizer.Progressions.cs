@@ -612,7 +612,7 @@ internal sealed partial class M68kPeepholeOptimizer
     {
         var seed = code[i];
         var entry = code[i + 1];
-        if (i == 0 || (seed.Opcode & 0xF1FF) != 0x7000 || !PlainOperand(seed) ||
+        if (i == 0 || (seed.Opcode & 0xF100) != 0x7000 || !PlainOperand(seed) ||
             (entry.Opcode & 0xFF00) != 0x6000 || entry.TargetOffset is not int latch ||
             !TryGetBranch(entry.Offset, out _) || !TryGetInstructionIndex(code, latch, out int back) ||
             back < i + 4 || back > i + 26 || back + 1 >= code.Count) return false;
@@ -621,7 +621,7 @@ internal sealed partial class M68kPeepholeOptimizer
         int counter = tail.Opcode & 7, result = seed.Opcode >> 9 & 7, end = latch + 4;
         if (counter == result || tail.Opcode != (0x51C8 | counter) || tail.Length != 4 ||
             tail.TargetOffset != code[i + 2].Offset || !TryGetBranch(latch, out var repeat) ||
-            (step.Opcode & 0xF1FF) != (0x5080 | result) || step.Length != 2 || !PlainOperand(step) ||
+            (step.Opcode & 0xF0FF) != (0x5080 | result) || step.Length != 2 || !PlainOperand(step) ||
             !flow.TryGetFacts(end, out var after) || (after.LiveDataBefore & (1 << result)) == 0 ||
             !flow.TryGetFacts(seed.Offset, out var init) || init.LiveConditionsAfter != M68kConditionCodeSet.None ||
             !flow.TryGetFacts(step.Offset, out var update) || update.LiveConditionsAfter != M68kConditionCodeSet.None ||
@@ -629,16 +629,59 @@ internal sealed partial class M68kPeepholeOptimizer
             _assembler.HasRequestedAlignmentInRange(step.Offset, end)) return false;
 
         int stride = QuickCount(step.Opcode);
-        var bias = code[i - 1];
-        bool biased = (bias.Opcode & 0xF1FF) == (0x5080 | counter);
-        // A shift can cost more than a single ADDQ. Only spend the removed
-        // instruction word when at least four iterations are guaranteed.
-        if (stride is not (1 or 2 or 4 or 8) ||
-            stride != 1 && (!biased || QuickCount(bias.Opcode) < 4) ||
-            biased && !CanFoldOperands(bias, seed) ||
-            !HasUnsignedWordBound(code, biased ? i - 1 : i, counter, flow, out int max, acceptQuickMask: true) ||
-            biased && max + QuickCount(bias.Opcode) > ushort.MaxValue ||
-            stride == 1 && RisksLoopPadding(end, 2)) return false;
+        if (stride is not (1 or 2 or 4 or 8)) return false;
+        bool subtract = (step.Opcode & 0x100) != 0;
+        bool combine = subtract || (seed.Opcode & 255) != 0;
+        int source = counter, prefix = i;
+        var previous = code[i - 1];
+        // A still-live scaled length is already the complete increment.
+        if (stride > 1 && i >= 2 && (previous.Opcode & 0xFFF8) ==
+            (stride == 2 ? 0xE388 : stride == 4 ? 0xE588 : 0xE788))
+        {
+            source = previous.Opcode & 7;
+            if (!RunBody.Distinct(counter, result, source) ||
+                code[i - 2].Opcode != (0x2000 | source << 9 | counter) ||
+                !CanFoldOperands(code[i - 2], previous) || !CanFoldOperands(previous, seed)) return false;
+            prefix -= 2;
+        }
+        bool scale = stride > 1 && source == counter;
+        if (combine && (scale || _assembler.HasRequestedAlignmentInRange(seed.Offset, end))) return false;
+
+        // Two consecutive zero seeds with matching unit steps can both
+        // capture the original count. The first step must also be private.
+        int other = previous.Opcode >> 9 & 7;
+        bool pair = !combine && stride == 1 && back >= i + 5 &&
+            (previous.Opcode & 0xF1FF) == 0x7000 && RunBody.Distinct(counter, result, other) &&
+            code[back - 2].Opcode == (0x5280 | other) && (after.LiveDataBefore & (1 << other)) != 0 &&
+            CanFoldOperands(previous, seed) && CanFoldOperands(code[back - 2], step) &&
+            !_assembler.HasRequestedAlignmentInRange(code[back - 2].Offset, step.Offset);
+        if (pair) prefix--;
+        int minimum = 0, bias = 0;
+        if (prefix > 0 && (code[prefix - 1].Opcode & 0xF1FF) == (0x5080 | counter))
+        {
+            if (!CanFoldOperands(code[prefix - 1], code[prefix])) return false;
+            prefix--;
+            minimum = bias = QuickCount(code[prefix].Opcode);
+        }
+        else if (prefix >= 2 && (code[prefix - 1].Opcode & 0xFF00) == 0x6500)
+        {
+            var guard = code[prefix - 1];
+            var cmp = code[prefix - 2];
+            if (cmp.Opcode != (0x0C80 | counter) || cmp.Length != 6 || !PlainOperand(cmp) ||
+                cmp.ExtensionLong > ushort.MaxValue || cmp.Offset + 6 != guard.Offset ||
+                !guard.IsDecoded || guard.TargetOffset is not int skip || skip < end ||
+                !TryGetBranch(guard.Offset, out _) || HasInternalLabel(guard) ||
+                _assembler.TryGetInstructionEffects(guard.Offset, out _) ||
+                guard.Offset + guard.Length != code[prefix].Offset ||
+                !CanFoldAcrossUnreferencedIlLabels(cmp.Offset, code[prefix].Offset + 1) ||
+                _assembler.HasReturnAddressInRange(cmp.Offset + 1, code[prefix].Offset + 1)) return false;
+            minimum = (int)cmp.ExtensionLong;
+            prefix -= 2;
+        }
+        if ((scale || combine) && minimum < 4 ||
+            !HasUnsignedWordBound(code, prefix, counter, flow, out int max, acceptQuickMask: true) ||
+            max + bias > ushort.MaxValue ||
+            !scale && !combine && RisksLoopPadding(end, pair ? 4 : 2)) return false;
 
         for (int n = i; n <= back; n++)
         {
@@ -648,10 +691,25 @@ internal sealed partial class M68kPeepholeOptimizer
             if (n < i + 2 || n >= back - 1) continue;
             if (op.Kind != M68kInstructionKind.Normal || !flow.TryGetFacts(op.Offset, out var facts) ||
                 facts.Effects.IsBarrier || (facts.Effects.DefinesData & (1 << counter)) != 0 ||
-                ((facts.Effects.UsesData | facts.Effects.DefinesData) & (1 << result)) != 0) return false;
+                ((facts.Effects.UsesData | facts.Effects.DefinesData) & (1 << result)) != 0 ||
+                pair && n < back - 2 &&
+                ((facts.Effects.UsesData | facts.Effects.DefinesData) & (1 << other)) != 0) return false;
         }
-        _buffer.WriteWord(seed.Offset, 0x2000 | result << 9 | counter);
-        if (stride == 1) _buffer.RemoveBytes(step.Offset, 2);
+        if (combine)
+        {
+            // Move the update into the preheader with the same byte budget.
+            _buffer.RemoveBytes(step.Offset, 2);
+            _buffer.InsertBytes(entry.Offset, 2, shiftBoundaryLabels: true, shiftBoundaryAnchors: true);
+            _buffer.WriteWord(entry.Offset, (subtract ? 0x9080 : 0xD080) | result << 9 | source);
+            return true;
+        }
+        _buffer.WriteWord(seed.Offset, 0x2000 | result << 9 | source);
+        if (pair)
+        {
+            _buffer.WriteWord(previous.Offset, 0x2000 | other << 9 | counter);
+            _buffer.RemoveBytes(step.Offset - 2, 4);
+        }
+        else if (!scale) _buffer.RemoveBytes(step.Offset, 2);
         else
         {
             MoveLabelsToOffset(latch, end, step.Offset);

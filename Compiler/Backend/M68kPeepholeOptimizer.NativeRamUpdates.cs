@@ -4,23 +4,38 @@ internal sealed partial class M68kPeepholeOptimizer
 {
     // MOVE and TST set identical NZVC and preserve X. Limit the omitted
     // read to stable native RAM with no auto-update or indexed addressing.
-    private bool TryReuseNativeRamFlags(M68kEmittedInstruction move, M68kEmittedInstruction test)
+    private bool TryReuseNativeRamFlags(IReadOnlyList<M68kEmittedInstruction> code, int index,
+        M68kInstructionDataflow flow)
     {
+        var test = code[index];
         if ((test.Opcode & 0xFF00) != 0x4A00 ||
             _assembler.GeneratedCodeSizeOptions?.FoldNativeRamUpdates != true) return false;
         int ea = test.Opcode & 63, mode = ea >> 3;
         int family = (test.Opcode & 0xC0) switch { 0 => 0x1000, 0x40 => 0x3000, 0x80 => 0x2000, _ => 0 };
         int end = test.Offset + test.Length;
         if (family == 0 || mode is not (2 or 5) || (ea & 7) == 7 ||
-            (move.Opcode & 0xF1FF) != (family | ea) &&
-            (move.Opcode & 0xFFF8) != (family | (ea & 7) << 9 | mode << 6) ||
-            move.Length != test.Length || test.Length != (mode == 2 ? 2 : 4) ||
+            test.Length != (mode == 2 ? 2 : 4)) return false;
+        int n = index - 1;
+        for (; ; n--)
+        {
+            if (n < 0 || n < index - 7 || !CanFoldOperands(code[n], code[n + 1])) return false;
+            var op = code[n];
+            if ((op.Opcode & 0xF1FF) == (family | ea) ||
+                (op.Opcode & 0xFFF8) == (family | (ea & 7) << 9 | mode << 6)) break;
+            if (!flow.TryGetFacts(op.Offset, out var facts)) return false;
+            var fx = facts.Effects;
+            if (fx.IsBarrier || fx.WritesConditions != M68kConditionCodeSet.None ||
+                fx.ReadsMemory != M68kMemorySet.None || fx.WritesMemory != M68kMemorySet.None ||
+                (fx.DefinesAddress & (128 | 1 << (ea & 7))) != 0) return false;
+        }
+        var move = code[n];
+        if (move.Length != test.Length ||
             mode == 5 && _buffer.ReadWord(move.Offset + 2) != _buffer.ReadWord(test.Offset + 2) ||
-            !CanFoldOperands(move, test) || !LoopRangeEligible(move.Offset, end) ||
+            !LoopRangeEligible(move.Offset, end) ||
             _assembler.HasRequestedAlignmentInRange(test.Offset, end) || RisksLoopPadding(end, test.Length) ||
             _buffer.PcRelative.Any(p => p.DisplacementOffset >= move.Offset && p.DisplacementOffset < end))
             return false;
-        RelocateLabels(test.Offset, move.Offset);
+        RelocateLabels(test.Offset, code[index - 1].Offset);
         _buffer.RemoveBytes(test.Offset, test.Length);
         _assembler.RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.FoldNativeRamUpdates), test.Length);
         return true;

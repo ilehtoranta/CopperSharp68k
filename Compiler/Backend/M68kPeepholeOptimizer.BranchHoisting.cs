@@ -478,6 +478,36 @@ internal sealed partial class M68kPeepholeOptimizer
                     rename = (a.Opcode & 0xF1FF) | to << 9;
                     break;
                 }
+                // Binary updates may read a common register or the scratch
+                // itself. Never replace an independent input with the new
+                // scratch. EOR encodes its destination in the low bits.
+                int binary = a.Opcode & 0xF1F8;
+                if (binary is 0xD080 or 0x9080 or 0x8080 or 0xC080 or 0xB180)
+                {
+                    bool xor = binary == 0xB180;
+                    int src = xor ? a.Opcode >> 9 & 7 : a.Opcode & 7;
+                    int dst = xor ? a.Opcode & 7 : a.Opcode >> 9 & 7;
+                    if (dst != from || src == to) return false;
+                    int mapped = src == from ? to : src;
+                    if (b.Opcode == (binary | (xor ? mapped << 9 | to : to << 9 | mapped)))
+                    {
+                        count++;
+                        continue;
+                    }
+                    // MOVE X,tmp / ADD Y,tmp can enter the other arm's
+                    // ADD X,tmp by starting with Y instead. Only the first
+                    // update may swap inputs, and subtraction is ordered.
+                    if (binary == 0x9080 || i <= count + 1 || count >= 7 || join - count <= i + 2)
+                        return false;
+                    var seed = code[i - count - 2];
+                    int x = seed.Opcode & 7;
+                    if (seed.Opcode != (0x2000 | from << 9 | x) || x == to || x == from ||
+                        src == from || seed.Length != 2 || !CanFoldOperands(seed, a) ||
+                        b.Opcode != (binary | (xor ? x << 9 | to : to << 9 | x))) return false;
+                    rename = 0x2000 | to << 9 | src;
+                    count++;
+                    break;
+                }
                 if ((a.Opcode & 7) != from || b.Opcode != ((a.Opcode & ~7) | to) ||
                     (a.Opcode & 0xF0F8) is not (0x5080 or 0xE088) &&
                     (a.Opcode & 0xFFF8) is not (0x4480 or 0x4680 or 0x4880 or 0x48C0)) return false;
