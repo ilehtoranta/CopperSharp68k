@@ -41,7 +41,7 @@ internal sealed partial class M68kPeepholeOptimizer
         // A dead sample register can hold a signed byte constant.
         // Compare in reverse, keeping the read width and the address
         // update. Other consumers may still test Z or the original X.
-        if (compare && size == 2 && unchecked((int)literal) is >= -128 and <= 127 &&
+        if (compare && size == 2 && FitsMoveQ(literal) &&
             i + 2 < code.Count && TryReverseConsumer(test, code[i + 2], flow, out int reversed) &&
             !RisksLoopPadding(end, 4))
         {
@@ -305,6 +305,10 @@ internal sealed partial class M68kPeepholeOptimizer
                 words = src < 0 ? [0x0280 | reg, 0, (int)value] : [0xC080 | reg << 9 | src];
             else if (kind == 0 && high == ~mask)
                 words = src < 0 ? [0x0080 | reg, (int)(value >> 16), (ushort)value] : [0x8080 | reg << 9 | src];
+            // Invert before zero extension for a narrow complement,
+            // after it for a long complement. The last operation sets NZVC.
+            else if (kind == 0xA00 && value == mask && CanInvertBeforeClip())
+                words = [(mask == 255 ? 0x4600 : 0x4640) | reg, 0x0280 | reg, 0, (int)mask];
             else if (kind == 0xA00 && value == uint.MaxValue)
                 words = [0x0280 | reg, 0, (int)mask, 0x4680 | reg];
             else if (src >= 0 && kind != 0x200)
@@ -319,6 +323,18 @@ internal sealed partial class M68kPeepholeOptimizer
             saved < clip.Length - 2 && TryPlanValueEdit(code, clipAt, flow, out _) ||
             saved <= clip.Length && (Fits(clipAt) || CanNarrowBeforeClip())) return false;
         return !RisksLoopPadding(end, saved) && ReplaceRegisterSequence(first.Offset, end, words, null);
+
+        bool CanInvertBeforeClip()
+        {
+            // Bounded cleanup can leave a long literal in the preheader
+            // if either operand needs more than a MOVEQ.
+            if (_rewriteBudget != int.MaxValue && (!FitsMoveQ(left) || !FitsMoveQ(right))) return false;
+
+            // Dropping a hoisted all-ones operand can trade a MOVEQ
+            // for a slower loop alignment NOP on the 68020.
+            return _cpu != M68kCpuTarget.M68020 || ((left & mask) != mask && (right & mask) != mask) ||
+                !_assembler.HasRequestedAlignmentInRange(code[0].Offset, first.Offset + 1);
+        }
 
         // On the 68000 narrowing the preceding operation to a word
         // can also make the conversion redundant. Keep both options.
@@ -523,10 +539,12 @@ internal sealed partial class M68kPeepholeOptimizer
         };
     }
 
+    private static bool FitsMoveQ(uint value) => unchecked((int)value) is >= sbyte.MinValue and <= sbyte.MaxValue;
+
     private static int LiteralOpcode(int size, int reg, uint value, out int length)
     {
         length = 2;
-        if (size == 2 && unchecked((int)value) is >= -128 and <= 127)
+        if (size == 2 && FitsMoveQ(value))
             return 0x7000 | reg << 9 | (byte)value;
         if (value == 0) return 0x4200 | size << 6 | reg;
         length = size == 2 ? 6 : 4;
@@ -583,7 +601,7 @@ internal sealed partial class M68kPeepholeOptimizer
         if (value == (kind == 0x200 ? mask : 0)) return Commit([0x4A00 | operand]);
         // If the result has its own register, the combined constant
         // can start that register directly. No separate copy is needed.
-        if (size == 2 && reg != a.Source && unchecked((int)value) is >= -128 and <= 127)
+        if (size == 2 && reg != a.Source && FitsMoveQ(value))
         {
             int pair = reg << 9 | a.Source;
             int word = kind switch
@@ -628,7 +646,7 @@ internal sealed partial class M68kPeepholeOptimizer
             b.Scratch >= 0 && b.Kind == kind && b.Value == value;
         if (size == 2 && temp != reg &&
             (early || alreadyStaged) &&
-            (unchecked((int)value) is >= -128 and <= 127 || kind == 0x600 && value == 128))
+            (FitsMoveQ(value) || kind == 0x600 && value == 128))
         {
             int pair = reg << 9 | size << 6 | temp;
             int word = kind switch
@@ -830,7 +848,7 @@ internal sealed partial class M68kPeepholeOptimizer
             bool product = dst == output && (op.Opcode & 0xF0C0) == 0xC0C0;
             if (!facts.ConditionsAreDeadAfter && (!product || setsExtend)) continue;
             int length = masks[output] != uint.MaxValue ? 4 :
-                unchecked((int)values[output]) is >= -128 and <= 127 ? 2 : 6;
+                FitsMoveQ(values[output]) ? 2 : 6;
             int next = op.Offset + op.Length;
             int saved = next - seed.Offset - length;
             if (saved < 0 || saved == 0 && !product || RisksLoopPadding(next, saved) ||
@@ -845,7 +863,7 @@ internal sealed partial class M68kPeepholeOptimizer
         {
             255 => [0x103C | dest, (int)value],
             65535 => [0x303C | dest, (int)value],
-            _ when unchecked((int)value) is >= -128 and <= 127 => [0x7000 | dest | (int)(value & 255)],
+            _ when FitsMoveQ(value) => [0x7000 | dest | (int)(value & 255)],
             _ => [0x203C | dest, (int)(value >> 16), (int)(value & 65535)]
         };
         return ReplaceRegisterSequence(seed.Offset, end, words, null, allowEqualSize: true);

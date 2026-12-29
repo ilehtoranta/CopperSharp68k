@@ -51,6 +51,9 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
     [CpuBudget(50, 526, 50, 107, 50, 55, 50, 55, "ClipByteTwice", 20, 20, 20, 20)]
     [CpuBudget(56, 564, 58, 118, 56, 70, 56, 70, "FlipLowBit", 16, 16, 16, 16)]
     [CpuBudget(56, 580, 64, 125, 58, 69, 58, 69, "ForceBitsAfterClip", 16, 16, 16, 16)]
+    [CpuBudget(56, 596, 58, 126, 56, 68, 56, 68, "ComplementByte", 16, 16, 16, 16)]
+    [CpuBudget(56, 596, 58, 125, 56, 68, 56, 68, "KeepAlignedMask", 16, 16, 16, 16)]
+    [CpuBudget(56, 596, 62, 127, 56, 68, 56, 68, "TwoWideMasks", 16, 16, 16, 16)]
     public void CombineMasksWithoutExtraRegisters(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string entry, int saved00, int saved20, int saved40, int saved60) =>
         CheckMask(target, model, bytes, cycles, entry, M68kPeepholeOptimizationMode.FixedPoint, model switch
@@ -87,6 +90,9 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
     [CpuBudget(50, 526, 56, 124, 50, 55, 50, 55, "ClipByteTwice", 20)]
     [CpuBudget(56, 564, 58, 117, 56, 70, 56, 70, "FlipLowBit", 16)]
     [CpuBudget(56, 580, 66, 129, 58, 69, 58, 69, "ForceBitsAfterClip", 16)]
+    [CpuBudget(56, 596, 62, 127, 56, 68, 56, 68, "ComplementByte", 16)]
+    [CpuBudget(58, 600, 66, 129, 58, 69, 58, 69, "KeepAlignedMask", 16)]
+    [CpuBudget(62, 608, 70, 131, 58, 69, 58, 69, "TwoWideMasks", 16)]
     public void CombineMasksAfterBoundedLoads(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string entry, int savedBytes) =>
         CheckMask(target, model, bytes, cycles, entry, M68kPeepholeOptimizationMode.Bounded, savedBytes);
@@ -147,6 +153,7 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
                 "ClipByteTwice" => MaskedSum(a, b, 255),
                 "FlipLowBit" => MaskedSum(a, b, 1, 1),
                 "ForceBitsAfterClip" => MaskedSum(a, b, 4, 48),
+                "ComplementByte" or "KeepAlignedMask" or "TwoWideMasks" => MaskedSum(a, b, 255, 255),
                 "BothPaths" => b < 0 ? (a & 3) + a : (a & 3) - a,
                 "ClearThenSet" => (a & 240) | 7,
                 "ClearBelowBit" => (a & 240) | 8,
@@ -396,6 +403,45 @@ public static unsafe class MaskedArithmeticFixture
         for (int i = 0; i < 5; i++)
         {
             total += (byte)(a | -16) & 0x1234;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
+
+    public static int ComplementByte() => RunComplementByte(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunComplementByte(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (byte)(a ^ -16) ^ 15;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
+
+    public static int KeepAlignedMask() => RunKeepAlignedMask(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunKeepAlignedMask(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (byte)(a ^ -1) & int.MaxValue;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
+
+    public static int TwoWideMasks() => RunTwoWideMasks(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunTwoWideMasks(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (byte)(a ^ 1023) & 65535;
             a = unchecked(a + (b ^ total));
         }
         return total;

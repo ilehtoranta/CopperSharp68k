@@ -226,6 +226,14 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(14, 44, 14, 10, 14, 5, 14, 5, "PreserveLongSource", "780018052C3CFFDE0000243C7CF24F3B88860284000000FFC882", 2, 64, "78001805243C7CF24F3BC882")]
     [CpuBudget(10, 36, 10, 8, 10, 5, 10, 5, "RetainSignedMask", "760016062A3CFFA2000078D4BB830283000000FFC684", 1, 32, "7600160678D4C684")]
     [CpuBudget(14, 44, 14, 10, 14, 3, 14, 3, "PreferHeldWordDead", "223C0000FFFF2A3CBF97386002800000FFFFC085", 31, 2, "2A3CBF973860028000003860")]
+    [CpuBudget(14, 44, 14, 10, 14, 5, 14, 5, "InvertLowByte", "72F0740FB3000280000000FFB580", 31, 0, "72F0740F46000280000000FF")]
+    [CpuBudget(14, 44, 14, 10, 14, 5, 14, 5, "InvertLowWord", "72F0740FB34002800000FFFFB580", 31, 0, "72F0740F464002800000FFFF")]
+    [CpuBudget(10, 36, 10, 8, 10, 3, 10, 3, "InvertLowByteDead", "72F0740FB3000280000000FFB580", 31, 6, "46000280000000FF")]
+    [CpuBudget(10, 36, 10, 8, 10, 3, 10, 3, "InvertLowWordDead", "72F0740FB34002800000FFFFB580", 0, 6, "464002800000FFFF")]
+    [CpuBudget(12, 40, 12, 9, 12, 4, 12, 4, "InvertOnlyLow", "72FF74FFB3000280000000FFC082", 12, 4, "72FF46000280000000FF")]
+    [CpuBudget(10, 38, 10, 8, 10, 3, 10, 3, "InvertFlags", "720F74F0B34002800000FFFFB580", 31, 6, "02800000FFFF4680")]
+    [CpuBudget(16, 52, 16, 11, 16, 6, 16, 6, "InvertTooNarrow", "72F0740FB30002800000FFFFB580", 31, 0, "72F0740FB30002800000FFFFB580")]
+    [CpuBudget(20, 60, 20, 13, 20, 6, 20, 6, "InvertPreserveHigh", "72F0243C0001000FB34002800000FFFFB580", 31, 0, "72F0243C0001000FB34002800000FFFFB580")]
     public void CombineStagedOperands(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
         string shape, string input, int flags, int dead, string expected) =>
         CheckStaged(target, model, bytes, cycles, shape, input, flags, dead, expected);
