@@ -10372,26 +10372,40 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				_assembler.HasRequestedAlignmentInRange(op.Offset + 1, end) ||
 				!CanFoldAcrossUnreferencedIlLabels(op.Offset, end)) continue;
 
-			if (i + 1 < code.Count && TryGetAddressAdjustment(code[i + 1], out var second) &&
-				first.Register == second.Register && !HasLabelAt(end) &&
-				CanFoldOperands(op, code[i + 1]) &&
-				!_assembler.HasRequestedAlignmentInRange(end, end + code[i + 1].Length))
+			// A temporary overflow need not prevent a later adjustment
+			// from bringing the net displacement back into word range.
+			int total = first.Displacement, best = total, limit = end;
+			for (int j = i + 1; j < code.Count && j - i < 32; j++)
 			{
-				int total = first.Displacement + second.Displacement;
-				if (total is >= short.MinValue and <= short.MaxValue)
+				var next = code[j];
+				if (!TryGetAddressAdjustment(next, out var adjustment) ||
+					first.Register != adjustment.Register || HasLabelAt(next.Offset) ||
+					!CanFoldOperands(code[j - 1], next) ||
+					_assembler.HasRequestedAlignmentInRange(next.Offset, next.Offset + next.Length)) break;
+				total = unchecked(total + adjustment.Displacement);
+				if (total is >= short.MinValue and <= 32768 || next.Offset + next.Length - op.Offset > 6)
 				{
-					int length = WriteAddressAdjustment(op.Offset, first.Register, total);
-					_buffer.RemoveBytes(op.Offset + length, op.Length + code[i + 1].Length - length);
-					return true;
+					best = total;
+					limit = next.Offset + next.Length;
 				}
 			}
 
-			if (op.Length == 4 && first.Displacement is >= -8 and <= 8)
-			{
-				int length = WriteAddressAdjustment(op.Offset, first.Register, first.Displacement);
-				_buffer.RemoveBytes(op.Offset + length, op.Length - length);
-				return true;
-			}
+			// A single word-immediate ADDA/SUBA can become an equally
+			// small, faster LEA on the 68000. Save bounded rewrites
+			// for reductions that also remove bytes.
+			bool fasterLea = _cpu == M68kCpuTarget.M68000 && _rewriteBudget == int.MaxValue &&
+				(op.Opcode & 0xF1FF) is 0xD0FC or 0x90FC &&
+				best is >= short.MinValue and <= short.MaxValue;
+			if (limit == end && !fasterLea && best != 0 &&
+				(op.Length == 2 || best is < -8 or > 8)) continue;
+			int size = AddressAdjustmentSize(best);
+			int saved = limit - op.Offset - size;
+			// Two quick updates already tie LEA on the 68020.
+			if (saved == 0 && _cpu == M68kCpuTarget.M68020 || RisksLoopPadding(limit, saved)) continue;
+
+			WriteAddressAdjustment(op.Offset, first.Register, best);
+			if (saved != 0) _buffer.RemoveBytes(op.Offset + size, saved);
+			return true;
 		}
 
 		return false;
@@ -10401,7 +10415,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 	{
 		adjustment = default;
 		ushort opcode = op.Opcode;
-		if (op.Length == 2 && (opcode & 0xF1F8) is 0x5088 or 0x5188)
+		if (op.Length == 2 && (opcode & 0xF1F8) is 0x5088 or 0x5188 or 0x5048 or 0x5148)
 		{
 			int count = QuickCount(opcode);
 			adjustment = new AddressAdjustment(opcode & 7, (opcode & 0x0100) == 0 ? count : -count);
@@ -10409,38 +10423,57 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		}
 
 		int register = opcode >> 9 & 7;
-		if (op.Length == 4 && ((opcode & 0xF1F8) == 0x41E8 && register == (opcode & 7) ||
-			(opcode & 0xF1FF) == 0xD0FC))
+		if (register == (opcode & 7) && (op.Length == 2 && (opcode & 0xF1F8) == 0x41D0 ||
+			op.Length == 4 && (opcode & 0xF1F8) == 0x41E8))
 		{
-			adjustment = new AddressAdjustment(register, unchecked((short)op.ExtensionWord));
+			adjustment = new AddressAdjustment(register, op.Length == 2 ? 0 : unchecked((short)op.ExtensionWord));
+			return true;
+		}
+
+		// ADDA.W/SUBA.W sign extend before the longword address update.
+		if (op.Length == 4 && (opcode & 0xF1FF) is 0xD0FC or 0x90FC ||
+			op.Length == 6 && (opcode & 0xF1FF) is 0xD1FC or 0x91FC)
+		{
+			int value = op.Length == 4 ? unchecked((short)op.ExtensionWord) : unchecked((int)op.ExtensionLong);
+			adjustment = new AddressAdjustment(register, (opcode & 0x4000) == 0 ? unchecked(-value) : value);
 			return true;
 		}
 
 		return false;
 	}
 
-	private int WriteAddressAdjustment(int offset, int register, int displacement)
+	private static int AddressAdjustmentSize(int displacement) => displacement switch
 	{
-		if (displacement == 0)
-		{
-			return 0;
-		}
+		0 => 0,
+		>= -8 and <= 8 => 2,
+		>= short.MinValue and <= 32768 => 4,
+		_ => 6
+	};
 
-		if (displacement is >= 1 and <= 8)
+	private void WriteAddressAdjustment(int offset, int register, int displacement)
+	{
+		if (displacement == 0) return;
+		if (displacement is >= -8 and <= 8)
 		{
-			_buffer.WriteWord(offset, EncodeAddressQuick(register, displacement, subtract: false));
-			return 2;
+			_buffer.WriteWord(offset, EncodeAddressQuick(register, Math.Abs(displacement), subtract: displacement < 0));
 		}
-
-		if (displacement is >= -8 and <= -1)
+		else if (displacement is >= short.MinValue and <= short.MaxValue)
 		{
-			_buffer.WriteWord(offset, EncodeAddressQuick(register, -displacement, subtract: true));
-			return 2;
+			_buffer.WriteWord(offset, 0x41E8 | register << 9 | register);
+			_buffer.WriteWord(offset + 2, unchecked((ushort)displacement));
 		}
-
-		_buffer.WriteWord(offset, 0x41E8 | (register << 9) | register);
-		_buffer.WriteWord(offset + 2, unchecked((ushort)displacement));
-		return 4;
+		else if (displacement == 32768)
+		{
+			// SUBA.W #-32768,An reaches one step beyond signed LEA.
+			_buffer.WriteWord(offset, 0x90FC | register << 9);
+			_buffer.WriteWord(offset + 2, 0x8000);
+		}
+		else
+		{
+			_buffer.WriteWord(offset, 0xD1FC | register << 9);
+			_buffer.WriteWord(offset + 2, displacement >> 16);
+			_buffer.WriteWord(offset + 4, displacement);
+		}
 	}
 
 	private bool TryGetFlagSettingMoveLength(

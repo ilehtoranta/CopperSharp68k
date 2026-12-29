@@ -3113,6 +3113,10 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
         {
             cpu.State.D[0] = sample;
             bus.Inner.Memory[0x3040] = (byte)sample;
+            // Keep the frame operands distinct from the register input
+            // and from each other, even when the input is zero.
+            bus.Inner.Memory[0x80008] = unchecked((byte)(sample + 1));
+            bus.Inner.Memory[0x8000A] = unchecked((byte)(sample - 1));
         }
         cpu.State.A[0] = 0x3040; cpu.State.A[1] = (uint)(0x3040 + distance);
         for (var n = 0; n < 2048 && cpu.State.ProgramCounter != 0x1000; n++) cpu.ExecuteInstruction();
@@ -3120,7 +3124,8 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
         // An exception vector can lead through empty RAM to the stop
         // address. Require a real return through the original stack too.
         Assert.Equal(0x80004u, cpu.State.A[7]);
-        return new(bus.Inner.Memory.AsSpan(0x3000, 512).ToArray(), cpu.State.D.ToArray().Concat(cpu.State.A.ToArray()).ToArray(),
+        return new([.. bus.Inner.Memory.AsSpan(0x3000, 512), .. bus.Inner.Memory.AsSpan(0x80008, 4)],
+            cpu.State.D.ToArray().Concat(cpu.State.A.ToArray()).ToArray(),
             cpu.State.StatusRegister, bus.Accesses.ToArray(), (long)cpu.State.Cycles);
     }
 
@@ -3148,7 +3153,9 @@ public sealed partial class M68kLoadedCopyTests(ITestOutputHelper output)
         private void Record(uint a, int width, bool write)
         {
             if (write && (a < 0x3000 || (ulong)a + (uint)width > 0x3200)) _otherWrites.Add(((int)a, width));
-            if (a is >= 0x3000 and < 0x3200 or >= 0x33000 and < 0x33004) Accesses.Add((a, width, write));
+            if (a is >= 0x3000 and < 0x3200 or >= 0x33000 and < 0x33004 ||
+                width == 1 && a is >= 0x80008 and < 0x8000C)
+                Accesses.Add((a, width, write));
         }
         public byte ReadByte(uint a, ref long c, M68kBusAccessKind k) { Record(a, 1, false); return Inner.ReadByte(a, ref c, k); }
         public ushort ReadWord(uint a, ref long c, M68kBusAccessKind k) { Record(a, 2, false); return Inner.ReadWord(a, ref c, k); }

@@ -1229,6 +1229,8 @@ The shift pass uses the low six bits of a register count. Rotations through X ha
 
 The allocator can pass an address-taken integer or unmanaged aggregate home directly on the stack. For a run of single-use local or argument addresses followed by the corresponding pushes in reverse order, it emits `PEA (A7)` or `PEA d16(A7)`. Each displacement includes earlier pushes and any reserved return buffer. The original home stays address-exposed for initialization, argument copies and frame reporting. A frame outside signed displacement range, a dynamic frame, an exception handler or a home containing GC references keeps the original address calculation. The allocation comparison rejects increases in spills, reloads, spill-frame bytes or saved registers.
 
+The optimizer can replace a byte load, addition and store with `ADD.B Dn,d16(A7)` when the load and store use the same stack slot. The loaded byte must supply one of the two operands. Both the temporary and the result must be dead after the store, as must carry and overflow. The memory operation retains the original read, write and values of N, Z and X.
+
 Stack stores can absorb a two- or four-byte reservation across independent register setup. The stack pointer steps by two for a byte. A repeated store is removable only on a path that preserves the source, address and memory. Incoming edges, flag consumers, opaque operations and observable stack adjustments block the rewrite. The flag check follows both sides of a forward conditional and checks a known callee's prefix before discarding a condition-code writer. An empty direct `System.Object` base-constructor call stays visible through reachability analysis and inlining. Removing the call and unused receiver copies just before ABI preparation preserves allocation, user constructors and finalizer registration under heap pressure.
 
 The default optimized runtime keeps every unwind descriptor and relocation name. Identical private restore routines can share their first instruction when saved-register order and frame displacement agree. An empty restore is a single `RTS` independent of frame size. This adds no dispatch instruction. Explicit application size options retain their own metadata-sharing policy.
@@ -1468,6 +1470,12 @@ and cover a changed address, a different stride and inclusive comparisons.
 | BorrowStep | 36/160 → 34/154 | 36/35 → 34/34 | 36/14 → 34/13 | 36/14 → 34/13 |
 | CarryFlag | 30/148 → 28/142 | 30/34 → 28/33 | 30/13 → 28/12 | 30/13 → 28/12 |
 | BorrowFlag | 34/156 → 32/150 | 34/36 → 32/35 | 34/15 → 32/14 | 34/15 → 32/14 |
+
+## Address register arithmetic
+
+The optimizer follows up to 32 adjacent updates to the same address register. It reads only decoded instructions. A word inside an immediate can look like an opcode, and a relocation, independent entry or requested alignment can make a fold unsafe. Word operands of `ADDA` and `SUBA` are sign extended before accumulating the displacement modulo 2^32. The final displacement decides the encoding even if an intermediate result did not fit in a word.
+
+A zero adjustment disappears. The pass uses a quick update for magnitudes up to eight, `LEA` for a signed displacement and `SUBA.W #-32768,An` for a positive step of 32,768. Larger totals use `ADDA.L` only if that saves bytes. In fixed-point mode a single word-immediate update can become a faster `LEA` on the 68000. The 68020 retains pairs of quick updates when `LEA` would tie on both size and modeled cycles.
 
 ## Pointer updates, unsigned intervals and bit updates
 

@@ -842,7 +842,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 (prior.Opcode >> 9 & 7) != reg) return false;
             int delta = unchecked(Literal(load) - Literal(prior));
             if (delta is < short.MinValue or > short.MaxValue) return false;
-            int size = delta == 0 ? 0 : delta is >= -8 and <= 8 ? 2 : 4;
+            int size = AddressAdjustmentSize(delta);
             int end = load.Offset + load.Length;
             if (size >= load.Length || RisksLoopPadding(end, load.Length - size) ||
                 _assembler.HasRequestedAlignmentInRange(prior.Offset + 1, end)) return false;
@@ -1346,17 +1346,8 @@ internal sealed partial class M68kPeepholeOptimizer
         M68kInstructionDataflow flow)
     {
         if ((code[i].Opcode & 0xF1FF) is not (0x307C or 0x207C)) return false;
-        var op = code[i + 1];
-        int reg = op.Opcode >> 9 & 7, offset;
-        if ((op.Opcode & 0xF1FF) is 0xD1FC or 0x91FC && op.Length == 6)
-            offset = unchecked((int)((op.Opcode & 0xF000) == 0x9000 ? 0u - op.ExtensionLong : op.ExtensionLong));
-        else if (TryGetAddressAdjustment(op, out var adjustment))
-        {
-            reg = adjustment.Register;
-            offset = adjustment.Displacement;
-        }
-        else return false;
-        return TryCombineAddressLiteral(code, i, i + 1, offset, reg, flow);
+        return TryGetAddressAdjustment(code[i + 1], out var adjustment) &&
+            TryCombineAddressLiteral(code, i, i + 1, adjustment.Displacement, adjustment.Register, flow);
     }
 
     private bool TrySelectFixedAccess(IReadOnlyList<M68kEmittedInstruction> code, int i,

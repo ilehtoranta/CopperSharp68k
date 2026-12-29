@@ -592,16 +592,9 @@ internal sealed partial class M68kPeepholeOptimizer
 		if (kind is not (0x41D0 or 0x41E8 or 0x2048)) return false;
 		int dest = address.Opcode >> 9 & 7, source = address.Opcode & 7;
 		if (dest == 7 || address.Length != (kind == 0x41E8 ? 4 : 2)) return false;
-		int delta;
-		if ((step.Opcode & 0xF0F8) is 0x5048 or 0x5088 && (step.Opcode & 7) == dest && step.Length == 2)
-		{
-			int count = step.Opcode >> 9 & 7;
-			delta = (count == 0 ? 8 : count) * ((step.Opcode & 256) == 0 ? 1 : -1);
-		}
-		else if (step.Opcode == (0xD0FC | dest << 9) && step.Length == 4)
-			delta = (short)step.ExtensionWord;
-		else return false;
-		int displacement = delta + (kind == 0x41E8 ? (short)address.ExtensionWord : 0);
+		if (!TryGetAddressAdjustment(step, out var adjustment) || adjustment.Register != dest) return false;
+		int displacement = unchecked(adjustment.Displacement +
+			(kind == 0x41E8 ? (short)address.ExtensionWord : 0));
 		int end = step.Offset + step.Length;
 		int size = displacement == 0 ? 2 : 4;
 		int cut = end - address.Offset - size;

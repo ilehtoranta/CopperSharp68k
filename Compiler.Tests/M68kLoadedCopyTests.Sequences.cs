@@ -1576,7 +1576,7 @@ public sealed partial class M68kLoadedCopyTests
     [Theory]
     [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "LeaDisplacementCopy", "43E8000441D1", "5888", true)]
     [CpuBudget(6, 24, 6, 6, 6, 2, 6, 2, "LeaSameAddress", "43E8000443D1", "43E80004", false)]
-    [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "LeaSameSource", "43D041D1", "41D0", true)]
+    [CpuBudget(2, 16, 2, 4, 2, 1, 2, 1, "LeaSameSource", "43D041D1", "", true)]
     [CpuBudget(8, 28, 8, 7, 8, 3, 8, 3, "LeaKeepBoth", "43E8000441D1", "43E8000441D1", false)]
     [CpuBudget(4, 20, 4, 5, 4, 2, 4, 2, "LeaStackSlot", "43D741D1", "41D7", true)]
     [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "LeaDisplacedAgain", "43E8000441E90002", "5C88", true)]
