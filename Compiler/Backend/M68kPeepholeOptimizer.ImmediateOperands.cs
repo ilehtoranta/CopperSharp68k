@@ -266,6 +266,7 @@ internal sealed partial class M68kPeepholeOptimizer
         // Without a preceding operation, compose with the identity (OR zero).
         int a = 0, x = -1;
         uint left = 0;
+        bool lowWordOnly = false, composedMask = false;
         int size = first.Opcode >> 6 & 3;
         if ((last.Opcode & 0xC0) != 0x80 || !Logical(last, reg, out int b, out int y) ||
             clipAt != i && (size == 3 || size == 0 && mask != 255 || !Logical(first, reg, out a, out x)) ||
@@ -281,7 +282,12 @@ internal sealed partial class M68kPeepholeOptimizer
             (kind, value) = (0, 0);
         value |= high;
         int end = last.Offset + last.Length;
-        int src = value == right ? y : value == left ? x : -1;
+        // Folding a mask built with several instructions can displace a
+        // cheaper narrow operation. Limit those folds to complements.
+        bool complement = kind == 0xA00 && (value & mask) == mask;
+        bool extendedProof = lowWordOnly || composedMask;
+        if (extendedProof && !complement) return false;
+        int src = value == right ? y : !lowWordOnly && value == left ? x : -1;
         if (src < 0 && kind == 0x200 && high == 0 && (right & mask) == value && Fits(i))
             src = y;
         // A different live register may already hold the entire result
@@ -308,22 +314,34 @@ internal sealed partial class M68kPeepholeOptimizer
             // Initialize the untouched bits of a partial copy to the
             // opposite of the desired high bits. A long NOT then produces
             // the entire result and its NZVC without a separate ANDI.
-            else if (kind == 0xA00 && (value == mask || value == uint.MaxValue) &&
+            else if (complement && (src < 0 || value == mask || value == uint.MaxValue) &&
                 CanSeedPartialCopy(out int copyAt))
             {
                 first = code[copyAt];
+                int transfer = (mask == 255 ? 0x1000 : 0x3000) | (first.Opcode & 0xFFF);
                 // Coalesce the next use of the input before mask cleanup
                 // can consume the remaining bounded rewrites. The copy
                 // follows the instruction that consumes the masked result.
                 int next = clipAt + 3;
-                if (_rewriteBudget != int.MaxValue && next + 1 < code.Count &&
+                if (_rewriteBudget != int.MaxValue && (transfer & 8) == 0 && next + 1 < code.Count &&
                     (code[next].Opcode & 0xF1FF) == (0x2000 | (first.Opcode & 7)) &&
                     flow.TryGetFacts(code[next - 1].Offset, out var consumer) &&
                     (consumer.Effects.UsesData & (1 << reg)) != 0 &&
                     CanRewriteRegisterWindow(code, clipAt + 1, next, flow) &&
                     TryCoalesceLastUse(code, next, flow)) return true;
-                words = [0x7000 | reg << 9 | (value == mask ? 255 : 0), first.Opcode, 0x4680 | reg];
+                if (value == mask || value == uint.MaxValue)
+                    words = [0x7000 | reg << 9 | (value == mask ? 255 : 0), transfer, 0x4680 | reg];
+                // Reuse the first mask if its high bits already match the
+                // seed. Otherwise only the high part of the literal matters.
+                else if (x >= 0 && !lowWordOnly && copyAt == i - 1 && (left & ~mask) == (~value & ~mask))
+                    words = [0x2000 | reg << 9 | x, transfer, 0x4680 | reg];
+                else
+                    words = [0x203C | reg << 9, (int)(~value >> 16), (ushort)~value, transfer, 0x4680 | reg];
             }
+            // If a second AND already clips the result, or OR can set
+            // all high bits, a subsequent pass can drop ANDI.L entirely.
+            else if (extendedProof && (b == 0x200 && right == mask || right == ~mask && value == uint.MaxValue))
+                return false;
             else if (kind == 0xA00 && value == mask && CanInvertBeforeClip())
                 words = [(mask == 255 ? 0x4600 : 0x4640) | reg, 0x0280 | reg, 0, (int)mask];
             else if (kind == 0xA00 && value == uint.MaxValue)
@@ -356,19 +374,21 @@ internal sealed partial class M68kPeepholeOptimizer
             }
             if (at < 0) return false;
             var move = code[at];
-            int input = move.Opcode & 7;
-            // Keep a known source available for constant folding.
-            return (move.Opcode & 0xFFF8) == ((mask == 255 ? 0x1000 : 0x3000) | reg << 9) &&
-                input != reg && input != x && input != y &&
-                !flow.GetDataValueBefore(move.Offset, input).IsExact(out _) &&
-                CanRewriteRegisterWindow(code, at, i, flow);
+            int input = move.Opcode & 7, width = DataMoveWidth(move.Opcode);
+            // The unsigned conversion discards the rest of a wider copy.
+            // MOVE.B cannot read an address register.
+            if (width < (mask == 255 ? 1 : 2) || (move.Opcode >> 9 & 7) != reg ||
+                (move.Opcode & 0x30) != 0 || !CanRewriteRegisterWindow(code, at, i, flow)) return false;
+            if ((move.Opcode & 8) != 0) return mask == 65535;
+            return input != reg && input != x && input != y &&
+                !flow.GetDataValueBefore(move.Offset, input).IsExact(out _);
         }
 
         bool CanInvertBeforeClip()
         {
             // Bounded cleanup can leave a long literal in the preheader
             // if either operand needs more than a MOVEQ.
-            if (_rewriteBudget != int.MaxValue && (!FitsMoveQ(left) || !FitsMoveQ(right))) return false;
+            if (_rewriteBudget != int.MaxValue && (lowWordOnly || !FitsMoveQ(left) || !FitsMoveQ(right))) return false;
 
             // Dropping a hoisted all-ones operand can trade a MOVEQ
             // for a slower loop alignment NOP on the 68020.
@@ -394,7 +414,7 @@ internal sealed partial class M68kPeepholeOptimizer
             return op.Length == 2 && kind >= 0 && src != reg && (kind == 0xA00 ? low : high) == reg;
         }
 
-        // Verify the exact value at each reaching definition, including
+        // Verify the needed bits at each reaching definition, including
         // all back edges. An alternate entry can bypass the literal.
         bool Literal(int source, out uint expected)
         {
@@ -421,26 +441,63 @@ internal sealed partial class M68kPeepholeOptimizer
                         continue;
                     }
                     if (!PlainOperand(op)) return false;
-                    uint literal;
-                    if ((op.Opcode & 0xFF00) == (0x7000 | source << 9))
-                        literal = unchecked((uint)(sbyte)op.Opcode);
-                    else if (op.Opcode == (0x203C | source << 9))
-                        literal = op.ExtensionLong;
-                    else if ((op.Opcode & 0xFF3F) == (0x4600 | source) && (op.Opcode & 0xC0) != 0xC0 &&
-                        p > 0 && (code[p - 1].Opcode & 0xFF00) == (0x7000 | source << 9) &&
-                        CanRewriteRegisterWindow(code, p - 1, p, flow))
-                    {
-                        // A short literal can be a MOVEQ followed by NOT.B/W/L.
-                        uint seed = unchecked((uint)(sbyte)code[p - 1].Opcode);
-                        literal = seed ^ WidthMask(1 << (op.Opcode >> 6 & 3));
-                    }
-                    else return false;
+                    if (!ReadMask(p, source, out uint literal)) return false;
                     if (defined && expected != literal) return false;
                     expected = literal;
                     defined = true;
                 }
             }
             return defined;
+        }
+
+        bool ReadMask(int p, int source, out uint literal)
+        {
+            var op = code[p];
+            literal = 0;
+            if ((op.Opcode & 0xFF00) == (0x7000 | source << 9))
+                literal = unchecked((uint)(sbyte)op.Opcode);
+            else if (op.Opcode == (0x203C | source << 9))
+                literal = op.ExtensionLong;
+            else if (source != y && op.Opcode == (0x303C | source << 9))
+            {
+                // Only the first operand is truncated. Its unknown
+                // high word cannot supply a longword mask later.
+                literal = op.ExtensionWord;
+                lowWordOnly = true;
+            }
+            else if (p > 0 && (code[p - 1].Opcode & 0xFF00) == (0x7000 | source << 9) &&
+                CanRewriteRegisterWindow(code, p - 1, p, flow))
+            {
+                uint seed = unchecked((uint)(sbyte)code[p - 1].Opcode);
+                if ((op.Opcode & 0xFF3F) == (0x4600 | source) && (op.Opcode & 0xC0) != 0xC0)
+                    literal = seed ^ WidthMask(1 << (op.Opcode >> 6 & 3));
+                else if (op.Opcode == (0x4840 | source))
+                {
+                    composedMask = true;
+                    literal = (seed << 16) | (seed >> 16);
+                }
+                else if ((op.Opcode & 0xF0FF) == (0x5040 | source))
+                {
+                    // ADDQ.W and SUBQ.W preserve the high word.
+                    composedMask = true;
+                    int delta = ImmediateShiftCount(op.Opcode);
+                    if ((op.Opcode & 0x100) != 0) delta = -delta;
+                    literal = (seed & 0xFFFF0000u) | unchecked((ushort)((int)seed + delta));
+                }
+                else return false;
+            }
+            else
+            {
+                // A shared long literal can feed a copy or its complement.
+                bool invert = op.Opcode == (0x4680 | source);
+                int copy = invert ? p - 1 : p;
+                if (copy <= 0 || (code[copy].Opcode & 0xFFF8) != (0x2000 | source << 9) ||
+                    code[copy - 1].Opcode != (0x203C | (code[copy].Opcode & 7) << 9) ||
+                    !CanRewriteRegisterWindow(code, copy - 1, p, flow)) return false;
+                composedMask = true;
+                literal = code[copy - 1].ExtensionLong ^ (invert ? uint.MaxValue : 0u);
+            }
+            return true;
         }
     }
 

@@ -60,6 +60,14 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
     [CpuBudget(54, 500, 54, 105, 54, 58, 54, 58, "FoldWordMask", 20, 20, 20, 20)]
     [CpuBudget(54, 500, 54, 105, 54, 58, 54, 58, "FoldWordComplement", 20, 20, 20, 20)]
     [CpuBudget(54, 500, 54, 105, 54, 58, 54, 58, "FoldInvertedWord", 20, 20, 20, 20)]
+    [CpuBudget(54, 500, 62, 110, 54, 58, 54, 58, "FoldCopiedByteMask", 20, 20, 20, 20)]
+    [CpuBudget(54, 500, 54, 105, 54, 58, 54, 58, "FoldQuickMask", 20, 20, 20, 20)]
+    [CpuBudget(58, 532, 66, 111, 58, 58, 58, 58, "FoldHighByteBits", 20, 20, 20, 20)]
+    [CpuBudget(54, 500, 54, 105, 54, 58, 54, 58, "FoldPartialWord", 20, 20, 20, 20)]
+    [CpuBudget(58, 532, 66, 111, 58, 58, 58, 58, "FoldHighWordBits", 20, 20, 20, 20)]
+    [CpuBudget(52, 546, 54, 116, 52, 68, 52, 68, "SumCopiedWord", 16, 16, 16, 16)]
+    [CpuBudget(52, 546, 54, 116, 52, 68, 52, 68, "SumSwappedMask", 16, 16, 16, 16)]
+    [CpuBudget(56, 586, 66, 122, 56, 68, 56, 68, "SumHighWordBits", 16, 16, 16, 16)]
     public void CombineMasksWithoutExtraRegisters(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string entry, int saved00, int saved20, int saved40, int saved60) =>
         CheckMask(target, model, bytes, cycles, entry, M68kPeepholeOptimizationMode.FixedPoint, model switch
@@ -105,6 +113,14 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
     [CpuBudget(64, 536, 80, 138, 64, 65, 64, 65, "FoldWordMask", 20)]
     [CpuBudget(60, 528, 76, 136, 60, 65, 60, 65, "FoldWordComplement", 20)]
     [CpuBudget(60, 528, 76, 136, 60, 65, 60, 65, "FoldInvertedWord", 20)]
+    [CpuBudget(74, 640, 84, 146, 72, 70, 72, 70, "FoldCopiedByteMask", 20)]
+    [CpuBudget(64, 536, 80, 143, 64, 65, 64, 65, "FoldQuickMask", 20)]
+    [CpuBudget(72, 612, 84, 140, 72, 70, 72, 70, "FoldHighByteBits", 20)]
+    [CpuBudget(68, 544, 84, 140, 68, 66, 68, 66, "FoldPartialWord", 20)]
+    [CpuBudget(72, 576, 84, 140, 72, 66, 72, 66, "FoldHighWordBits", 20)]
+    [CpuBudget(52, 546, 62, 119, 52, 68, 52, 68, "SumCopiedWord", 16)]
+    [CpuBudget(52, 546, 62, 119, 52, 68, 52, 68, "SumSwappedMask", 16)]
+    [CpuBudget(56, 586, 66, 121, 56, 68, 56, 68, "SumHighWordBits", 16)]
     public void CombineMasksAfterBoundedLoads(M68kCpuTarget target, M68kCpuModel model,
         int bytes, int cycles, string entry, int savedBytes) =>
         CheckMask(target, model, bytes, cycles, entry, M68kPeepholeOptimizationMode.Bounded, savedBytes);
@@ -177,10 +193,15 @@ public sealed class M68kMaskedArithmeticTests(ITestOutputHelper output)
                 "FlipLowBit" => MaskedSum(a, b, 1, 1),
                 "ForceBitsAfterClip" => MaskedSum(a, b, 4, 48),
                 "ComplementByte" or "KeepAlignedMask" or "TwoWideMasks" => MaskedSum(a, b, 255, 255),
-                "FoldByteMask" or "FoldByteComplement" => XorReduction(a, b, 255, 255),
+                "FoldByteMask" or "FoldByteComplement" or "FoldCopiedByteMask" or "FoldQuickMask" =>
+                    XorReduction(a, b, 255, 255),
                 "FoldInvertedByte" => XorReduction(a, b, 255, -1),
-                "FoldWordMask" or "FoldWordComplement" => XorReduction(a, b, 65535, 65535),
+                "FoldHighByteBits" => XorReduction(a, b, 255, 511),
+                "FoldWordMask" or "FoldWordComplement" or "FoldPartialWord" => XorReduction(a, b, 65535, 65535),
                 "FoldInvertedWord" => XorReduction(a, b, 65535, -1),
+                "FoldHighWordBits" => XorReduction(a, b, 65535, unchecked((int)0xEDCBFFFF)),
+                "SumCopiedWord" or "SumSwappedMask" => MaskedSum(a, b, 65535, 65535),
+                "SumHighWordBits" => MaskedSum(a, b, 65535, unchecked((int)0xEDCBFFFF)),
                 "BothPaths" => b < 0 ? (a & 3) + a : (a & 3) - a,
                 "ClearThenSet" => (a & 240) | 7,
                 "ClearBelowBit" => (a & 240) | 8,
@@ -550,6 +571,110 @@ public static unsafe class MaskedArithmeticFixture
             a ^= unchecked(b + total);
         }
         return unchecked(a + total);
+    }
+
+    public static int FoldCopiedByteMask() => RunFoldCopiedByteMask(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunFoldCopiedByteMask(int a, int b)
+    {
+        int total = unchecked(a + b);
+        for (int i = 0; i < 4; i++)
+        {
+            total ^= (byte)(a ^ 255) & 255;
+            a ^= unchecked(b + total);
+        }
+        return unchecked(a + total);
+    }
+
+    public static int FoldQuickMask() => RunFoldQuickMask(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunFoldQuickMask(int a, int b)
+    {
+        int total = unchecked(a + b);
+        for (int i = 0; i < 4; i++)
+        {
+            total ^= (byte)(a ^ 127) ^ 128;
+            a ^= unchecked(b + total);
+        }
+        return unchecked(a + total);
+    }
+
+    public static int FoldHighByteBits() => RunFoldHighByteBits(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunFoldHighByteBits(int a, int b)
+    {
+        int total = unchecked(a + b);
+        for (int i = 0; i < 4; i++)
+        {
+            total ^= (byte)(a ^ -257) ^ 256;
+            a ^= unchecked(b + total);
+        }
+        return unchecked(a + total);
+    }
+
+    public static int FoldPartialWord() => RunFoldPartialWord(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunFoldPartialWord(int a, int b)
+    {
+        int total = unchecked(a + b);
+        for (int i = 0; i < 4; i++)
+        {
+            total ^= (ushort)(a ^ 1023) ^ 64512;
+            a ^= unchecked(b + total);
+        }
+        return unchecked(a + total);
+    }
+
+    public static int FoldHighWordBits() => RunFoldHighWordBits(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunFoldHighWordBits(int a, int b)
+    {
+        int total = unchecked(a + b);
+        for (int i = 0; i < 4; i++)
+        {
+            total ^= (ushort)(a ^ 0x12345678) ^ ~0x12345678;
+            a ^= unchecked(b + total);
+        }
+        return unchecked(a + total);
+    }
+
+    public static int SumCopiedWord() => RunSumCopiedWord(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunSumCopiedWord(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (ushort)(a ^ -1) & 65535;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
+
+    public static int SumSwappedMask() => RunSumSwappedMask(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunSumSwappedMask(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (ushort)(a ^ -1) & -65537;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
+    }
+
+    public static int SumHighWordBits() => RunSumHighWordBits(*(int*)0x4000, *(int*)0x4004);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunSumHighWordBits(int a, int b)
+    {
+        int total = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            total += (ushort)(a ^ 0x12345678) ^ ~0x12345678;
+            a = unchecked(a + (b ^ total));
+        }
+        return total;
     }
 
     public static int BothPaths() => RunBothPaths(*(int*)0x4000, *(int*)0x4004);
