@@ -1481,6 +1481,20 @@ The optimizer follows up to 32 adjacent updates to the same address register. It
 
 A zero adjustment disappears. The pass uses a quick update for magnitudes up to eight, `LEA` for a signed displacement and `SUBA.W #-32768,An` for a positive step of 32,768. Larger totals use `ADDA.L` only if that saves bytes. In fixed-point mode a single word-immediate update can become a faster `LEA` on the 68000. The 68020 retains pairs of quick updates when `LEA` would tie on both size and modeled cycles.
 
+Two updates of A0–A6 can also combine across up to seven non-trapping
+data-register moves or arithmetic instructions. The result must fit in
+the first update's space. The intervening instructions retain their
+order and condition-code effects.
+
+For three to sixteen consecutive moves between data registers and one
+cursor, the optimizer works backwards from the final pointer adjustment.
+Each access must match the next byte, word or longword in memory order.
+Runs containing stores require the native RAM opt-in and must fall
+inside an eligible code range. Postincrement handles forward traversal. Reverse traversal uses
+predecrement except on the 68020, where three displaced word reads and
+the final update cost fewer modeled cycles. Both rewrites preserve the
+68020 loop alignment guard and require a byte saving.
+
 ## Pointer updates, unsigned intervals and bit updates
 
 All three transformations operate on allocated instructions and shorten
@@ -2207,6 +2221,13 @@ A reduction can put its running value directly in the return register, including
 For a straight-line reduction that spills on its first allocation, the compiler can move pure integer arithmetic to the point where its inputs are available. It keeps all native reads in order, rebuilds liveness and interference, and retries allocation. The compiler rejects any schedule that leaves a spill or increases the set of saved registers or the number of copies. Calls, volatile operations, checked arithmetic and managed references exclude this case. Loop setup can write values directly into their final registers. A zero or all-ones operand can disappear across a call that demonstrably preserves it, provided the operation is an identity and its altered flags are dead.
 
 An initial clear of a private stack longword can disappear when direct scalar field stores overwrite all four bytes before any observation. The proof stops at calls, safepoints and control transfers. For a small freestanding frame without collection or exception handling, a direct static call with no arguments can precede the overwrite if no local address has been formed and the call cannot observe the caller’s frame. It excludes exception handlers, garbage collector roots, unknown pointer uses and volatile stores, and leaves large runs of frame clears to their existing size comparison.
+
+For a single remaining clear in a small fixed frame, the same byte
+coverage can leave just one byte or one aligned word to initialize.
+The offset follows big-endian memory order. The clear keeps its
+displacement encoding and needs no scratch register. Offset zero stays
+eligible for allocation by predecrement. Grouped clears, managed roots
+and exception frames keep their existing initialization plans.
 
 When a caller initializes a private frame slot through a direct call, a straight-line callee must write every byte before any read. The proof tracks field offsets, widths and padding. It rejects escaping addresses, unknown accesses and managed references. Two halves taken from the same longword can initialize a fresh aligned stack slot in one store. This transformation applies only to the private slot.
 

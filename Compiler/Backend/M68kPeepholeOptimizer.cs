@@ -10375,6 +10375,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			// A temporary overflow need not prevent a later adjustment
 			// from bringing the net displacement back into word range.
 			int total = first.Displacement, best = total, limit = end;
+			if (first.Register != 7 && TryFoldSeparatedUpdates(code, i, first)) return true;
+			if (first.Register != 7 && TryFoldCursorMoves(code, i, first)) return true;
 			for (int j = i + 1; j < code.Count && j - i < 32; j++)
 			{
 				var next = code[j];
@@ -10408,6 +10410,82 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			return true;
 		}
 
+		return false;
+	}
+
+	private bool TryFoldCursorMoves(IReadOnlyList<M68kEmittedInstruction> code, int update, AddressAdjustment step)
+	{
+		// Walk backwards from the final pointer. Only MOVE between Dn and
+		// a single cursor can participate, so no other operand sees it advance.
+		int remaining = step.Displacement;
+		if (remaining is < -64 or > 64 or 0) return false;
+		bool forward = remaining > 0;
+		bool stores = false;
+		// Repeated predecrements cost more than the displaced reads on 020.
+		if (!forward && _cpu == M68kCpuTarget.M68020) return false;
+		int end = code[update].Offset + code[update].Length;
+		for (int j = update - 1; j >= 0 && update - j <= 16; j--)
+		{
+			var op = code[j];
+			int width = (op.Opcode >> 12) switch { 1 => 1, 2 => 4, 3 => 2, _ => 0 };
+			if (width == 0 || HasLabelAt(code[j + 1].Offset) || !CanFoldOperands(op, code[j + 1]) ||
+				_assembler.HasRequestedAlignmentInRange(op.Offset, op.Offset + op.Length)) break;
+			int src = op.Opcode & 63, dst = (op.Opcode >> 6) & 7;
+			int mode;
+			if (dst == 0 && (src & 7) == step.Register) mode = src >> 3;
+			else if (src < 8 && ((op.Opcode >> 9) & 7) == step.Register)
+			{
+				if (_assembler.GeneratedCodeSizeOptions?.FoldNativeRamUpdates != true) break;
+				stores = true;
+				mode = dst;
+			}
+			else break;
+			if (mode is not (2 or 5) || op.Length != (mode == 2 ? 2 : 4)) break;
+			int offset = mode == 2 ? 0 : unchecked((short)op.ExtensionWord);
+			if (offset != (forward ? remaining - width : remaining)) break;
+			remaining += forward ? -width : width;
+			if (remaining != 0) continue;
+			int saved = end - op.Offset - 2 * (update - j);
+			if (update - j < 3 || RisksLoopPadding(end, saved) ||
+				stores && !LoopRangeEligible(op.Offset, end) ||
+				_buffer.PcRelative.Any(f => f.DisplacementOffset >= op.Offset && f.DisplacementOffset < end)) break;
+			_buffer.RemoveBytes(code[update].Offset, code[update].Length);
+			for (int k = update - 1; k >= j; k--)
+			{
+				var move = code[k];
+				int shift = (move.Opcode & 0x1C0) == 0 ? 3 : 6;
+				_buffer.WriteWord(move.Offset, (move.Opcode & ~(7 << shift)) | ((forward ? 3 : 4) << shift));
+				if (move.Length == 4) _buffer.RemoveBytes(move.Offset + 2, 2);
+			}
+			if (stores) _assembler.RecordCodeSizeRewrite(nameof(M68kCodeSizeOptions.FoldNativeRamUpdates), saved);
+			return true;
+		}
+		return false;
+	}
+
+	private bool TryFoldSeparatedUpdates(IReadOnlyList<M68kEmittedInstruction> code, int i, AddressAdjustment first)
+	{
+		var start = code[i];
+		for (int j = i + 1; j < code.Count && j - i <= 8; j++)
+		{
+			var op = code[j];
+			int end = op.Offset + op.Length;
+			if (HasLabelAt(op.Offset) || !CanFoldOperands(code[j - 1], op) ||
+				_assembler.HasRequestedAlignmentInRange(op.Offset, end)) break;
+			// Only non-trapping Dn operations. Both updates preserve all flags.
+			if (op.Length == 2 && ((op.Opcode & 0xF100) == 0x7000 || // MOVEQ
+				(op.Opcode & 0xF1F8) is 0x2000 or 0x3000 or 0x1000 or
+					0xD080 or 0x9080 or 0xC080 or 0x8080 or 0xB180)) continue;
+			if (j == i + 1 || !TryGetAddressAdjustment(op, out var last) ||
+				last.Register != first.Register) break;
+			int sum = unchecked(first.Displacement + last.Displacement);
+			int size = AddressAdjustmentSize(sum);
+			if (size > start.Length || RisksLoopPadding(end, start.Length + op.Length - size)) break;
+			WriteAddressAdjustment(start.Offset, first.Register, sum);
+			_buffer.RemoveBytes(op.Offset, op.Length);
+			if (start.Length > size) _buffer.RemoveBytes(start.Offset + size, start.Length - size);
+			return true;
+		}
 		return false;
 	}
 

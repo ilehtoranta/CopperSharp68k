@@ -502,6 +502,9 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(8, 48, 8, 10, 8, 4, 8, 4, "RamOrLive", "221082832081", "221082832081", false, true)]
     [CpuBudget(8, 48, 8, 10, 8, 4, 8, 4, "NoRam", "221082832081", "221082832081", true, false)]
     [CpuBudget(16, 68, 16, 14, 16, 5, 16, 5, "NoRamRun", "2082214300042144000841E8000C", "2082214300042144000841E8000C", false, false)]
+    [CpuBudget(8, 40, 8, 10, 8, 4, 8, 4, "CursorWordStores", "308031410002314200045C88", "30C030C130C2", false, true)]
+    [CpuBudget(8, 40, 8, 13, 8, 4, 8, 4, "CursorReadWrite", "301031410002342800045C88", "301830C13418", false, true)]
+    [CpuBudget(14, 56, 14, 14, 14, 5, 14, 5, "CursorNoRam", "301031410002342800045C88", "301031410002342800045C88", false, false)]
     public void NativeRamOperands(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
         string shape, string input, string expected, bool scratch, bool enabled)
     {

@@ -5805,6 +5805,7 @@ internal sealed partial class M68kCodeGenerator
 		int? returnedLocal)
 	{
 		int[] clearDisplacements = [];
+		Dictionary<int, (int Start, int Width)>? partialClears = null;
 		// CoreLib often skips local initialization. Its temporary span owners
 		// still appear in frame root maps before every temporary is assigned.
 		// Clear reference words independently of the CIL initlocals flag.
@@ -5821,7 +5822,14 @@ internal sealed partial class M68kCodeGenerator
 				smallFrame && !initializeGcReferences && !_usesExceptionRuntime &&
 					_memoryManagement == M68kMemoryManagement.None &&
 					_request.RuntimeProfile == M68kRuntimeProfile.Freestanding
-					? instruction => IsIndependentEntryCall(method, instruction) : null);
+					? instruction => IsIndependentEntryCall(method, instruction) : null,
+				smallFrame && !initializeGcReferences && !allocated.Function.HasDynamicStackAllocation
+					? (home, offset, start, width) =>
+					{
+						if (!allocated.Frame.LocalOffsets.TryGetValue(home, out int local)) return;
+						int slot = AllocatedFrameOffset(allocated, checked(local + offset));
+						(partialClears ??= [])[slot] = (start, width);
+					} : null);
 			if (smallFrame && allocated.Function.HasExceptionHandlers &&
 				allocated.Function.ExceptionFrameKind != M68kExceptionFrameKind.Full)
 			{
@@ -5876,7 +5884,15 @@ internal sealed partial class M68kCodeGenerator
 			var isContiguousLargeClear = clearDisplacements.Length >= 8 &&
 				clearDisplacements.Select((displacement, index) =>
 					displacement == clearDisplacements[0] + (index * 4)).All(static value => value);
-			if (TryEmitAllocatedFrameClearRuns(abi, allocated, clearDisplacements))
+			// Leave shared zero registers and counted clear runs intact.
+			// CLR.L (SP) can fold into a predecrement that reserves the slot.
+			if (clearDisplacements is [var slot] && partialClears != null &&
+				partialClears.TryGetValue(slot, out var part) &&
+				slot > 0 && slot <= short.MaxValue - part.Start)
+			{
+				EmitPartialFrameClear(_assembler, slot + part.Start, part.Width);
+			}
+			else if (TryEmitAllocatedFrameClearRuns(abi, allocated, clearDisplacements))
 			{
 				// The complete run plan wins before any bytes are emitted.
 			}
@@ -14152,6 +14168,12 @@ internal sealed partial class M68kCodeGenerator
 			: 0x0F6F))); // MOVE d16(A7),d16(A7)
 		_assembler.EmitWord(unchecked((ushort)(short)sourceDisplacement));
 		_assembler.EmitWord(unchecked((ushort)(short)destinationDisplacement));
+	}
+
+	internal static void EmitPartialFrameClear(M68kAssembler assembler, int displacement, int width)
+	{
+		assembler.EmitWord(width == 1 ? (ushort)0x422F : (ushort)0x426F);
+		assembler.EmitWord(checked((ushort)displacement));
 	}
 
 	private void EmitAllocatedFrameClear(int displacement)

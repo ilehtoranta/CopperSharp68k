@@ -103,7 +103,8 @@ internal sealed partial class M68kCodeGenerator
 	{
 		if (instruction.SourceInstruction?.OpCode != OpCodes.Stfld ||
 			allocated.Function.Values[instruction.Uses[1]] is not
-				{ Kind: CilStackValueKind.Int32, IsGcReference: false }) return null;
+				{ Kind: var kind, IsGcReference: false } ||
+			kind != CilStackValueKind.Int32 && !CilStackValueLayout.IsSmall(kind)) return null;
 		var field = ResolveAllocatedField(method, instruction);
 		if (field.IsStatic || field.ExternalOffset is not null ||
 			instruction.MemorySize == 0 && _module.TryGetReferenceFreeStructLayout(

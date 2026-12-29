@@ -351,6 +351,15 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(24, 70, 24, 15, 24, 8, 24, 8, "SharedByteFromAddr", "223C12345678240146822008B3000280000000FFB580", 31, 0, "223C12345678240146822008B3000280000000FFB580")]
     [CpuBudget(24, 70, 24, 15, 24, 8, 24, 8, "SharedMaskAsInput", "223C12345678240146822001B34002800000FFFFB580", 31, 0, "223C12345678240146822001B34002800000FFFFB580")]
     [CpuBudget(12, 38, 12, 9, 12, 6, 12, 6, "SharedLiveExtend", "727F5241747F1003B3000280000000FFB580", 16, 6, "727F524170FF10034680")]
+    [CpuBudget(6, 32, 6, 6, 6, 3, 6, 3, "CursorAcrossAdd", "5888D0815888", 31, 0, "5088D081")]
+    [CpuBudget(10, 36, 10, 8, 10, 4, 10, 4, "CursorAcrossTwo", "41E80074740BD0815988", 31, 0, "41E80070740BD081")]
+    [CpuBudget(10, 64, 10, 16, 10, 5, 10, 5, "CursorFourLongs", "201022280004242800082628000C41E80010", 31, 0, "2018221824182618")]
+    [CpuBudget(8, 40, 8, 13, 8, 4, 8, 4, "CursorBytes", "101012280001142800025688", 31, 0, "101812181418")]
+    [CpuBudget(8, 44, 8, 13, 8, 4, 8, 4, "CursorMixed", "201032280004142800065E88", 31, 0, "201832181418")]
+    [CpuBudget(4, 24, 4, 5, 4, 2, 4, 2, "CursorCancellation", "5888D0815988", 31, 0, "D081")]
+    [CpuBudget(8, 36, 8, 7, 8, 4, 8, 4, "CursorReadBarrier", "588820085888", 31, 0, "588820085888")]
+    [CpuBudget(8, 40, 8, 13, 8, 4, 8, 4, "CursorWordReads", "301032280002342800045C88", 31, 0, "301832183418")]
+    [CpuBudget(14, 56, 14, 14, 14, 5, 14, 5, "CursorWrongEnd", "301032280002342800045E88", 31, 0, "301032280002342800045E88")]
     public void CombineStagedOperands(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
         string shape, string input, int flags, int dead, string expected) =>
         CheckStaged(target, model, bytes, cycles, shape, input, flags, dead, expected);
@@ -404,6 +413,7 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(14, 44, 14, 10, 16, 5, 16, 5, "PreferLiveWordMask", "323CFFFF243C0000FFFFB34002800000FFFFC082", 31, 0, "323CFFFF74004642B340C082", "323CFFFF74004642B340C082", "323CFFFF243C0000FFFFB340C082")]
     [CpuBudget(18, 52, 18, 12, 20, 6, 20, 6, "SeedFromHighMask", "223C12345678243CEDCBA9871003B3000280000000FFB580", 31, 0, "223C1234567824014682200110034680", "223C1234567824014682200110034680", "223C12345678243CEDCBA987200110034680")]
     [CpuBudget(24, 70, 24, 15, 26, 7, 26, 7, "KeepLiveMaskSource", "223C12345678243CEDCBA9872001B3000280000000FFB580", 31, 0, "223C12345678240146822001B3000280000000FFB580", "223C12345678240146822001B3000280000000FFB580", "223C12345678243CEDCBA9872001B3000280000000FFB580")]
+    [CpuBudget(8, 46, 16, 14, 8, 4, 8, 4, "CursorReverseReads", "3028FFFE3228FFFC3428FFFA5D88", 31, 0, "302032203420", "3028FFFE3228FFFC3428FFFA5D88", "302032203420")]
     public void SelectStagedOperands(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
         string shape, string input, int flags, int dead, string classic, string twenty, string later) =>
         CheckStaged(target, model, bytes, cycles, shape, input, flags, dead, target switch
@@ -424,6 +434,32 @@ public sealed partial class M68kLoadedCopyTests
         string shape, string input, int flags, int dead, string expected) =>
         CheckStaged(target, model, bytes, cycles, shape, input, flags, dead, expected,
             M68kPeepholeOptimizationMode.Bounded);
+
+    [Theory]
+    [CpuBudget(10, 44, 10, 10, 10, 3, 10, 3, 2, 2, "3F400008")]
+    [CpuBudget(10, 44, 10, 10, 10, 3, 10, 3, 0, 2, "3F40000A")]
+    [CpuBudget(14, 56, 14, 13, 14, 4, 14, 4, 3, 1, "3F4000081F40000A")]
+    public void PartialFrameClear(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
+        int start, int width, string writes)
+    {
+        var a = new M68kAssembler();
+        M68kCodeGenerator.EmitPartialFrameClear(a, 8 + start, width);
+        EmitSequence(a, writes + "4E75");
+        var code = a.Link(0x10000, new Dictionary<string, uint>()).Bytes;
+        var before = Convert.FromHexString("42AF0008" + writes + "4E75");
+        Assert.Equal(bytes, code.Length);
+        Assert.Equal(before.Length, code.Length);
+        foreach (uint value in new uint[] { 0, 1, 0xAA55, uint.MaxValue })
+        {
+            var old = Execute(before, model, 128, 31, value);
+            var result = Execute(code, model, 128, 31, value);
+            Assert.Equal(old.Memory, result.Memory);
+            Assert.Equal(old.Registers, result.Registers);
+            Assert.Equal(old.Flags, result.Flags);
+            Assert.InRange(result.Cycles, 1, Math.Min(old.Cycles, cycles));
+            output.WriteLine($"BENCH {target} Partial{start} {bytes} {result.Cycles} {bytes} {old.Cycles}");
+        }
+    }
 
     private void CheckStaged(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
         string shape, string input, int flags, int dead, string expected,

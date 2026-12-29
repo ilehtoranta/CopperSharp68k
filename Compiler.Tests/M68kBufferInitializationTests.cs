@@ -19,6 +19,7 @@ public sealed class M68kBufferInitializationTests(ITestOutputHelper output)
         (string Name, Cost M00, Cost M20, Cost M40, Cost M60)[] cases =
         [
             (nameof(BufferInitializationFixture.Whole), new(108, 430, 4), new(96, 151), new(96, 32), new(96, 32)),
+            (nameof(BufferInitializationFixture.HalfSlot), new(50, 206), new(50, 41), new(50, 16), new(50, 16)),
             (nameof(BufferInitializationFixture.Partial), new(110, 434, 4), new(96, 154), new(96, 32), new(96, 32)),
             (nameof(BufferInitializationFixture.Subword), new(114, 446, 4), new(100, 159), new(100, 34), new(100, 34)),
             (nameof(BufferInitializationFixture.TwoHalves), new(114, 442, 4), new(100, 158), new(100, 33), new(100, 33)),
@@ -57,6 +58,7 @@ public sealed class M68kBufferInitializationTests(ITestOutputHelper output)
             int expected = unchecked(name switch
             {
                 nameof(BufferInitializationFixture.Whole) => left * 15 + right * 10,
+                nameof(BufferInitializationFixture.HalfSlot) => (left << 16) + right,
                 nameof(BufferInitializationFixture.Partial) => left + 5 * right,
                 nameof(BufferInitializationFixture.Subword) => (left << 16) + 5 * right,
                 nameof(BufferInitializationFixture.TwoHalves) => (left << 16) + (ushort)right,
@@ -72,6 +74,8 @@ public sealed class M68kBufferInitializationTests(ITestOutputHelper output)
             peak = Math.Max(peak, program.Execute(left, right, expected));
         }
         output.WriteLine($"BENCH {target} Buffer{name} {program.Image.Code.Length} {peak}");
+        if (name == nameof(BufferInitializationFixture.HalfSlot))
+            Assert.Contains("426F0006", Convert.ToHexString(program.Image.Code.AsSpan()));
         Assert.InRange(peak, 1, cycles);
     }
 }
@@ -80,6 +84,20 @@ public static unsafe class BufferInitializationFixture
 {
     [StructLayout(LayoutKind.Sequential, Pack = 2)]
     public struct Packet { public uint X, Y, Z, W, V; }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 2)]
+    public struct Pair { public int Prefix; public ushort High, Low; }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ObservePair(Pair* pair) => pair->Prefix + *(int*)&pair->High;
+
+    public static int HalfSlot()
+    {
+        Pair pair;
+        pair.Prefix = *(int*)0x4004;
+        pair.High = (ushort)*(uint*)0x4000;
+        return ObservePair(&pair);
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int Observe(APTR p) => (int)(APTR.ReadUInt32(p, 0) +

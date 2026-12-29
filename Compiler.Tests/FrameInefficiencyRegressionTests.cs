@@ -83,8 +83,13 @@ public sealed class FrameInefficiencyRegressionTests
 				memoryEffect: M68kMachineMemoryEffect.Write, memorySize: 2));
 		entry.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Call, 5, [copy]));
 
+		var partials = new List<(int Home, int Offset, int Start, int Width)>();
 		var overwritten = M68kFrameInitializationAnalysis.FindEntryOverwrites(function, _ => 0,
-			op => guard == "unknown" ? null : (op.MemoryOffset, op.MemorySize));
+			op => guard == "unknown" ? null : (op.MemoryOffset, op.MemorySize),
+			partialClear: (home, offset, start, width) => partials.Add((home, offset, start, width)));
+		if (guard is "partial" or "out-of-range") Assert.Equal((0, 4, 2, 2), Assert.Single(partials));
+		else if (guard == "overlap") Assert.Equal((0, 4, 3, 1), Assert.Single(partials));
+		else Assert.Empty(partials);
 		if (eliminated) Assert.Equal((0, 4), Assert.Single(overwritten));
 		else Assert.Empty(overwritten);
 	}

@@ -18,7 +18,8 @@ internal static class M68kFrameInitializationAnalysis
 		M68kMachineFunction function,
 		Func<M68kMachineInstruction, int> writtenBytes,
 		Func<M68kMachineInstruction, (int Offset, int Size)?>? fieldStore = null,
-		Func<M68kMachineInstruction, bool>? independentCall = null)
+		Func<M68kMachineInstruction, bool>? independentCall = null,
+		Action<int, int, int, int>? partialClear = null)
 	{
 		var result = new HashSet<(int Home, int Offset)>();
 		if (function.HasExceptionHandlers)
@@ -170,6 +171,16 @@ internal static class M68kFrameInitializationAnalysis
 					bytes[offset + 2] == 1 && bytes[offset + 3] == 1)
 				{
 					result.Add((home, offset));
+				}
+				else if (partialClear != null)
+				{
+					// Only narrow when one aligned store covers every byte
+					// still requiring initialization. Offsets are in memory order.
+					var cell = bytes.AsSpan(offset, 4);
+					int first = cell.IndexOfAnyExcept((byte)1);
+					int last = cell.LastIndexOfAnyExcept((byte)1);
+					if (first / 2 == last / 2)
+						partialClear(home, offset, first, last - first + 1);
 				}
 			}
 		}
