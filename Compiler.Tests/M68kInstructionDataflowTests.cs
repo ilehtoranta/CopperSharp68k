@@ -5878,7 +5878,10 @@ public sealed class M68kInstructionDataflowTests
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
 		Assert.DoesNotContain("andi.l\t#$000000FF", assembly, StringComparison.Ordinal);
-		Assert.Contains("add.b\td1,8(a7)", assembly, StringComparison.Ordinal);
+		// D0 is an input. Nothing establishes its value in the stack slot.
+		Assert.Contains("add.b\td1,d0", assembly, StringComparison.Ordinal);
+		Assert.Contains("move.b\td0,8(a7)", assembly, StringComparison.Ordinal);
+		Assert.DoesNotContain("add.b\td1,8(a7)", assembly, StringComparison.Ordinal);
 	}
 
 	[Fact]
@@ -6107,13 +6110,15 @@ public sealed class M68kInstructionDataflowTests
 	public void FoldsDeadByteAddResultIntoFrameStore()
 	{
 		var assembler = new M68kAssembler();
+		assembler.EmitWord(0x102F); // MOVE.B 8(A7),D0
+		assembler.EmitWord(8);
 		assembler.EmitWord(0xD001); // ADD.B D1,D0
 		assembler.EmitWord(0x1F40); // MOVE.B D0,8(A7)
 		assembler.EmitWord(8);
 		assembler.EmitWord(0x2002); // MOVE.L D2,D0; result is dead after the store
 		assembler.EmitWord(0x4E75); // RTS
 		var dataflow = M68kInstructionDataflow.Analyze(assembler);
-		Assert.True(dataflow.TryGetFacts(dataflow.Instructions[1].Offset, out var storeFacts));
+		Assert.True(dataflow.TryGetFacts(dataflow.Instructions[2].Offset, out var storeFacts));
 		Assert.True(
 			(storeFacts.LiveDataAfter & 1) == 0 &&
 			(storeFacts.LiveConditionsAfter &
@@ -6124,6 +6129,7 @@ public sealed class M68kInstructionDataflowTests
 
 		var assembly = assembler.RenderAssembly(M68kCpuTarget.M68000);
 		Assert.Contains("add.b\td1,8(a7)", assembly, StringComparison.Ordinal);
+		Assert.DoesNotContain("move.b\t8(a7),d0", assembly, StringComparison.Ordinal);
 		Assert.DoesNotContain("add.b\td1,d0", assembly, StringComparison.Ordinal);
 		Assert.DoesNotContain("move.b\td0,8(a7)", assembly, StringComparison.Ordinal);
 	}

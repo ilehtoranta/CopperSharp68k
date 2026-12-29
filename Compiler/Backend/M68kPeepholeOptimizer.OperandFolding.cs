@@ -1350,7 +1350,7 @@ internal sealed partial class M68kPeepholeOptimizer
         int reg = op.Opcode >> 9 & 7, offset;
         if ((op.Opcode & 0xF1FF) is 0xD1FC or 0x91FC && op.Length == 6)
             offset = unchecked((int)((op.Opcode & 0xF000) == 0x9000 ? 0u - op.ExtensionLong : op.ExtensionLong));
-        else if (TryGetAddressAdjustment(op.Offset, out var adjustment) && adjustment.Length == op.Length)
+        else if (TryGetAddressAdjustment(op, out var adjustment))
         {
             reg = adjustment.Register;
             offset = adjustment.Displacement;

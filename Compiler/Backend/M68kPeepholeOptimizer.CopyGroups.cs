@@ -65,8 +65,8 @@ internal sealed partial class M68kPeepholeOptimizer
                     var adjacent = code[j - direction];
                     if (!PlainOperand(op) || (reverse ? op.Offset + op.Length != adjacent.Offset :
                         adjacent.Offset + adjacent.Length != op.Offset)) break;
-                    if (TryGetAddressAdjustment(op.Offset, out var adjustment) &&
-                        adjustment.Register == address && adjustment.Length == op.Length &&
+                    if (TryGetAddressAdjustment(op, out var adjustment) &&
+                        adjustment.Register == address &&
                         adjustment.Displacement == direction * width)
                     {
                         int start = Math.Min(move.Offset, op.Offset);

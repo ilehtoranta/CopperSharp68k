@@ -319,7 +319,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				TryNarrowLogicalImmediate(dataflow) ||
 				TryFoldInitialStackStore(dataflow) ||
 				TryGroupOrderedDataRegisterPushes(dataflow) ||
-				TryCanonicalizeAddressAdjustments() ||
+				TryCanonicalizeAddressAdjustments(dataflow) ||
 				TryRewriteStackPreservation(dataflow) ||
 				TryRemoveRedundantStackShuffle(dataflow) ||
 				TryRemoveRedundantStackArgumentShuffle() ||
@@ -7632,35 +7632,32 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 
 	private bool TryFoldByteAddIntoFrameStore(M68kInstructionDataflow dataflow)
 	{
-		var (startOffset, endOffset) = _assembler.GetAnalysisRange();
-		for (var offset = startOffset; offset + 5 < endOffset; offset += 2)
+		var code = ExecutableCandidates(dataflow);
+		for (int i = 0; i + 2 < code.Count; i++)
 		{
-			var addOpcode = _buffer.ReadWord(offset);
-			if ((addOpcode & 0xF1F8) != 0xD000)
-			{
-				continue;
-			}
+			var load = code[i];
+			if (!TryGetByteFrameLoad(load, out int loaded, out int displacement)) continue;
+			var add = code[i + 1];
+			var store = code[i + 2];
+			if ((add.Opcode & 0xF1F8) != 0xD000 || add.Length != 2 ||
+				!TryGetByteFrameStore(store, out int result) || (short)store.ExtensionWord != displacement ||
+				(add.Opcode >> 9 & 7) != result) continue;
 
-			var sourceRegister = addOpcode & 7;
-			var resultRegister = (addOpcode >> 9) & 7;
-			if (_buffer.ReadWord(offset + 2) != (ushort)(0x1F40 | resultRegister) ||
-				IsReferencedLabelAt(offset + 2) ||
-				!dataflow.TryGetFacts(offset + 2, out var facts) ||
-				(facts.LiveDataAfter & (1 << resultRegister)) != 0 ||
-				(facts.LiveConditionsAfter &
-					(M68kConditionCodeSet.Overflow | M68kConditionCodeSet.Carry)) != 0)
-			{
-				continue;
-			}
+			// A dead result alone does not prove that the old byte at
+			// this stack offset was an input to the addition.
+			int source = add.Opcode & 7;
+			if (source == result || loaded != result && loaded != source ||
+				!dataflow.TryGetFacts(store.Offset, out var facts) ||
+				(facts.LiveDataAfter & (1 << loaded | 1 << result)) != 0 ||
+				(facts.LiveConditionsAfter & (M68kConditionCodeSet.Overflow | M68kConditionCodeSet.Carry)) != 0 ||
+				!CanRewriteRegisterWindow(code, i, i + 2, dataflow) ||
+				RisksLoopPadding(store.Offset + store.Length, load.Length + add.Length)) continue;
 
-			// ADD.B Dn,d16(A7) has the same stored byte, N/Z, and X as the
-			// register add followed by MOVE.B. C and V differ, so retain the
-			// original sequence whenever either flag is live.
-			_buffer.WriteWord(
-				offset,
-				(ushort)(0xD100 | (sourceRegister << 9) | 0x2F)); // ADD.B Dn,d16(A7)
-			_buffer.WriteWord(offset + 2, _buffer.ReadWord(offset + 4));
-			_buffer.RemoveBytes(offset + 4, 2);
+			// ADD.B preserves the original read, write, N, Z and X.
+			int delta = loaded == result ? source : result;
+			_buffer.WriteWord(store.Offset, 0xD12F | delta << 9);
+			MoveLabelsToOffset(load.Offset + 1, store.Offset + 1, load.Offset);
+			_buffer.RemoveBytes(load.Offset, store.Offset - load.Offset);
 			return true;
 		}
 
@@ -10361,45 +10358,38 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 	private void RelocateLabels(int sourceOffset, int destinationOffset)
 		=> _buffer.Labels.MoveOffsetsAt(sourceOffset, destinationOffset);
 
-	private bool TryCanonicalizeAddressAdjustments()
+	private bool TryCanonicalizeAddressAdjustments(M68kInstructionDataflow dataflow)
 	{
-		var (startOffset, endOffset) = _assembler.GetAnalysisRange();
-		for (var offset = startOffset; offset + 1 < endOffset; offset += 2)
+		// An immediate or displacement word can itself encode LEA, ADDA
+		// or two quick operations. Only visit decoded instruction starts.
+		var code = ExecutableCandidates(dataflow);
+		for (int i = 0; i < code.Count; i++)
 		{
-			if (!TryGetAddressAdjustment(offset, out var first))
-			{
-				continue;
-			}
+			var op = code[i];
+			if (!TryGetAddressAdjustment(op, out var first) || !PlainOperand(op)) continue;
+			int end = op.Offset + op.Length;
+			if (_assembler.HasReturnAddressInRange(op.Offset + 1, end) ||
+				_assembler.HasRequestedAlignmentInRange(op.Offset + 1, end) ||
+				!CanFoldAcrossUnreferencedIlLabels(op.Offset, end)) continue;
 
-			var secondOffset = offset + first.Length;
-			if (secondOffset < endOffset &&
-				!HasLabelAt(secondOffset) &&
-				TryGetAddressAdjustment(secondOffset, out var second) &&
-				first.Register == second.Register &&
-				!HasLabelBetween(offset, secondOffset + second.Length))
+			if (i + 1 < code.Count && TryGetAddressAdjustment(code[i + 1], out var second) &&
+				first.Register == second.Register && !HasLabelAt(end) &&
+				CanFoldOperands(op, code[i + 1]) &&
+				!_assembler.HasRequestedAlignmentInRange(end, end + code[i + 1].Length))
 			{
-				var total = checked(first.Displacement + second.Displacement);
-				if (total >= short.MinValue && total <= short.MaxValue)
+				int total = first.Displacement + second.Displacement;
+				if (total is >= short.MinValue and <= short.MaxValue)
 				{
-					var replacementLength = WriteAddressAdjustment(offset, first.Register, total);
-					_buffer.RemoveBytes(
-						offset + replacementLength,
-						first.Length + second.Length - replacementLength);
+					int length = WriteAddressAdjustment(op.Offset, first.Register, total);
+					_buffer.RemoveBytes(op.Offset + length, op.Length + code[i + 1].Length - length);
 					return true;
 				}
 			}
 
-			if (first.Length == 4 &&
-				Math.Abs(first.Displacement) <= 8 &&
-				!HasLabelAt(offset + 2))
+			if (op.Length == 4 && first.Displacement is >= -8 and <= 8)
 			{
-				var replacementLength = WriteAddressAdjustment(
-					offset,
-					first.Register,
-					first.Displacement);
-				_buffer.RemoveBytes(
-					offset + replacementLength,
-					first.Length - replacementLength);
+				int length = WriteAddressAdjustment(op.Offset, first.Register, first.Displacement);
+				_buffer.RemoveBytes(op.Offset + length, op.Length - length);
 				return true;
 			}
 		}
@@ -10407,45 +10397,22 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		return false;
 	}
 
-	private bool TryGetAddressAdjustment(int offset, out AddressAdjustment adjustment)
+	private static bool TryGetAddressAdjustment(M68kEmittedInstruction op, out AddressAdjustment adjustment)
 	{
 		adjustment = default;
-		if (offset + 1 >= _buffer.Bytes.Count)
+		ushort opcode = op.Opcode;
+		if (op.Length == 2 && (opcode & 0xF1F8) is 0x5088 or 0x5188)
 		{
-			return false;
-		}
-
-		var opcode = _buffer.ReadWord(offset);
-		if ((opcode & 0xF1F8) is 0x5088 or 0x5188)
-		{
-			var displacement = QuickCount(opcode);
-			if ((opcode & 0x0100) != 0)
-			{
-				displacement = -displacement;
-			}
-
-			adjustment = new AddressAdjustment(opcode & 7, 2, displacement);
+			int count = QuickCount(opcode);
+			adjustment = new AddressAdjustment(opcode & 7, (opcode & 0x0100) == 0 ? count : -count);
 			return true;
 		}
 
-		if ((opcode & 0xF1F8) == 0x41E8 &&
-			((opcode >> 9) & 7) == (opcode & 7) &&
-			TryReadWord(offset + 2, out var displacementWord))
+		int register = opcode >> 9 & 7;
+		if (op.Length == 4 && ((opcode & 0xF1F8) == 0x41E8 && register == (opcode & 7) ||
+			(opcode & 0xF1FF) == 0xD0FC))
 		{
-			adjustment = new AddressAdjustment(
-				opcode & 7,
-				4,
-				unchecked((short)displacementWord));
-			return true;
-		}
-
-		if ((opcode & 0xF1FF) == 0xD0FC &&
-			TryReadWord(offset + 2, out var immediateWord))
-		{
-			adjustment = new AddressAdjustment(
-				(opcode >> 9) & 7,
-				4,
-				unchecked((short)immediateWord));
+			adjustment = new AddressAdjustment(register, unchecked((short)op.ExtensionWord));
 			return true;
 		}
 
@@ -10580,5 +10547,5 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		};
 	}
 
-	private readonly record struct AddressAdjustment(int Register, int Length, int Displacement);
+	private readonly record struct AddressAdjustment(int Register, int Displacement);
 }
