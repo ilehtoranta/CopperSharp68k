@@ -10,6 +10,93 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kCodeGenerator
 {
+	// Repack only a frame made entirely of private locals. Allocation is
+	// complete, but no stack offsets or unwind records have been emitted.
+	private M68kAllocatedFunction SharePrivateFrameSlots(CilMethod method, M68kAllocatedFunction allocated)
+	{
+		var f = allocated.Function;
+		var frame = allocated.Frame;
+		if (f.LocalHomes.Count < 2 || f.Blocks is not [var block] ||
+			block.Phis.Count != 0 || block.ControlFlowSuccessors.Any() ||
+			f.HasExceptionHandlers || f.HasDynamicStackAllocation ||
+			frame.FrameBytes >= 32 || frame.FrameBytes != f.LocalHomes.Values.Sum(h => h.Size) ||
+			f.LocalHomes.Values.Any(h => h.HasGcReferences || h.Size <= 0 || (h.Size & 3) != 0) ||
+			M68kCompiler.IsManagedRuntime(_request)) return allocated;
+
+		// Entry initialization happens before either lifetime. Sharing is
+		// unsafe if the later occupant could still need even one zero byte.
+		var overwritten = M68kFrameInitializationAnalysis.FindEntryOverwrites(f,
+			op => AllocatedEntryLocalWriteSize(method, allocated, op),
+			op => AllocatedEntryFieldStore(method, allocated, op));
+		if (overwritten.Count * 4 != frame.FrameBytes) return allocated;
+
+		var addresses = new Dictionary<int, int>();
+		var lifetimes = new Dictionary<int, (int Start, int End)>();
+		for (int i = 0; i < block.Instructions.Count; i++)
+		{
+			var op = block.Instructions[i];
+			if (op.IsSafepoint || op.BulkCopy != null || op.PushedFrameAddress != null ||
+				(op.MemoryEffect & M68kMachineMemoryEffect.Volatile) != 0 ||
+				op.Operation is M68kMachineOperation.Call or M68kMachineOperation.TypeInitialize or
+					M68kMachineOperation.AggregateFieldLoad or M68kMachineOperation.AggregateArrayLoad or
+					M68kMachineOperation.AggregateIndirectLoad or M68kMachineOperation.AggregateIndirectCopy or
+					M68kMachineOperation.AggregateIndirectInitialize) return allocated;
+
+			if (op.Operation is M68kMachineOperation.LocalAddress or
+				M68kMachineOperation.LocalStore or M68kMachineOperation.LocalLoad)
+			{
+				if (op.ArgumentIndex is not int home || !f.LocalHomes.ContainsKey(home)) return allocated;
+				Touch(home, i);
+				if (op.Operation == M68kMachineOperation.LocalAddress &&
+					(op.Definitions is not [var pointer] || !addresses.TryAdd(pointer, home))) return allocated;
+			}
+			for (int u = 0; u < op.Uses.Length; u++)
+			{
+				if (!addresses.TryGetValue(op.Uses[u], out int home)) continue;
+				// Follow only copies, native pointer casts and direct accesses.
+				// Storing, returning or forming a derived address escapes.
+				if (u != 0) return allocated;
+				var cil = op.SourceInstruction?.OpCode;
+				if ((op.Operation == M68kMachineOperation.Copy ||
+					op.Operation == M68kMachineOperation.Convert && (cil == OpCodes.Conv_U || cil == OpCodes.Conv_I)) &&
+					op.Uses.Length == 1 && op.Definitions is [var copy] &&
+					f.Values[copy].Width == M68kMachineValueWidth.Long)
+				{
+					if (!addresses.TryAdd(copy, home)) return allocated;
+				}
+				else if (!(op.Operation == M68kMachineOperation.Load &&
+					(cil == OpCodes.Ldfld || cil == OpCodes.Ldind_U1 || cil == OpCodes.Ldind_I1 ||
+					 cil == OpCodes.Ldind_U2 || cil == OpCodes.Ldind_I2 || cil == OpCodes.Ldind_I4 || cil == OpCodes.Ldind_U4) ||
+					op.Operation == M68kMachineOperation.Store && cil == OpCodes.Stfld))
+					return allocated;
+				Touch(home, i);
+			}
+		}
+		if (lifetimes.Count != f.LocalHomes.Count) return allocated;
+		var offsets = new Dictionary<int, int>();
+		int bytes = 0;
+		foreach (var home in f.LocalHomes.Values.OrderBy(h => h.Index))
+		{
+			var span = lifetimes[home.Index];
+			int offset = bytes;
+			foreach (var prior in offsets)
+			{
+				if (f.LocalHomes[prior.Key].Size != home.Size ||
+					offsets.Any(p => p.Value == prior.Value &&
+						lifetimes[p.Key].Start <= span.End && span.Start <= lifetimes[p.Key].End)) continue;
+				offset = prior.Value;
+				break;
+			}
+			offsets.Add(home.Index, offset);
+			if (offset == bytes) bytes += home.Size;
+		}
+		return bytes == frame.FrameBytes ? allocated :
+			allocated with { Frame = frame with { LocalOffsets = offsets, FrameBytes = bytes } };
+
+		void Touch(int home, int index) =>
+			lifetimes[home] = (lifetimes.TryGetValue(home, out var span) ? span.Start : index, index);
+	}
+
 	private bool IsIndependentEntryCall(CilMethod caller, M68kMachineInstruction instruction)
 	{
 		var source = instruction.Origin?.SourceInstruction ?? instruction.SourceInstruction;

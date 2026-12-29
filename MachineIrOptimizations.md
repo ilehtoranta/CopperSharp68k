@@ -1475,6 +1475,32 @@ and cover a changed address, a different stride and inclusive comparisons.
 | CarryFlag | 30/148 → 28/142 | 30/34 → 28/33 | 30/13 → 28/12 | 30/13 → 28/12 |
 | BorrowFlag | 34/156 → 32/150 | 34/36 → 32/35 | 34/15 → 32/14 | 34/15 → 32/14 |
 
+## Shared addresses, return widths and private frame slots
+
+When an indexed LEA feeds a single load or store, the optimizer can
+reuse another address register across a join. Every predecessor must
+prove the same base, index width, scale and displacement difference.
+The final access must fit a signed word displacement and the temporary
+must die. An exact address can also cross a straight, single-entry DBRA
+loop if the base, holder and index are invariant. The incoming path
+must establish the address independently of the back edge.
+
+After a direct internal call with known register effects, the compiler
+checks the possible set bits in D0 and its byte and word sign extensions.
+It follows forward branches within the callee for up to 48 instruction
+visits. Every reachable return must make the caller's mask or extension
+redundant. Live result flags, unknown control flow, stack changes and
+memory writes prevent removal.
+
+Small single-block frames containing only private locals can reuse
+equal-size slots after the last use of a local and its address copies.
+Every byte must be written before observation. The pass excludes managed
+roots, escaping addresses, volatile operations, exception handlers and
+dynamic frames. It runs after register allocation and before emission of
+stack references and unwind records. In the two-struct benchmark, separate
+lifetimes reduce the frame from 16 to 8 bytes and the code from 104 to
+100 bytes. Overlapping lifetimes retain the 16-byte frame.
+
 ## Constants at joins, register logic and loop results
 
 The allocated optimizer reuses a signed `MOVEQ` literal only when the

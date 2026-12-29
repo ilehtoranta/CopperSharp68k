@@ -20,6 +20,8 @@ public sealed class M68kBufferInitializationTests(ITestOutputHelper output)
         [
             (nameof(BufferInitializationFixture.Whole), new(108, 430, 4), new(96, 151), new(96, 32), new(96, 32)),
             (nameof(BufferInitializationFixture.HalfSlot), new(50, 206), new(50, 41), new(50, 16), new(50, 16)),
+            (nameof(BufferInitializationFixture.Sequential), new(100, 320), new(100, 65), new(100, 31), new(100, 31)),
+            (nameof(BufferInitializationFixture.Overlapping), new(104, 320), new(104, 67), new(104, 31), new(104, 31)),
             (nameof(BufferInitializationFixture.Partial), new(110, 434, 4), new(96, 154), new(96, 32), new(96, 32)),
             (nameof(BufferInitializationFixture.Subword), new(114, 446, 4), new(100, 159), new(100, 34), new(100, 34)),
             (nameof(BufferInitializationFixture.TwoHalves), new(114, 442, 4), new(100, 158), new(100, 33), new(100, 33)),
@@ -59,6 +61,8 @@ public sealed class M68kBufferInitializationTests(ITestOutputHelper output)
             {
                 nameof(BufferInitializationFixture.Whole) => left * 15 + right * 10,
                 nameof(BufferInitializationFixture.HalfSlot) => (left << 16) + right,
+                nameof(BufferInitializationFixture.Sequential) or nameof(BufferInitializationFixture.Overlapping) =>
+                    ((int)((uint)left >> 24) ^ right) + ((int)((uint)right >> 24) - left),
                 nameof(BufferInitializationFixture.Partial) => left + 5 * right,
                 nameof(BufferInitializationFixture.Subword) => (left << 16) + 5 * right,
                 nameof(BufferInitializationFixture.TwoHalves) => (left << 16) + (ushort)right,
@@ -74,6 +78,10 @@ public sealed class M68kBufferInitializationTests(ITestOutputHelper output)
             peak = Math.Max(peak, program.Execute(left, right, expected));
         }
         output.WriteLine($"BENCH {target} Buffer{name} {program.Image.Code.Length} {peak}");
+        if (name == nameof(BufferInitializationFixture.Sequential))
+            Assert.StartsWith("518F", Convert.ToHexString(program.Image.Code.AsSpan())); // SUBQ.L #8,SP
+        if (name == nameof(BufferInitializationFixture.Overlapping))
+            Assert.StartsWith("4FEFFFF0", Convert.ToHexString(program.Image.Code.AsSpan())); // LEA -16(SP),SP
         if (name == nameof(BufferInitializationFixture.HalfSlot))
             Assert.Contains("426F0006", Convert.ToHexString(program.Image.Code.AsSpan()));
         Assert.InRange(peak, 1, cycles);
@@ -87,6 +95,31 @@ public static unsafe class BufferInitializationFixture
 
     [StructLayout(LayoutKind.Sequential, Pack = 2)]
     public struct Pair { public int Prefix; public ushort High, Low; }
+
+    // A one-field Words in another declaring type must not determine this layout.
+    [StructLayout(LayoutKind.Sequential, Pack = 2)]
+    public struct Words { public int First, Second; }
+
+    public static int Sequential()
+    {
+        Words a, b;
+        a.First = *(int*)0x4000;
+        a.Second = *(int*)0x4004;
+        int first = *(byte*)&a ^ a.Second;
+        b.First = *(int*)0x4004;
+        b.Second = *(int*)0x4000;
+        return first + (*(byte*)&b - b.Second);
+    }
+
+    public static int Overlapping()
+    {
+        Words a, b;
+        a.First = *(int*)0x4000;
+        a.Second = *(int*)0x4004;
+        b.First = *(int*)0x4004;
+        b.Second = *(int*)0x4000;
+        return (*(byte*)&a ^ a.Second) + (*(byte*)&b - b.Second);
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int ObservePair(Pair* pair) => pair->Prefix + *(int*)&pair->High;

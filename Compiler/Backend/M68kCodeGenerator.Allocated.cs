@@ -136,6 +136,7 @@ internal sealed partial class M68kCodeGenerator
 						.Distinct()));
 		}
 
+		allocated = SharePrivateFrameSlots(method, allocated);
 		_emittingUnwindMethod = method;
 		_emittingVolatileMethod = allocated.Function.Blocks.SelectMany(b => b.Instructions).Any(i =>
 			(i.MemoryEffect & M68kMachineMemoryEffect.Volatile) != 0);

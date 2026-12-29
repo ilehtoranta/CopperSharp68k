@@ -733,25 +733,52 @@ internal sealed partial class M68kPeepholeOptimizer
     private readonly record struct AddressTerm(int Base, int Offset, bool Indexed);
 
     private int AvailableAddress(IReadOnlyList<M68kEmittedInstruction> code, int i,
-        M68kInstructionDataflow flow, int address, bool indexed)
+        M68kInstructionDataflow flow, int address, bool indexed, Span<int> differences = default)
     {
         int ext = code[i].ExtensionWord, budget = 24;
         Span<AddressTerm> terms = stackalloc AddressTerm[8];
         for (int r = 0; r < 7; r++) terms[r] = new(r, 0, false);
         terms[7] = new(address, indexed ? unchecked((sbyte)ext) : unchecked((short)ext), indexed);
-        return Before(i, terms);
+        return Before(i, terms, differences);
 
-        int Before(int at, ReadOnlySpan<AddressTerm> state)
+        int Before(int at, ReadOnlySpan<AddressTerm> state, Span<int> offsets)
         {
             if (at == 0 || budget <= 0) return 0;
             var incoming = flow.PredecessorsOf(at);
             if (incoming.Count == 0 || !HasOnlyLocalEntries(code[at], code, incoming)) return 0;
             int common = 127;
             Span<AddressTerm> prior = stackalloc AddressTerm[8];
+            Span<int> edge = stackalloc int[7];
+            bool first = true;
             foreach (int p in incoming)
             {
-                if (--budget < 0 || p >= at) return 0;
+                if (--budget < 0) return 0;
                 var op = code[p];
+                if (p >= at)
+                {
+                    // A back edge is never a definition. Retain only terms
+                    // invariant through a straight, single-entry DBRA body.
+                    if (incoming.Count != 2 || (op.Opcode & 0xFFF8) != 0x51C8 ||
+                        op.Kind != M68kInstructionKind.Dbcc || op.TargetOffset != code[at].Offset ||
+                        !TryGetBranch(op.Offset, out _) || p - at > budget) return 0;
+                    int changed = 0;
+                    for (int k = at; k <= p; k++)
+                    {
+                        var body = code[k];
+                        if (k != p && !PlainOperand(body) || !body.IsDecoded ||
+                            _assembler.TryGetInstructionEffects(body.Offset, out _) ||
+                            k != at && (flow.PredecessorsOf(k) is not [var prev] || prev != k - 1 ||
+                                !HasOnlyLocalEntries(body, code, flow.PredecessorsOf(k))) ||
+                            !flow.TryGetFacts(body.Offset, out var loop) || loop.Effects.IsBarrier ||
+                            indexed && (loop.Effects.DefinesData & (1 << (ext >> 12 & 7))) != 0) return 0;
+                        changed |= loop.Effects.DefinesAddress;
+                    }
+                    budget -= p - at;
+                    if ((changed & (1 << state[7].Base)) != 0) return 0;
+                    for (int r = 0; r < 7; r++)
+                        if (state[r].Base < 0 || (changed & (1 << state[r].Base)) != 0) common &= ~(1 << r);
+                    continue;
+                }
                 if (!op.IsDecoded || HasInternalLabel(op) || HasAddressFixup(op) ||
                     _assembler.TryGetInstructionEffects(op.Offset, out _) ||
                     !flow.TryGetFacts(op.Offset, out var f) || f.Effects.IsBarrier ||
@@ -777,11 +804,28 @@ internal sealed partial class M68kPeepholeOptimizer
                 if (prior[7].Base < 0) return 0;
                 int matches = 0;
                 for (int r = 0; r < 7; r++)
-                    if (prior[r] == prior[7]) matches |= 1 << r;
-                common &= matches != 0 ? matches : Before(p, prior);
+                {
+                    if (prior[r].Base != prior[7].Base || prior[r].Indexed != prior[7].Indexed) continue;
+                    int delta = unchecked(prior[7].Offset - prior[r].Offset);
+                    if (offsets.IsEmpty && delta != 0) continue;
+                    edge[r] = delta;
+                    matches |= 1 << r;
+                }
+                if (matches == 0) matches = Before(p, prior, offsets.IsEmpty ? default : edge);
+                common &= matches;
+                // A shared base alone is insufficient. Every edge must
+                // also agree on the residual displacement for that base.
+                if (!offsets.IsEmpty)
+                    for (int r = 0; r < 7; r++)
+                        if ((common & (1 << r)) != 0)
+                        {
+                            if (first) offsets[r] = edge[r];
+                            else if (offsets[r] != edge[r]) common &= ~(1 << r);
+                        }
+                first = false;
                 if (common == 0) return 0;
             }
-            return common;
+            return first ? 0 : common;
         }
     }
 
@@ -794,13 +838,10 @@ internal sealed partial class M68kPeepholeOptimizer
         if ((w & 0xF1F8) == 0x41E8) return new(src, displacement, false);
         if ((w & 0xF1F8) == 0x41F0 && (op.ExtensionWord >> 8) == index)
             return new(src, unchecked((sbyte)op.ExtensionWord), true);
-        if ((w & 0xF1FF) is 0xD0FC or 0x90FC)
-            return new(dest, (w & 0xF000) == 0xD000 ? displacement : -displacement, false);
-        if ((w & 0xF0F8) is 0x5088 or 0x5048)
+        if (TryGetAddressAdjustment(op, out var adjustment))
         {
-            int amount = dest == 0 ? 8 : dest;
-            dest = src;
-            return new(dest, (w & 256) == 0 ? amount : -amount, false);
+            dest = adjustment.Register;
+            return new(dest, adjustment.Displacement, false);
         }
         // Account for an existing update without changing the memory access.
         int width = (w >> 12) switch { 1 => 1, 3 => 2, 2 => 4, _ => 0 };
@@ -913,7 +954,13 @@ internal sealed partial class M68kPeepholeOptimizer
         if (affineBase < 0)
         {
             int holders = AvailableAddress(code, i, flow, address, mode == 6);
-            return holders != 0 && UseHolder(System.Numerics.BitOperations.TrailingZeroCount((uint)holders));
+            if (holders != 0) return UseHolder(System.Numerics.BitOperations.TrailingZeroCount((uint)holders));
+            if (!lea || mode != 6) return false;
+            Span<int> offsets = stackalloc int[7];
+            holders = AvailableAddress(code, i, flow, address, true, offsets);
+            if (holders == 0) return false;
+            affineBase = System.Numerics.BitOperations.TrailingZeroCount((uint)holders);
+            delta = offsets[affineBase];
         }
 
         bool UseHolder(int holder)

@@ -4693,10 +4693,13 @@ internal sealed partial class CompilationModule : IDisposable
 
 	private bool IsTransparentScalarType(string displayName)
 	{
+		// Nested structs with the same simple name can have different home
+		// sizes. Never classify one using another declaring type's fields.
+		bool nested = displayName.Contains('/');
 		foreach (var handle in Reader.TypeDefinitions)
 		{
 			var definition = Reader.GetTypeDefinition(handle);
-			if (TypeNameMatches(definition, displayName))
+			if (TypeNameMatches(definition, displayName) && (!nested || GetTypeName(handle) == displayName))
 			{
 				return IsTransparentScalarType(definition);
 			}
@@ -4708,7 +4711,7 @@ internal sealed partial class CompilationModule : IDisposable
 			foreach (var handle in module.Reader.TypeDefinitions)
 			{
 				var definition = module.Reader.GetTypeDefinition(handle);
-				if (module.TypeNameMatches(definition, displayName))
+				if (module.TypeNameMatches(definition, displayName) && (!nested || module.GetTypeName(handle) == displayName))
 					return module.IsTransparentScalarType(definition);
 			}
 		}

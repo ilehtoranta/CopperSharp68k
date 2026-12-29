@@ -391,29 +391,99 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
-    // A data-only leaf ending in ANDI already returns a value in
-    // range. Do not mask it again just to forward the same low bits.
+    // Prove the physical D0 representation, independent of the declared
+    // return type. Unknown calls or externally supplied code cannot qualify.
     private bool TryRemoveReturnedMask(IReadOnlyList<M68kEmittedInstruction> code, int i,
         M68kInstructionDataflow flow)
     {
         var call = code[i];
         var mask = code[i + 1];
         if (call.Kind != M68kInstructionKind.Call || call.TargetOffset is not int target ||
-            mask.Opcode != 0x0280 || mask.Length != 6 || !PlainOperand(mask) ||
+            !(mask.Opcode == 0x0280 && mask.Length == 6 ||
+              mask.Opcode is 0x4880 or 0x48C0 or 0x49C0 && mask.Length == 2) ||
+            mask.Opcode == 0x49C0 && _cpu == M68kCpuTarget.M68000 ||
+            !PlainOperand(mask) ||
             call.Offset + call.Length != mask.Offset || flow.PredecessorsOf(i + 1) is not [var prior] || prior != i ||
             !HasOnlyLocalEntries(mask, code, flow.PredecessorsOf(i + 1)) ||
             !flow.TryGetFacts(mask.Offset, out var output) ||
             (output.LiveConditionsAfter & output.Effects.WritesConditions) != 0 ||
-            !flow.TryGetFacts(call.Offset, out var facts) || !TryGetInductionEffects(call, facts, out _) ||
-            !IsDataRegisterLeaf(target) || _assembler.HasRequestedAlignmentInRange(mask.Offset, mask.Offset + 6))
+            !TryGetRegisterCallEffects(call, out _) ||
+            RisksLoopPadding(mask.Offset + mask.Length, mask.Length) ||
+            _assembler.HasRequestedAlignmentInRange(mask.Offset, mask.Offset + mask.Length))
             return false;
         var body = GetCallTargetInstructions(target, out int end);
-        if (body == null || end - target < 8 || !TryGetInstructionIndex(body, end - 8, out int n) ||
-            body[n].Opcode != 0x0280 || body[n].Length != 6 || !PlainOperand(body[n]) ||
-            (body[n].ExtensionLong & ~mask.ExtensionLong) != 0 ||
-            n + 1 >= body.Count || body[n + 1].Opcode != 0x4E75) return false;
-        _buffer.RemoveBytes(mask.Offset, 6);
+        int budget = 48;
+        if (body == null || !TryGetInstructionIndex(body, target, out int first) ||
+            !ReturnsNormalized(first, uint.MaxValue, false, false)) return false;
+        _buffer.RemoveBytes(mask.Offset, mask.Length);
         return true;
+
+        bool ReturnsNormalized(int n, uint possible, bool byteToWord, bool wordToLong)
+        {
+            for (; n < body.Count && --budget >= 0; n++)
+            {
+                var op = body[n];
+                if (!op.IsDecoded || op.Offset + op.Length > end || HasInternalLabel(op) ||
+                    HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+                if (op.Opcode == 0x4E75)
+                {
+                    bool low = byteToWord || (possible & 0xFF80) == 0;
+                    bool high = wordToLong || (possible & 0xFFFF8000) == 0;
+                    return mask.Opcode switch
+                    {
+                        0x4880 => low,
+                        0x48C0 => high,
+                        0x49C0 => low && high,
+                        _ => (possible & ~mask.ExtensionLong) == 0
+                    };
+                }
+                if (n + 1 >= body.Count || body[n + 1].Offset != op.Offset + op.Length) return false;
+                if (op.Kind is M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch)
+                {
+                    if ((op.Opcode & 0xF000) != 0x6000 || !TryGetBranch(op.Offset, out _) ||
+                        op.TargetOffset is not int dest || dest <= op.Offset || dest >= end ||
+                        !TryGetInstructionIndex(body, dest, out int branch) ||
+                        !ReturnsNormalized(branch, possible, byteToWord, wordToLong)) return false;
+                    if (op.Kind == M68kInstructionKind.UnconditionalBranch) return true;
+                    continue;
+                }
+                if (op.Kind != M68kInstructionKind.Normal) return false;
+                var effects = M68kInstructionDataflow.GetEffects(op);
+                if (effects.IsBarrier || (effects.DefinesAddress & 128) != 0 ||
+                    effects.WritesMemory != M68kMemorySet.None) return false;
+                if ((effects.DefinesData & 1) == 0) continue;
+                switch (op.Opcode)
+                {
+                    case 0x4880: // EXT.W
+                        byteToWord = true;
+                        wordToLong = false;
+                        possible |= 0xFF00;
+                        break;
+                    case 0x48C0: // EXT.L
+                        wordToLong = true;
+                        possible |= 0xFFFF0000;
+                        break;
+                    case 0x49C0: // EXTB.L
+                        byteToWord = wordToLong = true;
+                        possible |= 0xFFFFFF00;
+                        break;
+                    default:
+                        byteToWord = wordToLong = false;
+                        possible = op.Opcode switch
+                        {
+                            0x0280 when op.Length == 6 => possible & op.ExtensionLong,
+                            0x4280 => 0,
+                            0x203C when op.Length == 6 => op.ExtensionLong,
+                            >= 0x7000 and <= 0x70FF => unchecked((uint)(sbyte)op.Opcode),
+                            _ when DataMoveWidth(op.Opcode) == 1 => possible | 255u,
+                            _ when DataMoveWidth(op.Opcode) == 2 => possible | 65535u,
+                            _ => uint.MaxValue
+                        };
+                        break;
+                }
+            }
+            return false;
+        }
     }
 
     // Integer leaf calls often have pointers live across them. Match
