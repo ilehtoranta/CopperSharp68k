@@ -44,16 +44,25 @@ public sealed partial class M68kLoadedCopyTests
     }
 
     [Theory]
-    [CpuBudget(12, 68, 12, 17, 12, 6, 12, 6, "Unsigned", "70001001", "0280000000FF")]
-    [CpuBudget(12, 68, 10, 17, 10, 5, 10, 5, "Signed", "488048C0", "48C0")]
-    [CpuBudget(18, 78, 18, 20, 18, 7, 18, 7, "BothPaths", "7007", "0280000000FF")]
-    [CpuBudget(24, 94, 24, 23, 24, 8, 24, 8, "OnePath", "70FF", "0280000000FF")]
-    [CpuBudget(16, 80, 16, 19, 16, 6, 16, 6, "UpperDirty", "1001", "0280000000FF")]
-    [CpuBudget(12, 68, 12, 19, 12, 6, 12, 6, "Flags", "48C0", "48C0")]
-    [CpuBudget(12, 68, 12, 19, 12, 6, 12, 6, "PartialSign", "4880", "48C0")]
-    [CpuBudget(14, 80, 14, 22, 14, 7, 14, 7, "DirtySign", "48C0D081", "48C0")]
+    [CpuBudget(12, 68, 12, 17, 12, 6, 12, 6, "Unsigned", "70001001", "0280000000FF", "Raw")]
+    [CpuBudget(12, 68, 10, 17, 10, 5, 10, 5, "Signed", "488048C0", "48C0", "Raw")]
+    [CpuBudget(18, 78, 18, 20, 18, 7, 18, 7, "BothPaths", "7007", "0280000000FF", "Raw")]
+    [CpuBudget(24, 94, 24, 23, 24, 8, 24, 8, "OnePath", "70FF", "0280000000FF", "Raw")]
+    [CpuBudget(16, 80, 16, 19, 16, 6, 16, 6, "UpperDirty", "1001", "0280000000FF", "Raw")]
+    [CpuBudget(12, 68, 12, 19, 12, 6, 12, 6, "Flags", "48C0", "48C0", "Raw")]
+    [CpuBudget(12, 68, 12, 19, 12, 6, 12, 6, "PartialSign", "4880", "48C0", "Raw")]
+    [CpuBudget(14, 80, 14, 22, 14, 7, 14, 7, "DirtySign", "48C0D081", "48C0", "Raw")]
+    [CpuBudget(12, 68, 12, 17, 12, 6, 12, 6, "Unsigned", "70001001", "0280000000FF", "Allocated")]
+    [CpuBudget(12, 68, 10, 17, 10, 5, 10, 5, "Signed", "488048C0", "48C0", "Allocated")]
+    [CpuBudget(18, 78, 18, 20, 18, 7, 18, 7, "BothPaths", "7007", "0280000000FF", "Allocated")]
+    [CpuBudget(24, 94, 24, 23, 24, 8, 24, 8, "OnePath", "70FF", "0280000000FF", "Allocated")]
+    [CpuBudget(16, 80, 16, 19, 16, 6, 16, 6, "UpperDirty", "1001", "0280000000FF", "Allocated")]
+    [CpuBudget(12, 68, 12, 19, 12, 6, 12, 6, "Flags", "48C0", "48C0", "Allocated")]
+    [CpuBudget(12, 68, 12, 19, 12, 6, 12, 6, "PartialSign", "4880", "48C0", "Allocated")]
+    [CpuBudget(14, 80, 14, 22, 14, 7, 14, 7, "DirtySign", "48C0D081", "48C0", "Allocated")]
+    [CpuBudget(24, 100, 24, 30, 24, 12, 24, 12, "Unsigned", "7007", "0280000000FF", "Opaque")]
     public void ReturnRepresentation(M68kCpuTarget target, M68kCpuModel model, int bytes, int cycles,
-        string shape, string producer, string consumer)
+        string shape, string producer, string consumer, string annotation)
     {
         const string helper = "method:width", entry = "method:consumer";
         var a = new M68kAssembler();
@@ -63,20 +72,34 @@ public sealed partial class M68kLoadedCopyTests
         {
             a.EmitWord(0x4A80);
             a.EmitBranch(M68kCondition.Equal, helper + ":BB2");
-            EmitSequence(a, "70094E75");
+            a.EmitWord(0x7009);
+            EmitHelperReturn();
             a.Mark(helper + ":BB2");
         }
-        EmitSequence(a, producer + "4E75");
+        EmitSequence(a, producer);
+        EmitHelperReturn();
         a.Mark(helper + ":end");
         a.Mark(entry);
         a.SetInstructionEffects(a.Offset, new M68kInstructionEffects(3, 3, 0xFC, 3,
             M68kConditionCodeSet.None, M68kConditionCodeSet.All, M68kMemorySet.All, M68kMemorySet.All, 0, true, false));
         a.EmitBsr(helper);
         EmitSequence(a, consumer);
-        bool keep = shape is "OnePath" or "UpperDirty" or "Flags" or "PartialSign" or "DirtySign";
+        bool keep = annotation == "Opaque" || shape is "OnePath" or "UpperDirty" or "Flags" or "PartialSign" or "DirtySign";
         var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false,
             shape == "Flags" ? M68kConditionCodeSet.All : M68kConditionCodeSet.None,
             shape == "Flags" ? 31 : 0, keepLiteral: keep, method: entry);
         Assert.Equal(keep, Convert.ToHexString(code).EndsWith(consumer + "4E75", StringComparison.Ordinal));
+
+        void EmitHelperReturn()
+        {
+            // Mirror the real allocated return emitter: RTS reads the result and
+            // saved registers, reads the return address and advances A7 by four.
+            if (annotation != "Raw")
+                a.SetInstructionEffects(a.Offset, new M68kInstructionEffects(0xFD,
+                    annotation == "Opaque" ? (ushort)1 : (ushort)0, 0xFC, 0x80,
+                    M68kConditionCodeSet.None, M68kConditionCodeSet.None,
+                    M68kMemorySet.Stack, M68kMemorySet.None, 4, true, false));
+            a.EmitWord(0x4E75);
+        }
     }
 }

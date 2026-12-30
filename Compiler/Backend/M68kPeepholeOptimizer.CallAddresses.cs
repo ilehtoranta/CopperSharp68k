@@ -424,9 +424,20 @@ internal sealed partial class M68kPeepholeOptimizer
             {
                 var op = body[n];
                 if (!op.IsDecoded || op.Offset + op.Length > end || HasInternalLabel(op) ||
-                    HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+                    HasAddressFixup(op)) return false;
                 if (op.Opcode == 0x4E75)
                 {
+                    // The allocated return emitter annotates RTS with the live
+                    // result and callee-saved registers. The canonical annotation
+                    // reads the return address and advances A7, but cannot change D0.
+                    // Do not admit other custom effects into the representation proof.
+                    if (op.Kind != M68kInstructionKind.Return || op.Length != 2 ||
+                        _assembler.TryGetInstructionEffects(op.Offset, out var ret) &&
+                        ret is not { DefinesData: 0, DefinesAddress: 0x80,
+                            WritesConditions: M68kConditionCodeSet.None,
+                            ReadsMemory: M68kMemorySet.Stack, WritesMemory: M68kMemorySet.None,
+                            StackDelta: 4, IsBarrier: true, CanRemoveWhenOutputsDead: false,
+                            IndirectBranchTargets: null, IsRegisterTailCall: false }) return false;
                     bool low = byteToWord || (possible & 0xFF80) == 0;
                     bool high = wordToLong || (possible & 0xFFFF8000) == 0;
                     return mask.Opcode switch
@@ -437,7 +448,8 @@ internal sealed partial class M68kPeepholeOptimizer
                         _ => (possible & ~mask.ExtensionLong) == 0
                     };
                 }
-                if (n + 1 >= body.Count || body[n + 1].Offset != op.Offset + op.Length) return false;
+                if (_assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                    n + 1 >= body.Count || body[n + 1].Offset != op.Offset + op.Length) return false;
                 if (op.Kind is M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch)
                 {
                     if ((op.Opcode & 0xF000) != 0x6000 || !TryGetBranch(op.Offset, out _) ||
