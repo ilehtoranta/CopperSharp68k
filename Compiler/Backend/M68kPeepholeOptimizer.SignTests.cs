@@ -18,7 +18,15 @@ internal sealed partial class M68kPeepholeOptimizer
             RisksLoopPadding(test.Offset + 2, 2) || !flow.TryGetFacts(test.Offset, out var facts)) return false;
         var needed = facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend;
         int budget = 24;
-        if (needed == 0 || !Available(i) && !ScheduleProducer()) return false;
+        if (needed == 0) return false;
+        if (Available(i))
+        {
+            // Rotation can bypass the header branch on every trip. Keep
+            // its TST pattern intact until the latch has been redirected.
+            foreach (int p in flow.PredecessorsOf(i))
+                if (p > i && TryRotateCountdown(code, p, flow)) return true;
+        }
+        else if (!ScheduleProducer()) return false;
         MoveLabelsToOffset(test.Offset, test.Offset + 2, test.Offset + 2);
         _buffer.RemoveBytes(test.Offset, 2);
         return true;
@@ -60,12 +68,27 @@ internal sealed partial class M68kPeepholeOptimizer
             if (incoming.Count == 0 || !HasOnlyLocalEntries(code[at], code, incoming)) return false;
             foreach (int p in incoming)
             {
-                if (--budget < 0 || p >= at) return false;
+                // Cross a back edge only at the tested header, with an
+                // independent entry proof. Never use the TST being removed
+                // as the producer on a path around the loop.
+                if (--budget < 0 || p == i || p >= at &&
+                    (at != i || code[p].TargetOffset != test.Offset || !incoming.Any(n => n < i)))
+                    return false;
                 var op = code[p];
                 if (!op.IsDecoded || HasInternalLabel(op) || HasAddressFixup(op) ||
                     _assembler.TryGetInstructionEffects(op.Offset, out _) ||
                     !flow.TryGetFacts(op.Offset, out var previous) || previous.Effects.IsBarrier) return false;
                 int word = op.Opcode;
+                if (op.Kind == M68kInstructionKind.Dbcc)
+                {
+                    if (at != i || p <= i || (word & 0xFFF8) != 0x51C8 || (word & 7) == reg ||
+                        !TryGetBranch(op.Offset, out _) || !Available(p)) return false;
+                    continue;
+                }
+                // Leave copied counters and exchange loops to their own
+                // reductions. For a plain branch require a direct arithmetic
+                // update at the latch, independently verified below.
+                if (p > at && !ArithmeticSetsSign(code[p - 1].Opcode, reg, size)) return false;
                 if (op.Kind != M68kInstructionKind.Normal &&
                     (op.Kind is not (M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch) ||
                      (word & 0xF000) != 0x6000 || !TryGetBranch(op.Offset, out _))) return false;

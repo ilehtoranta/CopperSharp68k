@@ -7,7 +7,52 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // The caller proves the value on entry. Check the back edge without
+    // relying on the header instruction that is about to disappear.
+    private bool PreservesLoopInputs(IReadOnlyList<M68kEmittedInstruction> code,
+        M68kInstructionDataflow flow, int head, int back, int data, int addresses, int lowBytes = 0)
+    {
+        if (back <= head || back - head > 32 || code[back].TargetOffset != code[head].Offset ||
+            !TryGetBranch(code[back].Offset, out _) ||
+            _assembler.HasRequestedAlignmentInRange(code[head].Offset, code[head + 1].Offset)) return false;
+        for (int n = head + 1; n <= back; n++)
+        {
+            var op = code[n];
+            var incoming = flow.PredecessorsOf(n);
+            if (!op.IsDecoded || code[n - 1].Offset + code[n - 1].Length != op.Offset ||
+                HasInternalLabel(op) || HasAddressFixup(op) || _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                !HasOnlyLocalEntries(op, code, incoming) || incoming.Count == 0 ||
+                !flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier ||
+                (facts.Effects.DefinesAddress & addresses) != 0 ||
+                (facts.Effects.DefinesData & data) != 0 && !WritesOnlyLowBytes(op.Opcode, lowBytes))
+                return false;
+            foreach (int p in incoming)
+                if (p < head || p >= n) return false;
+            if (n == back)
+                return (op.Opcode & 0xFFF8) == 0x51C8 ||
+                    (op.Opcode & 0xF000) == 0x6000 && op.Kind is
+                        M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch;
+            if (op.Kind == M68kInstructionKind.Normal) continue;
+            if (op.Kind != M68kInstructionKind.ConditionalBranch || !TryGetBranch(op.Offset, out _) ||
+                op.TargetOffset is not int target || target <= op.Offset || target > code[back].Offset)
+                return false;
+        }
+        return false;
+    }
+
     private static uint WidthMask(int width) => width switch { 1 => 255, 2 => 65535, _ => uint.MaxValue };
+
+    private static bool WritesOnlyLowBytes(int word, int bytes)
+    {
+        if (bytes == 0) return false;
+        int width = DataMoveWidth(word);
+        if (width != 0) return width <= bytes;
+        int size = word >> 6 & 3;
+        if (size > 1 || (1 << size) > bytes) return false;
+        return (word & 0xF038) == 0x5000 || (word & 0xF000) == 0xE000 ||
+            (word & 0xF138) is 0x8000 or 0x9000 or 0xB100 or 0xC000 or 0xD000 ||
+            (word & 0xFF38) is 0x0000 or 0x0200 or 0x0400 or 0x0600 or 0x0A00 or 0x4200 or 0x4400 or 0x4600;
+    }
 
     // The sample's first byte or word read can kill the entire
     // observable value of an earlier clear across a DBRA seed.
@@ -35,7 +80,7 @@ internal sealed partial class M68kPeepholeOptimizer
     // A byte or word MOVE supplies the low part and replaces NZVC. Even a
     // full-width reader between loads leaves the destination's high bits intact.
     private bool TryRemoveUpperInitialization(IReadOnlyList<M68kEmittedInstruction> code, int i,
-        M68kInstructionDataflow flow)
+        M68kInstructionDataflow flow, bool requireKnown = false)
     {
         var init = code[i];
         var move = code[i + 1];
@@ -56,8 +101,8 @@ internal sealed partial class M68kPeepholeOptimizer
         if (source == reg || source >= 48 && source != 0x3C ||
             !CanFoldOperands(init, move) || _assembler.HasRequestedAlignmentInRange(init.Offset + 1, end) ||
             RisksLoopPadding(end, init.Length) ||
-            !ProvesBits(code, flow, i, reg, upper, value & upper) &&
-            (_assembler.GeneratedTransportRegistersOnly || i + 2 >= code.Count || code[i + 2].Offset != end ||
+            !ProvesBits(code, flow, i, reg, upper, value & upper, width) &&
+            (requireKnown || _assembler.GeneratedTransportRegistersOnly || i + 2 >= code.Count || code[i + 2].Offset != end ||
              !BitsAreUnobserved(flow, code, i + 2, reg, upper, generatedOnly: false)))
             return false;
         MoveLabelsToOffset(init.Offset, move.Offset, move.Offset);
@@ -365,6 +410,76 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // A long comparison on the equality edge proves a relation between
+    // values, even after an unrelated instruction has overwritten the CCR.
+    private bool TryFoldEdgeArithmetic(IReadOnlyList<M68kEmittedInstruction> code, int i,
+        M68kInstructionDataflow flow)
+    {
+        var use = code[i];
+        int kind = use.Opcode & 0xF1F8;
+        if (i < 2 || kind is not (0xD080 or 0x9080 or 0x8080 or 0xC080 or 0xB180) ||
+            !PlainOperand(use) || !flow.TryGetFacts(use.Offset, out var facts) ||
+            _assembler.HasRequestedAlignmentInRange(use.Offset, use.Offset + 2)) return false;
+        int src = use.Opcode & 7, dst = use.Opcode >> 9 & 7;
+        if (kind == 0xB180) (src, dst) = (dst, src);
+        if (src == dst) return false;
+        int budget = 16;
+        bool zeroResult = kind is 0x9080 or 0xB180;
+        var live = facts.LiveConditionsAfter;
+        // SUB clears X on equality. MOVEQ preserves it, just as EOR does.
+        if (zeroResult && (kind != 0x9080 || (live & M68kConditionCodeSet.Extend) == 0) &&
+            Proven(i, equalRegisters: true))
+        {
+            _buffer.WriteWord(use.Offset, 0x7000 | dst << 9);
+            return true;
+        }
+        if ((live & facts.Effects.WritesConditions) != 0 || RisksLoopPadding(use.Offset + 2, 2)) return false;
+        budget = 16;
+        if (!Proven(i, equalRegisters: false)) return false;
+        MoveLabelsToOffset(use.Offset, use.Offset + 2, use.Offset + 2);
+        _buffer.RemoveBytes(use.Offset, 2);
+        return true;
+
+        bool Proven(int at, bool equalRegisters)
+        {
+            var incoming = flow.PredecessorsOf(at);
+            if (at == 0 || incoming.Count == 0 || !HasOnlyLocalEntries(code[at], code, incoming)) return false;
+            foreach (int p in incoming)
+            {
+                if (--budget < 0 || p >= at) return false;
+                var op = code[p];
+                if (!op.IsDecoded || HasInternalLabel(op) || HasAddressFixup(op) ||
+                    _assembler.TryGetInstructionEffects(op.Offset, out _) ||
+                    !flow.TryGetFacts(op.Offset, out var prior) || prior.Effects.IsBarrier ||
+                    (prior.Effects.DefinesData & ((1 << src) | (1 << dst))) != 0) return false;
+                if (op.Kind != M68kInstructionKind.Normal)
+                {
+                    if ((op.Opcode & 0xF000) != 0x6000 || !TryGetBranch(op.Offset, out _) ||
+                        op.Kind is not (M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch))
+                        return false;
+                    if (p > 0 && op.TargetOffset is int target && target != op.Offset + op.Length &&
+                        (op.Opcode & 0xFF00) == (target == code[at].Offset ? 0x6700 : 0x6600) &&
+                        flow.PredecessorsOf(p) is [var pred] && pred == p - 1 &&
+                        HasOnlyLocalEntries(op, code, flow.PredecessorsOf(p)) &&
+                        Establishes(code[p - 1], equalRegisters)) continue;
+                }
+                if (!Proven(p, equalRegisters)) return false;
+            }
+            return true;
+        }
+
+        bool Establishes(M68kEmittedInstruction cmp, bool equalRegisters)
+        {
+            if (!PlainOperand(cmp)) return false;
+            if (cmp.Opcode == (0xB080 | dst << 9 | src) || cmp.Opcode == (0xB080 | src << 9 | dst))
+                return equalRegisters || kind is 0x8080 or 0xC080;
+            if (equalRegisters) return false;
+            if (cmp.Opcode == (0x4A80 | src)) return kind != 0xC080;
+            return cmp.Opcode == (0x0C80 | src) && cmp.Length == 6 &&
+                cmp.ExtensionLong == (kind == 0xC080 ? uint.MaxValue : 0u);
+        }
+    }
+
     private static bool IsPathCompare(M68kEmittedInstruction op) =>
         (op.Opcode & 0xC0) != 0xC0 && ((op.Opcode & 0xF138) == 0xB000 ||
             (op.Opcode & 0xFF38) == 0x0C00);
@@ -467,7 +582,7 @@ internal sealed partial class M68kPeepholeOptimizer
     }
 
     private bool ProvesBits(IReadOnlyList<M68kEmittedInstruction> code, M68kInstructionDataflow flow,
-        int index, int reg, uint bits, uint valueToMatch)
+        int index, int reg, uint bits, uint valueToMatch, int loopLowBytes = 0)
     {
         int budget = 24;
         return Before(index, reg, bits, valueToMatch);
@@ -480,7 +595,13 @@ internal sealed partial class M68kPeepholeOptimizer
             if (mask == 0) return true;
             foreach (int p in incoming)
             {
-                if (--budget < 0 || p >= at || !After(p, register, mask, expected)) return false;
+                if (--budget < 0) return false;
+                if (p >= at)
+                {
+                    if (loopLowBytes == 0 || at != index || !incoming.Any(n => n < at) ||
+                        !PreservesLoopInputs(code, flow, at, p, 1 << reg, 0, loopLowBytes)) return false;
+                }
+                else if (!After(p, register, mask, expected)) return false;
             }
             return true;
         }
@@ -502,7 +623,9 @@ internal sealed partial class M68kPeepholeOptimizer
             // A narrow register update cannot affect a proof about
             // untouched high bits. Keep this in the late bit proof so
             // a complete conversion and mask can be selected first.
-            if (prior.Length == 2 && (word & 0xC0) <= 0x40 &&
+            if (loopLowBytes != 0 && (mask & WidthMask(loopLowBytes)) == 0 &&
+                WritesOnlyLowBytes(word, loopLowBytes) ||
+                prior.Length == 2 && (word & 0xC0) <= 0x40 &&
                 ((word & 0xF138) is 0x8000 or 0x9000 or 0xB100 or 0xC000 or 0xD000 ||
                  (word & 0xF000) == 0xE000) &&
                 (mask & ((word & 64) == 0 ? 255u : 65535u)) == 0)

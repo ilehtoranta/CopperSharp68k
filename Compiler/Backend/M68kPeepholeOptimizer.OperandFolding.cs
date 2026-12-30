@@ -268,6 +268,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 TryReverseIndexReduction(code, i, flow) ||
                 TryFoldRepeatedUpdate(code, i, flow) ||
                 TryRemoveIdentityOperand(code, i, flow) ||
+                TryFoldEdgeArithmetic(code, i, flow) ||
                 TryFoldOneBasedReduction(code, i, flow) ||
                 TryFoldRotatedReduction(code, i, flow) ||
                 TryFoldRotatedIndexTerm(code, i, flow) ||

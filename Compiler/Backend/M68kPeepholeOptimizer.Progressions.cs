@@ -605,6 +605,67 @@ internal sealed partial class M68kPeepholeOptimizer
         return true;
     }
 
+    // Reuse a surviving bound or endpoint after a counted traversal. The
+    // second loop can have a different body, counter and memory order.
+    private bool TryReuseLoopSetup(IReadOnlyList<M68kEmittedInstruction> code, int back, int head,
+        M68kInstructionDataflow flow)
+    {
+        int next = back + 1;
+        if (next + 1 >= code.Count) return false;
+        var tail = code[back];
+        var second = code[next];
+        bool address = (second.Opcode & 0xF1F8) == 0x41E8 && second.Length == 4;
+        int dest = second.Opcode >> 9 & 7, source = second.Opcode & 7;
+        if ((address ? source == 7 || dest == 7 : (second.Opcode & 0xF1F8) != 0x2000) ||
+            !PlainOperand(second) || tail.Offset + tail.Length != second.Offset ||
+            !TryGetInstructionIndex(code, head, out int body) || body >= back || back - body > 24 ||
+            !TryGetBranch(tail.Offset, out var repeat)) return false;
+        int i = body - (address ? 1 : 2);
+        while (i >= 0 && i >= body - 10 && (code[i].Opcode & 0xF1FF) != (second.Opcode & 0xF1FF)) i--;
+        if (i < 0 || i < body - 10) return false;
+        var first = code[i];
+        int holder = first.Opcode >> 9 & 7;
+        if (source == holder || !PlainOperand(first) ||
+            address && (holder == 7 || first.ExtensionWord != second.ExtensionWord)) return false;
+        var adjust = code[i + 1];
+        if (!address && ((adjust.Opcode & 7) != holder ||
+            (adjust.Opcode & 0xFFF8) is not (0xE388 or 0xE588 or 0xE788 or 0x0280 or 0x5380) ||
+            !CanFoldOperands(first, adjust))) return false;
+
+        int start = i + (address ? 1 : 2);
+        int tracked = (1 << source) | (1 << holder);
+        for (int n = start; n <= back; n++)
+        {
+            var op = code[n];
+            if (code[n - 1].Offset + code[n - 1].Length != op.Offset ||
+                !op.IsDecoded || HasInternalLabel(op) || HasAddressFixup(op) ||
+                _assembler.TryGetInstructionEffects(op.Offset, out _)) return false;
+            if (n == body - 1 && (op.Opcode & 0xFF00) == 0x6000 &&
+                op.TargetOffset == tail.Offset && TryGetBranch(op.Offset, out _)) continue;
+            if (op.Kind != (n == back ? M68kInstructionKind.Dbcc : M68kInstructionKind.Normal) ||
+                !flow.TryGetFacts(op.Offset, out var facts) ||
+                facts.Effects.IsBarrier ||
+                ((address ? facts.Effects.DefinesAddress : facts.Effects.DefinesData) & tracked) != 0)
+                return false;
+        }
+
+        var last = address ? second : code[next + 1];
+        if (!address && (last.Opcode != ((adjust.Opcode & ~7) | dest) ||
+            !CanFoldOperands(second, last) || last.Length != adjust.Length ||
+            last.Length == 6 && last.ExtensionLong != adjust.ExtensionLong ||
+            !flow.TryGetFacts(last.Offset, out var result) ||
+            result.LiveConditionsAfter != M68kConditionCodeSet.None)) return false;
+        int end = last.Offset + last.Length, keep = dest == holder ? 0 : 2;
+        int saved = end - second.Offset - keep;
+        if (saved <= 0 || !HasSingleLoopEntry(first.Offset, end, repeat, first.Offset, tail.Offset) ||
+            HasNamedEntry(first.Offset, end) || RisksLoopPadding(end, saved) ||
+            _assembler.HasRequestedAlignmentInRange(second.Offset, end)) return false;
+        if (keep != 0) _buffer.WriteWord(second.Offset, (address ? 0x2048 : 0x2000) | dest << 9 | holder);
+        MoveLabelsToOffset(second.Offset + keep, end, end);
+        _buffer.RemoveBytes(second.Offset + keep, saved);
+        return true;
+    }
+
     // BRA to DBRA executes the body exactly lowWord(count) times, including
     // zero. Capture the count in the existing result register before DBRA.
     private bool TryReconstructRuntimeResult(IReadOnlyList<M68kEmittedInstruction> code, int i,

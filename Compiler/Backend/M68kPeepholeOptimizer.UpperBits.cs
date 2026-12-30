@@ -26,6 +26,8 @@ internal sealed partial class M68kPeepholeOptimizer
             (entry.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0 ||
             _assembler.HasRequestedAlignmentInRange(at, at + 2)) return false;
 
+        if (TryRemoveUpperInitialization(code, head, flow, requireKnown: true)) return true;
+        int width = DataMoveWidth(code[head + 1].Opcode);
         for (int n = head + 1; n <= i; n++)
         {
             var op = code[n];
@@ -44,7 +46,9 @@ internal sealed partial class M68kPeepholeOptimizer
             }
             else if (op.Kind != M68kInstructionKind.Normal) return false;
             if ((facts.Effects.DefinesData & (1 << reg)) == 0) continue;
-            if (n != head + 1 || DataMoveWidth(op.Opcode) is not (1 or 2) ||
+            if (n > head + 1 && width is 1 or 2 &&
+                (code[head + 1].Opcode >> 9 & 7) == reg && WritesOnlyLowBytes(op.Opcode, width)) continue;
+            if (n != head + 1 || width is not (1 or 2) ||
                 (op.Opcode >> 9 & 7) != reg || (op.Opcode & 63) is < 16 or > 47) return false;
         }
 

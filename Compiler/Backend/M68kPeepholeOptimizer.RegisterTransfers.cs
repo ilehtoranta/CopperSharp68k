@@ -242,6 +242,7 @@ internal sealed partial class M68kPeepholeOptimizer
                 (_assembler.GeneratedCodeSizeOptions?.WidenAlignedRamTransfers == true &&
                  TryWidenCountedTransfer(code, i, loop, dataflow) ||
                  TryFoldDbraSetup(code, i, loop, dataflow) ||
+                 TryReuseLoopSetup(code, i, loop, dataflow) ||
                  TryUnrollFixedDbra(code, i, loop, dataflow))) return true;
             if (first.Length != 2) continue;
             if ((first.Opcode & 0xF1F8) == 0xC188 && TryFoldAddressExchange(code, i, dataflow)) return true;

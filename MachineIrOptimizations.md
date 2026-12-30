@@ -1475,6 +1475,52 @@ and cover a changed address, a different stride and inclusive comparisons.
 | CarryFlag | 30/148 → 28/142 | 30/34 → 28/33 | 30/13 → 28/12 | 30/13 → 28/12 |
 | BorrowFlag | 34/156 → 32/150 | 34/36 → 32/35 | 34/15 → 32/14 | 34/15 → 32/14 |
 
+## Invariant loop addresses, partial writes and equality branches
+
+A repeated MOVEA.L or fixed-displacement LEA at a loop header can go
+when every incoming path supplies the same address. The proof checks
+the entry separately from the back edge. A changed input, overwritten
+destination, auto-update, untracked entry or opaque instruction blocks
+reuse. The pass also accounts for the word counter written by DBRA.
+
+Before a byte or word load, the compiler can discard a full-register
+initialization when every entry supplies the required upper bits and
+the loop preserves them. Narrow arithmetic and shifts can change the
+low part. If the upper bits are unknown initially, a DBRA back edge can
+skip the seed after the first iteration when the load replaces all the
+bits that changed. The memory reads keep their original width and order.
+
+On the equality edge of a longword comparison, AND and OR of equal
+registers are identities. SUB and EOR of equal inputs give zero. A test
+against zero or a comparison with an all-ones mask can also prove an
+identity. The compiler checks all incoming paths and stops at writes to
+either operand. A removed identity must have no live flag outputs.
+Replacing SUB with MOVEQ requires a dead extend bit.
+
+## Loop header flags, shared setup and common branch prefixes
+
+A register TST at a loop header can reuse the required condition codes
+when the incoming path and every back edge supply them independently.
+The proof cannot use the header test itself. A DBRA edge preserves the
+flags but changes its counter, so it cannot establish a test of that
+counter. Arithmetic sign and zero flags alone cannot replace a live
+carry or overflow result. For ordinary backward branches, require a
+direct arithmetic update at the latch and give countdown rotation first
+choice so the hot path can also skip the header branch.
+
+After a single-entry DBRA traversal, the next setup can reuse a saved
+scaled length, masked bound, decremented count or address with a fixed
+displacement. The source and saved value must survive the entire loop.
+The pass removes the duplicate calculation or copies the saved value
+into the allocated destination. It leaves the traversals and their
+memory operations in their original order.
+
+When both sides of a branch copy the same register and transform it in
+different temporaries, a common prefix can run before the predicate.
+The pass checks the predicate inputs, live flags and both arms' uses.
+It renames the arithmetic consumer on one path only if that path can
+discard both scratch values. No additional register or save is needed.
+
 ## Runtime loop results, RAM tests and shared branch tails
 
 For a loop entered through DBRA, the low word of the incoming counter

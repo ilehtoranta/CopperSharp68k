@@ -647,6 +647,69 @@ internal sealed partial class M68kPeepholeOptimizer
         }
     }
 
+    // Both arms copy the same source, transform the copy and consume it
+    // in different arithmetic. Keep one of the allocated scratch registers
+    // and rename just the other arm's last use.
+    private bool TryHoistRenamedPrefix(IReadOnlyList<M68kEmittedInstruction> code, int i, int other,
+        BranchFixup branch, M68kInstructionDataflow flow)
+    {
+        int left = i + 2;
+        var test = code[i];
+        var a = code[left];
+        var b = code[other];
+        int x = a.Opcode >> 9 & 7, y = b.Opcode >> 9 & 7;
+        if ((a.Opcode & 0xF1F8) != 0x2000 || (a.Opcode & 0xF1FF) != (b.Opcode & 0xF1FF) ||
+            !RunBody.Distinct(x, y, a.Opcode & 7) || !PlainOperand(a) || !PlainOperand(b) ||
+            flow.PredecessorsOf(left) is not [var l] || l != i + 1 ||
+            flow.PredecessorsOf(other) is not [var r] || r != i + 1 ||
+            !HasOnlyLocalEntries(b, code, flow.PredecessorsOf(other)) ||
+            !flow.TryGetFacts(test.Offset, out var predicate)) return false;
+        int count = 1;
+        while (count <= 4 && other + count < code.Count && left + count < other)
+        {
+            var u = code[left + count];
+            var v = code[other + count];
+            if (!CanFoldOperands(code[left + count - 1], u) ||
+                !CanFoldOperands(code[other + count - 1], v)) return false;
+            if ((u.Opcode & 7) != x || v.Opcode != ((u.Opcode & ~7) | y) ||
+                (u.Opcode & 0xF0F8) is not (0xE088 or 0x5080) &&
+                (u.Opcode & 0xFFF8) is not (0x4680 or 0x4480)) break;
+            count++;
+        }
+        if (count < 2 || count > 4 || other + count >= code.Count || left + count >= other) return false;
+        var firstUse = code[left + count];
+        var secondUse = code[other + count];
+        int end = secondUse.Offset + 2, bytes = count * 2;
+        if (!Consumer(firstUse, x) || !Consumer(secondUse, y) ||
+            !flow.TryGetFacts(firstUse.Offset, out var p) || !flow.TryGetFacts(secondUse.Offset, out var q) ||
+            ((p.LiveConditionsBefore | q.LiveConditionsBefore) & predicate.Effects.WritesConditions) != 0 ||
+            !HasSingleLoopEntry(test.Offset, end, branch, code[i + 1].Offset, code[i + 1].Offset) ||
+            _assembler.HasRequestedAlignmentInRange(test.Offset + 1, end) || RisksLoopPadding(end, bytes))
+            return false;
+
+        int chosen;
+        if ((predicate.Effects.UsesData & (1 << x)) == 0 &&
+            (q.LiveDataAfter & ((1 << x) | (1 << y))) == 0) chosen = x;
+        else if ((predicate.Effects.UsesData & (1 << y)) == 0 &&
+            (p.LiveDataAfter & ((1 << x) | (1 << y))) == 0) chosen = y;
+        else return false;
+
+        var use = chosen == x ? secondUse : firstUse;
+        _buffer.WriteWord(use.Offset, (use.Opcode & ~7) | chosen);
+        MoveLabelsToOffset(b.Offset, secondUse.Offset, secondUse.Offset);
+        _buffer.RemoveBytes(b.Offset, bytes);
+        MoveLabelsToOffset(a.Offset, firstUse.Offset, firstUse.Offset);
+        _buffer.RemoveBytes(a.Offset, bytes);
+        _buffer.InsertBytes(test.Offset, bytes);
+        for (int n = 0; n < count; n++)
+            _buffer.WriteWord(test.Offset + 2 * n, code[(chosen == x ? left : other) + n].Opcode);
+        return true;
+
+        bool Consumer(M68kEmittedInstruction op, int reg) =>
+            (op.Opcode & 0xF1F8) is 0xD080 or 0x9080 or 0x8080 or 0xC080 &&
+            (op.Opcode & 7) == reg && (op.Opcode >> 9 & 7) != x && (op.Opcode >> 9 & 7) != y;
+    }
+
     // Move one identical, non-trapping register operation from both
     // successors to just before a register test. Revisit on the next
     // round if the successors still have a common prefix.
@@ -671,7 +734,8 @@ internal sealed partial class M68kPeepholeOptimizer
 
         var right = code[other];
         int op = left.Opcode;
-        if (op != right.Opcode || left.Length != 2 || right.Length != 2 ||
+        if (op != right.Opcode) return TryHoistRenamedPrefix(code, i, other, branch, flow);
+        if (left.Length != 2 || right.Length != 2 ||
             !PlainOperand(left) || !PlainOperand(right) ||
             ((op & 0xF0F8) != 0x5080 && (op & 0xF1F8) is not
                 (0xD080 or 0x9080 or 0x8080 or 0xC080 or 0xB180 or 0x2000) &&

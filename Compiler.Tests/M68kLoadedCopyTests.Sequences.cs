@@ -9069,7 +9069,8 @@ public sealed partial class M68kLoadedCopyTests
     [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "ZeroSkipOther")]
     [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "ZeroSkipDest")]
     [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "ZeroSkipWidth")]
-    [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "ZeroSkipWrong")]
+    [CpuBudget(2, 16, 2, 4, 2, 1, 2, 1, "ZeroSkipWrong")]
+    [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "ZeroSkipWrongX")]
     [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "ZeroSkipSign")]
     [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "ZeroSkipFlags")]
     [CpuBudget(8, 36, 8, 8, 8, 4, 8, 4, "ZeroSkipX")]
@@ -9093,7 +9094,7 @@ public sealed partial class M68kLoadedCopyTests
             _ => "4A80"
         });
         if (shape == "ZeroSkipJump") a.Mark("public:guard");
-        int cc = shape switch { "ZeroSkipWrong" => 6, "ZeroSkipSign" => 11, _ => 7 };
+        int cc = shape switch { "ZeroSkipWrong" or "ZeroSkipWrongX" => 6, "ZeroSkipSign" => 11, _ => 7 };
         a.EmitBranch((M68kCondition)cc, skip);
         if (shape == "ZeroSkipEdge") a.Mark("public:step");
         if (shape == "ZeroSkipEffect")
@@ -9112,11 +9113,13 @@ public sealed partial class M68kLoadedCopyTests
         a.Mark(skip);
         if (shape == "ZeroSkipTest") a.EmitWord(0x57C4);
         var flags = shape == "ZeroSkipFlags" ? M68kConditionCodeSet.All :
-            shape is "ZeroSkipX" or "ZeroSkipOrX" ? M68kConditionCodeSet.Extend : M68kConditionCodeSet.None;
+            shape is "ZeroSkipX" or "ZeroSkipOrX" or "ZeroSkipWrongX" ? M68kConditionCodeSet.Extend : M68kConditionCodeSet.None;
         bool fold = shape is "ZeroSkipAdd" or "ZeroSkipOr" or "ZeroSkipXor" or "ZeroSkipSub" or
-            "ZeroSkipRead" or "ZeroSkipOrX";
-        CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, flags, CcrMask(flags),
+            "ZeroSkipRead" or "ZeroSkipOrX" or "ZeroSkipWrong";
+        var code = CheckRegisterSequence(a, target, model, bytes, cycles, shape, false, flags, CcrMask(flags),
             keepLiteral: !fold);
+        // BNE skips every nonzero add. With dead X the entire sequence disappears.
+        if (shape == "ZeroSkipWrong") Assert.Equal("4E75", Convert.ToHexString(code));
     }
 
     [Theory]

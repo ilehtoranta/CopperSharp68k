@@ -920,7 +920,15 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 					return false;
 				foreach (int p in incoming)
 				{
-					if (--budget < 0 || p >= index) return false;
+					if (--budget < 0) return false;
+					if (p >= index)
+					{
+						if (index != i || !incoming.Any(n => n < i) ||
+							RisksLoopPadding(reload.Offset + reload.Length, reload.Length) ||
+							!PreservesLoopInputs(code, flow, i, p, facts.Effects.UsesData,
+								facts.Effects.UsesAddress | (1 << destination))) return false;
+						continue;
+					}
 					var op = code[p];
 					if (!Plain(op)) return false;
 					if (op.Opcode == reload.Opcode && op.Length == reload.Length &&
