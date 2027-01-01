@@ -261,6 +261,13 @@ internal static class M68kAddressRegisterEligibility
 		{
 			if (instruction.AllowsAddressRegisterResult && instruction.Definitions is [var loaded])
 				AddCandidate(loaded);
+			// A pointer read into an integer can often flow straight to an
+			// address operand. The use checks below still reject narrow and
+			// condition-code-dependent operations.
+			if (function.OptimizeCopyChains && instruction.Operation == M68kMachineOperation.Copy &&
+				instruction.Uses is [var source] && instruction.Definitions is [var dest] &&
+				function.Values[dest].AllowedRegisters == M68kRegisterSet.Address)
+				AddCandidate(source);
 			if (!IsFlagIndependentLongArithmetic(instruction) ||
 				instruction.Uses.Length < 1 ||
 				instruction.Definitions.Length != 1)
@@ -311,7 +318,12 @@ internal static class M68kAddressRegisterEligibility
 				for (var index = 0; index < instruction.Uses.Length; index++)
 				{
 					if (candidates.Contains(instruction.Uses[index]) &&
-						!CanUseAddressRegister(instruction, index, integerReturn))
+						!CanUseAddressRegister(instruction, index, integerReturn) &&
+						!(function.OptimizeCopyChains &&
+							instruction.Operation is M68kMachineOperation.ConditionalBranch or M68kMachineOperation.Compare &&
+							instruction.BranchCondition?.SourceKind is null or M68kMachineConditionSourceKind.Compare or M68kMachineConditionSourceKind.Test &&
+							!instruction.ConsumesConditionCodes && instruction.Uses.Length is 1 or 2 &&
+							instruction.Uses.All(v => function.Values[v].Width == M68kMachineValueWidth.Long)))
 					{
 						candidates.Remove(instruction.Uses[index]);
 					}
@@ -791,7 +803,7 @@ internal static class M68kInterferenceBuilder
 						graph.RequireWholePairOverlap(instruction.Definitions[0], instruction.Uses[1]);
 					}
 				}
-				if (function.PreferInPlaceImmediateShifts && block.LoopDepth > 0 &&
+				if (function.PreferInPlaceImmediateShifts && (block.LoopDepth > 0 || function.OptimizeCopyChains) &&
 					instruction.Operation is M68kMachineOperation.Shift or M68kMachineOperation.RotateImmediate &&
 					instruction.Immediate.HasValue && instruction.Clobbers.IsEmpty &&
 					instruction.Uses is [var shifted] && instruction.Definitions is [var result] &&
@@ -964,6 +976,74 @@ internal static partial class M68kRegisterAllocatorPipeline
 {
 	private const int MaximumAllocationIterations = 32;
 
+	// Recover a spilled scalar that is still in a register after coloring.
+	// Only private spill slots participate. Every definition, including a
+	// pair's low half and implicit call clobbers, kills its old register.
+	// Recheck interference and last uses before emission.
+	internal static bool ReuseSpillValues(M68kMachineFunction function, M68kAllocationResult allocation)
+	{
+		if (!function.OptimizeCopyChains || function.HasExceptionHandlers || function.HasDynamicStackAllocation ||
+			function.Values.Values.Any(v => v.IsGcReference)) return false;
+		var changed = false;
+		var locations = allocation.Registers;
+		// Incoming arguments can go straight from their ABI homes to
+		// memory. The prologue never loads the temporary register in
+		// that case. Its first real reload is the earliest usable value.
+		var entry = function.Blocks.Single(b => b.Id == function.EntryBlockId);
+		var incoming = entry.Instructions.Where(i => i.Operation == M68kMachineOperation.Argument)
+			.SelectMany(i => i.Definitions).ToHashSet();
+		foreach (var spill in M68kIncomingArgumentSpills.FindScalarSpills(function).Values)
+			incoming.Add(spill.Store.Uses[0]);
+		var exits = new Dictionary<int, Dictionary<int, int>>();
+		foreach (var block in function.Blocks)
+		{
+			// A single incoming edge with no phis has no parallel copies.
+			var values = block.Predecessors is [var pred] && block.Id != function.EntryBlockId &&
+				block.Phis.Count == 0 && exits.TryGetValue(pred, out var from)
+				? new Dictionary<int, int>(from) : new Dictionary<int, int>();
+			var ops = block.Instructions;
+			for (int i = 0; i < ops.Count; i++)
+			{
+				var op = ops[i];
+				if (op.IsSafepoint || op.TransportsManagedByrefOwner) values.Clear();
+				if (op is { Operation: M68kMachineOperation.SpillLoad, SpillSlotIndex: int slot,
+						Definitions: [var dest], Uses: [], MemoryEffect: M68kMachineMemoryEffect.Read } &&
+					Scalar(dest) && values.TryGetValue(slot, out int source) &&
+					function.Values[source].Kind == function.Values[dest].Kind)
+				{
+					ops[i] = op with
+					{
+						Operation = M68kMachineOperation.Copy, Uses = [source], SpillSlotIndex = null,
+						MemoryEffect = M68kMachineMemoryEffect.None
+					};
+					changed = true;
+				}
+
+				if (values.Count != 0)
+				{
+					ushort killed = op.Clobbers.Bits;
+					foreach (int result in op.Definitions) killed |= locations[result].OccupiedRegisters.Bits;
+					if (killed != 0)
+						foreach (var (index, value) in values)
+							if ((killed & locations[value].OccupiedRegisters.Bits) != 0) values.Remove(index);
+				}
+				if (op.SpillSlotIndex is not int at) continue;
+				if (op is { Operation: M68kMachineOperation.SpillLoad, Definitions: [var read] } && Scalar(read))
+					values[at] = read;
+				else if (op is { Operation: M68kMachineOperation.SpillStore, Uses: [var written] } &&
+					!incoming.Contains(written) && Scalar(written))
+					values[at] = written;
+				else values.Remove(at);
+			}
+			if (values.Count != 0) exits[block.Id] = values;
+		}
+		return changed;
+
+		bool Scalar(int id) => function.Values[id] is
+			{ Width: M68kMachineValueWidth.Long, Kind: CilStackValueKind.Int32 or CilStackValueKind.ManagedPointer } &&
+			!function.ManagedByrefTypes.ContainsKey(id);
+	}
+
 	public static M68kAllocatedFunction Run(
 		M68kMachineFunction function,
 		bool allowUntrackedManagedByrefs = false,
@@ -1012,6 +1092,14 @@ internal static partial class M68kRegisterAllocatorPipeline
 			}
 			if (iteration == 1 && allocation.SpilledValues.Count == 0)
 				allocation = ReuseArithmeticOperands(function, instructionLiveness, interference, allocation);
+			if (allSlots.Count != 0 && allocation.SpilledValues.Count == 0 &&
+				ReuseSpillValues(function, allocation))
+			{
+				M68kMachineIrVerifier.Verify(function);
+				blockLiveness = M68kLivenessAnalysis.Analyze(function);
+				instructionLiveness = M68kLivenessAnalysis.AnalyzeInstructions(function, blockLiveness);
+				interference = M68kInterferenceBuilder.Build(function, blockLiveness);
+			}
 			M68kGraphColoringAllocator.VerifyAllocation(
 				function,
 				interference,
@@ -1269,7 +1357,72 @@ internal static partial class M68kGraphColoringAllocator
 	{
 		using var profile = M68kOptimizationProfiler.Measure("allocation.coloring");
 		M68kMachineIrVerifier.Verify(function);
-		var groups = BuildCoalescedGroups(function, graph);
+		var first = Color(function, graph, Order.Normal);
+		if (!function.OptimizeCopyChains || graph.CopyPreferences.Count < 4 ||
+			function.HasExceptionHandlers) return first;
+
+		// Different choices at equal pressure can leave a volatile register
+		// free for a whole chain of copies. All trials use the same live
+		// ranges and interference, including every fixed or forbidden color.
+		var best = first;
+		var baseline = first.SpilledValues.Count == 0 ? Cost(first) :
+			(Moves: int.MaxValue, Hot: long.MaxValue, Saves: int.MaxValue);
+		var score = baseline;
+		if (score.Moves == 0) return best;
+		foreach (var order in new[] { Order.Flexible, Order.Reversed, Order.Forward, Order.Backward })
+		{
+			var trial = Color(function, graph, order);
+			if (trial.SpilledValues.Count != 0) continue;
+			var next = Cost(trial);
+			if (next.Moves >= score.Moves || next.Saves > baseline.Saves || next.Hot > baseline.Hot)
+				continue;
+			best = trial;
+			score = next;
+			if (score.Moves == 0) break;
+		}
+		return best;
+
+		(int Moves, long Hot, int Saves) Cost(M68kAllocationResult result)
+		{
+			int moves = 0;
+			long hot = 0;
+			ushort written = 0;
+			var locations = result.Registers;
+			foreach (var (left, right) in graph.CopyPreferences)
+			{
+				if (locations[left] == locations[right]) continue;
+				moves++;
+				hot += graph.CopyPreferenceWeight(left, right);
+			}
+			foreach (var block in function.Blocks)
+			{
+				foreach (var phi in block.Phis)
+					written |= locations[phi.Definition].OccupiedRegisters.Bits;
+				foreach (var op in block.Instructions)
+				{
+					if (op.Operation == M68kMachineOperation.Return && op.Uses is [var value] &&
+						function.Values[value].Kind == CilStackValueKind.Int32 &&
+						locations[value].Register != M68kRegister.D0) moves++;
+					if (op.Operation == M68kMachineOperation.Argument ||
+						op.Operation == M68kMachineOperation.Copy && op.AllowCopyCoalescing &&
+						op.Uses is [var source] && op.Definitions is [var dest] &&
+						locations[source] == locations[dest]) continue;
+					foreach (int definition in op.Definitions)
+						written |= locations[definition].OccupiedRegisters.Bits;
+				}
+			}
+			var saves = new M68kRegisterSet(written).Except(M68kRegisterSet.From(
+				M68kRegister.A0, M68kRegister.A1, M68kRegister.D0, M68kRegister.D1)).Count;
+			return (moves + Math.Min(saves, 2) * 2, hot, saves);
+		}
+	}
+
+	private enum Order { Normal, Flexible, Reversed, Forward, Backward }
+
+	private static M68kAllocationResult Color(
+		M68kMachineFunction function, M68kInterferenceGraph graph, Order order)
+	{
+		var groups = BuildCoalescedGroups(function, graph, order);
 		var groupForValue = groups.Values
 			.SelectMany(group => group.Members.Select(value => (value, group.Id)))
 			.ToDictionary(static item => item.value, static item => item.Id);
@@ -1320,12 +1473,18 @@ internal static partial class M68kGraphColoringAllocator
 		(int Priority, int Id) SimplificationKey(int id) =>
 			(groups[id].IsSpillTemporary ? 2 :
 				groups[id].Members.Count == 1 && graph.LoopQuickConstants.Contains(id) ? 0 : 1, id);
-		var simplifiableGroups = new SortedSet<(int Priority, int Id)>();
+		var simplifiableGroups = new SortedSet<(int Priority, int Id)>(order is Order.Reversed or Order.Flexible or Order.Backward
+			? Comparer<(int Priority, int Id)>.Create(static (left, right) =>
+				left.Priority == right.Priority ? right.Id.CompareTo(left.Id) : left.Priority.CompareTo(right.Priority))
+			: null);
 		var spillCandidates = new SortedSet<(double Priority, int Id)>();
+		double Rank(AllocationGroup group, int degree) => function.TemperSpillDegree
+			? SpillPriority(group, 1) / (Math.Sqrt(Math.Max(1, degree)))
+			: SpillPriority(group, degree);
 		foreach (var id in remaining)
 		{
 			if (degrees[id] < colors[id]) simplifiableGroups.Add(SimplificationKey(id));
-			spillCandidates.Add((SpillPriority(groups[id], degrees[id]), id));
+			spillCandidates.Add((Rank(groups[id], degrees[id]), id));
 		}
 		while (remaining.Count != 0)
 		{
@@ -1333,15 +1492,15 @@ internal static partial class M68kGraphColoringAllocator
 			var selected = simplifiableGroups.Count != 0
 				? simplifiableGroups.Min.Id : spillCandidates.Min.Id;
 			simplifiableGroups.Remove(SimplificationKey(selected));
-			spillCandidates.Remove((SpillPriority(groups[selected], degrees[selected]), selected));
+			spillCandidates.Remove((Rank(groups[selected], degrees[selected]), selected));
 			remaining.Remove(selected);
 			foreach (var neighbor in groupNeighbors[selected])
 			{
 				if (!remaining.Contains(neighbor) ||
 					!ColorDomainsOverlap(groups[neighbor], groups[selected], function.SimplifyLoopPhis)) continue;
-				spillCandidates.Remove((SpillPriority(groups[neighbor], degrees[neighbor]), neighbor));
+				spillCandidates.Remove((Rank(groups[neighbor], degrees[neighbor]), neighbor));
 				degrees[neighbor]--;
-				spillCandidates.Add((SpillPriority(groups[neighbor], degrees[neighbor]), neighbor));
+				spillCandidates.Add((Rank(groups[neighbor], degrees[neighbor]), neighbor));
 				if (degrees[neighbor] < colors[neighbor])
 					simplifiableGroups.Add(SimplificationKey(neighbor));
 			}
@@ -1465,6 +1624,8 @@ internal static partial class M68kGraphColoringAllocator
 			CoalesceArgumentReturns(function, groups, groupForValue, groupNeighbors, graph, allocatedGroups);
 		if (spilledGroups.Count == 0 && function.Blocks.Any(b => b.LoopDepth > 0 && b.Phis.Count >= 2))
 			PlaceAccumulatorResult(function, groups, groupForValue, groupNeighbors, graph, allocatedGroups);
+		if (function.OptimizeCopyChains && spilledGroups.Count == 0)
+			RecolorCopyChains(function, groups, groupForValue, groupNeighbors, pairAliases, graph, allocatedGroups);
 		var allocated = new Dictionary<int, M68kAllocatedLocation>();
 		var spilled = new HashSet<int>();
 		foreach (var group in groups.Values)
@@ -1709,6 +1870,104 @@ internal static partial class M68kGraphColoringAllocator
 				Add(index, rightGroup, leftGroup);
 			}
 			return index;
+		}
+	}
+
+	// A move can survive single-value recoloring because its desired register
+	// is occupied. Exchange the two colors on the entire interference component.
+	// The exchange preserves interference and cannot introduce another spill.
+	private static void RecolorCopyChains(
+		M68kMachineFunction function,
+		IReadOnlyDictionary<int, AllocationGroup> groups,
+		IReadOnlyDictionary<int, int> groupForValue,
+		IReadOnlyDictionary<int, HashSet<int>> neighbors,
+		IReadOnlyDictionary<int, HashSet<int>> pairAliases,
+		M68kInterferenceGraph graph,
+		Dictionary<int, M68kAllocatedLocation> allocated)
+	{
+		var edges = new Dictionary<int, List<(int Other, int Depth)>>();
+		foreach (var block in function.Blocks)
+		{
+			foreach (var instruction in block.Instructions)
+			{
+				if (instruction is { Operation: M68kMachineOperation.Copy,
+						Uses: [var input], Definitions: [var output] })
+					Connect(input, output, block.LoopDepth);
+			}
+			foreach (var phi in block.Phis)
+			foreach (var value in phi.Inputs.Values)
+				Connect(value, phi.Definition, block.LoopDepth);
+		}
+		if (edges.Count == 0) return;
+		void Connect(int input, int output, int depth)
+		{
+			int left = groupForValue[input], right = groupForValue[output];
+			if (left == right || groups[left].IsPair || groups[right].IsPair ||
+				!graph.CopyPreferences.Contains((Math.Min(input, output), Math.Max(input, output)))) return;
+			if (!edges.TryGetValue(left, out var l)) edges.Add(left, l = []);
+			if (!edges.TryGetValue(right, out var r)) edges.Add(right, r = []);
+			l.Add((right, depth));
+			r.Add((left, depth));
+		}
+		var changed = new HashSet<int>();
+		var pending = new Stack<int>();
+		// Each exchange must remove copies overall without adding weighted
+		// loop copies. Bound the number of visits to a connected graph.
+		for (int round = 0; round < 3; round++)
+		{
+			bool progress = false;
+			foreach (var (id, links) in edges)
+			{
+				if (groups[id].PrecoloredRegister != null) continue;
+				foreach (var (other, _) in links)
+				{
+					var a = allocated[id];
+					var b = allocated[other];
+					if (a == b || neighbors[id].Contains(other)) continue;
+					changed.Clear();
+					pending.Clear();
+					pending.Push(id);
+					if (!CanSwap(a, b) || changed.Contains(other)) continue;
+					int saving = 0, hotSaving = 0;
+					foreach (var here in changed)
+					{
+						if (!edges.TryGetValue(here, out var moves)) continue;
+						foreach (var (there, depth) in moves)
+						{
+							if (changed.Contains(there)) continue;
+							var peer = allocated[there];
+							if (peer != a && peer != b) continue;
+							int direction = allocated[here] == peer ? -1 : 1;
+							saving += direction;
+							hotSaving += direction * depth;
+						}
+					}
+					if (saving <= 0 || hotSaving < 0) continue;
+					foreach (var moved in changed) allocated[moved] = allocated[moved] == a ? b : a;
+					progress = true;
+				}
+			}
+			if (!progress) break;
+		}
+
+		bool CanSwap(M68kAllocatedLocation a, M68kAllocatedLocation b)
+		{
+			while (pending.TryPop(out int id))
+			{
+				if (!changed.Add(id)) continue;
+				var group = groups[id];
+				var destination = allocated[id] == a ? b : a;
+				if (group.PrecoloredRegister != null || group.IsPair || group.IsSpillTemporary ||
+					pairAliases[id].Count != 0 ||
+					!CandidateIsAvailable(group, destination.Register, group.ForbiddenRegisters))
+					return false;
+				foreach (var neighbor in neighbors[id])
+				{
+					if (allocated[neighbor].OccupiedRegisters.Contains(destination.Register))
+						pending.Push(neighbor);
+				}
+			}
+			return true;
 		}
 	}
 
@@ -2063,7 +2322,7 @@ internal static partial class M68kGraphColoringAllocator
 
 	private static Dictionary<int, AllocationGroup> BuildCoalescedGroups(
 		M68kMachineFunction function,
-		M68kInterferenceGraph graph)
+		M68kInterferenceGraph graph, Order order)
 	{
 		using var profile = M68kOptimizationProfiler.Measure("allocation.coalescing");
 		var groups = new Dictionary<int, AllocationGroup>();
@@ -2127,13 +2386,13 @@ internal static partial class M68kGraphColoringAllocator
 			.ToHashSet();
 		foreach (var (left, right) in graph.CopyPreferences
 			.OrderByDescending(pair => incomingPreferred.Contains(pair.Left) || incomingPreferred.Contains(pair.Right))
-			.ThenByDescending(pair =>
+			.ThenByDescending(pair => order is not (Order.Forward or Order.Backward) && (
 				function.Values[pair.Left].AllowedRegisters == M68kRegisterSet.Address ||
-				function.Values[pair.Right].AllowedRegisters == M68kRegisterSet.Address)
+				function.Values[pair.Right].AllowedRegisters == M68kRegisterSet.Address))
 			.ThenByDescending(pair => function.OptimizeRegisterCopies
 				? graph.CopyPreferenceWeight(pair.Left, pair.Right) : 0)
-			.ThenBy(static pair => pair.Left)
-			.ThenBy(static pair => pair.Right))
+			.ThenBy(pair => order == Order.Backward ? -pair.Left : pair.Left)
+			.ThenBy(pair => order == Order.Backward ? -pair.Right : pair.Right))
 		{
 			var leftId = groupForValue[left];
 			var rightId = groupForValue[right];
@@ -2143,6 +2402,10 @@ internal static partial class M68kGraphColoringAllocator
 			}
 			var leftGroup = groups[leftId];
 			var rightGroup = groups[rightId];
+			if (order == Order.Flexible && leftGroup.PrecoloredRegister == null && rightGroup.PrecoloredRegister == null &&
+				(leftGroup.AllowedRegisters == M68kRegisterSet.DataOrAddress && rightGroup.AllowedRegisters == M68kRegisterSet.Address ||
+				 rightGroup.AllowedRegisters == M68kRegisterSet.DataOrAddress && leftGroup.AllowedRegisters == M68kRegisterSet.Address))
+				continue;
 			if (!CanCoalesce(
 					function,
 					graph,

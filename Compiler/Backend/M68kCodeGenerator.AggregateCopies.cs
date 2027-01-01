@@ -48,6 +48,16 @@ internal sealed partial class M68kCodeGenerator
 				methodSummaries);
 			if (statistics.Changed) _aggregateReturnForwardingStatistics[identity] = statistics;
 		}
+		if (SupportsGeneratedCodeSizeProfile && _request.OutputFormat == M68kOutputFormat.KickstartRom)
+		{
+			// A folded implementation can also be called through its aliases.
+			// Leave its external return buffer untouched until the final copy.
+			_privateAggregateReturns.ExceptWith(_foldedMethodAliases.Keys);
+			_privateAggregateReturns.ExceptWith(_foldedMethodAliases.Values.Select(m => m.Identity));
+			var returns = M68kAggregateReturnForwarding.LocalReturnTargets(_module, functions, _privateAggregateReturns);
+			foreach (var (id, function) in functions)
+				if (!_bulkCopyProtectedMethods.Contains(id)) ForwardLocalInitializers(function, returns.Contains(id));
+		}
 		if (target is not null) LowerBulkCopies(functions, target);
 	}
 

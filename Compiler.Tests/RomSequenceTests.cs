@@ -6,9 +6,10 @@ namespace CopperSharp.Compiler.Tests;
 public sealed class RomSequenceTests
 {
     [Theory]
-    [InlineData(0)]
-    [InlineData(36000)]
-    public void SharedCodeUsesTheOriginalStackSlotsAndPreservesFlags(int distance)
+    [InlineData(0, false)]
+    [InlineData(36000, false)]
+    [InlineData(0, true)]
+    public void SharedCodeUsesTheOriginalStackSlotsAndPreservesFlags(int distance, bool keepInline)
     {
         const uint origin = 0x10000, stack = 0x80000;
         var a = new M68kAssembler { GeneratedCodeSizeOptions = new() { OutlineRomSequences = true } };
@@ -16,6 +17,7 @@ public sealed class RomSequenceTests
         for (int n = 0; n < 8; n++)
         {
             var name = $"entry{n}";
+            if (keepInline) a.RomBranchIslands.KeepInline.Add(name);
             a.Mark(name);
             a.EmitWord(0x224f); // SP to A1
             a.EmitWord(0x260f); // SP to D3
@@ -35,7 +37,8 @@ public sealed class RomSequenceTests
         a.RomBranchIslands.ReserveAfterMethod(a, true);
         a.MarkDataStart();
         var code = a.Link(origin, new Dictionary<string, uint>());
-        Assert.True(code.Bytes.Length < original);
+        if (keepInline) Assert.Equal(original, code.Bytes.Length);
+        else Assert.True(code.Bytes.Length < original);
         foreach (var (name, _) in ranges)
         {
             var bus = new TestBus(0x100000);

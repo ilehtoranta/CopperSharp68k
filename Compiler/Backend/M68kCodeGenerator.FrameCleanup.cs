@@ -10,6 +10,78 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kCodeGenerator
 {
+	// An access to the first slot needs no displacement. Move a frequently
+	// referenced home (including private spill storage) to the front, rotating
+	// whole slots only. All other slots keep their order and alignment.
+	private M68kAllocatedFunction PrioritizeFrameSlot(M68kAllocatedFunction allocated)
+	{
+		var f = allocated.Function;
+		var frame = allocated.Frame;
+		if (!SupportsGeneratedCodeSizeProfile ||
+			_request.CodeSizeOptimizations is not { OptimizeRomRegisterTransfers: true, SizeFirstCosts: true } ||
+			f.HasExceptionHandlers || f.HasDynamicStackAllocation || _emittingVolatileMethod ||
+			frame.GcHomeOffsets.Count != 0 || frame.RootOffsets.Count != 0 ||
+			frame.ActiveExceptionOffset != null ||
+			frame.FrameBytes < 8 || frame.FrameBytes > short.MaxValue ||
+			frame.LocalOffsets.Count + frame.SpillOffsets.Count + frame.ArgumentHomeOffsets.Count < 2)
+			return allocated;
+		var sizes = new Dictionary<int, int>();
+		foreach (var pair in frame.LocalOffsets)
+			if (!sizes.TryAdd(pair.Value, f.LocalHomes[pair.Key].Size)) return allocated;
+		foreach (var pair in frame.ArgumentHomeOffsets)
+			if (!sizes.TryAdd(pair.Value, f.ArgumentHomes[pair.Key].Size)) return allocated;
+		foreach (var spill in allocated.Spills.Slots.Values)
+		{
+			int slot = frame.SpillOffsets[spill.Index];
+			if (!sizes.TryAdd(slot, spill.Size) && sizes[slot] != spill.Size) return allocated;
+		}
+		int end = 0;
+		foreach (var pair in sizes.OrderBy(pair => pair.Key))
+		{
+			if (end > pair.Key || pair.Value <= 0) return allocated;
+			end = pair.Key + pair.Value;
+		}
+		// The parallel-copy temporary follows all ordinary homes and stays fixed.
+		int limit = frame.ParallelCopyTemporaryOffset ?? frame.FrameBytes;
+		if (end > limit) return allocated;
+
+		var cost = new Dictionary<int, (int Uses, int Hot)>();
+		foreach (var block in f.Blocks)
+		foreach (var op in block.Instructions)
+		{
+			int offset;
+			if (op.Operation is M68kMachineOperation.SpillLoad or M68kMachineOperation.SpillStore or
+				M68kMachineOperation.SpillClear)
+				offset = frame.SpillOffsets[op.SpillSlotIndex!.Value];
+			else if (op.ArgumentIndex is int index && op.Operation is M68kMachineOperation.LocalLoad or
+				M68kMachineOperation.LocalAddress or M68kMachineOperation.LocalStore)
+				offset = frame.LocalOffsets[index];
+			else if (op.ArgumentIndex is int argument && op.Operation is M68kMachineOperation.ArgumentLoad or
+				M68kMachineOperation.ArgumentAddress or M68kMachineOperation.ArgumentStore &&
+				frame.ArgumentHomeOffsets.TryGetValue(argument, out var saved))
+				offset = saved;
+			else continue;
+			var (uses, hot) = cost.GetValueOrDefault(offset);
+			cost[offset] = (uses + 1, hot + (1 << Math.Min(block.LoopDepth, 8)));
+		}
+		var current = cost.GetValueOrDefault(0);
+		int best = 0;
+		foreach (var (offset, score) in cost)
+			if (((offset | sizes[offset]) & 3) == 0 && score.Uses > current.Uses && score.Hot >= current.Hot)
+			{
+				best = offset;
+				current = score;
+			}
+		if (best == 0) return allocated;
+		int shift = sizes[best];
+		int Move(int offset) => offset == best ? 0 : offset < best ? offset + shift : offset;
+		return allocated with { Frame = frame with {
+			LocalOffsets = frame.LocalOffsets.ToDictionary(p => p.Key, p => Move(p.Value)),
+			ArgumentHomeOffsets = frame.ArgumentHomeOffsets.ToDictionary(p => p.Key, p => Move(p.Value)),
+			SpillOffsets = frame.SpillOffsets.ToDictionary(p => p.Key, p => Move(p.Value))
+		} };
+	}
+
 	// Repack only a frame made entirely of private locals. Allocation is
 	// complete, but no stack offsets or unwind records have been emitted.
 	private M68kAllocatedFunction SharePrivateFrameSlots(CilMethod method, M68kAllocatedFunction allocated)
@@ -144,9 +216,8 @@ internal sealed partial class M68kCodeGenerator
 			_allocatedFunctionAddressSwitches.Values.SelectMany(static plan =>
 				new[] { plan.Selector, plan.ValueRegister })
 				.Concat(allocated.ParallelCopies.ReferencedRegisters));
-		if (allocated.Function.SourceMethod?.PreserveScratchRegisters == true)
-			registers = registers.Concat(new[] { M68kRegister.D0, M68kRegister.D1,
-				M68kRegister.A0, M68kRegister.A1 }).Distinct().Order().ToArray();
+		if (allocated.Function.SourceMethod is { PreserveScratchRegisters: true } preservedMethod)
+			registers = registers.Concat(preservedMethod.PreservedScratchRegisters).Distinct().Order().ToArray();
 		return registers.Count == allocated.Frame.CalleeSavedRegisters.Count ? allocated : allocated with
 		{
 			Frame = allocated.Frame with { CalleeSavedRegisters = registers },

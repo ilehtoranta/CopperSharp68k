@@ -42,6 +42,17 @@ internal sealed class M68kRepeatedCallResultTestOptimizer
 
 	internal Statistics Run()
 	{
+		var bytes = Run(longResult: false);
+		if (_assembler.GeneratedCodeSizeOptions is not { OptimizeRomRegisterTransfers: true, SizeFirstCosts: true })
+			return bytes;
+		// Run after sharing low-byte tests. A shared exit may now test
+		// only the low byte, which is not sufficient for a wider result.
+		var longs = Run(longResult: true);
+		return new Statistics(bytes.Targets + longs.Targets, bytes.TestsRemoved + longs.TestsRemoved, bytes.TestsInserted);
+	}
+
+	private Statistics Run(bool longResult)
+	{
 		IReadOnlyList<M68kEmittedInstruction> instructions;
 		_assembler.BeginInstructionAnalysisRound();
 		try
@@ -71,6 +82,7 @@ internal sealed class M68kRepeatedCallResultTestOptimizer
 				_buffer.Labels.TryGetValue(address.Target, out var targetOffset))
 			{
 				entryOffsets.Add(targetOffset);
+				entryOffsets.Add(targetOffset + address.Addend);
 			}
 		}
 		foreach (var pcRelative in _buffer.PcRelative)
@@ -78,6 +90,8 @@ internal sealed class M68kRepeatedCallResultTestOptimizer
 			if (_buffer.Labels.TryGetValue(pcRelative.Target, out var targetOffset))
 				entryOffsets.Add(targetOffset);
 		}
+		bool compact = _assembler.GeneratedCodeSizeOptions is
+			{ OptimizeRomRegisterTransfers: true, SizeFirstCosts: true };
 		var testsByTarget = new Dictionary<int, List<int>>();
 		for (var index = 0; index + 1 < instructions.Count; index++)
 		{
@@ -89,7 +103,7 @@ internal sealed class M68kRepeatedCallResultTestOptimizer
 				call.TargetOffset is not { } targetOffset ||
 				!indexByOffset.ContainsKey(targetOffset) ||
 				call.Offset + call.Length != test.Offset ||
-				test.Opcode != 0x4A00 || // TST.B D0
+				test.Opcode != (longResult ? 0x4A80 : 0x4A00) ||
 				test.Length != 2 ||
 				entryOffsets.Contains(test.Offset))
 			{
@@ -113,7 +127,8 @@ internal sealed class M68kRepeatedCallResultTestOptimizer
 					targetOffset,
 					instructions,
 					indexByOffset,
-					out var returnOffsets))
+					compact, longResult,
+					out var returnOffsets) && (!longResult || returnOffsets.Count == 0))
 			{
 				candidates.Add(new Candidate(
 					targetOffset,
@@ -184,16 +199,19 @@ internal sealed class M68kRepeatedCallResultTestOptimizer
 		int targetOffset,
 		IReadOnlyList<M68kEmittedInstruction> instructions,
 		IReadOnlyDictionary<int, int> indexByOffset,
+		bool trackFlags,
+		bool longResult,
 		out IReadOnlySet<int> returnOffsets)
 	{
 		var returns = new HashSet<int>();
-		var visited = new HashSet<int>();
-		var pending = new Stack<int>();
-		pending.Push(targetOffset);
+		var visited = new HashSet<(int Offset, bool Match)>();
+		var pending = new Stack<(int Offset, bool Match)>();
+		bool hasReturn = false;
+		pending.Push((targetOffset, false));
 		while (pending.Count != 0)
 		{
-			var offset = pending.Pop();
-			if (!visited.Add(offset))
+			var (offset, match) = pending.Pop();
+			if (!visited.Add((offset, match)))
 				continue;
 			if (!indexByOffset.TryGetValue(offset, out var index))
 			{
@@ -214,10 +232,13 @@ internal sealed class M68kRepeatedCallResultTestOptimizer
 			}
 			if (instruction.Kind == M68kInstructionKind.Return)
 			{
-				returns.Add(instruction.Offset);
+				hasReturn = true;
+				if (!match) returns.Add(instruction.Offset);
 				continue;
 			}
 
+			if (trackFlags)
+				match = LeavesResultFlags(instruction, match, longResult);
 			var nextOffset = instruction.Offset + instruction.Length;
 			switch (instruction.Kind)
 			{
@@ -228,7 +249,7 @@ internal sealed class M68kRepeatedCallResultTestOptimizer
 						returnOffsets = returns;
 						return false;
 					}
-					pending.Push(unconditionalTarget);
+					pending.Push((unconditionalTarget, match));
 					break;
 
 				case M68kInstructionKind.ConditionalBranch:
@@ -239,17 +260,42 @@ internal sealed class M68kRepeatedCallResultTestOptimizer
 						returnOffsets = returns;
 						return false;
 					}
-					pending.Push(conditionalTarget);
-					pending.Push(nextOffset);
+					pending.Push((conditionalTarget, match));
+					pending.Push((nextOffset, match));
 					break;
 
 				default:
-					pending.Push(nextOffset);
+					pending.Push((nextOffset, match));
 					break;
 			}
 		}
 
 		returnOffsets = returns;
-		return returns.Count != 0;
+		return hasReturn;
+	}
+
+	// Logical results clear V/C and set N/Z just like a test of the
+	// destination. Arithmetic flags and partial writes cannot stand in for
+	// a long test. Keep the existing test if any path loses this fact.
+	private static bool LeavesResultFlags(M68kEmittedInstruction instruction, bool before, bool longResult)
+	{
+		if (instruction.Kind == M68kInstructionKind.Normal)
+		{
+			var op = instruction.Opcode;
+			// A sign-extended byte literal loaded in D0 works for either width.
+			if ((op & 0xFF00) == 0x7000) return true;
+			// Only source-to-D0 forms of move, and, or, and the unary
+			// logical operations on D0 guarantee the required flags.
+			if (longResult
+				? (op & 0xFFC0) is 0x2000 or 0xC080 or 0x8080 ||
+					op is 0x4A80 or 0x4280 or 0x4680 or 0x48C0 or 0x0280 or 0x0080 or 0x0A80
+				: (op & 0xFFC0) is 0x1000 or 0xC000 or 0x8000 ||
+					op is 0x4A00 or 0x4200 or 0x4600 or 0x0200 or 0x0000 or 0x0A00)
+				return true;
+		}
+		if (!before) return false;
+		var effects = M68kInstructionDataflow.GetEffects(instruction);
+		return !effects.IsBarrier && (effects.DefinesData & 1) == 0 &&
+			effects.WritesConditions == M68kConditionCodeSet.None;
 	}
 }

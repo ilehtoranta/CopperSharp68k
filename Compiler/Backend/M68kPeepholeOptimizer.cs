@@ -489,6 +489,15 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		return candidates.Count;
 	}
 
+	private bool RomCopyThroughMarkers(M68kEmittedInstruction load, M68kEmittedInstruction store) =>
+		_assembler.GeneratedCodeSizeOptions is { OptimizeRomRegisterTransfers: true, SizeFirstCosts: true } &&
+		load.IsDecoded && store.IsDecoded && load.Offset + load.Length == store.Offset &&
+		!HasInternalLabel(load) && !HasInternalLabel(store) &&
+		!HasAddressFixup(load) && !HasAddressFixup(store) &&
+		!_assembler.TryGetInstructionEffects(load.Offset, out _) &&
+		!_assembler.TryGetInstructionEffects(store.Offset, out _) &&
+		CanFoldAcrossUnreferencedIlLabels(load.Offset, store.Offset + store.Length);
+
 	private int ApplyMemoryCopyBatch(M68kInstructionDataflow dataflow)
 	{
 		var instructions = dataflow.Instructions;
@@ -510,7 +519,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				!IsWritableMemoryEffectiveAddress(
 					(((store.Opcode >> 6) & 7) << 3) |
 					((store.Opcode >> 9) & 7)) ||
-				HasLabelAt(store.Offset) ||
+				HasLabelAt(store.Offset) && !RomCopyThroughMarkers(load, store) ||
 				!dataflow.TryGetFacts(store.Offset, out var facts))
 			{
 				continue;
@@ -524,6 +533,8 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 
 		foreach (var candidate in candidates)
 		{
+			if (HasLabelAt(candidate.Store.Offset))
+				MoveLabelsToOffset(candidate.Store.Offset, candidate.Store.Offset + 2, candidate.Load.Offset);
 			_buffer.WriteWord(candidate.Load.Offset, (ushort)(
 				(candidate.Store.Opcode & 0xFFC0) |
 				(candidate.Load.Opcode & 0x003F)));
@@ -904,7 +915,11 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			if (!lea && ((reload.Opcode & 0xF1F0) != 0x2040 || reload.Length != 2) ||
 				!Plain(reload) || !flow.TryGetFacts(reload.Offset, out var facts)) continue;
 			int destination = reload.Opcode >> 9 & 7;
-			if (destination == 7 || (reload.Opcode & 15) == 15 || lea && (reload.Opcode & 7) == destination) continue;
+			// A frame address is reusable only along forward paths on which
+			// neither the base nor the stack depth changes.
+			bool frame = (reload.Opcode & 15) == 15;
+			if (destination == 7 || frame && _assembler.GeneratedCodeSizeOptions is not
+				{ OptimizeRomRegisterTransfers: true, SizeFirstCosts: true } || lea && (reload.Opcode & 7) == destination) continue;
 			int budget = 32;
 			if (!Available(i)) continue;
 			MoveLabelsToOffset(reload.Offset, reload.Offset + reload.Length, reload.Offset + reload.Length);
@@ -923,13 +938,19 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 					if (--budget < 0) return false;
 					if (p >= index)
 					{
-						if (index != i || !incoming.Any(n => n < i) ||
+						if (frame || index != i || !incoming.Any(n => n < i) ||
 							RisksLoopPadding(reload.Offset + reload.Length, reload.Length) ||
 							!PreservesLoopInputs(code, flow, i, p, facts.Effects.UsesData,
 								facts.Effects.UsesAddress | (1 << destination))) return false;
 						continue;
 					}
 					var op = code[p];
+					if (TryGetLocalRomCallEffects(op, out var call))
+					{
+						if (frame && call.StackDelta != 0 || (call.DefinesAddress & (facts.Effects.UsesAddress | (1 << destination))) != 0 ||
+							(call.DefinesData & facts.Effects.UsesData) != 0 || !Available(p)) return false;
+						continue;
+					}
 					if (!Plain(op)) return false;
 					if (op.Opcode == reload.Opcode && op.Length == reload.Length &&
 						(!lea || op.ExtensionWord == reload.ExtensionWord)) continue;
@@ -939,6 +960,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 					}
 					else if (op.Kind != M68kInstructionKind.Normal) return false;
 					if (!flow.TryGetFacts(op.Offset, out var prior) || prior.Effects.IsBarrier ||
+						frame && prior.Effects.StackDelta != 0 ||
 						(prior.Effects.DefinesAddress & (facts.Effects.UsesAddress | (1 << destination))) != 0 ||
 						(prior.Effects.DefinesData & facts.Effects.UsesData) != 0 || !Available(p)) return false;
 				}
@@ -2651,6 +2673,13 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		out int tailEnd)
 	{
 		tailEnd = 0;
+		// This layout expects a failure block followed by its own tail.
+		// A backward edge can point at an already shared epilogue in
+		// another method. Moving its labels would also retarget distant
+		// incoming branches and can put them out of displacement range.
+		if (tailOffset <= failureOffset ||
+			tailOffset >= NextOffsetAfter(lookup.MethodEndOffsets, failureOffset, int.MaxValue))
+			return false;
 		var candidateTailEnd = NextOffsetAfter(
 			lookup.MethodEndOffsets,
 			tailOffset,
@@ -4995,7 +5024,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 				!IsWritableMemoryEffectiveAddress(
 					(((store.Opcode >> 6) & 7) << 3) |
 					((store.Opcode >> 9) & 7)) ||
-				HasLabelAt(store.Offset) ||
+				HasLabelAt(store.Offset) && !RomCopyThroughMarkers(load, store) ||
 				!dataflow.TryGetFacts(store.Offset, out var facts))
 			{
 				continue;
@@ -5013,6 +5042,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 			// opcode word (and four MC68000 cycles). Indexed destinations are excluded
 			// above because their EA may consume the value just loaded into the
 			// temporary data register.
+			if (HasLabelAt(store.Offset)) MoveLabelsToOffset(store.Offset, store.Offset + 2, load.Offset);
 			_buffer.WriteWord(load.Offset, (ushort)(
 				(store.Opcode & 0xFFC0) | (load.Opcode & 0x003F)));
 			_buffer.RemoveBytes(store.Offset, 2);

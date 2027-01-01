@@ -592,6 +592,31 @@ internal static partial class M68kMachineOptimizer
 		M68kIntegerRangeAnalysis? ranges = null, M68kKnownBits? knownBits = null)
 	{
 		var constants = BuildConstantMap(function);
+		// Lowering an optional value-type property may leave both a return
+		// register copy and an ordinary local copy (stloc). Track zero and
+		// one for branch proofs only. These values survive every integer
+		// copy width, including a transparent pointer's four-byte carrier.
+		if (function.OptimizeCopyChains && !function.HasExceptionHandlers)
+		{
+			foreach (var block in function.Blocks)
+			foreach (var op in block.Instructions)
+			{
+				if (op is not { Operation: M68kMachineOperation.Copy, Uses: [var from],
+					Definitions: [var to], MemoryOffset: 0, MemorySize: 0, MayThrow: false,
+					IsSafepoint: false, TransportsManagedByrefOwner: false,
+					ManagedByrefProjection: M68kManagedByrefProjection.None } ||
+					op.MemoryEffect != M68kMachineMemoryEffect.None &&
+					(op.MemoryEffect != M68kMachineMemoryEffect.Write ||
+					 op.SourceInstruction?.OpCode is not { } code || (code != OpCodes.Stloc &&
+					 code != OpCodes.Stloc_S && code != OpCodes.Stloc_0 && code != OpCodes.Stloc_1 &&
+					 code != OpCodes.Stloc_2 && code != OpCodes.Stloc_3)) ||
+					!constants.TryGetValue(from, out var fact) || fact.Kind != M68kMachineConstantKind.Int32 ||
+					fact.Bits is not (0 or 1) || function.Values[to].IsGcReference ||
+					function.Values[to].Kind is not (CilStackValueKind.Int32 or CilStackValueKind.BooleanByte or
+						CilStackValueKind.ManagedPointer)) continue;
+				constants[to] = fact;
+			}
+		}
 		if (argumentConstants != null)
 		{
 			foreach (var op in function.Blocks.SelectMany(b => b.Instructions))
@@ -688,6 +713,166 @@ internal static partial class M68kMachineOptimizer
 		var removed = M68kControlFlowCleanup.RemoveUnreachableBlocks(function);
 		statistics.BlocksRemoved += removed;
 		return removed != 0;
+	}
+
+	// A fixed frame slot has a stable address, including across calls
+	// which write its contents. Reuse only the pointer, never the load.
+	// Stay within one block so no path or lifetime has to be inferred.
+	internal static void ReuseFrameAddresses(M68kMachineFunction function)
+	{
+		if (function.HasDynamicStackAllocation || function.HasExceptionHandlers || function.LocalHomes.Count == 0)
+			return;
+		var substitutions = new Dictionary<int, int>();
+		foreach (var block in function.Blocks)
+		{
+			var locations = new Dictionary<int, int>();
+			foreach (var i in block.Instructions)
+			{
+				if (i is not { Operation: M68kMachineOperation.LocalAddress, ArgumentIndex: int home,
+					Uses: [], Definitions: [var addr], MemoryOffset: 0, MemorySize: 0,
+					SourceInstruction: { OpCode: var op }, IsSafepoint: false, MayThrow: false } ||
+					(op != OpCodes.Ldloca && op != OpCodes.Ldloca_S) ||
+					!function.LocalHomes.TryGetValue(home, out var slot) || slot.HasGcReferences ||
+					function.Values[addr].PrecoloredRegister != null || !i.Clobbers.IsEmpty ||
+					i.ManagedByrefProjection != M68kManagedByrefProjection.None ||
+					i.ProducesConditionCodes || i.ConsumesConditionCodes || i.TransportsManagedByrefOwner)
+					continue;
+				if (locations.TryGetValue(home, out var first) && CanSubstitute(function, addr, first))
+					substitutions.Add(addr, first);
+				else locations[home] = addr;
+			}
+		}
+		ApplyValueReplacements(function, substitutions);
+	}
+
+	// Share ordinary byref field reads on paths without memory changes.
+	// Use a single predecessor so the producer always dominates the load.
+	// Calls, stores and volatile operations end the proof, including stores
+	// through a different ref which could designate the same struct.
+	internal static void ReuseFieldReads(M68kMachineFunction function)
+	{
+		if (function.HasDynamicStackAllocation || function.HasExceptionHandlers) return;
+		var aliases = new Dictionary<int, int>();
+		var substitutions = new Dictionary<int, int>();
+		var exits = new Dictionary<int, Dictionary<(int Base, CilMethodIdentity Body, int Field, int Offset, int Size), int>>();
+		foreach (var block in function.Blocks)
+		{
+			var available = block.Predecessors is [var p] && block.Id != function.EntryBlockId &&
+				exits.TryGetValue(p, out var from) ? new(from) :
+				new Dictionary<(int Base, CilMethodIdentity Body, int Field, int Offset, int Size), int>();
+			foreach (var op in block.Instructions)
+			{
+				if (op.LogicalCall != null || op.IsSafepoint || op.SourceInstruction?.IsVolatile == true ||
+					op.MemoryEffect is not (M68kMachineMemoryEffect.None or M68kMachineMemoryEffect.Read))
+				{
+					available.Clear();
+					continue;
+				}
+				if (op.TransportsManagedByrefOwner || op.ManagedByrefProjection != M68kManagedByrefProjection.None ||
+					op.ProducesConditionCodes || op.ConsumesConditionCodes || !op.Clobbers.IsEmpty ||
+					op.RequiresLiveCallerFrame || op.Uses is not [var owner] || op.Definitions is not [var result])
+					continue;
+				var source = function.Values[owner];
+				var value = function.Values[result];
+				if (op.Operation == M68kMachineOperation.Copy && !op.MayThrow && op.AllowCopyCoalescing &&
+					op.MemoryOffset == 0 && op.MemorySize == 0 &&
+					source.Kind == CilStackValueKind.ManagedPointer && value.Kind == source.Kind &&
+					value.Width == source.Width)
+				{
+					aliases[result] = Resolve(aliases, owner);
+					continue;
+				}
+				if (op.Operation != M68kMachineOperation.Load || op.MemoryEffect != M68kMachineMemoryEffect.Read ||
+					op.SourceInstruction is not { OpCode: var code, Operand: int field } ||
+					code != OpCodes.Ldfld || op.Origin == null || source.Kind != CilStackValueKind.ManagedPointer ||
+					value.PrecoloredRegister != null || value.IsGcReference ||
+					value.Kind is not (CilStackValueKind.Int32 or CilStackValueKind.BooleanByte)) continue;
+				var key = (Resolve(aliases, owner), op.Origin.SourceMethodIdentity, field, op.MemoryOffset, op.MemorySize);
+				if (available.TryGetValue(key, out int seen) && CanSubstitute(function, result, seen))
+					substitutions.Add(result, seen);
+				else available[key] = result;
+			}
+			if (available.Count != 0) exits.Add(block.Id, available);
+		}
+		ApplyValueReplacements(function, substitutions);
+	}
+
+	private static void ApplyValueReplacements(M68kMachineFunction function, Dictionary<int, int> substitutions)
+	{
+		if (substitutions.Count == 0) return;
+		ApplySubstitutions(function, substitutions);
+		foreach (var block in function.Blocks)
+			block.Instructions.RemoveAll(i => i.Definitions is [var d] && substitutions.ContainsKey(d));
+		RemoveUnreferencedValues(function);
+		M68kMachineIrVerifier.Verify(function);
+	}
+
+	// The allocation pass no longer needs a temporary for an identical
+	// scalar value consumed by unary operations. Keep separate locations
+	// at joins, for multi-input operations and for address staging.
+	internal static void ForwardCopies(M68kMachineFunction function)
+	{
+		if (function.HasDynamicStackAllocation || function.HasExceptionHandlers) return;
+		var substitutions = new Dictionary<int, int>();
+		var keep = new HashSet<int>();
+		foreach (var block in function.Blocks)
+		{
+			foreach (var phi in block.Phis) keep.UnionWith(phi.Inputs.Values);
+			foreach (var op in block.Instructions)
+				if (op.Uses.Length > 1 || op.MemoryEffect != M68kMachineMemoryEffect.None) keep.UnionWith(op.Uses);
+		}
+		foreach (var block in function.Blocks)
+		foreach (var op in block.Instructions)
+		{
+			if (op is not { Operation: M68kMachineOperation.Copy, AllowCopyCoalescing: true,
+				MemoryEffect: M68kMachineMemoryEffect.None, Uses: [var from], Definitions: [var dest],
+				MemoryOffset: 0, MemorySize: 0, MayThrow: false, IsSafepoint: false,
+				TransportsManagedByrefOwner: false, ManagedByrefProjection: M68kManagedByrefProjection.None } ||
+				keep.Contains(dest) || op.ProducesConditionCodes || op.ConsumesConditionCodes ||
+				!op.Clobbers.IsEmpty || function.Values[dest].PrecoloredRegister != null ||
+				function.Values[dest].IsGcReference || !CanSubstitute(function, dest, from)) continue;
+			substitutions.Add(dest, Resolve(substitutions, from));
+		}
+		ApplyValueReplacements(function, substitutions);
+	}
+
+	// A lowering copy can hide both constant operands from the earlier
+	// arithmetic pass. Follow only long integer values and keep every
+	// original staging constraint on the remaining uses.
+	internal static void FoldStagedConstants(M68kMachineFunction function)
+	{
+		if (function.HasDynamicStackAllocation || function.HasExceptionHandlers) return;
+		var constants = BuildConstantMap(function);
+		if (constants.Count == 0) return;
+		var changed = false;
+		foreach (var block in function.Blocks)
+		for (int index = 0; index < block.Instructions.Count; index++)
+		{
+			var op = block.Instructions[index];
+			if (op.Definitions is not [var to] || op.MemoryEffect != M68kMachineMemoryEffect.None ||
+				op.ProducesConditionCodes || op.ConsumesConditionCodes || op.MayThrow || op.IsSafepoint ||
+				op.TransportsManagedByrefOwner || op.ManagedByrefProjection != M68kManagedByrefProjection.None ||
+				function.Values[to].Width != M68kMachineValueWidth.Long || function.Values[to].IsGcReference) continue;
+			if (op is { Operation: M68kMachineOperation.Copy, Uses: [var from], MemoryOffset: 0, MemorySize: 0 } &&
+				function.Values[from].Width == M68kMachineValueWidth.Long &&
+				constants.TryGetValue(from, out var value) && value.Kind == M68kMachineConstantKind.Int32)
+			{
+				constants[to] = value;
+				continue;
+			}
+			if (op.Operation is not (M68kMachineOperation.Multiply or M68kMachineOperation.Add or M68kMachineOperation.Subtract) ||
+				op.Uses is not [var left, var right] || op.Immediate != null ||
+				!constants.TryGetValue(left, out var a) || !constants.TryGetValue(right, out var b) ||
+				a.Kind != M68kMachineConstantKind.Int32 || b.Kind != a.Kind ||
+				!TryEvaluate(function, op, constants, out var folded)) continue;
+			block.Instructions[index] = AsConstant(op, folded);
+			constants[to] = folded;
+			changed = true;
+		}
+		if (!changed) return;
+		RemoveDeadInstructions(function, new MutableStatistics());
+		RemoveUnreferencedValues(function);
+		M68kMachineIrVerifier.Verify(function);
 	}
 
 	private static bool EliminateCommonExpressions(
@@ -1653,7 +1838,7 @@ internal static partial class M68kMachineOptimizer
 		}
 	}
 
-	private static void RemoveUnreferencedValues(M68kMachineFunction function)
+	internal static void RemoveUnreferencedValues(M68kMachineFunction function)
 	{
 		var referenced = function.Blocks.SelectMany(block =>
 			block.Instructions.SelectMany(static instruction =>

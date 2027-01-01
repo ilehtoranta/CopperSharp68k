@@ -197,6 +197,32 @@ public sealed class M68kRegisterAllocationTests
 	}
 
 	[Fact]
+	public void CompactBlockLayoutKeepsShortTargetsBesideDispatch()
+	{
+		var function = new M68kMachineFunction("compact-switch", 0);
+		var entry = AddBlock(function, 0, 0);
+		var large = AddBlock(function, 1, 10);
+		var next = AddBlock(function, 2, 20);
+		var left = AddBlock(function, 3, 30);
+		var right = AddBlock(function, 4, 40);
+		entry.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Switch, 0));
+		Connect(entry, large);
+		Connect(entry, left);
+		Connect(entry, right);
+		Connect(large, next);
+		for (int i = 0; i < 80; i++)
+			large.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Constant, 10));
+		Assert.Equal(large.Id, CreateIdentityLayout(function).BlockIds[1]);
+
+		function.OptimizeCopyChains = true;
+		var order = CreateIdentityLayout(function).BlockIds;
+		Assert.Equal(entry.Id, order[0]);
+		Assert.Equal(large.Id, order[^2]);
+		Assert.Equal(next.Id, order[^1]);
+		Assert.Equal(order, CreateIdentityLayout(function).BlockIds);
+	}
+
+	[Fact]
 	public void BlockLayoutUsesOriginalFalseSuccessorAsDiamondFallthrough()
 	{
 		var function = new M68kMachineFunction("layout-diamond", 0);
@@ -1543,6 +1569,42 @@ public sealed class M68kRegisterAllocationTests
 		Assert.InRange(allocated.Statistics.AllocationIterations, 2, 8);
 		Assert.NotEmpty(allocated.Spills.Slots);
 		Assert.NotEmpty(M68kIncomingArgumentSpills.FindScalarSpills(allocated.Function));
+	}
+
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void PrologueSpillHasNoRegisterUntilAnExplicitReload(bool clobber)
+	{
+		var function = new M68kMachineFunction("incoming-stack-address", 0) { OptimizeCopyChains = true };
+		var block = AddBlock(function, 0, 0);
+		int Pointer() => function.CreateValue(CilStackValueKind.ManagedPointer, M68kMachineValueWidth.Long,
+			M68kRegisterSet.Address, isSpillTemporary: true).Id;
+		int input = Pointer(), first = Pointer(), second = Pointer();
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Argument, 0,
+			definitions: [input], argumentIndex: 6));
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.SpillStore, 0,
+			uses: [input], memoryEffect: M68kMachineMemoryEffect.Write, spillSlotIndex: 1));
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.SpillLoad, 1,
+			definitions: [first], memoryEffect: M68kMachineMemoryEffect.Read, spillSlotIndex: 1));
+		if (clobber)
+			block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Call, 2,
+				clobbers: M68kRegisterSet.From(M68kRegister.A1)));
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.SpillLoad, 3,
+			definitions: [second], memoryEffect: M68kMachineMemoryEffect.Read, spillSlotIndex: 1));
+		block.Instructions.Add(function.CreateInstruction(M68kMachineOperation.Return, 4, uses: [second]));
+		var allocation = new M68kAllocationResult(new Dictionary<int, M68kAllocatedLocation>
+		{
+			[input] = new(M68kRegister.A0, false), [first] = new(M68kRegister.A1, false),
+			[second] = new(M68kRegister.A2, false)
+		}, new HashSet<int>());
+
+		Assert.Equal(!clobber, M68kRegisterAllocatorPipeline.ReuseSpillValues(function, allocation));
+		Assert.Single(M68kIncomingArgumentSpills.FindScalarSpills(function));
+		Assert.Equal(M68kMachineOperation.SpillLoad, block.Instructions[2].Operation);
+		Assert.Equal(clobber ? M68kMachineOperation.SpillLoad : M68kMachineOperation.Copy,
+			block.Instructions[^2].Operation);
+		if (!clobber) Assert.Equal(first, Assert.Single(block.Instructions[^2].Uses));
 	}
 
 	[Fact]

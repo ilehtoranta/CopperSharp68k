@@ -68,6 +68,7 @@ internal readonly record struct M68kInstructionEffects(
 {
 	internal IReadOnlyList<string>? IndirectBranchTargets { get; init; }
 	internal bool IsRegisterTailCall { get; init; }
+	internal bool LocalRomCallEffects { get; init; }
 }
 
 internal readonly record struct M68kInstructionDataflowFacts(
@@ -1463,6 +1464,7 @@ internal sealed class M68kInstructionDataflow
 			// This size is consumed for A7 postincrement/predecrement. Byte
 			// accesses advance the stack by two bytes on every supported CPU.
 			0x0000 when (opcode & 0xF100) == 0x0100 || (opcode & 0xFF00) == 0x0800 => 2,
+			0x0000 => (opcode & 0xC0) == 0x80 ? 4 : 2,
 			0x5000 when (opcode & 0xC0) != 0xC0 => (opcode & 0xC0) == 0x80 ? 4 : 2,
 			0x9000 or 0xB000 or 0xD000 when (opcode & 0xC0) == 0xC0 => (opcode & 0x100) == 0 ? 2 : 4,
 			0x8000 or 0x9000 or 0xB000 or 0xC000 or 0xD000 => (opcode & 0xC0) == 0x80 ? 4 : 2,

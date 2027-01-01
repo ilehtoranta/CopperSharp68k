@@ -366,11 +366,28 @@ public sealed class M68kImportAttribute : Attribute
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
 public sealed class M68kInternalRegisterAbiAttribute : Attribute { }
 
+/// <summary>Declares a native function pointer returning an integer in D0
+/// and an address in the selected address register. The C# body returns
+/// the integer in the high half of a UInt64 and the address in the low half.
+/// The native caller sees integer condition codes for D0. The entry may be
+/// published by address only, since a managed caller would expect the
+/// ordinary callee-save contract.</summary>
+[AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
+public sealed class M68kAddressResultEntryAttribute(M68kRegister register) : Attribute
+{
+	public M68kRegister Register { get; } = register;
+}
+
 /// <summary>Also preserves D0, D1, A0 and A1 on a static void internal-register-ABI
 /// body. Together with the usual callee-saved registers, this permits callable
 /// routines whose public ABI preserves every integer register.</summary>
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
 public sealed class M68kPreserveScratchRegistersAttribute : Attribute { }
+
+/// <summary>Preserves the incoming D1 in a register-ABI routine with a
+/// scalar result in D0. Address registers A0 and A1 remain volatile.</summary>
+[AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
+public sealed class M68kPreserveD1Attribute : Attribute { }
 
 /// <summary>Maps a parameter or return value to a physical 68k register.</summary>
 [AttributeUsage(AttributeTargets.Parameter | AttributeTargets.ReturnValue, AllowMultiple = false)]
@@ -737,6 +754,11 @@ public sealed record M68kCodeSizeOptions
 	/// <summary>Keep an explicit test after a register rotate when its overflow flag is observed.
 	/// This can preserve the polling phase of cycle-sensitive native code.</summary>
 	public bool PreserveRotateOverflowTests { get; init; }
+
+	/// <summary>Retain explicit result and bit-zero tests and single-instruction
+	/// literal loads when changing the phase of a hardware poll can cost a bus slot.
+	/// Measure the resulting timing on each target CPU.</summary>
+	public bool PreservePollingPhase { get; init; }
 	/// <summary>Remove implicit private initialization superseded before observation.</summary>
 	public bool EliminateRedundantInitialization { get; init; }
 	/// <summary>Prefer fewer bytes even when clear loops execute more instructions.</summary>
@@ -902,6 +924,16 @@ public sealed record M68kCompilationRequest
 	/// by <c>APTR.ExportAddress</c> in this compilation.
 	/// </summary>
 	public IReadOnlyList<string>? IncludedExportNames { get; init; }
+
+	/// <summary>
+	/// Additional roots from explicitly supplied <see cref="ManagedAssemblyPaths"/>.
+	/// Each key is a simple assembly name, and its values select exports from that
+	/// assembly only. The primary allowlist is unchanged. Names must be unique
+	/// across the complete image.
+	/// </summary>
+	public IReadOnlyDictionary<string, IReadOnlyList<string>> ManagedExportNames { get; init; }
+		= new Dictionary<string, IReadOnlyList<string>>();
+
 
 	public M68kCpuTarget Cpu { get; init; } = M68kCpuTarget.M68000;
 

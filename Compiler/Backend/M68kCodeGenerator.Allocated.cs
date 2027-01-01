@@ -142,8 +142,10 @@ internal sealed partial class M68kCodeGenerator
 			(i.MemoryEffect & M68kMachineMemoryEffect.Volatile) != 0);
 		if (_emittingVolatileMethod)
 			_assembler.VolatileMethodLabels.Add(MethodLabel(method));
+		allocated = PrioritizeFrameSlot(allocated);
 		_emittingAllocatedFunction = allocated;
 		_allocatedSuppressedInstructions.Clear();
+		_selectedVectorCalls.Clear();
 		_allocatedBitBranchDeadValues.Clear();
 		_allocatedFoldedCopyConstants.Clear();
 		_allocatedFoldedCopyAddresses.Clear();
@@ -205,6 +207,8 @@ internal sealed partial class M68kCodeGenerator
 		}
 		var frameArguments = PrepareFrameArguments(method, abi, ref allocated);
 		if (frameArguments == 0) allocated = ReuseFrameBase(method, allocated);
+		if (frameArguments == 0) allocated = ReuseIncomingScalarSpills(abi, allocated);
+		PrepareDirectFrameOperands(allocated);
 		_emittingAllocatedFunction = allocated;
 		// Finalize preservation before recording either unwind layouts or
 		// incoming stack displacements. No already-emitted frame is resized.
@@ -346,6 +350,7 @@ internal sealed partial class M68kCodeGenerator
 				// a preceding branch really prevents fallthrough.
 				_isolatedCatchReturns.Add((AllocatedBlockLabel(method, block.Id), end, afterReturn));
 			}
+			int cursorEnd = -1;
 			for (int pos = 0; pos < block.Instructions.Count; pos++)
 			{
 				var instruction = block.Instructions[pos];
@@ -387,6 +392,7 @@ internal sealed partial class M68kCodeGenerator
 						instruction);
 					continue;
 				}
+				if (pos <= cursorEnd || TryEmitCursorCopy(method, allocated, block, pos, out cursorEnd)) continue;
 				_emittingMachineInstruction = instruction;
 				_allocatedFrameAddressesEmitted.Clear();
 				_allocatedStaticAddressEmitted = null;
@@ -397,6 +403,7 @@ internal sealed partial class M68kCodeGenerator
 					abi,
 					allocated,
 					block,
+					pos,
 					instruction,
 					savedBytes,
 					nextBlockId);
@@ -613,7 +620,11 @@ internal sealed partial class M68kCodeGenerator
 					}
 					else EmitAllocatedFrameStore(scalarSource, width, destinationFrame);
 				}
-				else EmitAllocatedIncomingStackToFrame(checked(savedBytes + 4 + source.StackOffset + 4 - (int)width), destinationFrame, width);
+				else
+				{
+					int input = checked(savedBytes + 4 + source.StackOffset + 4 - (int)width);
+					if (input != destinationFrame) EmitAllocatedIncomingStackToFrame(input, destinationFrame, width);
+				}
 				_allocatedSuppressedInstructions.Add(argument.Id);
 				if (scalarSpill.Copy is { } scalarCopy) _allocatedSuppressedInstructions.Add(scalarCopy.Id);
 				_allocatedSuppressedInstructions.Add(scalarSpill.Store.Id);
@@ -1792,6 +1803,7 @@ internal sealed partial class M68kCodeGenerator
 		InternalCallAbi abi,
 		M68kAllocatedFunction allocated,
 		M68kMachineBlock block,
+		int position,
 		M68kMachineInstruction instruction,
 		int savedBytes,
 		int? nextBlockId)
@@ -1818,7 +1830,7 @@ internal sealed partial class M68kCodeGenerator
 				method,
 				foldedConstant,
 				Location(instruction.Definitions[0]),
-				PreferCompactEncoding(allocated, block) &&
+				PreferCompactConstant(allocated, block, position, foldedConstant) &&
 				!instruction.ProducesConditionCodes && !instruction.ConsumesConditionCodes);
 			EmitAllocatedDefinitionNormalization(
 				allocated,
@@ -1954,19 +1966,21 @@ internal sealed partial class M68kCodeGenerator
 					{
 						var address = Location(instruction.Uses[0]).Register;
 						var destination = Location(instruction.Definitions[0]);
-						EmitAllocatedManagedAddressCheck(allocated, instruction.Uses[0], address);
+						short offset = checked((short)instruction.MemoryOffset);
+						if (!TryDirectFrameOperand(allocated, instruction, ref address, ref offset))
+							EmitAllocatedManagedAddressCheck(allocated, instruction.Uses[0], address);
 						if (destination.IsPair)
 						{
 							EmitAllocatedBaseLoad(
 								address,
 								destination.Register,
 								M68kMachineValueWidth.Long,
-								checked((short)instruction.MemoryOffset));
+								offset);
 							EmitAllocatedBaseLoad(
 								address,
 								(M68kRegister)((int)destination.Register + 1),
 								M68kMachineValueWidth.Long,
-								checked((short)(instruction.MemoryOffset + 4)));
+								checked((short)(offset + 4)));
 						}
 						else
 						{
@@ -1978,7 +1992,7 @@ internal sealed partial class M68kCodeGenerator
 										instruction.Definitions[0]].Width
 									: AllocatedIndirectWidth(
 										instruction.SourceInstruction.OpCode),
-								checked((short)instruction.MemoryOffset));
+								offset);
 							EmitAllocatedDefinitionNormalization(
 								allocated,
 								instruction,
@@ -2007,23 +2021,25 @@ internal sealed partial class M68kCodeGenerator
 				{
 					var address = Location(instruction.Uses[0]).Register;
 					var source = Location(instruction.Uses[1]);
-					EmitAllocatedManagedAddressCheck(allocated, instruction.Uses[0], address);
-						EmitAllocatedBaseStore(
-							source.Register,
-							address,
-							source.IsPair
-								? M68kMachineValueWidth.Long
-								: instruction.SourceInstruction.OpCode == OpCodes.Stobj
-									? allocated.Function.Values[instruction.Uses[1]].Width
-									: AllocatedIndirectWidth(instruction.SourceInstruction.OpCode),
-						checked((short)instruction.MemoryOffset));
+					short offset = checked((short)instruction.MemoryOffset);
+					if (!TryDirectFrameOperand(allocated, instruction, ref address, ref offset))
+						EmitAllocatedManagedAddressCheck(allocated, instruction.Uses[0], address);
+					EmitAllocatedBaseStore(
+						source.Register,
+						address,
+						source.IsPair
+							? M68kMachineValueWidth.Long
+							: instruction.SourceInstruction.OpCode == OpCodes.Stobj
+								? allocated.Function.Values[instruction.Uses[1]].Width
+								: AllocatedIndirectWidth(instruction.SourceInstruction.OpCode),
+						offset);
 					if (source.IsPair)
 					{
 						EmitAllocatedBaseStore(
 							(M68kRegister)((int)source.Register + 1),
 							address,
 							M68kMachineValueWidth.Long,
-							checked((short)(instruction.MemoryOffset + 4)));
+							checked((short)(offset + 4)));
 					}
 				}
 				else
@@ -2244,6 +2260,7 @@ internal sealed partial class M68kCodeGenerator
 				return;
 
 			case M68kMachineOperation.PlatformBaseLoad:
+				if (SelectRomVector(method, block, position, Location(instruction.Definitions[0]).Register)) return;
 				EmitAllocatedPlatformBaseLoad(
 					method,
 					instruction,
@@ -2273,7 +2290,7 @@ internal sealed partial class M68kCodeGenerator
 					method,
 					instruction,
 					Location(instruction.Definitions[0]),
-					PreferCompactEncoding(allocated, block));
+					PreferCompactConstant(allocated, block, position, instruction));
 				return;
 
 			case M68kMachineOperation.Address:
@@ -3263,7 +3280,8 @@ internal sealed partial class M68kCodeGenerator
 			? (short)0
 			: FieldDisplacement(field);
 		displacement = checked((short)(displacement + instruction.MemoryOffset));
-		if (!_module.IsTransparentScalarField(field))
+		if (!TryDirectFrameOperand(allocated, instruction, ref objectRegister, ref displacement) &&
+			!_module.IsTransparentScalarField(field))
 		{
 			EmitAllocatedManagedAddressCheck(allocated, instruction.Uses[0], objectRegister);
 		}
@@ -3297,6 +3315,38 @@ internal sealed partial class M68kCodeGenerator
 			// even when the containing managed layout reserves a four-byte slot.
 			EmitAllocatedNormalize(destination.Register,
 				CilStackAnalyzer.StackKindForType(field.Type));
+		}
+	}
+
+	// Field snapshots are eligible for the same cursor copy as indirect
+	// copies. Plan after scalar projections, but reserve both cursors before
+	// allocation so a live address can never be advanced in place.
+	private void SelectFieldCopies(CilMethod method, M68kMachineFunction function)
+	{
+		if (!function.CompactIndirectAggregateCopies || function.HasExceptionHandlers ||
+			function.HasDynamicStackAllocation || _request.OutputFormat != M68kOutputFormat.KickstartRom ||
+			function.ReservedRegisters.Contains(M68kRegister.A0) ||
+			function.ReservedRegisters.Contains(M68kRegister.A1) ||
+			HasNativeReturnConditionCodes(method)) return;
+		foreach (var block in function.Blocks)
+		for (int pos = 0; pos < block.Instructions.Count; pos++)
+		{
+			var op = block.Instructions[pos];
+			if (op.Operation is not (M68kMachineOperation.AggregateFieldLoad or M68kMachineOperation.Store) ||
+				op.Operation == M68kMachineOperation.Store && op.SourceInstruction?.OpCode != OpCodes.Stfld ||
+				op.MemorySize != 0 || op.MemoryOffset != 0 || op.SourceInstruction?.IsVolatile == true ||
+				(op.MemoryEffect & M68kMachineMemoryEffect.Volatile) != 0 ||
+				op.ProducesConditionCodes || op.ConsumesConditionCodes || op.TransportsManagedByrefOwner ||
+				op.IsSafepoint || op.LogicalCall != null) continue;
+			var field = ResolveAllocatedField(method, op);
+			if (field.IsStatic || field.ExternalOffset != null ||
+				!_module.TryGetReferenceFreeStructLayout(field.Type, field.ModuleName, out var layout) ||
+				!layout.UsesAggregateTransport || layout.FieldAlignment < 2 ||
+				layout.Size is < 16 or > 16 * 65_536) continue;
+			block.Instructions[pos] = op with {
+				CursorFieldCopy = true,
+				Clobbers = op.Clobbers.Add(M68kRegister.A0).Add(M68kRegister.A1).Add(M68kRegister.D0)
+			};
 		}
 	}
 
@@ -3338,23 +3388,36 @@ internal sealed partial class M68kCodeGenerator
 			fieldBase = allocated.Allocation.Registers[
 				instruction.Uses[0]].Register;
 			fieldDisplacement = FieldDisplacement(field);
-			EmitAllocatedManagedAddressCheck(allocated, instruction.Uses[0], fieldBase);
+			if (!TryDirectFrameOperand(allocated, instruction, ref fieldBase, ref fieldDisplacement))
+				EmitAllocatedManagedAddressCheck(allocated, instruction.Uses[0], fieldBase);
 		}
 
 		var destination = AllocatedFrameOffset(
 			allocated,
 			allocated.Frame.LocalOffsets[instruction.ArgumentIndex!.Value]);
-		foreach (var (offset, width) in AggregateTransfers(layout))
+		if (instruction.CursorFieldCopy)
 		{
-			EmitAllocatedBaseLoad(
-				fieldBase,
-				M68kRegister.D0,
-				width,
-				checked((short)(fieldDisplacement + offset)));
-			EmitAllocatedFrameStore(
-				M68kRegister.D0,
-				width,
-				checked(destination + offset));
+			var sourceCursor = fieldBase == M68kRegister.A1 ? M68kRegister.A1 : M68kRegister.A0;
+			var targetCursor = sourceCursor == M68kRegister.A0 ? M68kRegister.A1 : M68kRegister.A0;
+			EmitAllocatedBaseAddress(fieldBase, sourceCursor, fieldDisplacement);
+			EmitAllocatedFrameAddress(targetCursor, destination, trackNonNull: false);
+			EmitAllocatedCompactIndirectCopy(sourceCursor, targetCursor, layout.Size,
+				straightLine: layout.Size < 64 && (layout.Size & 3) == 0);
+		}
+		else
+		{
+			foreach (var (offset, width) in AggregateTransfers(layout))
+			{
+				EmitAllocatedBaseLoad(
+					fieldBase,
+					M68kRegister.D0,
+					width,
+					checked((short)(fieldDisplacement + offset)));
+				EmitAllocatedFrameStore(
+					M68kRegister.D0,
+					width,
+					checked(destination + offset));
+			}
 		}
 		if (instruction.Definitions.Length == 1)
 		{
@@ -4433,7 +4496,140 @@ internal sealed partial class M68kCodeGenerator
 		}
 	}
 
-	private void EmitAllocatedCompactIndirectCopy(M68kRegister source, M68kRegister destination, int size)
+	// A straight run of C# longword transfers can use the existing aggregate
+	// copy selector. It preserves the individual reads and writes in order
+	// even for overlapping pointers and does not issue a speculative read.
+	private bool TryEmitCursorCopy(CilMethod method, M68kAllocatedFunction allocated,
+		M68kMachineBlock block, int start, out int end)
+	{
+		end = -1;
+		var ops = block.Instructions;
+		if (ops.Count - start < 18 || ops[start].Operation != M68kMachineOperation.Copy ||
+			!allocated.Function.OptimizeCopyChains || HasNativeReturnConditionCodes(method) ||
+			_request.OutputFormat != M68kOutputFormat.KickstartRom ||
+			_request.CodeSizeOptimizations is not { CompactGuestMemory: true, SizeFirstCosts: true } ||
+			_request.ExceptionMode != M68kExceptionMode.Yolo || _usesExceptionRuntime ||
+			_memoryManagement != M68kMemoryManagement.None || allocated.Function.HasDynamicStackAllocation ||
+			allocated.Function.HasExceptionHandlers || _emittingVolatileMethod ||
+			_allocatedOutgoingStackBytes != 0 || method.PreserveScratchRegisters ||
+			method.InternalRegisterAbi != null || _conditionalSave != null ||
+			allocated.Function.ReservedRegisters.Contains(M68kRegister.A0) ||
+			allocated.Function.ReservedRegisters.Contains(M68kRegister.A1)) return false;
+
+		var registers = allocated.Allocation.Registers;
+		var aliases = new Dictionary<int, int>();
+		int reader = -1, writer = -1, from = 0, to = 0, count = 0, pending = -1, last = -1;
+		for (int pos = start; pos < ops.Count; pos++)
+		{
+			var op = ops[pos];
+			if (op.ProducesConditionCodes || op.ConsumesConditionCodes || op.TransportsManagedByrefOwner ||
+				op.ManagedByrefProjection != M68kManagedByrefProjection.None ||
+				_allocatedSuppressedInstructions.Contains(op.Id) || op.RequiresLiveCallerFrame ||
+				op.SourceInstruction?.IsVolatile == true || op.SpillSlotIndex.HasValue ||
+				op.ConstantValue != null || _allocatedImmediateStores.ContainsKey(op.Id) ||
+				_allocatedAbsoluteImmediateStores.ContainsKey(op.Id) || _allocatedDiscardedReads.ContainsKey(op.Id) ||
+				op.MemoryOffset != 0 || op.MemorySize != 0 || op.HasExplicitPlatformBase ||
+				_allocatedFoldedCopyConstants.ContainsKey(op.Id) || _allocatedFoldedCopyAddresses.ContainsKey(op.Id))
+				break;
+			if (op is { Operation: M68kMachineOperation.Copy, Uses: [var input], Definitions: [var copy],
+				AllowCopyCoalescing: true, MayThrow: false, IsSafepoint: false,
+				MemoryEffect: M68kMachineMemoryEffect.None, LogicalCall: null } && op.Clobbers.IsEmpty &&
+				LongValue(input) && LongValue(copy))
+			{
+				aliases[copy] = Origin(input);
+				continue;
+			}
+			if (op.Uses.Length == 0) break;
+			var reading = pending < 0;
+			if (reading ? op.Uses.Length != 1 || op.Definitions.Length != 1 || !LongValue(op.Definitions[0]) :
+				op.Uses.Length != 2 || !op.Definitions.IsEmpty || Origin(op.Uses[1]) != pending)
+				break;
+			int address = Origin(op.Uses[0]), offset;
+			if (!LongValue(address) || address == pending) break;
+			if (op.Operation == M68kMachineOperation.Call && op.SourceInstruction?.OpCode == OpCodes.Call &&
+				op.Immediate is int disp && ResolveAllocatedMachineMethod(method, op).ImportName ==
+					(reading ? "intrinsic:aptr-read-uint32" : "intrinsic:aptr-write-uint32"))
+				offset = disp;
+			else if (op.Operation == (reading ? M68kMachineOperation.Load : M68kMachineOperation.Store) &&
+				op.SourceInstruction?.OpCode == (reading ? OpCodes.Ldfld : OpCodes.Stfld))
+			{
+				if (RequiresManagedAddressCheck(allocated.Function.Values[op.Uses[0]]) &&
+					!_allocatedKnownNonNullValues.Contains(address)) break;
+				var field = ResolveAllocatedField(method, op);
+				if (field.IsStatic || field.Type.Size != 4 ||
+					InstanceFieldAccessWidth(field, 0) != M68kMachineValueWidth.Long ||
+					_module.TryGetReferenceFreeStructLayout(field.Type, field.ModuleName, out var layout) &&
+						layout.UsesAggregateTransport) break;
+				ValidateType(field.Type, method, "field", admitsSpanField: _module.IsNumericBufferSpanField(field));
+				offset = _module.IsTransparentScalarField(field) ? 0 : FieldDisplacement(field);
+			}
+			else break;
+			if (offset is < short.MinValue or > short.MaxValue) break;
+			if (reading)
+			{
+				if (count == 0) { reader = address; from = offset; }
+				if (address != reader || offset != from + count * 4) break;
+				pending = op.Definitions[0];
+			}
+			else
+			{
+				if (count == 0) { writer = address; to = offset; }
+				if (address != writer || offset != to + count * 4) break;
+				pending = -1;
+				count++;
+				last = pos;
+			}
+		}
+
+		// No definition is exported from the run, including any copies
+		// associated with the next access. Both original addresses must
+		// already be available when the first transfer begins.
+		if (count < 6 || reader == writer ||
+			!allocated.InstructionLiveness.LiveBefore[ops[start].Id].Contains(reader) ||
+			!allocated.InstructionLiveness.LiveBefore[ops[start].Id].Contains(writer) ||
+			!registers.TryGetValue(reader, out var inputBase) ||
+			!registers.TryGetValue(writer, out var outputBase)) return false;
+		var live = allocated.InstructionLiveness.LiveAfter[ops[last].Id];
+		for (int pos = start; pos <= last; pos++)
+			foreach (var def in ops[pos].Definitions)
+				if (live.Contains(def)) return false;
+		foreach (var id in live)
+			if (!registers.TryGetValue(id, out var location) ||
+				location.OccupiedRegisters.Contains(M68kRegister.A0) ||
+				location.OccupiedRegisters.Contains(M68kRegister.A1)) return false;
+		var src = inputBase.Register;
+		var dst = outputBase.Register;
+		if (src == dst) return false;
+		var source = src == M68kRegister.A1 || dst == M68kRegister.A0 ? M68kRegister.A1 : M68kRegister.A0;
+		var destination = source == M68kRegister.A0 ? M68kRegister.A1 : M68kRegister.A0;
+		StartCursor(src, source, (short)from);
+		StartCursor(dst, destination, (short)to);
+		EmitAllocatedCompactIndirectCopy(source, destination, 4 * count, straightLine: true);
+		_allocatedKnownNonNullRegisters.Remove(source);
+		_allocatedKnownNonNullRegisters.Remove(destination);
+		_allocatedKnownStaticAddresses.Remove(source);
+		_allocatedKnownStaticAddresses.Remove(destination);
+		end = last;
+		return true;
+
+		int Origin(int id) => aliases.GetValueOrDefault(id, id);
+		bool LongValue(int id) => allocated.Function.Values[id] is
+			{ Width: M68kMachineValueWidth.Long, IsGcReference: false,
+				Kind: CilStackValueKind.Int32 or CilStackValueKind.ManagedPointer or CilStackValueKind.AggregateAddress } &&
+			registers.TryGetValue(id, out var location) && !location.IsPair;
+		void StartCursor(M68kRegister register, M68kRegister cursor, short offset)
+		{
+			if (register < M68kRegister.A0)
+			{
+				EmitAllocatedMove(register, cursor, M68kMachineValueWidth.Long);
+				register = cursor;
+			}
+			if (register != cursor || offset != 0) EmitAllocatedBaseAddress(register, cursor, offset);
+		}
+	}
+
+	private void EmitAllocatedCompactIndirectCopy(M68kRegister source, M68kRegister destination, int size,
+		bool straightLine = false)
 	{
 		// The IR reserves both address cursors and D0. Use four longwords per
 		// iteration to amortize the branch on MC68000 without widening the tail.
@@ -4441,8 +4637,10 @@ internal sealed partial class M68kCodeGenerator
 			(3 << 6) | (3 << 3) | ((int)source - (int)M68kRegister.A0);
 		var moveLong = (ushort)(0x2000 | operands);
 		const int bytesPerIteration = 16;
-		for (var index = 0; index < size % bytesPerIteration / 4; index++)
+		int prefix = straightLine ? size : size % bytesPerIteration;
+		for (var index = 0; index < prefix / 4; index++)
 			_assembler.EmitWord(moveLong);
+		if (straightLine) return;
 		EmitAllocatedImmediate(size / bytesPerIteration - 1, M68kRegister.D0);
 		var loop = UniqueLabel("allocated_indirect_aggregate_copy");
 		_assembler.Mark(loop);
@@ -4898,7 +5096,8 @@ internal sealed partial class M68kCodeGenerator
 			? (short)0
 			: FieldDisplacement(field);
 		displacement = checked((short)(displacement + instruction.MemoryOffset));
-		if (!_module.IsTransparentScalarField(field) &&
+		if (!TryDirectFrameOperand(allocated, instruction, ref objectRegister, ref displacement) &&
+			!_module.IsTransparentScalarField(field) &&
 			!IsConstructorReceiver(method, allocated.Function, instruction.Uses[0]))
 		{
 			EmitAllocatedManagedAddressCheck(allocated, instruction.Uses[0], objectRegister);
@@ -4917,6 +5116,18 @@ internal sealed partial class M68kCodeGenerator
 			{
 				throw new InvalidOperationException(
 					"Aggregate instance-field source is not an address register.");
+			}
+			if (instruction.CursorFieldCopy)
+			{
+				var from = aggregateSource == M68kRegister.A1 ||
+					(aggregateSource != M68kRegister.A0 && objectRegister == M68kRegister.A0)
+					? M68kRegister.A1 : M68kRegister.A0;
+				var to = from == M68kRegister.A0 ? M68kRegister.A1 : M68kRegister.A0;
+				EmitAllocatedBaseAddress(objectRegister, to, displacement);
+				EmitAllocatedMove(aggregateSource, from, M68kMachineValueWidth.Long);
+				EmitAllocatedCompactIndirectCopy(from, to, aggregateLayout.Size,
+					straightLine: aggregateLayout.Size < 64 && (aggregateLayout.Size & 3) == 0);
+				return;
 			}
 			foreach (var (offset, transferWidth) in AggregateTransfers(aggregateLayout))
 			{
@@ -5166,6 +5377,12 @@ internal sealed partial class M68kCodeGenerator
 		{
 			yield return constantDefinition;
 		}
+
+		// A hidden result proven to point to a caller's frame is as
+		// non-null as one of this method's own local addresses.
+		if (instruction is { Operation: M68kMachineOperation.ReturnBufferAddress,
+			PrivateReturnBuffer: true, Definitions: [var buffer] })
+			yield return buffer;
 
 		if (instruction.Operation is
 			M68kMachineOperation.LocalAddress or
@@ -5850,7 +6067,7 @@ internal sealed partial class M68kCodeGenerator
 			clearDisplacements = allocated.Function.LocalHomes.Values
 				.Where(home => method.InitializeLocals && home.Initialize ||
 					initializeGcReferences && home.HasGcReferences)
-				.OrderBy(static home => home.Index)
+				.OrderBy(home => allocated.Frame.LocalOffsets.GetValueOrDefault(home.Index))
 				.SelectMany(home => Enumerable.Range(0, home.Size / 4)
 					.Where(index => home.Index != returnedLocal && (method.InitializeLocals && home.Initialize ||
 						initializeGcReferences && (index == 0 && home.IsGcReference ||
@@ -6244,6 +6461,8 @@ internal sealed partial class M68kCodeGenerator
 	{
 		if (caller.PreserveScratchRegisters || HasNativeReturnConditionCodes(caller)) return false;
 		var callIndex = block.Instructions.IndexOf(call);
+		// A secondary result must never become the primary return in a tail call.
+		if (call.Definitions.Length > 1 || _privateOutResults.Contains(caller.Identity)) return false;
 		if (callIndex < 0 ||
 			block.Successors.Count != 0 ||
 			callIndex + 1 >= block.Instructions.Count)
@@ -6298,8 +6517,10 @@ internal sealed partial class M68kCodeGenerator
 
 		// Outgoing callee-saved argument registers must not be overwritten by
 		// the caller's epilogue. Keep a normal call when restoration overlaps.
-		if (GetInternalCallAbi(callee).Arguments.Any(argument => argument.Register is { } register &&
-			allocated.Frame.CalleeSavedRegisters.Contains(register))) return false;
+		var saves = allocated.Frame.CalleeSavedRegisters;
+		if (GetInternalCallAbi(callee).Arguments.Any(argument =>
+			argument.Register is { } register && saves.Contains(register) ||
+			argument.LowRegister is { } low && saves.Contains(low))) return false;
 
 		foreach (var instruction in trailing)
 		{
@@ -7093,7 +7314,7 @@ internal sealed partial class M68kCodeGenerator
 		if (source.ConstrainedTypeToken is { } constrainedTypeToken)
 		{
 			if (_module.TryResolveConstrainedValueInterfaceImplementation(
-					caller, constrainedTypeToken, source.Offset, definition,
+					instruction.Origin?.SourceMethod ?? caller, constrainedTypeToken, source.Offset, definition,
 					out var constrainedImplementation))
 			{
 				definition = constrainedImplementation;
@@ -7209,7 +7430,10 @@ internal sealed partial class M68kCodeGenerator
 					"explicit platform-base SSA operand.");
 			}
 			_loadedPlatformBase = null;
-			var callOffset = EmitExternalJsr(definition, externalCall);
+			int callOffset = _assembler.Offset;
+			if (_selectedVectorCalls.TryGetValue(instruction.Id, out var label))
+				_assembler.EmitJsr(label, external: false);
+			else callOffset = EmitExternalJsr(definition, externalCall);
 			if (!externalCall.Convention.SaveNonvolatileRegisters)
 				AnnotateExternalCallEffects(callOffset, definition, externalCall);
 			EmitExternalExceptionStatusCheck(externalCall.Convention);
@@ -7307,9 +7531,13 @@ internal sealed partial class M68kCodeGenerator
 			_memoryManagement is M68kMemoryManagement.None or M68kMemoryManagement.ExternalAllocator;
 		if (_usesExceptionRuntime || _memoryManagement != M68kMemoryManagement.None && !application) return;
 		bool keepsD1 = _d1PreservingLeaves.Contains(method.Identity);
+		bool compactRom = _request.RuntimeProfile == M68kRuntimeProfile.Rom &&
+			_request.OutputFormat == M68kOutputFormat.KickstartRom &&
+			SupportsGeneratedCodeSizeProfile &&
+			_request.CodeSizeOptimizations is { SizeFirstCosts: true, OptimizeRomRegisterTransfers: true };
 		var abi = GetInternalCallAbi(method);
 		if ((application || tailCaller != null || !keepsD1 && method.InternalRegisterAbi is null) &&
-			(_request.RuntimeProfile != M68kRuntimeProfile.Freestanding && !application ||
+			(_request.RuntimeProfile != M68kRuntimeProfile.Freestanding && !application && !compactRom ||
 			 !abi.IsRegisterOnly || method.PreserveScratchRegisters)) return;
 		var reserved = allocated.Function.ReservedRegisters.Bits;
 		ushort data = (ushort)(reserved & 3), address = (ushort)(0xFC | (reserved >> 8 & 3));
@@ -7331,7 +7559,10 @@ internal sealed partial class M68kCodeGenerator
 		_assembler.SetInstructionEffects(offset, new M68kInstructionEffects(
 			data, (ushort)(keepsD1 ? 1 : 3), address, 0x0003,
 			M68kConditionCodeSet.None, M68kConditionCodeSet.All,
-			M68kMemorySet.All, M68kMemorySet.All, 0, true, false) { IsRegisterTailCall = tailCaller != null });
+			M68kMemorySet.All, M68kMemorySet.All, 0, true, false) {
+				IsRegisterTailCall = tailCaller != null,
+				LocalRomCallEffects = compactRom && !keepsD1 && method.InternalRegisterAbi == null
+			});
 		void Add(M68kRegister register)
 		{
 			if (register <= M68kRegister.D7) data |= (ushort)(1 << (int)register);
@@ -11653,6 +11884,8 @@ internal sealed partial class M68kCodeGenerator
 		M68kAllocatedFunction allocated,
 		M68kMachineInstruction instruction)
 	{
+		if (instruction.Origin is { } origin && origin.SourceMethod.Identity != caller.Identity)
+			return false;
 		var sourceIndex = caller.Instructions
 			.ToList()
 			.FindIndex(candidate => candidate.Offset == instruction.IlOffset);
@@ -11716,7 +11949,8 @@ internal sealed partial class M68kCodeGenerator
 					: consumer.Operation == M68kMachineOperation.Call
 						? consumer.SourceInstruction
 						: null;
-				if (sourceInstruction is not { Operand: int token })
+				if (sourceInstruction is not { Operand: int token } ||
+					consumer.Origin is { } origin && origin.SourceMethod.Identity != method.Identity)
 				{
 					continue;
 				}
@@ -11792,6 +12026,13 @@ internal sealed partial class M68kCodeGenerator
 		M68kMachineInstruction instruction,
 		out int displacement)
 	{
+		// Inlined intrinsics carry the IL offset of the outer call.
+		// Its final argument is not necessarily the nested receiver.
+		if (instruction.Origin is { } origin && origin.SourceMethod.Identity != caller.Identity)
+		{
+			displacement = 0;
+			return false;
+		}
 		var sourceIndex = caller.Instructions
 			.ToList()
 			.FindIndex(candidate => candidate.Offset == instruction.IlOffset);
@@ -12250,6 +12491,24 @@ internal sealed partial class M68kCodeGenerator
 				(M68kRegister)((int)destination.Register + 1),
 				checked(displacement + 4));
 		}
+	}
+
+	// Leave a literal intact beside an operation which can consume it
+	// directly. Splitting it into a small constant and a rotation hides
+	// the immediate or address displacement from instruction selection.
+	private bool PreferCompactConstant(M68kAllocatedFunction allocated, M68kMachineBlock block,
+		int pos, M68kMachineInstruction constant)
+	{
+		if (!PreferCompactEncoding(allocated, block)) return false;
+		if (!allocated.Function.OptimizeCopyChains || block.Instructions[pos].Definitions is not [var id] ||
+			constant.ConstantValue is not { Kind: M68kMachineConstantKind.Int32 } c ||
+			unchecked((int)c.Bits) is >= -128 and <= 127) return true;
+		if (pos + 1 >= block.Instructions.Count) return true;
+		var next = block.Instructions[pos + 1];
+		if (next.Uses.Length == 0 || next.Uses[^1] != id) return true;
+		return next.Operation is not (M68kMachineOperation.ConditionalBranch or M68kMachineOperation.Add or
+			M68kMachineOperation.And or M68kMachineOperation.Subtract or M68kMachineOperation.Or or
+			M68kMachineOperation.Xor or M68kMachineOperation.Compare or M68kMachineOperation.Store);
 	}
 
 	private bool PreferCompactEncoding(M68kAllocatedFunction allocated, M68kMachineBlock block) =>
@@ -12931,6 +13190,21 @@ internal sealed partial class M68kCodeGenerator
 			AllocatedRegisterEa(right)));
 	}
 
+	// Unsigned 64-bit ordering and equality use the same condition on
+	// each half. Keep the high comparison's flags when it decides the
+	// order, otherwise replace them with the low comparison's flags.
+	private bool CompactPairComparisons =>
+		SupportsGeneratedCodeSizeProfile && _request.OutputFormat == M68kOutputFormat.KickstartRom &&
+		_request.CodeSizeOptimizations is { SizeFirstCosts: true, OptimizeRomRegisterTransfers: true };
+
+	private void CompareLowOnEqual(M68kRegister left, M68kRegister right)
+	{
+		var decided = UniqueLabel("compare-i64-decided");
+		_assembler.EmitBranch(M68kCondition.NotEqual, decided);
+		EmitAllocatedCompare(left + 1, right + 1, M68kMachineValueWidth.Long);
+		_assembler.Mark(decided);
+	}
+
 	private void EmitAllocatedInt64Comparison(
 		OpCode op,
 		M68kRegister left,
@@ -12942,6 +13216,13 @@ internal sealed partial class M68kCodeGenerator
 		var complete = UniqueLabel("compare-i64-complete");
 
 		EmitAllocatedCompare(left, right, M68kMachineValueWidth.Long);
+		if (CompactPairComparisons && (op == OpCodes.Ceq || op == OpCodes.Clt_Un || op == OpCodes.Cgt_Un))
+		{
+			CompareLowOnEqual(left, right);
+			EmitAllocatedConditionResult(op == OpCodes.Ceq ? M68kCondition.Equal :
+				op == OpCodes.Clt_Un ? M68kCondition.CarrySet : M68kCondition.Higher, destination);
+			return;
+		}
 		if (op == OpCodes.Ceq)
 		{
 			_assembler.EmitBranch(M68kCondition.NotEqual, isFalse);
@@ -13231,6 +13512,13 @@ internal sealed partial class M68kCodeGenerator
 		{
 			var right = allocated.Allocation.Registers[instruction.Uses[1]].Register;
 			EmitAllocatedCompare(left, right, M68kMachineValueWidth.Long);
+			if (CompactPairComparisons && condition is M68kCondition.CarrySet or M68kCondition.CarryClear
+				or M68kCondition.Higher or M68kCondition.LowerOrSame)
+			{
+				CompareLowOnEqual(left, right);
+				EmitAllocatedConditionalTargets(method, allocated, block, condition, nextBlockId);
+				return;
+			}
 			if (condition is M68kCondition.Equal or M68kCondition.NotEqual)
 			{
 				_assembler.EmitBranch(M68kCondition.NotEqual, AllocatedBlockLabel(
@@ -13301,8 +13589,12 @@ internal sealed partial class M68kCodeGenerator
 				AllocatedConditionalSaveTarget(method, block.Id, falseTarget));
 		}
 
+		// Expanding a word branch into a pair of branches costs two bytes
+		// to save two cycles on fallthrough. Keep that trade in loops, but
+		// leave one-off guards compact when the caller prioritizes size.
 		bool PreferFastFallthrough(int branchTarget) =>
 			_request.OptimizeWordBranchFallthrough && _request.Cpu == M68kCpuTarget.M68000 &&
+			(block.LoopDepth > 0 || _request.EffectiveCodeSizeOptions?.SizeFirstCosts != true) &&
 			((allocated.BlockLayout.ColdBlockIds.Contains(branchTarget) &&
 			  nextBlockId is { } next && !allocated.BlockLayout.ColdBlockIds.Contains(next)) ||
 			 (block.LoopDepth > 0 && allocated.Function.Blocks
@@ -13794,6 +14086,7 @@ internal sealed partial class M68kCodeGenerator
 			? calleeSavedData
 			: (ushort)(function.ReservedRegisters.Bits & M68kRegisterSet.Data.Bits);
 		if (_d1PreservingLeaves.Contains(method.Identity)) usesData |= 2;
+		if (_privateOutResults.Contains(method.Identity)) usesData |= 2;
 		// In a freestanding root the allocator already owns A2-A5. Preserve
 		// reserved bases, A6 and SP, and add the actual return register below.
 		var usesAddress = !function.RequiresCalleeSaves &&
@@ -13816,6 +14109,13 @@ internal sealed partial class M68kCodeGenerator
 					usesData |= 1 << (int)M68kRegister.D1;
 				}
 			}
+		}
+		if (method.AddressResultRegister is { } address)
+		{
+			// Publish the low lane only after restoring the native caller's
+			// other registers. Its output base supersedes the caller's base.
+			EmitMoveRegister(M68kRegister.D1, address);
+			usesAddress |= (ushort)(1 << ((int)address - (int)M68kRegister.A0));
 		}
 		var readsConditions = M68kConditionCodeSet.None;
 		if (_directIntegerResultTests.Contains(method.Identity))
@@ -14033,6 +14333,15 @@ internal sealed partial class M68kCodeGenerator
 		}
 	}
 
+	// A LongPair occupies two consecutive data registers, high first,
+	// exactly the order used by the existing grouped frame transfers.
+	// Keep frame anchors and polling-sensitive code on the scalar path.
+	private bool UseCompactFramePair(M68kRegister first) =>
+		!UsesAllocatedFrameAnchor && first is >= M68kRegister.D0 and < M68kRegister.D7 &&
+		_request.OutputFormat == M68kOutputFormat.KickstartRom && SupportsGeneratedCodeSizeProfile &&
+		_request.CodeSizeOptimizations is { SizeFirstCosts: true, OptimizeRomRegisterTransfers: true,
+			PreservePollingPhase: false };
+
 	private void EmitAllocatedFrameLoad(
 		M68kRegister destination,
 		M68kMachineValueWidth width,
@@ -14041,6 +14350,12 @@ internal sealed partial class M68kCodeGenerator
 		ValidateAllocatedFrameDisplacement(displacement);
 		if (width == M68kMachineValueWidth.LongPair)
 		{
+			if (UseCompactFramePair(destination))
+			{
+				ValidateAllocatedFrameDisplacement(checked(displacement + 4));
+				EmitLoadRegistersFromFrame([destination, destination + 1], (short)displacement);
+				return;
+			}
 			EmitAllocatedFrameLoad(
 				destination,
 				M68kMachineValueWidth.Long,
@@ -14113,6 +14428,12 @@ internal sealed partial class M68kCodeGenerator
 		ValidateAllocatedFrameDisplacement(displacement);
 		if (width == M68kMachineValueWidth.LongPair)
 		{
+			if (UseCompactFramePair(source))
+			{
+				ValidateAllocatedFrameDisplacement(checked(displacement + 4));
+				EmitStoreRegistersToFrame([source, source + 1], (short)displacement);
+				return;
+			}
 			EmitAllocatedFrameStore(
 				source,
 				M68kMachineValueWidth.Long,

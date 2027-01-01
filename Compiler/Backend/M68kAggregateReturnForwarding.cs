@@ -607,6 +607,61 @@ internal static class M68kAggregateReturnForwarding
 		return true;
 	}
 
+	// Hidden pointers normally name private aggregate temporaries. Confirm
+	// that none of the callers forwards an outer return buffer or passes
+	// storage whose initial contents could be seen while assembling fields.
+	internal static HashSet<CilMethodIdentity> LocalReturnTargets(
+		CompilationModule module,
+		IReadOnlyDictionary<CilMethodIdentity, M68kMachineFunction> functions,
+		IReadOnlySet<CilMethodIdentity> candidates)
+	{
+		var accepted = new HashSet<CilMethodIdentity>();
+		var refused = new HashSet<CilMethodIdentity>();
+		foreach (var f in functions.Values)
+		{
+			UseIndex? index = null;
+			foreach (var block in f.Blocks)
+			for (int n = 0; n < block.Instructions.Count; n++)
+			{
+				var ops = block.Instructions;
+				var op = ops[n];
+				if (op.Operation == M68kMachineOperation.Call && op.LogicalCall?.ResolvedTargets.Length is not 1 &&
+					op.SourceInstruction is { OpCode: var code, Operand: int token } source && code == OpCodes.Call &&
+					(op.Origin?.SourceMethod ?? f.SourceMethod) is { } caller &&
+					module.ResolveMethodToken(token, caller, source.Offset).Definition is { } unresolved)
+					refused.Add(unresolved.Identity);
+				if (op.LogicalCall is not { } call) continue;
+				foreach (var id in call.ResolvedTargets)
+				{
+					if (!candidates.Contains(id) || refused.Contains(id)) continue;
+					if (op.Operation != M68kMachineOperation.Call || op.SourceInstruction?.OpCode != OpCodes.Call ||
+						call.DispatchKind != M68kMachineCallDispatchKind.Direct || call.ResolvedTargets.Length != 1 ||
+						call.RequiresNullCheck || op.HasExplicitPlatformBase ||
+						op.StackVarargsRegister != null || n + 1 >= ops.Count ||
+						ops[n + 1] is not { Operation: M68kMachineOperation.OutgoingArgumentCleanup, ArgumentIndex: int bytes } ||
+						bytes < 4 || !HiddenLocal(ops, n, op, bytes))
+						refused.Add(id);
+					else accepted.Add(id);
+				}
+			}
+
+			bool HiddenLocal(List<M68kMachineInstruction> ops, int n, M68kMachineInstruction call, int bytes)
+			{
+				// The first pushed longword is either a compiler temporary or
+				// a local which already passed IsPrivateLocal during forwarding.
+				for (int i = n - 1; i >= 0 && ops[i].Origin == call.Origin; --i)
+				{
+					if (ops[i].Operation != M68kMachineOperation.LocalAddress || ops[i].ArgumentIndex is not int home) continue;
+					if (TryFindHiddenReturnAddress(f, ops, n, call, home, bytes, index ??= new UseIndex(f), out _))
+						return true;
+				}
+				return false;
+			}
+		}
+		accepted.ExceptWith(refused);
+		return accepted;
+	}
+
 	private static bool TryFindHiddenReturnAddress(
 		M68kMachineFunction function,
 		IReadOnlyList<M68kMachineInstruction> instructions,

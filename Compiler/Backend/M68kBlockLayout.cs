@@ -97,6 +97,22 @@ internal sealed record M68kBlockLayoutPlan(IReadOnlyList<int> BlockIds)
 			.ThenBy(static edge => edge.To.Id)
 			.ToArray();
 
+		if (function.OptimizeCopyChains && !function.HasExceptionHandlers)
+		{
+			// A successor with a sole predecessor needs this particular
+			// edge for a fallthrough. Leave other successors available to
+			// their unconditional predecessors where the paths meet.
+			var degree = edges.GroupBy(e => e.To.Id).ToDictionary(g => g.Key, g => g.Count());
+			edges = edges.OrderBy(e => e.TargetIsCold)
+				.ThenByDescending(e => e.StaysInLoop)
+				.ThenByDescending(e => e.From.LoopDepth)
+				// Keep the unconditional back edge of a loop free when
+				// possible. Its test then supplies the only taken branch.
+				.ThenByDescending(e => e.From.LoopDepth > 0 && e.IsUnconditional)
+				.ThenByDescending(e => degree[e.To.Id] == 1)
+				.ThenByDescending(e => e.IsUnconditional).ToArray();
+		}
+
 		foreach (var edge in edges)
 		{
 			if (edge.To.Id == function.EntryBlockId || edge.To.IsExceptionEntry)
@@ -157,6 +173,12 @@ internal sealed record M68kBlockLayoutPlan(IReadOnlyList<int> BlockIds)
 			}
 		}
 
+		// Moving a whole chain leaves every selected fallthrough intact.
+		// Bound the search on large methods and wide switch tables.
+		if (function.OptimizeCopyChains && !function.HasExceptionHandlers &&
+			orderedChains.Count is >= 3 and <= 72 && chainEdges.Length is >= 1 and <= 512)
+			orderedChains = PlaceShortBranches(orderedChains, chainByBlock, chainEdges);
+
 		var orderedBlocks = orderedChains
 			.SelectMany(static chain => chain.Blocks)
 			.Select(static block => block.Id)
@@ -168,6 +190,83 @@ internal sealed record M68kBlockLayoutPlan(IReadOnlyList<int> BlockIds)
 				$"Block layout for '{function.DisplayName}' does not contain every emitted block exactly once.");
 		}
 		return new M68kBlockLayoutPlan(orderedBlocks) { ColdBlockIds = coldBlocks };
+	}
+
+	private static List<Chain> PlaceShortBranches(List<Chain> orderedChains,
+		IReadOnlyDictionary<int, Chain> chainByBlock, (int From, int To)[] chainEdges)
+	{
+		var lengths = new Dictionary<Chain, int>();
+		var offsets = new Dictionary<int, (int Start, int End)>();
+		foreach (var chain in orderedChains)
+		{
+			int offset = 0;
+			foreach (var b in chain.Blocks)
+			{
+				int start = offset;
+				foreach (var op in b.Instructions)
+					offset += op.Operation switch
+					{
+						M68kMachineOperation.Argument => 0,
+						M68kMachineOperation.Copy => 1,
+						M68kMachineOperation.Load or M68kMachineOperation.Store or
+							M68kMachineOperation.Call or M68kMachineOperation.SpillLoad or
+							M68kMachineOperation.SpillStore => 4,
+						M68kMachineOperation.ConditionalBranch or M68kMachineOperation.Constant => 3,
+						M68kMachineOperation.Divide or M68kMachineOperation.Remainder => 12,
+						_ => 2
+					};
+				offsets[b.Id] = (start, offset);
+			}
+			lengths[chain] = offset;
+		}
+		var indices = orderedChains.Select((c, i) => (c, i)).ToDictionary(x => x.c, x => x.i);
+		var spans = chainEdges.Select(e => (
+			From: indices[chainByBlock[e.From]], To: indices[chainByBlock[e.To]],
+			Delta: offsets[e.To].Start - offsets[e.From].End)).ToArray();
+		var locations = new int[orderedChains.Count];
+		var sizes = orderedChains.Select(c => lengths[c]).ToArray();
+		var order = Enumerable.Range(0, orderedChains.Count).ToList();
+		int best = Cost();
+		for (int round = 0; round < 2; round++)
+		{
+			bool moved = false;
+			for (int item = 1; item < order.Count; item++)
+			{
+				int start = order.IndexOf(item), choice = start;
+				order.RemoveAt(start);
+				for (int i = 1; i <= order.Count; i++)
+				{
+					if (i == start) continue;
+					order.Insert(i, item);
+					int cost = Cost();
+					order.RemoveAt(i);
+					if (cost < best) { best = cost; choice = i; }
+				}
+				order.Insert(choice, item);
+				moved |= choice != start;
+			}
+			if (!moved) break;
+		}
+		return order.Select(i => orderedChains[i]).ToList();
+
+		int Cost()
+		{
+			int at = 0;
+			foreach (int id in order)
+			{
+				locations[id] = at;
+				at += sizes[id];
+			}
+			int cost = 0;
+			foreach (var edge in spans)
+			{
+				int distance = Math.Abs(locations[edge.To] - locations[edge.From] + edge.Delta);
+				// Exact sizes are available only after selection and relaxation.
+				// Score displacements near the signed-byte limit gradually.
+				cost += Math.Clamp(distance - 82, 0, 80);
+			}
+			return cost;
+		}
 	}
 
 	private static bool IsEdgeBlock(

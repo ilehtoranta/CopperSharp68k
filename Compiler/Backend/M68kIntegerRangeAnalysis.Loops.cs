@@ -116,10 +116,13 @@ internal sealed partial class M68kIntegerRangeAnalysis
 	{
 		if (module == null || op.Operation != M68kMachineOperation.Call ||
 			op.SourceInstruction is not { IsVolatile: false, ConstrainedTypeToken: null } source ||
-			source.OpCode != OpCodes.Callvirt || (op.Origin?.SourceMethod ?? _function.SourceMethod) is not { } caller)
+			(source.OpCode != OpCodes.Callvirt && source.OpCode != OpCodes.Call) ||
+			(op.Origin?.SourceMethod ?? _function.SourceMethod) is not { } caller)
 			return false;
 		source = op.Origin?.SourceInstruction ?? source;
-		return source.OpCode == OpCodes.Callvirt && source.Operand is int token &&
+		// Roslyn uses call on ldstr receivers known to be non-null.
+		return (source.OpCode == OpCodes.Callvirt || source.OpCode == OpCodes.Call) &&
+			source.Operand is int token &&
 			module.ResolveMethodToken(token, caller, source.Offset) is { Definition: null } method &&
 			method.ImportName == intrinsic;
 	}
@@ -142,12 +145,26 @@ internal sealed partial class M68kIntegerRangeAnalysis
 						M68kMachineOperation.ArrayAddress)) continue;
 				int array = Origin(op.Uses[0]), index = Origin(op.Uses[1]);
 				checkedPairs ??= [];
-				if (!checkedPairs.Add((array, index, text)) || InBounds(array, index, block.Id, text) ||
+				if (!checkedPairs.Add((array, index, text)) ||
+					text && InLiteral(array, index) || InBounds(array, index, block.Id, text) ||
 					GuardedAccess(block, index, array, text))
 					block.Instructions[n] = text
 						? op with { ArrayBoundsProven = true, IsSafepoint = false, MayThrow = false }
 						: op with { ArrayBoundsProven = true };
 			}
+		}
+
+		// A user string is non-null and its UTF-16 length is immutable.
+		// Resolve against the source module, including inlined ldstr sites.
+		bool InLiteral(int array, int index)
+		{
+			if (module == null || !_definitions.TryGetValue(array, out var address) ||
+				address.Operation != M68kMachineOperation.Address ||
+				address.SourceInstruction is not { Operand: int token } load || load.OpCode != OpCodes.Ldstr ||
+				(address.Origin?.SourceMethod ?? _function.SourceMethod) is not { } caller ||
+				_function.Values[index] is not { Kind: CilStackValueKind.Int32, Width: M68kMachineValueWidth.Long } ||
+				Get(index) is not { Minimum: >= 0 } range) return false;
+			return range.Maximum < module.GetUserString(token, caller, load.Offset).Length;
 		}
 
 		bool IsLength(int value, int array, bool text) =>

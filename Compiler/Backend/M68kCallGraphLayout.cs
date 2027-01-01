@@ -171,4 +171,90 @@ internal static class M68kCallGraphLayout
 		int target,
 		int weight) =>
 		graph[target] = checked((graph.TryGetValue(target, out var current) ? current : 0) + weight);
+
+	// A cluster can still contain many calls that miss the short displacement
+	// by a few methods. Try placing small callers and callees on either side
+	// of each direct neighbour. All addresses below are estimates. The linker
+	// still chooses the legal encoding after peephole optimization.
+	internal static IReadOnlyList<int> PackShortCalls(IReadOnlyList<int> order, int[] sizes,
+		IReadOnlyList<M68kCallGraphLayoutEdge> calls)
+	{
+		var placement = order.ToList();
+		var incident = sizes.Select(_ => new List<M68kCallGraphLayoutEdge>()).ToArray();
+		foreach (var call in calls)
+		{
+			incident[call.Source].Add(call);
+			incident[call.Target].Add(call);
+		}
+		var offsets = new long[sizes.Length];
+		var indices = new int[sizes.Length];
+		void Layout(int first, int last, long cursor)
+		{
+			for (int i = first; i <= last; i++)
+			{
+				int vertex = placement[i];
+				offsets[vertex] = cursor;
+				indices[vertex] = i;
+				cursor += sizes[vertex];
+			}
+		}
+
+		Layout(0, placement.Count - 1, 0);
+		// Very high fan-in helpers have no single neighbourhood. Bound
+		// the pairwise search and allow their callers to move instead.
+		var candidates = order.Where(v => incident[v].Count is > 0 and < 100)
+			.OrderByDescending(v => incident[v].Count).ThenBy(v => sizes[v]).ToArray();
+		for (int pass = 0; pass < 3; pass++)
+		foreach (int vertex in candidates)
+		{
+			int current = indices[vertex];
+			int best = current;
+			long bestScore = Score(current);
+			foreach (var call in incident[vertex])
+			{
+				int neighbour = call.Source == vertex ? call.Target : call.Source;
+				int before = indices[neighbour];
+				if (before > current) before--;
+				Consider(before);
+				Consider(before + 1);
+			}
+			if (best == current) continue;
+			int start = Math.Min(current, best);
+			long initialOffset = offsets[placement[start]];
+			placement.RemoveAt(current);
+			placement.Insert(best, vertex);
+			Layout(start, Math.Max(current, best), initialOffset);
+
+			void Consider(int index)
+			{
+				long score = Score(index);
+				if (score <= bestScore + 25) return;
+				best = index;
+				bestScore = score;
+			}
+
+			long Score(int index)
+			{
+				long position = offsets[placement[index]];
+				if (index > current) position += sizes[placement[index]] - sizes[vertex];
+				long score = 0;
+				foreach (var call in incident[vertex])
+				{
+					int other = call.Source == vertex ? call.Target : call.Source;
+					long offset = offsets[other];
+					if (indices[other] >= index && indices[other] < current) offset += sizes[vertex];
+					if (indices[other] > current && indices[other] <= index) offset -= sizes[vertex];
+					long displacement = call.Source == vertex ? offset - position : position - offset;
+					long distance = Math.Abs(displacement - sizes[call.Source] / 2);
+					// Prefer a margin around both limits since the exact call
+					// site and final body sizes are not yet available.
+					long shortScore = Math.Clamp((168 - distance) * 2, 0, 100);
+					long wordScore = Math.Clamp((43000 - distance) / 210, 0, 100);
+					score += (shortScore + wordScore) * call.Weight;
+				}
+				return score;
+			}
+		}
+		return placement;
+	}
 }

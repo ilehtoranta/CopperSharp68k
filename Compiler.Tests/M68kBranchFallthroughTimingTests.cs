@@ -110,6 +110,11 @@ public sealed class M68kBranchFallthroughTimingTests(ITestOutputHelper output)
 		Assert.Equal(BranchTimingFixture.Entry(), before.Result);
 		Assert.Equal(before.Result, after.Result);
 		Assert.True(after.Cycles < before.Cycles, $"Expected a loop improvement: {before.Cycles}/{after.Cycles}");
+		var compact = request with { CodeSizeOptimizations = new() { SizeFirstCosts = true } };
+		var compactLoop = Execute(AmigaM68kCompiler.Compile(compact));
+		var compactBaseline = Execute(AmigaM68kCompiler.Compile(compact with { OptimizeWordBranchFallthrough = false }));
+		Assert.Equal(before.Result, compactLoop.Result);
+		Assert.True(compactLoop.Cycles < compactBaseline.Cycles);
 		var otherCpu = request with { Cpu = M68kCpuTarget.M68020 };
 		Assert.Equal(
 			AmigaM68kCompiler.Compile(otherCpu with { OptimizeWordBranchFallthrough = false }).Code,

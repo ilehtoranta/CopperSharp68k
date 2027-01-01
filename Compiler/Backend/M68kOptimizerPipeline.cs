@@ -199,6 +199,10 @@ internal sealed class M68kOptimizerPipeline
 		var returnConditionStatistics = RunRepeatedCallResultTestOptimizer(
 			ref batches, ref rewrites, ref rounds);
 		RunLayoutCleanup(ref batches, ref rewrites, ref rounds);
+		// Once the per-method optimizer is done, fall back to conservative
+		// call barriers. A shared exit may be reached from multiple methods.
+		foreach (var pair in _buffer.InstructionEffectOverrides.Where(p => p.Value.LocalRomCallEffects).ToArray())
+			_buffer.InstructionEffectOverrides.Remove(pair.Key);
 		var terminalStatistics = RunTerminalEpilogueMerger(
 			ref batches, ref rewrites, ref rounds);
 		RunLayoutCleanup(ref batches, ref rewrites, ref rounds);
@@ -207,7 +211,18 @@ internal sealed class M68kOptimizerPipeline
 		RunLayoutCleanup(ref batches, ref rewrites, ref rounds);
 		if (_assembler.GeneratedCodeSizeOptions?.ShareInstructionTails == true &&
 			_assembler.EnableRegionalTerminalReuse && !_assembler.MethodLocalTerminalReuseOnly)
-			rewrites += M68kInstructionTailMerger.Run(_assembler, _buffer);
+		{
+			var changes = M68kInstructionTailMerger.Run(_assembler, _buffer);
+			rewrites += changes;
+			if (changes != 0 && _assembler.GeneratedCodeSizeOptions is { OptimizeRomRegisterTransfers: true, SizeFirstCosts: true })
+			{
+				// Sharing an exit can expose a longer common suffix in the
+				// callers. Revisit it once after removing redundant branches.
+				RunLayoutCleanup(ref batches, ref rewrites, ref rounds);
+				rewrites += M68kInstructionTailMerger.Run(_assembler, _buffer, second: true);
+				rewrites += M68kInstructionTailMerger.ExtendJoins(_assembler, _buffer);
+			}
+		}
 		if (_assembler.ReuseRomImmediates)
 			rewrites += M68kRomImmediateReuse.Run(_assembler, _buffer);
 		_assembler.PeepholeOptimizationStatistics = CreateStatistics(

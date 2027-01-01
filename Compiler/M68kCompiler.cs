@@ -36,7 +36,7 @@ public static class M68kCompiler
 			GetManagedAssemblyPaths(request),
 			implementationPack, request.FloatingPoint, request.FrameworkTargetFramework);
 		var entry = module.ResolveEntryPoint(request.EntryPoint);
-		var exports = SelectExports(module, request.IncludedExportNames);
+		var exports = SelectExports(module, request);
 		var bulkCopyMethod = BulkCopyProviderBinding.Resolve(module, request.BulkCopy);
 		var managedPoolRuntime = GetEffectiveMemoryManagement(request) ==
 				M68kMemoryManagement.ManagedPoolMarkSweepGc
@@ -84,7 +84,7 @@ public static class M68kCompiler
 			managedAssemblyPaths,
 			implementationPack, request.FloatingPoint, request.FrameworkTargetFramework);
 		var entry = module.ResolveEntryPoint(request.EntryPoint);
-		var exports = SelectExports(module, request.IncludedExportNames);
+		var exports = SelectExports(module, request);
 		var bulkCopyMethod = BulkCopyProviderBinding.Resolve(module, request.BulkCopy);
 		var managedPoolRuntime = GetEffectiveMemoryManagement(request) ==
 				M68kMemoryManagement.ManagedPoolMarkSweepGc
@@ -136,6 +136,33 @@ public static class M68kCompiler
 				M68kDiagnosticIds.InvalidOutputOptions,
 				$"Unknown output format {request.OutputFormat}.")
 		};
+	}
+
+	private static IReadOnlyList<CilExport> SelectExports(
+		CompilationModule module, M68kCompilationRequest request)
+	{
+		var primary = SelectExports(module, request.IncludedExportNames);
+		if (request.ManagedExportNames.Count == 0) return primary;
+
+		var exports = new List<CilExport>(primary);
+		var names = primary.Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
+		foreach (var (assembly, selected) in request.ManagedExportNames.OrderBy(
+			pair => pair.Key, StringComparer.Ordinal))
+		{
+			if (selected == null)
+				throw new M68kCompilationException(M68kDiagnosticIds.InvalidMetadata,
+					$"Export assembly '{assembly}' requires an explicit allowlist.");
+			if (selected.Count == 0) continue;
+			var dependency = module.ResolveExportModule(assembly);
+			foreach (var export in SelectExports(dependency, selected))
+			{
+				if (!names.Add(export.Name))
+					throw new M68kCompilationException(M68kDiagnosticIds.InvalidMetadata,
+						$"Duplicate export '{export.Name}' in the combined image.");
+				exports.Add(export);
+			}
+		}
+		return exports;
 	}
 
 	private static IReadOnlyList<CilExport> SelectExports(

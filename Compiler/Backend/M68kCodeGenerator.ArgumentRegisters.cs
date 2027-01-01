@@ -3,6 +3,7 @@
 - SPDX-License-Identifier: MIT
  */
 
+using System.Collections.Immutable;
 using System.Reflection;
 using System.Reflection.Emit;
 using CopperSharp.Compiler.Metadata;
@@ -13,6 +14,222 @@ internal sealed partial class M68kCodeGenerator
 {
 	private readonly HashSet<CilMethodIdentity> _reversedDataArguments = new();
 	private readonly HashSet<CilMethodIdentity> _secondArgumentResults = new();
+	private readonly Dictionary<CilMethodIdentity, ImmutableArray<M68kRegister>> _privateRegisterArguments = new();
+	private readonly HashSet<CilMethodIdentity> _privateSelectorCandidates = new();
+
+	// Plan once, before folding aliases or lowering either side of a call.
+	// Only closed, direct ROM calls can change convention. Keep the first
+	// byrefs in preserved address registers so a chain of calls can pass the
+	// same context without repeatedly moving it into a scratch register.
+	// The allocator then sees each fixed input at the call site and in the
+	// callee. It saves any preserved register the function actually modifies.
+	private void PlanPrivateRegisterArguments(IReadOnlyList<CilMethod> methods,
+		IReadOnlySet<CilMethodIdentity> protectedMethods, IReadOnlySet<CilMethodIdentity> addressTaken)
+	{
+		if (!SupportsGeneratedCodeSizeProfile || (_request.OutputFormat != M68kOutputFormat.KickstartRom &&
+			_request is not { OutputFormat: M68kOutputFormat.Hunk, RuntimeProfile: M68kRuntimeProfile.Freestanding }) ||
+			_request.CodeSizeOptimizations is not { OptimizeRomRegisterTransfers: true, SizeFirstCosts: true })
+			return;
+
+		foreach (var method in methods)
+		{
+			if (_request.OutputFormat == M68kOutputFormat.KickstartRom &&
+				!method.Signature.Header.IsInstance && method.ExternalCall == null &&
+				method.InternalRegisterAbi == null && method.ImportAbi == null &&
+				!method.PreserveScratchRegisters && CanSpecializePrivateMethod(method, protectedMethods, addressTaken))
+				_privateSelectorCandidates.Add(method.Identity);
+			if (!method.Signature.Header.IsInstance && method.Signature.ReturnType.Kind == CilTypeKind.ValueType &&
+				CanSpecializePrivateMethod(method, protectedMethods, addressTaken) &&
+				method.ExternalCall == null && method.InternalRegisterAbi == null && method.ImportAbi == null)
+				_privateAggregateReturns.Add(method.Identity);
+			bool instance = method.Signature.Header.IsInstance;
+			if (!instance && method.Signature.ReturnType is { Size: <= 4, IsVoid: false } &&
+				method.Signature.ParameterTypes.Any(t => t.Kind == CilTypeKind.ManagedPointer) &&
+				CanSpecializePrivateMethod(method, protectedMethods, addressTaken) &&
+				method.ExternalCall == null && method.InternalRegisterAbi == null && method.ImportAbi == null &&
+				!method.PreserveScratchRegisters)
+				_privateOutCandidates.Add(method.Identity);
+			if (method.ParameterCount is < 1 or > 10 ||
+				instance && (method.Name == ".ctor" || !_module.IsValueTypeMethod(method)) ||
+				method.ParameterCount < 5 && (instance ?
+					_request.OutputFormat != M68kOutputFormat.KickstartRom && !IsTransparentScalarDeclaringType(method) :
+					method.Signature.ParameterTypes[0].Kind != CilTypeKind.ManagedPointer) ||
+				!CanSpecializePrivateMethod(method, protectedMethods, addressTaken, allowFinalReceiver: instance) ||
+				method.ExternalCall != null || method.InternalRegisterAbi != null || method.ImportAbi != null ||
+				method.PreserveScratchRegisters ||
+				method.Signature.ParameterTypes.Any(t => t.Kind == CilTypeKind.GenericParameter || t.Size > 4 ||
+					_module.TryGetReferenceFreeStructLayout(t, method.ModuleName, out var layout) &&
+					layout.UsesAggregateTransport))
+				continue;
+
+			var abi = GetInternalCallAbi(method);
+			if (abi.ReturnBufferStackOffset != null || abi.StackBytes != Math.Max(0, method.ParameterCount - 4) * 4 ||
+				abi.Arguments.Any(a => a.SlotLongs != 1) || abi.Arguments.Take(4).Any(a => a.Register == null))
+				continue;
+
+			int data = 0, address = 0;
+			// A value-type receiver is commonly forwarded, but additional address
+			// arguments on short instance calls are often temporary buffers.
+			// Leave A3-A5 free for the caller's long-lived state.
+			ReadOnlySpan<M68kRegister> addresses = instance && _request.OutputFormat == M68kOutputFormat.KickstartRom
+				? [M68kRegister.A2, M68kRegister.A0, M68kRegister.A1, M68kRegister.A3, M68kRegister.A4, M68kRegister.A5]
+				: [M68kRegister.A2, M68kRegister.A3, M68kRegister.A4, M68kRegister.A5, M68kRegister.A0, M68kRegister.A1];
+			var plan = ImmutableArray.CreateBuilder<M68kRegister>(method.ParameterCount);
+			for (int i = 0; i < method.ParameterCount; i++)
+			{
+				// Instance calls carry a byref receiver before the declared inputs.
+				bool pointer = instance && i == 0 ||
+					IsInternalAddressArgument(method.Signature.ParameterTypes[instance ? i - 1 : i]);
+				if ((pointer || data >= 6) && address < addresses.Length)
+					plan.Add(addresses[address++]);
+				else
+					plan.Add((M68kRegister)((int)M68kRegister.D0 + data++));
+			}
+			_privateRegisterArguments.Add(method.Identity, plan.MoveToImmutable());
+		}
+
+		// Two rounds let a forwarder use preferences learned from both
+		// its callers and its callees. Freeze the result before folding.
+		for (int round = 0; round < 2; round++) AlignForwardedParameters(methods);
+
+		// A wide parameter occupies a consecutive pair. Do not feed
+		// these plans through scalar-only swap voting, which would let
+		// another argument take the implicit low register.
+		foreach (var method in methods)
+		{
+			var parameters = method.Signature.ParameterTypes;
+			int pairs = parameters.Count(Is64BitScalar);
+			bool instance = method.Signature.Header.IsInstance;
+			if (pairs is 0 or > 2 || method.ParameterCount + pairs > 10 ||
+				instance && (method.Name == ".ctor" || !_module.IsValueTypeMethod(method)) ||
+				!CanSpecializePrivateMethod(method, protectedMethods, addressTaken, allowFinalReceiver: instance) ||
+				method.ExternalCall != null || method.InternalRegisterAbi != null || method.ImportAbi != null ||
+				method.PreserveScratchRegisters ||
+				parameters.Any(t => t.Kind == CilTypeKind.GenericParameter || t.Size > 4 &&
+					(!Is64BitScalar(t) || t.Kind is not (CilTypeKind.UnsignedInteger or CilTypeKind.SignedInteger)) ||
+					_module.TryGetReferenceFreeStructLayout(t, method.ModuleName, out var layout) &&
+					layout.UsesAggregateTransport)) continue;
+			var abi = GetInternalCallAbi(method);
+			if (abi.ReturnBufferStackOffset != null || abi.StackBytes == 0 ||
+				abi.Arguments.Any(a => a.SlotLongs != 1 && (a.SlotLongs != 2 || instance && a.Index == 0 ||
+					!Is64BitScalar(parameters[instance ? a.Index - 1 : a.Index])))) continue;
+			int pair = 0, data = pairs * 2, address = 0;
+			ReadOnlySpan<M68kRegister> addresses = [M68kRegister.A2, M68kRegister.A3, M68kRegister.A4,
+				M68kRegister.A5, M68kRegister.A0, M68kRegister.A1];
+			var plan = ImmutableArray.CreateBuilder<M68kRegister>(method.ParameterCount);
+			for (int i = 0; i < method.ParameterCount; i++)
+			{
+				if (abi.Arguments[i].SlotLongs == 2)
+				{
+					plan.Add(M68kRegister.D0 + pair);
+					pair += 2;
+					continue;
+				}
+				bool pointer = instance && i == 0 || IsInternalAddressArgument(parameters[instance ? i - 1 : i]);
+				plan.Add((pointer || data >= 6) && address < addresses.Length
+					? addresses[address++] : M68kRegister.D0 + data++);
+			}
+			_privateRegisterArguments.Add(method.Identity, plan.MoveToImmutable());
+		}
+	}
+
+	// Estimate moves at direct calls only. These are preferences for the
+	// existing register-only plans. No instruction or liveness proof uses
+	// the estimates. The allocator still sees every fixed register.
+	private void AlignForwardedParameters(IReadOnlyList<CilMethod> methods)
+	{
+		var votes = new Dictionary<CilMethodIdentity, int[,]>();
+		foreach (var caller in methods)
+		{
+			if (!_privateRegisterArguments.TryGetValue(caller.Identity, out var source)) continue;
+			if (!votes.TryGetValue(caller.Identity, out var upstream))
+				votes[caller.Identity] = upstream = new int[source.Length, 16];
+			var last = new int[source.Length];
+			var body = caller.Instructions;
+			for (int n = 0; n < body.Count; n++)
+				if (TryGetArgumentIndex(body[n], out var arg) && arg < source.Length) last[arg] = n;
+			for (int n = 0; n < body.Count; n++)
+			{
+				var op = body[n];
+				if (op.OpCode != OpCodes.Call || op.Operand is not int token ||
+					_module.ResolveMethodToken(token, caller, op.Offset).Definition is not { } target ||
+					caller.Identity == target.Identity ||
+					!_privateRegisterArguments.TryGetValue(target.Identity, out var dest)) continue;
+				if (!votes.TryGetValue(target.Identity, out var score))
+					votes[target.Identity] = score = new int[dest.Length, 16];
+				int pos = n - 1;
+				for (int j = dest.Length - 1; j >= 0; j--)
+				{
+					// Prefer forwarding one input intact over changing the
+					// caller's own convention or avoiding one live argument.
+					int forwarded = -1;
+					if (pos >= 0 && TryGetArgumentIndex(body[pos], out var arg) && arg < source.Length)
+					{
+						forwarded = arg;
+						score[j, (int)source[arg]] += 6;
+						upstream[arg, (int)dest[j]] += 3;
+					}
+					for (int k = 0; k < last.Length; k++)
+						if (k != forwarded && last[k] > n && source[k] is
+							>= M68kRegister.A2 and <= M68kRegister.A5 or
+							>= M68kRegister.D2 and <= M68kRegister.D5)
+							score[j, (int)source[k]] -= 2;
+					pos = BeforeArgument(body, pos);
+				}
+			}
+		}
+		foreach (var (id, score) in votes)
+		{
+			var plan = _privateRegisterArguments[id].ToArray();
+			for (int j = 0; j < plan.Length; j++) score[j, (int)plan[j]]++;
+			// Swap only within D0-D5 or A0-A5. Charge for the displaced
+			// parameter too and let the existing order win ties.
+			for (int i = 0; i < plan.Length; i++)
+			{
+				var current = plan[i];
+				int gain = 0;
+				var best = current;
+				int start = current < M68kRegister.A0 ? 0 : (int)M68kRegister.A0;
+				for (int r = start; r < start + 6; r++)
+				{
+					int benefit = score[i, r] - score[i, (int)current];
+					int other = Array.IndexOf(plan, (M68kRegister)r);
+					if (other >= 0) benefit += score[other, (int)current] - score[other, r];
+					if (benefit > gain) { gain = benefit; best = (M68kRegister)r; }
+				}
+				if (gain == 0) continue;
+				int swap = Array.IndexOf(plan, best);
+				if (swap >= 0) plan[swap] = current;
+				plan[i] = best;
+			}
+			_privateRegisterArguments[id] = [.. plan];
+		}
+	}
+
+	// Walk a single stack expression backwards. Give up on branches,
+	// variable arity or duplicated values instead of scoring earlier inputs.
+	private static int BeforeArgument(IReadOnlyList<CilInstruction> body, int pos)
+	{
+		int needed = 1;
+		while (pos >= 0 && needed != 0)
+		{
+			var code = body[pos--].OpCode;
+			if (code.FlowControl != FlowControl.Next || code.StackBehaviourPush is
+				StackBehaviour.Push0 or StackBehaviour.Push1_push1 or StackBehaviour.Varpush)
+				return -1;
+			switch (code.StackBehaviourPop)
+			{
+				case StackBehaviour.Pop0: needed--; break;
+				case StackBehaviour.Pop1:
+				case StackBehaviour.Popi:
+				case StackBehaviour.Popref: break;
+				case StackBehaviour.Pop1_pop1:
+				case StackBehaviour.Popi_popi: needed++; break;
+				default: return -1;
+			}
+		}
+		return pos;
+	}
 
 	// Change the private convention only on unanimous evidence. Restrict
 	// targets to leaves so changing one cannot invalidate a caller proof.

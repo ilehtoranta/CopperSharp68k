@@ -12,6 +12,115 @@ internal sealed partial class M68kCodeGenerator
 {
 	private readonly HashSet<CilMethodIdentity> _tailLoopMethods = new();
 
+	// Sharing a complete exit before allocation needs no edge copies. The
+	// constant case has no live inputs. For an inlined error path, require
+	// identical live inputs and match every local definition in order.
+	private void ShareSimpleReturns(M68kMachineFunction function)
+	{
+		if (function.HasExceptionHandlers || function.HasDynamicStackAllocation || function.Blocks.Count < 3)
+			return;
+		// An ordinary stfld is marked MayThrow even through a byref. Do
+		// not redirect its exception site in a managed or exception-aware build.
+		var native = _request.ExceptionMode == M68kExceptionMode.Yolo &&
+			_memoryManagement == M68kMemoryManagement.None && !_usesExceptionRuntime &&
+			function.ExceptionRegions.Count == 0;
+		var representatives = new List<M68kMachineBlock>();
+		var seen = new Dictionary<(M68kMachineConstant, CilStackValueKind, M68kMachineValueWidth),
+			M68kMachineBlock>();
+		var blocks = function.Blocks.ToDictionary(b => b.Id);
+		var removed = new HashSet<int>();
+		foreach (var block in function.Blocks)
+		{
+			if (block.Id == function.EntryBlockId || block.IsExceptionEntry || block.Phis.Count != 0 ||
+				block.Successors.Count != 0) continue;
+			var body = block.Instructions;
+			M68kMachineBlock? first;
+			if (body is [{ Operation: M68kMachineOperation.Constant, ConstantValue: { } literal, Definitions: [var result], Uses: [] },
+				{ Operation: M68kMachineOperation.Return, Uses: [var value] }] &&
+				value == result && literal.TryGetIntegral(out _) &&
+				!body.Any(i => i.MemoryEffect != M68kMachineMemoryEffect.None || i.IsSafepoint ||
+					i.MayThrow || i.RequiresLiveCallerFrame || i.ConsumesConditionCodes || i.ProducesConditionCodes))
+			{
+				var data = function.Values[result];
+				var key = (literal, data.Kind, data.Width);
+				if (!seen.TryGetValue(key, out first))
+				{
+					seen.Add(key, block);
+					continue;
+				}
+			}
+			else
+			{
+				if (!native || body.Count < 3 || body[^1].Operation != M68kMachineOperation.Return ||
+					body.Any(i => i.Operation is not (M68kMachineOperation.Constant or M68kMachineOperation.Copy or
+						M68kMachineOperation.Return or M68kMachineOperation.Store) ||
+						i.Operation == M68kMachineOperation.Store && i.SourceInstruction?.OpCode != OpCodes.Stfld ||
+						i.IsSafepoint || (i.MayThrow && i.Operation != M68kMachineOperation.Store) ||
+						i.RequiresLiveCallerFrame || i.ConsumesConditionCodes || i.ProducesConditionCodes ||
+						i.TransportsManagedByrefOwner || i.LogicalCall != null ||
+						i.ManagedByrefProjection != M68kManagedByrefProjection.None)) continue;
+				first = representatives.FirstOrDefault(b => SameExit(b, block));
+				if (first == null)
+				{
+					representatives.Add(block);
+					continue;
+				}
+			}
+			// Leave switch tables and conditional edges which would collapse
+			// onto each other to the ordinary control-flow cleanup pass.
+			var predecessors = block.Predecessors.Select(id => blocks[id]).ToArray();
+			if (predecessors.Any(b => b.Successors.Contains(first.Id) ||
+				b.Instructions.LastOrDefault()?.Operation is not
+					(M68kMachineOperation.Branch or M68kMachineOperation.ConditionalBranch))) continue;
+			foreach (var b in predecessors)
+			{
+				var index = b.Successors.IndexOf(block.Id);
+				b.Successors[index] = first.Id;
+				if (index == 0 && b.Instructions[^1].SourceInstruction is { Operand: int } branch)
+					b.Instructions[^1] = b.Instructions[^1] with {
+						SourceInstruction = branch with { Operand = first.StartIlOffset }
+					};
+			}
+			foreach (var id in body.SelectMany(i => i.Definitions))
+			{
+				function.Values.Remove(id);
+				function.ManagedByrefTypes.Remove(id);
+			}
+			removed.Add(block.Id);
+		}
+		if (removed.Count == 0) return;
+		function.RemoveBlocks(removed);
+		M68kMachineIrVerifier.Verify(function);
+
+		bool SameExit(M68kMachineBlock a, M68kMachineBlock b)
+		{
+			if (a.Instructions.Count != b.Instructions.Count) return false;
+			var ids = new Dictionary<int, int>();
+			for (int n = 0; n < a.Instructions.Count; n++)
+			{
+				var x = a.Instructions[n]; var y = b.Instructions[n];
+				if (x.Operation != y.Operation || x.Uses.Length != y.Uses.Length || x.Definitions.Length != y.Definitions.Length ||
+					x.Origin?.SourceMethodIdentity != y.Origin?.SourceMethodIdentity ||
+					!x.ExactMemoryAccesses.AsSpan().SequenceEqual(y.ExactMemoryAccesses.AsSpan()) ||
+					x.SourceInstruction?.OpCode != y.SourceInstruction?.OpCode ||
+					!Equals(x.SourceInstruction?.Operand, y.SourceInstruction?.Operand) ||
+					x with { Id = y.Id, IlOffset = y.IlOffset, Uses = y.Uses, Definitions = y.Definitions,
+						SourceInstruction = y.SourceInstruction, Origin = y.Origin, ExactMemoryAccesses = y.ExactMemoryAccesses } != y)
+					return false;
+				for (int i = 0; i < x.Uses.Length; i++)
+					if (ids.GetValueOrDefault(x.Uses[i], x.Uses[i]) != y.Uses[i]) return false;
+				for (int i = 0; i < x.Definitions.Length; i++)
+				{
+					int src = x.Definitions[i], dst = y.Definitions[i];
+					if (function.Values[src] with { Id = dst } != function.Values[dst] ||
+						function.ManagedByrefTypes.GetValueOrDefault(src) != function.ManagedByrefTypes.GetValueOrDefault(dst)) return false;
+					ids.Add(src, dst);
+				}
+			}
+			return true;
+		}
+	}
+
 	// Keep the incoming ABI copies in a one-shot preheader. The original
 	// argument values become loop phis, so simultaneous updates (including
 	// register swaps) use the ordinary parallel-copy planner.

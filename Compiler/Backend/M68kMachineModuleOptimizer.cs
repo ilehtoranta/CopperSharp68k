@@ -78,7 +78,8 @@ internal static partial class M68kMachineModuleOptimizer
 		IReadOnlyDictionary<CilMethodIdentity, CilMethod>? foldedMethodAliases = null,
 		bool inlineSingleUseMethods = false,
 		bool inlineMemoryHelpers = false,
-		bool sizeFirstCosts = false)
+		bool sizeFirstCosts = false,
+		bool inlineRomAccessors = false)
 	{
 		ArgumentNullException.ThrowIfNull(methods);
 		ArgumentNullException.ThrowIfNull(functions);
@@ -202,7 +203,7 @@ internal static partial class M68kMachineModuleOptimizer
 					noInlineMethods,
 					foldedMethodAliases,
 					singleUseCandidates, fixedReads,
-					inlineMemoryHelpers, sizeFirstCosts,
+					inlineMemoryHelpers, sizeFirstCosts, inlineRomAccessors,
 					ref singleUseInlined);
 			}
 		}
@@ -229,7 +230,7 @@ internal static partial class M68kMachineModuleOptimizer
 			lateInlined += InlineScalarCalls(method, caller, methodsByIdentity,
 				functions, componentByMethod, module, cpu, noInlineMethods,
 				foldedMethodAliases, singleUseCandidates, fixedReads, inlineMemoryHelpers,
-				sizeFirstCosts, ref singleUseInlined, tinyMemoryOnly: true);
+				sizeFirstCosts, inlineRomAccessors, ref singleUseInlined, tinyMemoryOnly: true);
 		}
 		if (lateInlined != 0)
 		{
@@ -264,6 +265,45 @@ internal static partial class M68kMachineModuleOptimizer
 				}
 			}
 		}
+		if (roots != null && inlineSingleUseMethods && inlineRomAccessors && sizeFirstCosts)
+		{
+			var once = FindSingleUseInlineCandidates(functions, module, roots, foldedMethodAliases);
+			foreach (var group in components)
+			foreach (var id in group)
+			{
+				if (!functions.TryGetValue(id, out var caller) || !methodsByIdentity.TryGetValue(id, out var method) ||
+					!caller.OptimizeCopyChains || caller.HasExceptionHandlers || caller.HasDynamicStackAllocation ||
+					method.AddressResultRegister != null ||
+					caller.Values.Values.Any(v => v.IsGcReference)) continue;
+				var changed = false;
+				foreach (var call in caller.Blocks.SelectMany(b => b.Instructions)
+					.Where(i => i.Operation == M68kMachineOperation.Call).ToArray())
+				{
+					if (call.LogicalCall is not { DispatchKind: M68kMachineCallDispatchKind.Direct,
+						RequiresNullCheck: false, ResolvedTargets: [var callee] } || !once.Contains(callee) ||
+						noInlineMethods?.Contains(callee) == true ||
+						!methodsByIdentity.TryGetValue(callee, out var helper) ||
+						(helper.ImplAttributes & MethodImplAttributes.NoInlining) != 0 ||
+						(helper.Attributes & MethodAttributes.Static) == 0 &&
+						(helper.Name == ".ctor" || !module.IsValueTypeMethod(helper)) ||
+						helper.InternalRegisterAbi != null || helper.PreserveScratchRegisters ||
+						!functions.TryGetValue(callee, out var target) || componentByMethod[id] == componentByMethod[callee] ||
+						!InlinePrivateFlow(method, caller, call, target)) continue;
+					inlined++;
+					singleUseInlined++;
+					changed = true;
+				}
+				if (changed)
+				{
+					M68kMachineIrVerifier.Verify(caller);
+					caller.OptimizationStatistics = M68kMachineOptimizer.Run(caller, cpu);
+				}
+			}
+		}
+		if (inlineRomAccessors)
+			foreach (var caller in functions.Values)
+				if (caller.OptimizeCopyChains && !caller.HasExceptionHandlers)
+					M68kConditionFlowOptimizer.FuseReturnedConditions(caller);
 		beforeRetention?.Invoke();
 		foreach (var function in functions.Values)
 			CilMachineIrBuilder.EliminateUnusedLocalHomes(function);
@@ -646,7 +686,7 @@ internal static partial class M68kMachineModuleOptimizer
 		IReadOnlySet<CilMethodIdentity>? noInlineMethods,
 		IReadOnlyDictionary<CilMethodIdentity, CilMethod>? foldedMethodAliases,
 		IReadOnlySet<CilMethodIdentity> singleUseCandidates, IReadOnlySet<CilMethodIdentity> fixedReads,
-		bool inlineMemoryHelpers, bool sizeFirstCosts,
+		bool inlineMemoryHelpers, bool sizeFirstCosts, bool inlineRomAccessors,
 		ref int singleUseInlined, bool tinyMemoryOnly = false)
 	{
 		var count = 0;
@@ -720,18 +760,28 @@ internal static partial class M68kMachineModuleOptimizer
 				// A tiny private read/write helper can cost less than its ABI setup,
 				// even with multiple callers. Clone the existing ordered accesses;
 				// do not fuse them into a different memory operation.
-				var tinyMemoryHelper = !sizeFirstCosts &&
+				// Include SDK accessors and short scalar predicates in ROM builds.
+				// The inline verifier still rejects effects or unapproved calls.
+				bool romAccessor = inlineRomAccessors && target.Blocks is [var firstBlock] &&
+					targetMethod.ParameterCount <= 4 && firstBlock.Instructions.Count <= 18 &&
+					(IsTinyScalarBlock(firstBlock, constrainedValueTypeCall) || firstBlock.Instructions.Any(i =>
+						i.Operation is M68kMachineOperation.Load or M68kMachineOperation.Store ||
+						IsGuestMemoryIntrinsic(i, module))) &&
+					!caller.HasExceptionHandlers && !caller.HasDynamicStackAllocation &&
+					!target.Values.Values.Any(v => v.IsGcReference) &&
+					!caller.Values.Values.Any(v => v.IsGcReference);
+				var tinyMemoryHelper = romAccessor || !sizeFirstCosts &&
 					(targetMethod.Attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Private &&
 					target.Blocks.Count == 1 && target.Blocks[0].Instructions.Count <= 16 &&
 					target.Blocks[0].Instructions.Count(i => IsGuestMemoryIntrinsic(i, module)) == 2;
 				// Literal-address adapters emit a constant address, not two native
 				// subroutine calls. Preserve the intrinsic origins when cloning so
 				// emission resolves the literal in its defining assembly.
-				var tinyLiteralHelper = !sizeFirstCosts && target.Blocks.Count == 1 &&
+				var tinyLiteralHelper = (inlineRomAccessors || !sizeFirstCosts) && target.Blocks.Count == 1 &&
 					target.Blocks[0].Instructions.Count <= 12 &&
 					target.Blocks[0].Instructions.Count(i => IsLiteralAddressIntrinsic(i, module)) == 2;
 				if (tinyMemoryOnly && !tinyMemoryHelper && !tinyLiteralHelper) continue;
-				var additionalMemoryHelper = (tinyMemoryHelper ||
+				var additionalMemoryHelper = romAccessor || (tinyMemoryHelper ||
 					inlineMemoryHelpers && singleUseCandidates.Contains(bodyIdentity)) &&
 					(targetMethod.Attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Private &&
 					!caller.HasExceptionHandlers && !caller.HasDynamicStackAllocation &&
@@ -762,6 +812,13 @@ internal static partial class M68kMachineModuleOptimizer
 				// Resolved value-type accessors use the ordered scalar/field body
 				// admitted above; they need no guest-wrapper caller-arity limit.
 				if (logicalCall.DispatchKind == M68kMachineCallDispatchKind.Constrained &&
+					// Cloning a pure scalar predicate preserves the byref receiver.
+					// Every home access must already be reduced to a scalar argument.
+					!(romAccessor && constrainedValueTypeCall && returnValues.Length == 1 &&
+						body.All(i => i.Operation is M68kMachineOperation.Copy or M68kMachineOperation.Convert or
+							M68kMachineOperation.Constant or M68kMachineOperation.Compare or M68kMachineOperation.Add or
+							M68kMachineOperation.Subtract or M68kMachineOperation.Negate or M68kMachineOperation.Not or
+							M68kMachineOperation.And or M68kMachineOperation.Or)) &&
 					!trivialValueTypeConstructor &&
 					!valueTypeAccessor &&
 					(!guestMemoryIntrinsicWrapper ||
@@ -819,7 +876,9 @@ internal static partial class M68kMachineModuleOptimizer
 				// field store. Counting them as lasting growth would retain a BSR/RTS
 				// pair for a strictly smaller, faster local store.
 				var forceInline = !additionalMemoryHelper && (guestMemoryIntrinsicWrapper || fixedRead) ||
-					trivialValueTypeConstructor || valueTypeAccessor;
+					trivialValueTypeConstructor || valueTypeAccessor || romAccessor &&
+					body.Count(i => i.Operation is not (M68kMachineOperation.Copy or
+						M68kMachineOperation.Constant or M68kMachineOperation.Convert)) <= 2;
 				var acceptedNormally = delta <= 0 &&
 					M68kTargetCostModel.Accept(beforeCost, afterCost, cpu, sizeFirstCosts);
 				var pressurePenalty = checked(4L * Math.Max(
@@ -1408,6 +1467,23 @@ internal static partial class M68kMachineModuleOptimizer
 			index = default;
 			return false;
 		}
+	}
+
+	private static bool IsTinyScalarBlock(M68kMachineBlock block, bool constrained)
+	{
+		int operations = 0;
+		foreach (var i in block.Instructions)
+		{
+			if (i.Operation is M68kMachineOperation.Argument or M68kMachineOperation.Copy or
+				M68kMachineOperation.Convert or M68kMachineOperation.Constant or M68kMachineOperation.Return)
+				continue;
+			if (constrained && i.Operation == M68kMachineOperation.ArgumentLoad) continue;
+			if (i.Operation is not (M68kMachineOperation.Compare or M68kMachineOperation.Add or
+				M68kMachineOperation.Subtract or M68kMachineOperation.Negate or M68kMachineOperation.Not or
+				M68kMachineOperation.And or M68kMachineOperation.Or) || ++operations > (constrained ? 3 : 2))
+				return false;
+		}
+		return true;
 	}
 
 	private static bool TryGetScalarInlineBody(

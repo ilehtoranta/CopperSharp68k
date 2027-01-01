@@ -35,6 +35,28 @@ public sealed class M68kRangeSelectionTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData(nameof(RangeFixture.LiteralTable), true)]
+    [InlineData(nameof(RangeFixture.LiteralTooShort), false)]
+    [InlineData(nameof(RangeFixture.LiteralNegative), false)]
+    [InlineData(nameof(RangeFixture.DynamicTable), false)]
+    public void LiteralIndexNeedsBothBoundsAndTheExactString(string entry, bool proven)
+    {
+        using var module = new CompilationModule(typeof(RangeFixture).Assembly.Location);
+        var cil = module.ResolveEntryPoint(typeof(RangeFixture).FullName + "::" + entry);
+        var function = CilMachineIrBuilder.Build(cil, module, M68kCpuTarget.M68000);
+        M68kMachineOptimizer.Run(function, M68kCpuTarget.M68000);
+        M68kMachineArithmeticOptimizer.Run(function, M68kCpuTarget.M68000, module);
+        var access = Assert.Single(function.Blocks.SelectMany(b => b.Instructions),
+            op => op.Operation == M68kMachineOperation.Call);
+        Assert.Equal(proven, access.ArrayBoundsProven);
+        if (proven)
+        {
+            Assert.False(access.MayThrow);
+            Assert.False(access.IsSafepoint);
+        }
+    }
+
+    [Theory]
     [InlineData(nameof(RangeFixture.ChunkedText), true)]
     [InlineData(nameof(RangeFixture.ChunkedArray), true)]
     [InlineData(nameof(RangeFixture.SumText), true)]
@@ -359,6 +381,11 @@ public sealed partial class CompilerExecutionTests
 
 public static class RangeFixture
 {
+    public static int LiteralTable(int i) => "01234567"[i & 7];
+    public static int LiteralTooShort(int i) => "0123456"[i & 7];
+    public static int LiteralNegative(int i) => "01234567"[(i & 7) - 1];
+    public static int DynamicTable(string text, int i) => text[i & 7];
+
     public static int AllocationFailures()
     {
         int flags = 0;

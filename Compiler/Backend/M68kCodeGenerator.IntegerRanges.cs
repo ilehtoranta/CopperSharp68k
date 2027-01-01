@@ -167,10 +167,14 @@ internal sealed partial class M68kCodeGenerator
 			}
 		}
 		foreach (var body in seeds.Keys.Union(bitSeeds.Keys))
-			if (!body.HasExceptionHandlers && (body.Blocks.Count > 1 || bitSeeds.ContainsKey(body)))
-				M68kMachineOptimizer.FoldRangeBranches(body,
-					new M68kIntegerRangeAnalysis(body, seeds.GetValueOrDefault(body)), _request.Cpu,
+		{
+			if (body.HasExceptionHandlers) continue;
+			var ranges = new M68kIntegerRangeAnalysis(body, seeds.GetValueOrDefault(body));
+			if (seeds.ContainsKey(body)) ranges.ProveArrayAccesses(_module);
+			if (body.Blocks.Count > 1 || bitSeeds.ContainsKey(body))
+				M68kMachineOptimizer.FoldRangeBranches(body, ranges, _request.Cpu,
 					bitSeeds.TryGetValue(body, out var facts) ? new M68kKnownBits(body, facts) : null);
+		}
 
 		// Use the same closed set of direct calls as range propagation.
 		// A repeated read or a call is its own value, even if its address

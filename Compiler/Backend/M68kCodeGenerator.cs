@@ -257,6 +257,7 @@ internal sealed partial class M68kCodeGenerator
 		ValidateMethodSignature(entry, isEntry: true, isExport: false);
 		var exports = _exports;
 		var reachableMethods = DiscoverReachableMethods(entry, exports);
+		PlanAddressResultEntries(reachableMethods, entry);
 		var methods = PruneAlwaysInlinedMethods(reachableMethods, entry, exports);
 		if (_request.ExceptionMode == M68kExceptionMode.Full && methods.Any(static m => m.ExceptionRegions.Count != 0))
 			methods = methods.Select(TryFlattenLocalFinally).ToArray();
@@ -364,7 +365,9 @@ internal sealed partial class M68kCodeGenerator
 				_managedPoolRuntime is null && _managedLifecycles.Count == 0 &&
 				!_usesExceptionRuntime,
 			inlineMemoryHelpers: SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.InlineMemoryHelpers,
-			sizeFirstCosts: SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.SizeFirstCosts);
+			sizeFirstCosts: SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.SizeFirstCosts,
+			inlineRomAccessors: SupportsGeneratedCodeSizeProfile && _request.OutputFormat == M68kOutputFormat.KickstartRom &&
+				_request.CodeSizeOptimizations is { SizeFirstCosts: true, InlineMemoryHelpers: true });
 		_machineOptimizationStatistics = WithAggregateCopyStatistics(
 			_machineOptimizationStatistics, rawFunctions, _aggregateReturnForwardingStatistics);
 		methods = methods.Where(method =>
@@ -380,6 +383,7 @@ internal sealed partial class M68kCodeGenerator
 		EliminateOverwrittenInitialization(methods, rawFunctions, optimizerRoots);
 		EliminateUnusedPrivateResults(methods, rawFunctions, optimizerRoots);
 		ElideUnusedRegisterArguments(methods, rawFunctions, specialized);
+		EliminateUnusedLocalClears(methods, rawFunctions);
 		AnalyzeRegisterPreservation(methods, rawFunctions, optimizerRoots);
 		if (_request.RuntimeProfile == M68kRuntimeProfile.Freestanding &&
 			_request.ExceptionMode == M68kExceptionMode.Yolo && !_usesExceptionRuntime &&
@@ -389,6 +393,23 @@ internal sealed partial class M68kCodeGenerator
 					EliminateSelfTailCall(candidate, body);
 		// Assign private argument registers once tail calls have become loop phis.
 		ReassignPrivateArguments(methods, rawFunctions, optimizerRoots);
+		foreach (var function in rawFunctions.Values)
+		{
+			if (!function.OptimizeCopyChains) continue;
+			M68kMachineOptimizer.ForwardCopies(function);
+			ProjectScalarFields(function);
+			M68kMachineOptimizer.FoldStagedConstants(function);
+			ShareSimpleReturns(function);
+			M68kMachineOptimizer.ReuseFrameAddresses(function);
+			if (_request.OutputFormat == M68kOutputFormat.KickstartRom && SupportsGeneratedCodeSizeProfile &&
+				_request.CodeSizeOptimizations is { SizeFirstCosts: true, OptimizeRomRegisterTransfers: true })
+			{
+				ShareExitWork(function);
+				M68kMachineOptimizer.ReuseFieldReads(function);
+			}
+		}
+		SelectPrivateOutResults(methods, rawFunctions, optimizerRoots);
+		PlanRomVectors(methods, rawFunctions);
 		AnalyzeApplicationLeafSites(rawFunctions);
 		methods = OrderMethodsForRomSize(methods, rawFunctions);
 		PlanStaticValues(methods, reachableMethods, optimizerRoots);
@@ -486,6 +507,7 @@ internal sealed partial class M68kCodeGenerator
 			_assembler.EmitLong(0);
 		}
 		EmitManagedPoolRuntime();
+		EmitRomVectors();
 		if (_sharedDivisionCoreCalls != 0)
 		{
 			_assembler.Mark(SharedDivisionCoreLabel);
@@ -560,6 +582,15 @@ internal sealed partial class M68kCodeGenerator
 					!function.LocalHomes.Values.Any(home => home.HasGcReferences) &&
 					!function.ArgumentHomes.Values.Any(home => home.HasGcReferences))
 				.Select(method => (MethodLabel(method), MethodEndLabel(method))).ToArray();
+			if (codeSizeOptions.OutlineRomSequences)
+			{
+				// Explicit register kernels have deliberately short entry paths.
+				// Honor the same speed preference for ordinary managed helpers.
+				foreach (var method in methods)
+					if (method.InternalRegisterAbi != null ||
+						(method.ImplAttributes & MethodImplAttributes.AggressiveOptimization) != 0)
+						_assembler.RomBranchIslands.KeepInline.Add(MethodLabel(method));
+			}
 			if (codeSizeOptions.InlineFarLeafCalls || codeSizeOptions.DuplicateFarCallLeaf)
 			{
 				// MethodLabel resolves folded aliases. Honor NoInlining for
@@ -1294,6 +1325,30 @@ internal sealed partial class M68kCodeGenerator
 		instruction.OpCode == OpCodes.Callvirt ||
 		instruction.OpCode == OpCodes.Newobj;
 
+	private void PlanAddressResultEntries(IReadOnlyList<CilMethod> methods, CilMethod entry)
+	{
+		var entries = methods.Where(m => m.AddressResultRegister != null)
+			.Select(m => m.Identity).ToHashSet();
+		if (entries.Count == 0) return;
+		foreach (var method in methods)
+		{
+			if (entries.Contains(method.Identity))
+			{
+				if (_request.RuntimeProfile is not (M68kRuntimeProfile.Freestanding or M68kRuntimeProfile.Rom) ||
+					_request.ExceptionMode != M68kExceptionMode.Yolo || _memoryManagement != M68kMemoryManagement.None ||
+					method.Identity == entry.Identity || _exports.Any(e => e.Method.Identity == method.Identity))
+					throw new M68kCompilationException(M68kDiagnosticIds.UnsupportedSignature,
+						"Address-result entries must be freestanding or ROM native function pointers.", method.DisplayName);
+				_directIntegerResultTests.Add(method.Identity);
+			}
+			foreach (var op in method.Instructions)
+				if (IsCallInstruction(op) && _module.ResolveMethodToken((int)op.Operand!, method, op.Offset).Definition is { } target &&
+					entries.Contains(target.Identity))
+					throw new M68kCompilationException(M68kDiagnosticIds.UnsupportedSignature,
+						"Address-result entries cannot be called from managed code.", method.DisplayName);
+		}
+	}
+
 	private void PlanIdenticalMethodFolds(
 		IReadOnlyList<CilMethod> methods,
 		CilMethod entry,
@@ -1340,6 +1395,7 @@ internal sealed partial class M68kCodeGenerator
 			}
 		}
 
+		PlanPrivateRegisterArguments(methods, protectedMethods, addressTaken);
 		var changed = true;
 		while (changed)
 		{
@@ -1348,7 +1404,7 @@ internal sealed partial class M68kCodeGenerator
 			foreach (var method in methods)
 			{
 				if (_foldedMethodAliases.ContainsKey(method.Identity) ||
-					!CanFoldIdenticalMethod(method, protectedMethods, addressTaken))
+					!CanSpecializePrivateMethod(method, protectedMethods, addressTaken))
 				{
 					continue;
 				}
@@ -1407,17 +1463,20 @@ internal sealed partial class M68kCodeGenerator
 		return hash.ToHashCode();
 	}
 
-	private bool CanFoldIdenticalMethod(
+	private bool CanSpecializePrivateMethod(
 		CilMethod method,
 		IReadOnlySet<CilMethodIdentity> protectedMethods,
-		IReadOnlySet<CilMethodIdentity> addressTaken) =>
+		IReadOnlySet<CilMethodIdentity> addressTaken,
+		bool allowFinalReceiver = false) =>
 		// Full exception descriptors make the physical method body observable to
 		// unwinding and diagnostics. Keep distinct bodies until descriptor aliasing
 		// itself has an explicit equivalence proof.
 		_request.ExceptionMode != M68kExceptionMode.Full &&
 		!method.IsImport &&
 		!method.IsAbstract &&
-		!method.IsVirtual &&
+		// Closed value-type calls bind to their concrete implementation.
+		// Keep virtual slots distinct for identical-method folding.
+		(!method.IsVirtual || allowFinalReceiver && method.IsFinal) &&
 		!method.IsTypeInitializer &&
 		!method.DeclaringTypeIsInterface &&
 		method.Instructions.Count != 0 &&
@@ -1817,7 +1876,8 @@ internal sealed partial class M68kCodeGenerator
 					_request.CodeSizeOptimizations!.SimplifyLoopPhis,
 				compactIndirectAggregateCopies: SupportsGeneratedCodeSizeProfile &&
 					(_request.OutputFormat == M68kOutputFormat.Hunk || _request.CodeSizeOptimizations!.OptimizeRomRegisterTransfers) &&
-					_request.CodeSizeOptimizations!.SizeFirstCosts);
+					_request.CodeSizeOptimizations!.SizeFirstCosts,
+				privateRegisterArguments: _privateRegisterArguments);
 			var machineFunction = Build(body);
 			if (ReferenceEquals(method, productSite.Caller) &&
 				_request.Cpu == M68kCpuTarget.M68000 && HasLiveAcrossProduct(machineFunction))
@@ -1827,13 +1887,15 @@ internal sealed partial class M68kCodeGenerator
 			machineFunction.PreferInPlaceImmediateShifts = true;
 			machineFunction.PreferLoopCallRegisters = true;
 			machineFunction.DeferLoopQuickConstants = true;
-			bool romTransfers = SupportsGeneratedCodeSizeProfile && _request.OutputFormat == M68kOutputFormat.KickstartRom &&
-				_request.CodeSizeOptimizations!.OptimizeRomRegisterTransfers;
+			bool romTransfers = SupportsGeneratedCodeSizeProfile && _request.CodeSizeOptimizations!.OptimizeRomRegisterTransfers &&
+				(_request.OutputFormat == M68kOutputFormat.KickstartRom ||
+				_request is { OutputFormat: M68kOutputFormat.Hunk, RuntimeProfile: M68kRuntimeProfile.Freestanding });
 			bool eligible = (UsesApplicationSizeOptimizations || romTransfers) &&
 				IsApplicationMethodSizeEligible(machineFunction, M68kCompiler.IsManagedRuntime(_request) ||
 					_request.Imports.ContainsKey(M68kRuntimeImports.GcCollect));
 			machineFunction.OptimizeCallArguments = eligible && (romTransfers || _request.CodeSizeOptimizations!.OptimizeApplicationCallArguments);
 			machineFunction.OptimizeRegisterCopies = eligible && (romTransfers || _request.CodeSizeOptimizations!.OptimizeApplicationRegisterCopies);
+			machineFunction.OptimizeCopyChains = eligible && romTransfers && _request.CodeSizeOptimizations!.SizeFirstCosts;
 			if (machineFunction.OptimizeRegisterCopies && machineFunction.Blocks.Any(block => block.LoopDepth != 0))
 				machineFunction.OptimizationStatistics = M68kMachineOptimizer.Run(machineFunction, _request.Cpu);
 			if (UsesResidentInvocationContext)
@@ -1933,6 +1995,7 @@ internal sealed partial class M68kCodeGenerator
 		M68kCallAbiLowering.FinalizeLogicalCalls(machineFunction);
 		FoldNativeMemoryLogicalOperands(method, machineFunction);
 		SelectLiveBitBranch(method, machineFunction);
+		SelectFieldCopies(method, machineFunction);
 		var allocatedFunction = AllocateMethod(method, machineFunction, internalAbi);
 
 		var reachableStackStates = CilStackAnalyzer.AnalyzeTypes(
@@ -9369,10 +9432,17 @@ internal sealed partial class M68kCodeGenerator
 			return new InternalCallAbi([
 				new InternalArgumentLocation(0, 1, M68kRegister.D1, null, -1, false),
 				new InternalArgumentLocation(1, 1, M68kRegister.D0, null, -1, false)], 0);
-		if (method.InternalRegisterAbi is { } declared)
-			return new InternalCallAbi(declared.ParameterRegisters.Select((register, index) =>
-				new InternalArgumentLocation(index, 1, register, null, -1,
-					method.Signature.ParameterTypes[index].Kind == CilTypeKind.ManagedReference)).ToImmutableArray(), 0);
+		bool usePlan = _privateRegisterArguments.TryGetValue(method.Identity, out var planned);
+		IReadOnlyList<M68kRegister>? registers = usePlan ? planned : method.InternalRegisterAbi?.ParameterRegisters;
+		if (registers != null)
+			return new InternalCallAbi(registers.Select((register, index) =>
+				usePlan && (!method.Signature.Header.IsInstance || index != 0) &&
+					Is64BitScalar(method.Signature.ParameterTypes[method.Signature.Header.IsInstance ? index - 1 : index])
+				? new InternalArgumentLocation(index, 2, register, register + 1, -1, false)
+				: new InternalArgumentLocation(index, 1, register, null, -1,
+					method.Signature.Header.IsInstance
+						? index != 0 && method.Signature.ParameterTypes[index - 1].Kind == CilTypeKind.ManagedReference
+						: method.Signature.ParameterTypes[index].Kind == CilTypeKind.ManagedReference)).ToImmutableArray(), 0);
 
 		if (!method.Signature.Header.IsInstance && HasAmigaStartupArguments(method))
 		{

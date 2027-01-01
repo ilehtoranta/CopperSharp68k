@@ -26,6 +26,7 @@ internal sealed partial class M68kPeepholeOptimizer
 	private bool ApplicationArithmeticCandidate(M68kEmittedInstruction instruction) =>
 		instruction.IsDecoded && instruction.Kind == M68kInstructionKind.Normal &&
 		GeneratedSizeEligible(instruction.Offset, instruction.Offset + instruction.Length) &&
+		!HasAddressFixup(instruction) &&
 		!HasInternalLabel(instruction) && !IsReferencedLabelAt(instruction.Offset) &&
 		!_assembler.HasReturnAddressInRange(instruction.Offset, instruction.Offset + instruction.Length) &&
 		!_assembler.TryGetInstructionEffects(instruction.Offset, out _) &&

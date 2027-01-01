@@ -414,8 +414,14 @@ internal sealed partial class M68kPeepholeOptimizer
             int temp = first.Opcode >> 9 & 7;
             int mode = first.Opcode >> 3 & 7;
             int size = (first.Opcode >> 12) switch { 1 => 0, 3 => 1, 2 => 2, _ => -1 };
+            // A plain frame read has the same width, address and SP
+            // before and after folding. Never absorb a stack adjustment.
+            bool stackRead = (first.Opcode & 7) == 7 && mode < 7;
+            bool frameOperand = stackRead && mode is 2 or 5 && _cpu == M68kCpuTarget.M68000 &&
+                _assembler.GeneratedCodeSizeOptions is { SizeFirstCosts: true, OptimizeRomRegisterTransfers: true,
+                    PreservePollingPhase: false };
             if (size < 0 || (first.Opcode & 0x01C0) != 0 || mode < 2 ||
-                mode < 7 && (first.Opcode & 7) == 7 || !PlainOperand(first)) continue;
+                stackRead && !frameOperand || !PlainOperand(first)) continue;
 
             // Absolute and brief indexed sources also fit the ordinary
             // arithmetic forms. Preserve the exact extension words and
@@ -434,7 +440,7 @@ internal sealed partial class M68kPeepholeOptimizer
             }
             if (TryCompareLoadedConstant(code, i, flow, temp, size) ||
                 TryReverseMemoryComparison(code, i, flow, temp, size) ||
-                mode != 6 && TryFoldMemoryPredicate(code, i, flow, temp, size)) return true;
+                !stackRead && mode != 6 && TryFoldMemoryPredicate(code, i, flow, temp, size)) return true;
 
             // Keep the memory read and its address update at the load.
             // Move only the register operation, across a short unique path.

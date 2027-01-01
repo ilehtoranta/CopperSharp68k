@@ -7,6 +7,8 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kRomBranchIslands
 {
+	internal HashSet<string> KeepInline { get; } = new(StringComparer.Ordinal);
+
 	private readonly record struct RunKey(int Prefix, ulong Bits, int Length, string? Target);
 	private sealed class Run(int bytes, string? target)
 	{
@@ -51,13 +53,14 @@ internal sealed partial class M68kRomBranchIslands
 		var labels = buffer.Labels.ToLookup(k => k.Value, k => k.Key);
 		var ranges = assembler.GeneratedCodeSizeRanges.Select(r => (Start: buffer.Labels[r.StartLabel], End: buffer.Labels[r.EndLabel]))
 			.Where(r => r.End > r.Start).Distinct().OrderBy(r => r.Start).ToArray();
-		var volatileStarts = assembler.VolatileMethodLabels.Select(label => buffer.Labels[label]).ToHashSet();
+		var inlineStarts = assembler.VolatileMethodLabels.Concat(KeepInline)
+			.Select(label => buffer.Labels[label]).ToHashSet();
 		var instructions = assembler.GetExecutableInstructionStream().ToDictionary(i => i.Offset);
 		var keys = new Dictionary<RunKey, int>();
 		var groups = new Dictionary<int, Run>();
 		foreach (var range in ranges)
 		{
-			if (volatileStarts.Contains(range.Start) || fixedSpans.Any(s => s.Start < range.End && s.End >= range.Start) ||
+			if (inlineStarts.Contains(range.Start) || fixedSpans.Any(s => s.Start < range.End && s.End >= range.Start) ||
 				assembler.HasRequestedAlignmentInRange(range.Start, range.End) ||
 				assembler.HasReturnAddressInRange(range.Start, range.End)) continue;
 			var body = new List<M68kEmittedInstruction>();
@@ -71,10 +74,55 @@ internal sealed partial class M68kRomBranchIslands
 				cursor += i.Length;
 			}
 			if (cursor != range.End) continue;
+			// A branch to a shared exit often points backwards but cannot
+			// repeat. Keep real loops and any uncertain paths inline.
+			var loops = body.Where(i => i.Kind is M68kInstructionKind.Dbcc or
+					M68kInstructionKind.ConditionalBranch or M68kInstructionKind.UnconditionalBranch &&
+					i.TargetOffset is int at && at >= range.Start && at < i.Offset &&
+					CanRepeat(at, i.Offset))
+				.Select(i => (Start: i.TargetOffset!.Value, End: i.Offset)).ToArray();
+
+			bool CanRepeat(int start, int end)
+			{
+				var work = new Stack<int>();
+				var seen = new HashSet<int>();
+				work.Push(start);
+				while (work.TryPop(out int pos))
+				{
+					if (!seen.Add(pos)) continue;
+					if (pos == end || pos < range.Start || pos >= range.End ||
+						!instructions.TryGetValue(pos, out var op)) return true;
+					if (op.Kind == M68kInstructionKind.Return) continue;
+					if (op.Kind is M68kInstructionKind.ConditionalBranch or M68kInstructionKind.Dbcc or
+						M68kInstructionKind.UnconditionalBranch)
+					{
+						if (op.TargetOffset is not int dest) return true;
+						work.Push(dest);
+						if (op.Kind == M68kInstructionKind.UnconditionalBranch) continue;
+					}
+					work.Push(pos + op.Length);
+				}
+				return false;
+			}
 			int first = 0;
+			int unrolledEnd = 0;
 			for (int index = 0; index < body.Count; index++)
 			{
 				var ins = body[index];
+				// Compact unrolled transfers have no loop back edge. Factoring
+				// four identical two-byte operations adds a call and a return
+				// per group, which can cost more than the saved address work.
+				if (index >= unrolledEnd && ins.Length == 2 && ins.Kind == M68kInstructionKind.Normal)
+				{
+					int end = index + 1;
+					while (end < body.Count && body[end].Opcode == ins.Opcode && body[end].Length == 2) end++;
+					if (end - index >= 4) unrolledEnd = end;
+				}
+				if (index < unrolledEnd || loops.Any(loop => ins.Offset >= loop.Start && ins.Offset <= loop.End))
+				{
+					first = index + 1;
+					continue;
+				}
 				string? target = ins.Opcode == 0x4eb9 && ins.Length == 6 ? calls.GetValueOrDefault(ins.Offset + 2) : null;
 				if (target == null && !Translate(ins, buffer, null) || Enumerable.Range(ins.Offset, ins.Length)
 					.Any(at => forbidden.Contains(at) && !(target != null && at == ins.Offset + 2) ||

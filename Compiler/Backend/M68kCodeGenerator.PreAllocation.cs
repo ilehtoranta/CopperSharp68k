@@ -196,6 +196,57 @@ internal sealed partial class M68kCodeGenerator
 
 		M68kAllocatedFunction ColorSelected(M68kMachineFunction function)
 		{
+			// A degree counts neighbours across the whole live range, even
+			// when most of them are never live together. Reconsider long-lived
+			// values only after a real spill, on the same selected operations.
+			var retry = function.OptimizeCopyChains && function.Values.Count >= 48 &&
+				!function.HasExceptionHandlers && !function.HasDynamicStackAllocation &&
+				_request.OutputFormat == M68kOutputFormat.KickstartRom &&
+				_request.CodeSizeOptimizations is { SizeFirstCosts: true, OptimizeRomRegisterTransfers: true }
+				? function.CopyForAllocation() : null;
+			var allocated = ColorSelectedCore(function);
+			if (retry == null || allocated.Statistics.SpilledValues == 0) return allocated;
+			retry.TemperSpillDegree = true;
+			var next = ColorSelectedCore(retry);
+			if (next.Frame.FrameBytes > allocated.Frame.FrameBytes ||
+				next.Frame.CalleeSavedRegisters.Count > allocated.Frame.CalleeSavedRegisters.Count)
+				return allocated;
+			var a = TransferCost(allocated);
+			var b = TransferCost(next);
+			return b.Size < a.Size && b.Hot <= a.Hot ? next : allocated;
+		}
+
+		static (int Size, long Hot) TransferCost(M68kAllocatedFunction candidate)
+		{
+			var registers = candidate.Allocation.Registers;
+			int size = 0;
+			long hot = 0;
+			foreach (var block in candidate.Function.Blocks)
+			{
+				int cost = 0;
+				foreach (var op in block.Instructions)
+				{
+					if (op.Operation is M68kMachineOperation.SpillLoad or M68kMachineOperation.SpillStore)
+					{
+						int value = op.Uses.Length == 1 ? op.Uses[0] : op.Definitions[0];
+						cost += registers[value].IsPair ? 4 : 2;
+					}
+					else if (op.Operation == M68kMachineOperation.Copy && op.Uses is [var input] &&
+						op.Definitions is [var result] && registers[input] != registers[result])
+						cost += registers[input].IsPair ? 2 : 1;
+					else if (op.Operation == M68kMachineOperation.Constant) cost++;
+				}
+				foreach (var successor in block.Successors)
+					if (candidate.ParallelCopies.EdgeCopies.TryGetValue((block.Id, successor), out var copies))
+						cost += copies.Count;
+				size += cost;
+				hot += (long)cost << Math.Min(block.LoopDepth, 8);
+			}
+			return (size, hot);
+		}
+
+		M68kAllocatedFunction ColorSelectedCore(M68kMachineFunction function)
+		{
 			// Compare the two affinities on identical selected instructions.
 			// Recolor only if there is an affected conversion and a cost to beat.
 			var alternative = HasNarrowArithmeticCopy(function) ? function.CopyForAllocation() : null;

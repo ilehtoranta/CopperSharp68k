@@ -50,7 +50,12 @@ internal static class M68kAllocatedPreservationAnalysis
 					if (!allocation.Registers[definition].OccupiedRegisters.Contains(register)) continue;
 					if (instruction.Operation == M68kMachineOperation.Argument &&
 						function.Values[definition].PrecoloredRegister == register) { incoming = true; continue; }
-					if (instruction.Operation == M68kMachineOperation.Copy && instruction.Uses is [var source] &&
+					// A non-coalescing copy stages an operand that can be consumed
+					// destructively, e.g. a base for an indexed guest byte read.
+					// Its final source use may share the same physical register,
+					// but the caller still owns the original incoming value.
+					if (instruction.Operation == M68kMachineOperation.Copy && instruction.AllowCopyCoalescing &&
+						instruction.Uses is [var source] &&
 						allocation.Registers[source] == allocation.Registers[definition] &&
 						function.Values[source].Kind == function.Values[definition].Kind &&
 						function.Values[source].Width == function.Values[definition].Width) continue;

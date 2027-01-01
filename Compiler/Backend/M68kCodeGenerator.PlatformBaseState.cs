@@ -11,6 +11,91 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kCodeGenerator
 {
+	// Share the final library dispatch, never the value of its base or
+	// vector. The callee still sees the original arguments and return PC
+	// at exactly the same stack depth. Leave hot loops and polling inline.
+	// All selected targets use the same ROM base source and A6. Use
+	// the signed vector offset as the remaining key. A synthetic
+	// platform binding need not have a unique CIL method token.
+	private readonly HashSet<short> _sharedRomVectors = [];
+	private readonly Dictionary<short, (string Label, M68kExternalCallConvention Binding)> _romDispatch = [];
+	private readonly Dictionary<int, string> _selectedVectorCalls = [];
+
+	private void PlanRomVectors(IReadOnlyList<CilMethod> methods,
+		IReadOnlyDictionary<CilMethodIdentity, M68kMachineFunction> functions)
+	{
+		if (!SupportsGeneratedCodeSizeProfile || _request.OutputFormat != M68kOutputFormat.KickstartRom ||
+			_request.CodeSizeOptimizations is not { SizeFirstCosts: true, OutlineRomSequences: true,
+				PreservePollingPhase: false }) return;
+		var counts = new Dictionary<short, int>();
+		foreach (var method in methods)
+		{
+			if (!functions.TryGetValue(method.Identity, out var function)) continue;
+			foreach (var block in function.Blocks)
+			{
+				if (block.LoopDepth != 0) continue;
+				// Before allocation a base can still have an explicit copy
+				// into A6. Only count potential sites here. Check the actual
+				// adjacent pair on emission after rematerialization.
+				foreach (var call in block.Instructions)
+					if (RomVectorTarget(method, call) is { } target)
+					{
+						short offset = target.ExternalCall!.Convention.Displacement;
+						counts[offset] = counts.GetValueOrDefault(offset) + 1;
+					}
+			}
+		}
+		foreach (var (id, count) in counts)
+			if (count >= 5) _sharedRomVectors.Add(id);
+	}
+
+	private CilMethod? RomVectorTarget(CilMethod method, M68kMachineInstruction call)
+	{
+		if (call is not { Operation: M68kMachineOperation.Call, HasExplicitPlatformBase: true,
+				StackVarargsRegister: null, SourceInstruction: { OpCode: var kind, ConstrainedTypeToken: null } } ||
+			kind != OpCodes.Call || call.Uses.IsEmpty ||
+			ResolveAllocatedMachineMethod(method, call).Definition is not { ExternalCall: { } external } target ||
+			external.Convention is not { StackArgumentCount: 0, SaveNonvolatileRegisters: false,
+				BaseRegister: M68kRegister.A6, SourceAddress: 4, ExceptionPolicy: M68kExternalExceptionPolicy.None } binding ||
+			!UsesRomSourceAddress(binding) || external.Abi.ParameterRegisters.Contains(binding.BaseRegister)) return null;
+		return target;
+	}
+
+	private bool SelectRomVector(CilMethod method, M68kMachineBlock block, int position, M68kRegister destination)
+	{
+		if (_sharedRomVectors.Count == 0 || _emittingVolatileMethod || destination != M68kRegister.A6 ||
+			block.LoopDepth != 0 || position + 1 >= block.Instructions.Count) return false;
+		// A terminal vector call may already lower to direct tail
+		// dispatch. Leave that form available without another return PC.
+		if (block.Successors.Count == 0 && block.Instructions.Skip(position + 2).All(i =>
+			i.Operation is M68kMachineOperation.Copy or M68kMachineOperation.Return)) return false;
+		var load = block.Instructions[position];
+		var call = block.Instructions[position + 1];
+		if (load is not { PlatformBaseConvention: { BaseRegister: M68kRegister.A6, SourceAddress: 4 } source,
+				Definitions: [var baseId] } || !UsesRomSourceAddress(source) ||
+			call.IlOffset != load.IlOffset || _allocatedSuppressedInstructions.Contains(call.Id) ||
+			RomVectorTarget(method, call) is not { } target ||
+			call.Uses[^1] != baseId || target.ExternalCall!.Convention.Identity != source.Identity) return false;
+		var binding = ResolveAllocatedPlatformBase(source, method).Binding;
+		if (binding.SourceAddress != 4 || !UsesRomSourceAddress(binding)) return false;
+		var convention = target.ExternalCall!.Convention;
+		if (!_sharedRomVectors.Contains(convention.Displacement)) return false;
+		if (!_romDispatch.TryGetValue(convention.Displacement, out var stub))
+			_romDispatch.Add(convention.Displacement, stub = ("__rom_vector_" + _romDispatch.Count, convention));
+		_selectedVectorCalls.Add(call.Id, stub.Label);
+		return true;
+	}
+
+	private void EmitRomVectors()
+	{
+		foreach (var (label, binding) in _romDispatch.Values)
+		{
+			_assembler.Mark(label);
+			EmitAllocatedAbsoluteLongLoad(binding.SourceAddress, binding.BaseRegister);
+			EmitBaseRelativeJmp(binding.BaseRegister, binding.Displacement);
+		}
+	}
+
 	private readonly record struct PlatformBaseState(bool Visited, string? Identity);
 
 	private void AnalyzePlatformBaseMethodEntries(

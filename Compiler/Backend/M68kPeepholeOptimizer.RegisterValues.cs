@@ -7,6 +7,17 @@ namespace CopperSharp.Compiler.Backend;
 
 internal sealed partial class M68kPeepholeOptimizer
 {
+    // Only the local ROM call annotations name the exact scratch registers.
+    // Indirect calls and tail transfers retain their normal barriers.
+    private bool TryGetLocalRomCallEffects(M68kEmittedInstruction op, out M68kInstructionEffects call)
+    {
+        call = default;
+        return op.IsDecoded && op.Kind == M68kInstructionKind.Call &&
+            !op.IsNonReturning && !op.ExternalTarget && !HasInternalLabel(op) &&
+            _assembler.TryGetInstructionEffects(op.Offset, out call) &&
+            call.LocalRomCallEffects && !call.IsRegisterTailCall;
+    }
+
     // Compare against a literal zero sets the same NZVC as testing the
     // whole address. An immediate CMPA.W also compares all 32 bits.
     private bool TryTestAddressForZero(M68kInstructionDataflow flow)
@@ -525,6 +536,15 @@ internal sealed partial class M68kPeepholeOptimizer
         }
     }
 
+    // Both register files hold exact longword copies. Keep A7 out of the
+    // equivalence set because implicit stack updates can change its value.
+    private static bool TryLongRegisterCopy(M68kEmittedInstruction op, out int input, out int dest)
+    {
+        input = op.Opcode & 15;
+        dest = (op.Opcode >> 9 & 7) | (op.Opcode >> 3 & 8);
+        return op.Length == 2 && (op.Opcode & 0xF1B0) == 0x2000 && input != 15 && dest != 15;
+    }
+
     // Intersect physical registers carrying the requested value on every
     // incoming path. A bound on edges keeps the search local even at joins.
     private int KnownDataRegisters(IReadOnlyList<M68kEmittedInstruction> code, int index,
@@ -533,6 +553,10 @@ internal sealed partial class M68kPeepholeOptimizer
         // For a register query the source always equals itself, even at
         // an unknown entry. No other equivalence crosses that boundary.
         int seed = source < 0 ? 0 : 1 << source;
+        // Literal queries feed instructions that require Dn operands. Only
+        // a full-width copy query may return mixed Dn/An equivalences.
+        bool bothFiles = source >= 0 && width == 4 &&
+            _assembler.GeneratedCodeSizeOptions?.OptimizeRomRegisterTransfers == true;
         uint mask = WidthMask(width);
         int budget = 24;
         return Before(index);
@@ -542,11 +566,22 @@ internal sealed partial class M68kPeepholeOptimizer
             if (at == 0 || budget <= 0) return seed;
             var incoming = flow.PredecessorsOf(at);
             if (incoming.Count == 0 || !HasOnlyLocalEntries(code[at], code, incoming)) return seed;
-            int common = 255;
+            int common = bothFiles ? 0x7fff : 255;
             foreach (int p in incoming)
             {
                 if (--budget < 0 || p >= at) return seed;
                 var op = code[p];
+                // A direct register-ABI call clobbers only the declared
+                // scratch registers. Equality between preserved registers
+                // is still true after it, including on a conditional path.
+                if (TryGetLocalRomCallEffects(op, out var call))
+                {
+                    int killed = call.DefinesData | (call.DefinesAddress << 8);
+                    if ((killed & seed) != 0) return seed;
+                    common &= Before(p) & ~killed;
+                    if (common == seed) break;
+                    continue;
+                }
                 if (!op.IsDecoded || HasInternalLabel(op) || HasAddressFixup(op) ||
                     _assembler.TryGetInstructionEffects(op.Offset, out _) ||
                     !flow.TryGetFacts(op.Offset, out var facts) || facts.Effects.IsBarrier) return seed;
@@ -562,6 +597,13 @@ internal sealed partial class M68kPeepholeOptimizer
                 bool copy = moved >= width && (op.Opcode & 0x38) == 0;
                 int input = 1 << (op.Opcode & 7), dest = 1 << (op.Opcode >> 9 & 7);
                 int writes = facts.Effects.DefinesData;
+                if (bothFiles)
+                {
+                    writes |= facts.Effects.DefinesAddress << 8;
+                    copy = TryLongRegisterCopy(op, out int from, out int to);
+                    input = 1 << from;
+                    dest = 1 << to;
+                }
                 if ((writes & seed) != 0)
                 {
                     // A partial write also invalidates every old alias.
@@ -659,6 +701,7 @@ internal sealed partial class M68kPeepholeOptimizer
     // can save the second extension word without costing a cycle.
     private bool TryBuildShortLiteral(M68kEmittedInstruction op, M68kInstructionDataflow flow)
     {
+        if (_assembler.GeneratedCodeSizeOptions?.PreservePollingPhase == true) return false;
         if ((op.Opcode & 0xF1FF) != 0x203C || op.Length != 6 ||
             _cpu is not (M68kCpuTarget.M68000 or M68kCpuTarget.M68020) ||
             !PlainOperand(op) || RisksLoopPadding(op.Offset + 6, 2) ||
@@ -749,10 +792,16 @@ internal sealed partial class M68kPeepholeOptimizer
         if (op.Length == 2)
         {
             int moved = DataMoveWidth(op.Opcode);
-            if (moved == 0 || (op.Opcode & 0x38) != 0 || !PlainOperand(op) ||
-                !flow.TryGetFacts(op.Offset, out var facts) ||
-                (facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend) != 0) return false;
             int input = op.Opcode & 7, dest = op.Opcode >> 9 & 7;
+            if (moved == 0 || (op.Opcode & 0x38) != 0)
+            {
+                if (_assembler.GeneratedCodeSizeOptions?.OptimizeRomRegisterTransfers != true ||
+                    !TryLongRegisterCopy(op, out input, out dest)) return false;
+                moved = 4;
+            }
+            if (!PlainOperand(op) ||
+                !flow.TryGetFacts(op.Offset, out var facts) ||
+                (facts.LiveConditionsAfter & facts.Effects.WritesConditions) != 0) return false;
             if (input == dest || (KnownDataRegisters(code, i, flow, moved, null, input) & (1 << dest)) == 0)
                 return false;
             edit = new(op.Offset, 2, 0);

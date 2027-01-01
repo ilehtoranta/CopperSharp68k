@@ -137,6 +137,21 @@ public sealed class M68kTerminalLayoutShapeTests
 		finally { assembler.EndInstructionAnalysisRound(); }
 	}
 
+	[Fact]
+	public void ColdLayoutKeepsTheSharedExitOfAnEarlierMethod()
+	{
+		var assembler = new M68kAssembler();
+		// Use the protected entry shape to leave the first method in place.
+		const string first = "first_003ABB:";
+		EmitLayout(assembler, first);
+		EmitLayout(assembler, "second:");
+		var buffer = Buffer(assembler);
+		buffer.Branches[^1] = buffer.Branches[^1] with { Target = first + "tail" };
+		var labels = buffer.Labels.ToArray();
+		Assert.False(Layout(assembler)());
+		Assert.Equal(labels, buffer.Labels.ToArray());
+	}
+
 	[Theory]
 	[InlineData("valid")]
 	[InlineData("shape rejection")]

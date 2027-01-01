@@ -74,6 +74,76 @@ internal static class M68kConditionFlowOptimizer
 		}
 	}
 
+	// A scalar accessor can expose a comparison only after its call has been
+	// inlined. At this stage comparisons against zero can be unary. Keep the
+	// original control flow and require one adjacent, single-use SSA chain.
+	internal static void FuseReturnedConditions(M68kMachineFunction function)
+	{
+		Dictionary<int, int>? uses = null;
+		bool changed = false;
+		foreach (var block in function.Blocks)
+		{
+			var ops = block.Instructions;
+			if (ops.Count < 2 || !IsValueBranch(ops[^1]) ||
+				ops[^1] is not { ConsumesConditionCodes: false } branch ||
+				branch.BranchCondition is not (null or { SourceKind: M68kMachineConditionSourceKind.Test,
+					Condition: M68kCondition.Equal or M68kCondition.NotEqual }))
+				continue;
+			int result = branch.Uses[0];
+			// A zero comparison may have already been folded into the
+			// branch before its producer was inlined. The folded test
+			// records the effective polarity, including any inversions.
+			bool invert = branch.BranchCondition is { } test
+				? test.Condition == M68kCondition.Equal
+				: IsBranchFalse(branch.SourceInstruction!.OpCode);
+			int first = -1;
+			M68kMachineInstruction? replacement = null;
+			for (int pos = ops.Count - 2; pos >= 0; pos--)
+			{
+				var op = ops[pos];
+				if (op.Operation is not (M68kMachineOperation.Copy or M68kMachineOperation.Compare) ||
+					op.Definitions is not [var id] || id != result ||
+					op.MayThrow || op.IsSafepoint || op.MemoryEffect != M68kMachineMemoryEffect.None ||
+					op.ConsumesConditionCodes || op.LogicalCall != null ||
+					op.TransportsManagedByrefOwner || op.CopiesAggregateArgument ||
+					(uses ??= BuildUseCounts(function)).GetValueOrDefault(result) != 1) break;
+				if (op.Operation == M68kMachineOperation.Copy && op.Uses is [var copied] &&
+					!op.ProducesConditionCodes && op.Immediate == null)
+				{
+					result = copied;
+					continue;
+				}
+				if (op.Operation != M68kMachineOperation.Compare || op.SourceInstruction is not { } source ||
+					op.Uses.Any(v => function.Values[v].Kind is not (CilStackValueKind.Int32 or
+						CilStackValueKind.BooleanByte or CilStackValueKind.UnsignedByte or CilStackValueKind.SignedByte or
+						CilStackValueKind.UnsignedWord or CilStackValueKind.SignedWord or CilStackValueKind.ManagedPointer)) ||
+					!(source.OpCode == OpCodes.Ceq || source.OpCode == OpCodes.Cgt ||
+					  source.OpCode == OpCodes.Cgt_Un || source.OpCode == OpCodes.Clt ||
+					  source.OpCode == OpCodes.Clt_Un)) break;
+				bool zero = op.Uses.Length == 1 && op.Immediate == 0;
+				if (!zero && (op.Uses.Length != 2 || op.Immediate != null)) break;
+				var predicate = ComparisonCondition(source.OpCode);
+				var condition = invert ? InvertCondition(predicate) : predicate;
+				replacement = branch with
+				{
+					Uses = op.Uses,
+					Clobbers = op.Clobbers,
+					BranchCondition = new(zero ? M68kMachineConditionSourceKind.Test :
+						M68kMachineConditionSourceKind.Compare, condition, source)
+				};
+				first = pos;
+				if (!zero || source.OpCode != OpCodes.Ceq) break;
+				result = op.Uses[0];
+				invert = !invert;
+			}
+			if (replacement == null) continue;
+			ops.RemoveRange(first, ops.Count - first);
+			ops.Add(replacement);
+			changed = true;
+		}
+		if (changed) M68kMachineOptimizer.RemoveUnreferencedValues(function);
+	}
+
 	private static bool TryFuseDirectBooleanBranch(
 		M68kMachineFunction function,
 		CilMethod method,

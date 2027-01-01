@@ -472,6 +472,7 @@ internal sealed record M68kMachineInstruction(
 	int MemorySize = 0)
 {
 	public M68kMachineBulkCopy? BulkCopy { get; init; }
+	public bool CursorFieldCopy { get; init; }
 
 	// Set by root synchronization at stores with a known empty slot.
 	public bool RootSlotWasClear { get; init; }
@@ -493,6 +494,7 @@ internal sealed record M68kMachineInstruction(
 
 	// A preceding, explicit copy has filled the hidden aggregate return buffer.
 	public bool ReturnBufferWritten { get; init; }
+	public bool PrivateReturnBuffer { get; init; }
 
 	// A stack argument copies a struct payload, rather than transporting an
 	// address such as the hidden return buffer. These differ even at four bytes.
@@ -656,6 +658,7 @@ internal sealed class M68kMachineFunction
 
 	public bool SimplifyLoopPhis { get; init; }
 	public bool CompactIndirectAggregateCopies { get; init; }
+	public IReadOnlyDictionary<CilMethodIdentity, ImmutableArray<M68kRegister>>? PrivateRegisterArguments { get; init; }
 
 	public bool UseCompactIndirectAggregateCopy(CilTypeLayout layout) =>
 		CompactIndirectAggregateCopies && layout.FieldAlignment >= 2 &&
@@ -667,6 +670,8 @@ internal sealed class M68kMachineFunction
 			: M68kRegisterSet.From(M68kRegister.D0);
 
 	public bool OptimizeRegisterCopies { get; set; }
+	public bool OptimizeCopyChains { get; set; }
+	public bool TemperSpillDegree { get; set; }
 
 	public bool PreferInPlaceImmediateShifts { get; set; }
 	public bool PreferLoopCallRegisters { get; set; }
@@ -704,7 +709,10 @@ internal sealed class M68kMachineFunction
 			ExceptionFrameKind = ExceptionFrameKind,
 			SimplifyLoopPhis = SimplifyLoopPhis,
 			CompactIndirectAggregateCopies = CompactIndirectAggregateCopies,
+			PrivateRegisterArguments = PrivateRegisterArguments,
 			OptimizeRegisterCopies = OptimizeRegisterCopies,
+			OptimizeCopyChains = OptimizeCopyChains,
+			TemperSpillDegree = TemperSpillDegree,
 			PreferInPlaceImmediateShifts = PreferInPlaceImmediateShifts,
 			PreferLoopCallRegisters = PreferLoopCallRegisters,
 			PreferNarrowArithmeticCopies = PreferNarrowArithmeticCopies,

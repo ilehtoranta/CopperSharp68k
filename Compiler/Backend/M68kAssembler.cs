@@ -1190,6 +1190,7 @@ internal sealed partial class M68kAssembler
 		// smaller one.
 		ApplyRequestedAlignments();
 		ThreadConditionalTailBranches();
+		if (!accountForRelocations) BypassIndirectTails(final: false);
 		var wordBranches = new WordBranchWorklist(this);
 		var absoluteTransfers = new AbsoluteTransferWorklist(this);
 		while (true)
@@ -1204,7 +1205,56 @@ internal sealed partial class M68kAssembler
 				ApplyRequestedAlignments();
 				continue;
 			}
+			if (!accountForRelocations) BypassIndirectTails(final: true);
 			return;
+		}
+	}
+
+	// Tail sharing may leave a branch to another branch or a linker
+	// island. Follow those fixups directly when the final label fits, even
+	// at the shorter width a local edge is about to acquire. An island
+	// that was necessary during placement may be redundant after shrinking.
+	private void BypassIndirectTails(bool final)
+	{
+		if (GeneratedCodeSizeOptions is not { ShareInstructionTails: true, SizeFirstCosts: true,
+				OptimizeRomRegisterTransfers: true, PreservePollingPhase: false } ||
+			HasRelativeDataOrFunctionTables || _longAlignmentLabels.Count != 0) return;
+		var tails = new Dictionary<int, string>();
+		foreach (var fixup in _addresses)
+			if (!fixup.External && !fixup.NativeTailRestore && fixup.Addend == 0 &&
+				fixup.CanRelaxToPcRelative && fixup.StoreAddressScratchRegister == null &&
+				fixup.Offset >= 2 && _buffer.ReadWord(fixup.Offset - 2) == 0x4EF9)
+				tails[fixup.Offset - 2] = fixup.Target;
+		foreach (var branch in _branches)
+			if ((_buffer.ReadWord(branch.OpcodeOffset) & 0xFF00) == 0x6000)
+				tails[branch.OpcodeOffset] = branch.Target;
+		if (tails.Count == 0) return;
+
+		var seen = new HashSet<int>();
+		for (int i = 0; i < _branches.Count; i++)
+		{
+			var branch = _branches[i];
+			var op = _buffer.ReadWord(branch.OpcodeOffset);
+			if (!(IsWordBranchOpcode(op) || IsShortBranchOpcode(op)) ||
+				!_labels.TryGetValue(branch.Target, out int stub) || !tails.ContainsKey(stub) ||
+				_buffer.InstructionEffectOverrides.ContainsKey(branch.OpcodeOffset)) continue;
+			int pc = branch.OpcodeOffset + 2;
+			bool shortForm = IsShortBranchOpcode(op) ||
+				!final && branch.CanRelaxToShort && Math.Abs(stub - pc) <= 144;
+			seen.Clear();
+			seen.Add(branch.OpcodeOffset);
+			string? direct = null;
+			while (seen.Add(stub) && !_buffer.InstructionEffectOverrides.ContainsKey(stub) &&
+				tails.TryGetValue(stub, out string? target) && _labels.TryGetValue(target, out int offset))
+			{
+				if (seen.Contains(offset)) break;
+				int distance = offset - pc;
+				if (distance is >= short.MinValue and <= short.MaxValue &&
+					(!shortForm || distance is >= sbyte.MinValue and <= sbyte.MaxValue and not 0))
+					direct = target;
+				stub = offset;
+			}
+			if (direct != null) _branches[i] = branch with { Target = direct };
 		}
 	}
 
@@ -1700,6 +1750,7 @@ internal sealed partial class M68kAssembler
 				// have relaxed to BSR.S. Keep the same short range when
 				// no following loop alignment or table placement can move.
 				CanRelaxToShort: opcode == 0x4EB9 ||
+					GeneratedCodeSizeOptions?.PreservePollingPhase != true &&
 					address.Addend == 0 && !address.NativeTailRestore && !address.RelaxAfterLayout &&
 					address.Target.StartsWith("method:", StringComparison.Ordinal) &&
 					!address.Target.Contains(":BB", StringComparison.Ordinal) &&
@@ -3779,12 +3830,15 @@ internal sealed partial class M68kAssembler
 			return true;
 		}
 		int mode = (opcode >> 3) & 7, size = (opcode >> 6) & 3;
-		if (mode is 2 or 3 or 4 && size != 3 && (opcode & 0x100) != 0 &&
+		// Native APTR updates often have a word displacement. Keep it
+		// attached to the destination, even when it resembles an opcode.
+		if (mode is 2 or 3 or 4 or 5 && size != 3 && (opcode & 0x100) != 0 &&
 			(opcode >> 12) is 8 or 9 or 11 or 12 or 13 &&
 			TryDecodeEffectiveAddress(context.Offset + 2, mode, opcode & 7, 1 << size, out var ea, context.RenderText))
 		{
 			var operation = (opcode >> 12) switch { 8 => "or", 9 => "sub", 11 => "eor", 12 => "and", _ => "add" };
-			instruction = new(context.RenderText ? $"{operation}.{"bwl"[size]}\td{(opcode >> 9) & 7},{ea.Text}" : string.Empty, 2);
+			instruction = new(context.RenderText ? $"{operation}.{"bwl"[size]}\td{(opcode >> 9) & 7},{ea.Text}" : string.Empty,
+				2 + ea.ExtensionBytes);
 			return true;
 		}
 		if (binary is
@@ -4039,18 +4093,28 @@ internal sealed partial class M68kAssembler
 	{
 		var mode = (opcode >> 3) & 7;
 		var size = (opcode >> 6) & 3;
-		if ((opcode & 0xFF00) == 0x0C00 && size != 3 && mode >= 2 &&
-			(mode != 7 || (opcode & 7) <= 1))
+		// Native read/modify/write folds produce the same immediate-before-EA
+		// layout as CMPI. Otherwise an immediate can become a separate,
+		// apparently dead instruction during the next analysis round.
+		var operation = (opcode & 0xFF00) switch
+		{
+			0x0000 => "ori", 0x0200 => "andi", 0x0400 => "subi",
+			0x0600 => "addi", 0x0A00 => "eori", 0x0C00 => "cmpi",
+			_ => null
+		};
+		if (operation != null && size != 3 && mode >= 2 && (mode != 7 || (opcode & 7) <= 1))
 		{
 			int width = 1 << size, immediateBytes = size == 2 ? 4 : 2;
 			uint value = 0;
 			bool hasImmediate;
 			if (immediateBytes == 4) hasImmediate = TryReadLong(offset + 2, out value);
 			else { hasImmediate = TryReadWord(offset + 2, out var word); value = word; }
-			if (hasImmediate && TryDecodeEffectiveAddress(offset + 2 + immediateBytes,
+			if (hasImmediate && (mode != 6 ||
+				TryReadWord(offset + 2 + immediateBytes, out var index) && (index & 0x0100) == 0) &&
+				TryDecodeEffectiveAddress(offset + 2 + immediateBytes,
 				mode, opcode & 7, width, out var memory, renderText))
 			{
-				instruction = renderText ? $"cmpi.{(width == 1 ? "b" : width == 2 ? "w" : "l")}\t#$" +
+				instruction = renderText ? $"{operation}.{(width == 1 ? "b" : width == 2 ? "w" : "l")}\t#$" +
 					(width == 1 ? value & 0xFF : value).ToString(width == 1 ? "X2" : width == 2 ? "X4" : "X8") +
 					$",{memory.Text}" : string.Empty;
 				length = 2 + immediateBytes + memory.ExtensionBytes;

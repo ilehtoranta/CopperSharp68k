@@ -316,6 +316,76 @@ public sealed class AmigaExternalCallClobberTests
 		Assert.Equal(["FindTask", "Forbid", "ReplyMsg"], events);
 	}
 
+	[Theory]
+	[InlineData(M68kCpuModel.M68000, nameof(AmigaExternalCallClobberFixture.FindRepeatedly), 8)]
+	[InlineData(M68kCpuModel.M68020, nameof(AmigaExternalCallClobberFixture.FindRepeatedly), 8)]
+	[InlineData(M68kCpuModel.M68000, nameof(AmigaExternalCallClobberFixture.FindWithinForbid), 24)]
+	[InlineData(M68kCpuModel.M68020, nameof(AmigaExternalCallClobberFixture.FindWithinForbid), 24)]
+	public void RepeatedRomVectorsPreserveTargetsBaseAndCallFrame(M68kCpuModel model, string name, int count)
+	{
+		M68kCompilationResult CompileRom(bool share) => AmigaM68kCompiler.Compile(new()
+		{
+			AssemblyPath = typeof(AmigaExternalCallClobberFixture).Assembly.Location,
+			EntryPoint = $"{typeof(AmigaExternalCallClobberFixture).FullName}::{name}",
+			IncludedExportNames = [],
+			Cpu = M68kCpuTarget.M68000, RuntimeProfile = M68kRuntimeProfile.Rom,
+			OutputFormat = M68kOutputFormat.KickstartRom,
+			ExceptionMode = M68kExceptionMode.Yolo, MemoryManagement = M68kMemoryManagement.None,
+			CodeSizeOptimizations = new() { SizeFirstCosts = true, OutlineRomSequences = share,
+				OptimizeRomRegisterTransfers = true, ShareFarTransfers = true, ShareIdenticalMethods = true,
+				ShareReturnSequences = true, ShareInstructionTails = true, ReuseRomImmediates = true,
+				RemoveRedundantTransport = true, ReuseIncomingArgumentHomes = true }
+		});
+
+		var inline = CompileRom(false);
+		var shared = CompileRom(true);
+		Assert.True(shared.Code.Length < inline.Code.Length, $"{inline.Code.Length} -> {shared.Code.Length}");
+		var baseline = Run(inline);
+		Assert.Equal(count, baseline.Count);
+		Assert.Equal(baseline, Run(shared));
+
+		List<(uint Base, uint Stack, uint VectorOrName)> Run(M68kCompilationResult result)
+		{
+			var bus = new TestBus();
+			result.Image.CopyTo(bus.Memory, 0xF80000);
+			bus.WriteLong(4, ExecBase);
+			bus.WriteLong(StackPointer, ReturnSentinel);
+			var log = new List<(uint Base, uint Stack, uint VectorOrName)>();
+			const uint other = 0x7000;
+			foreach (var library in new[] { ExecBase, other })
+			{
+				void Trace(M68kCpuState state, uint vector)
+				{
+					Assert.Equal(library, state.A[6]);
+					Assert.Equal(library, bus.ReadLong(4));
+					log.Add((library, state.A[7], vector));
+					ClobberVolatileRegisters(state, 0xD0D0_D0D0);
+				}
+				bus.RegisterGateway(library - 132, state => Trace(state, 132));
+				bus.RegisterGateway(library - 138, state => Trace(state, 138));
+				bus.RegisterGateway(library - 294, state =>
+				{
+					Assert.Equal(library, state.A[6]);
+					Assert.Equal(library, bus.ReadLong(4));
+					log.Add((library, state.A[7], state.A[1]));
+					bus.WriteLong(4, library == ExecBase ? other : ExecBase);
+					ClobberVolatileRegisters(state, state.A[1] + 4);
+				});
+			}
+			using var cpu = M68kCoreFactory.Default.Create(model, bus);
+			cpu.Reset(result.EntryPoint, StackPointer);
+			for (int n = 0; n < 2000 && cpu.State.ProgramCounter != ReturnSentinel; n++)
+			{
+				cpu.ExecuteInstruction();
+				Assert.False(cpu.State.Halted);
+			}
+			Assert.Equal(ReturnSentinel, cpu.State.ProgramCounter);
+			Assert.Equal(StackPointer + 4, cpu.State.A[7]);
+			Assert.Equal(Message + 32, cpu.State.D[0]);
+			return log;
+		}
+	}
+
 	private static M68kCompilationResult Compile(
 		string method,
 		M68kCpuTarget target,
@@ -458,6 +528,51 @@ public static class AmigaExternalCallClobberFixture
 		Exec.Forbid();
 		Exec.ReplyMsg(message);
 		return message.Raw;
+	}
+
+	// Deliberately separate call sites. Loop bodies stay inline.
+	public static uint FindRepeatedly()
+	{
+		var value = 0x6000u;
+		value = Exec.FindTask(CString.FromPointer(value)).Raw;
+		value = Exec.FindTask(CString.FromPointer(value)).Raw;
+		value = Exec.FindTask(CString.FromPointer(value)).Raw;
+		value = Exec.FindTask(CString.FromPointer(value)).Raw;
+		value = Exec.FindTask(CString.FromPointer(value)).Raw;
+		value = Exec.FindTask(CString.FromPointer(value)).Raw;
+		value = Exec.FindTask(CString.FromPointer(value)).Raw;
+		value = Exec.FindTask(CString.FromPointer(value)).Raw;
+		return value;
+	}
+
+	public static uint FindWithinForbid()
+	{
+		var value = 0x6000u;
+		Exec.Forbid();
+		value = Exec.FindTask(CString.FromPointer(value)).Raw;
+		Exec.Permit();
+		Exec.Forbid();
+		value = Exec.FindTask(CString.FromPointer(value)).Raw;
+		Exec.Permit();
+		Exec.Forbid();
+		value = Exec.FindTask(CString.FromPointer(value)).Raw;
+		Exec.Permit();
+		Exec.Forbid();
+		value = Exec.FindTask(CString.FromPointer(value)).Raw;
+		Exec.Permit();
+		Exec.Forbid();
+		value = Exec.FindTask(CString.FromPointer(value)).Raw;
+		Exec.Permit();
+		Exec.Forbid();
+		value = Exec.FindTask(CString.FromPointer(value)).Raw;
+		Exec.Permit();
+		Exec.Forbid();
+		value = Exec.FindTask(CString.FromPointer(value)).Raw;
+		Exec.Permit();
+		Exec.Forbid();
+		value = Exec.FindTask(CString.FromPointer(value)).Raw;
+		Exec.Permit();
+		return value;
 	}
 
 	public static uint GenericEntry() => GenericVector();

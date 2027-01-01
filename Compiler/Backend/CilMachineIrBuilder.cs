@@ -47,7 +47,8 @@ internal static class CilMachineIrBuilder
 		CilOptimizationPlan? optimizations = null,
 		IReadOnlyList<M68kRegister?>? argumentRegisters = null,
 		bool simplifyLoopPhis = false,
-		bool compactIndirectAggregateCopies = false)
+		bool compactIndirectAggregateCopies = false,
+		IReadOnlyDictionary<CilMethodIdentity, ImmutableArray<M68kRegister>>? privateRegisterArguments = null)
 	{
 		ValidateVolatileAccesses(method, module);
 		optimizations ??= CilOptimizer.Optimize(method, module);
@@ -83,6 +84,7 @@ internal static class CilMachineIrBuilder
 			ReservedRegisters = M68kRegisterSet.None,
 			SimplifyLoopPhis = simplifyLoopPhis,
 			CompactIndirectAggregateCopies = compactIndirectAggregateCopies,
+			PrivateRegisterArguments = privateRegisterArguments,
 			HasExceptionHandlers = method.ExceptionRegions.Count != 0
 		};
 		for (var index = 0; index < blockInstructions.Count; index++)
@@ -5214,6 +5216,7 @@ internal static class CilMachineIrBuilder
 		// but their first argument is not a receiver and must retain its normal ABI.
 		if (constrainedImplementation is not null &&
 			(hasInstanceArgumentOverride ?? abiTarget.Signature.Header.IsInstance) &&
+			function.PrivateRegisterArguments?.ContainsKey(constrainedImplementation.Identity) != true &&
 			argumentConstraints.Count != 0 &&
 			module.IsTransparentScalarType(new CilType(
 				CilTypeKind.ValueType,
@@ -5223,8 +5226,8 @@ internal static class CilMachineIrBuilder
 					2,
 					StringSplitOptions.None)[0])))
 		{
-			// Transparent one-word value-type instance methods use the existing
-			// D0 receiver ABI, but constrained. supplies a managed pointer. Keep
+			// Without a private register plan, transparent one-word value-type
+			// methods use D0, but constrained. supplies a managed pointer. Keep
 			// the pointer unchanged and move it to D0; the callee materializes A0
 			// before field access. Non-transparent structs retain the A0 ABI.
 			argumentConstraints[0] = CallArgumentConstraint.Fixed(M68kRegister.D0);
@@ -6718,6 +6721,9 @@ internal static class CilMachineIrBuilder
 		}
 		if (target.Definition?.InternalRegisterAbi is { } internalAbi)
 			return internalAbi.ParameterRegisters.Select(CallArgumentConstraint.Fixed).ToArray();
+		if (target.Definition is { } direct && function.PrivateRegisterArguments != null &&
+			function.PrivateRegisterArguments.TryGetValue(direct.Identity, out var planned))
+			return planned.Select(CallArgumentConstraint.Fixed).ToArray();
 		if (target.Definition?.ImportAbi is { } importAbi)
 		{
 			return importAbi.ParameterRegisters

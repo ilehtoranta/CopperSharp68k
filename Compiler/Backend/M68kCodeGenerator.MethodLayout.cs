@@ -76,6 +76,28 @@ internal sealed partial class M68kCodeGenerator
 			estimatedSizes,
 			edges,
 			clusterCapacity: 30_000);
+		if (_request.CodeSizeOptimizations is { SizeFirstCosts: true, OptimizeRomRegisterTransfers: true })
+		{
+			// A coalesced copy or an incoming argument frequently generates
+			// no code. Include the frame setup and memory displacements
+			// when estimating the final distances inside each cluster.
+			var compact = physicalMethods.Select((method, index) =>
+			{
+				if (!functions.TryGetValue(method.Identity, out var function)) return estimatedSizes[index];
+				long bytes = estimatedSizes[index] + 8L;
+				int copies = 0;
+				foreach (var instruction in function.Blocks.SelectMany(b => b.Instructions))
+				{
+					if (instruction.Operation == M68kMachineOperation.Copy) copies++;
+					if (instruction.Operation == M68kMachineOperation.Argument) bytes -= 2;
+					if (instruction.Operation is M68kMachineOperation.Load or M68kMachineOperation.Store or
+						M68kMachineOperation.LocalAddress or M68kMachineOperation.LocalLoad or M68kMachineOperation.LocalStore)
+						bytes += 2;
+				}
+				return (int)Math.Clamp(bytes - copies * 3L / 2, 4, int.MaxValue);
+			}).ToArray();
+			order = M68kCallGraphLayout.PackShortCalls(order, compact, edges);
+		}
 		return order
 			.Select(index => physicalMethods[index])
 			.Concat(methods.Where(method =>

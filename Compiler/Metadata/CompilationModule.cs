@@ -357,6 +357,15 @@ internal sealed partial class CompilationModule : IDisposable
 			$"Could not resolve managed runtime field '{typeName}::{fieldName}'.");
 	}
 
+	public CompilationModule ResolveExportModule(string name)
+	{
+		if (string.IsNullOrWhiteSpace(name) || !_root._managedAssemblyPaths.ContainsKey(name) ||
+			GetOrLoadModule(name) is not { } module || module == _root)
+			throw new M68kCompilationException(M68kDiagnosticIds.InvalidInput,
+				$"Export assembly '{name}' must name a configured managed dependency.");
+		return module;
+	}
+
 	public IReadOnlyList<CilExport> GetExports()
 	{
 		var exports = new List<CilExport>();
@@ -630,27 +639,41 @@ internal sealed partial class CompilationModule : IDisposable
 				constructedDeclaringType,
 				methodTypeArguments,
 				definition.ImplAttributes);
-		if (HasAttribute(definition.GetCustomAttributes(), typeof(M68kInternalRegisterAbiAttribute).FullName!))
+		var addressResult = TryGetRegister(definition.GetCustomAttributes(), typeof(M68kAddressResultEntryAttribute));
+		if (addressResult != null || HasAttribute(definition.GetCustomAttributes(), typeof(M68kInternalRegisterAbiAttribute).FullName!))
 		{
 			var abi = GetRequiredRegisterAbi(definition, signature, displayName, "internal register ABI");
+			bool invalidResult = addressResult != null
+				? addressResult is < M68kRegister.A0 or > M68kRegister.A6 ||
+					signature.ReturnType is not { Kind: CilTypeKind.UnsignedInteger, Size: 8 }
+				: !signature.ReturnType.IsVoid && signature.ReturnType.Kind != CilTypeKind.Boolean &&
+					(signature.ReturnType.Size != 4 || signature.ReturnType.Kind is not (CilTypeKind.SignedInteger or CilTypeKind.UnsignedInteger));
 			if (signature.Header.IsInstance || importName is not null || externalCall is not null ||
 				signature.ParameterTypes.Any(type => type.Kind == CilTypeKind.ValueType
 					? !IsTransparentScalarType(type)
 					: type.Kind is CilTypeKind.GenericParameter or CilTypeKind.FloatingPoint || type.Size is < 1 or > 4) ||
-				!signature.ReturnType.IsVoid && signature.ReturnType.Kind != CilTypeKind.Boolean &&
-					(signature.ReturnType.Size != 4 || signature.ReturnType.Kind is not (CilTypeKind.SignedInteger or CilTypeKind.UnsignedInteger)) ||
+				invalidResult ||
 				abi.ReturnRegister != M68kRegister.D0 ||
 				abi.ParameterRegisters.Any(register => register < M68kRegister.D0 || register > M68kRegister.A6) ||
 				abi.ParameterRegisters.Distinct().Count() != abi.ParameterRegisters.Count)
 				throw new M68kCompilationException(M68kDiagnosticIds.UnsupportedSignature,
-					"Internal register ABI requires a static scalar body, distinct D0-D7/A0-A6 parameters and void/Int32/Boolean return in D0.", displayName);
-			method = method with { InternalRegisterAbi = abi };
+					addressResult != null
+						? "Address-result entry requires a static UInt64 body, distinct D0-D7/A0-A6 inputs and an A0-A6 address result."
+						: "Internal register ABI requires a static scalar body, distinct D0-D7/A0-A6 parameters and void/Int32/Boolean return in D0.", displayName);
+			method = method with { InternalRegisterAbi = abi, AddressResultRegister = addressResult };
 		}
 		if (HasAttribute(definition.GetCustomAttributes(), typeof(M68kPreserveScratchRegistersAttribute).FullName!))
 		{
 			if (method.InternalRegisterAbi is null || !signature.ReturnType.IsVoid)
 				throw new M68kCompilationException(M68kDiagnosticIds.UnsupportedSignature,
 					"Scratch-register preservation requires a static void internal-register-ABI body.", displayName);
+			method = method with { PreserveScratchRegisters = true };
+		}
+		if (HasAttribute(definition.GetCustomAttributes(), typeof(M68kPreserveD1Attribute).FullName!))
+		{
+			if (method.InternalRegisterAbi is null || addressResult != null || signature.ReturnType.IsVoid)
+				throw new M68kCompilationException(M68kDiagnosticIds.UnsupportedSignature,
+					"D1 preservation requires a register-ABI body returning a scalar in D0.", displayName);
 			method = method with { PreserveScratchRegisters = true };
 		}
 		if (deferBody) return method with { HasDeferredBody = true };
@@ -10430,13 +10453,13 @@ internal sealed partial class CompilationModule : IDisposable
 		return null;
 	}
 
-	private M68kRegister? TryGetRegister(CustomAttributeHandleCollection handles)
+	private M68kRegister? TryGetRegister(CustomAttributeHandleCollection handles, Type? attributeType = null)
 	{
 		foreach (var handle in handles)
 		{
 			if (!string.Equals(
 				GetAttributeTypeName(handle),
-				typeof(M68kRegisterAttribute).FullName,
+				(attributeType ?? typeof(M68kRegisterAttribute)).FullName,
 				StringComparison.Ordinal))
 			{
 				continue;
@@ -10850,7 +10873,11 @@ internal sealed record CilMethod(
 	// canonical RuntimeType's ToString slot.
 	public bool HasDeferredBody { get; init; }
 	public CilRegisterAbi? InternalRegisterAbi { get; init; }
+	public M68kRegister? AddressResultRegister { get; init; }
 	public bool PreserveScratchRegisters { get; init; }
+	public M68kRegister[] PreservedScratchRegisters => !PreserveScratchRegisters ? [] :
+		Signature.ReturnType.IsVoid ? [M68kRegister.D0, M68kRegister.D1, M68kRegister.A0, M68kRegister.A1] :
+		[M68kRegister.D1];
 
 	public string Construction => FormatConstruction(
 		ConstructedDeclaringType,

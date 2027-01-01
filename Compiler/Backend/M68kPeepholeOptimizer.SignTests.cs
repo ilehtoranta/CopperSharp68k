@@ -18,7 +18,7 @@ internal sealed partial class M68kPeepholeOptimizer
             RisksLoopPadding(test.Offset + 2, 2) || !flow.TryGetFacts(test.Offset, out var facts)) return false;
         var needed = facts.LiveConditionsAfter & ~M68kConditionCodeSet.Extend;
         int budget = 24;
-        if (needed == 0) return false;
+        if (needed == 0 || _assembler.GeneratedCodeSizeOptions?.PreservePollingPhase == true) return false;
         if (Available(i))
         {
             // Rotation can bypass the header branch on every trip. Keep
@@ -197,7 +197,8 @@ internal sealed partial class M68kPeepholeOptimizer
         if (condition is not (6 or 7)) return false;
         int reg = test.Opcode & 7;
         // The modeled 68020 shift costs a cycle more than BTST.
-        if (test.ExtensionWord == 0 && _cpu != M68kCpuTarget.M68020)
+        if (test.ExtensionWord == 0 && _cpu != M68kCpuTarget.M68020 &&
+            _assembler.GeneratedCodeSizeOptions?.PreservePollingPhase != true)
         {
             // LSR.B #1 puts the low bit in C. The tested byte must be
             // dead or overwritten by the same Scc. All other bits of
@@ -268,6 +269,8 @@ internal sealed partial class M68kPeepholeOptimizer
         int size = test.Opcode >> 6 & 3;
         int condition = use.Opcode >> 8 & 15;
         if (size == 3 || condition is not (12 or 13) ||
+            ((producer.Opcode & 0xF018) == 0xE018 &&
+                _assembler.GeneratedCodeSizeOptions?.PreserveRotateOverflowTests == true) ||
             !ArithmeticSetsSign(producer.Opcode, test.Opcode & 7, size) ||
             !CanFoldOperands(producer, test) || RisksLoopPadding(use.Offset, 2) ||
             !TryChangeCondition(test, use, flow, condition - 2,
