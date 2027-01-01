@@ -75,7 +75,7 @@ internal sealed partial class M68kPeepholeOptimizer
 		// Calls outside a round deliberately rebuild from the current buffer.
 		var entries = _addressFixupOffsets is null
 			? new AddressEntryBoundaryIndex(_buffer)
-			: _addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer);
+			: _addressEntryBoundaryIndex ??= CreateAddressEntryBoundaryIndex();
 		return !entries.BlocksReplacement(startOffset, endOffset);
 	}
 
@@ -105,27 +105,54 @@ internal sealed partial class M68kPeepholeOptimizer
 		return offsets.Order().ToArray();
 	}
 
+	private AddressEntryBoundaryIndex CreateAddressEntryBoundaryIndex()
+	{
+		if (!_assembler.HasAnalysisScope) return new AddressEntryBoundaryIndex(_buffer);
+		var (start, end) = _assembler.GetAnalysisRange();
+		// Local entry checks include the byte immediately before an instruction.
+		return new AddressEntryBoundaryIndex(_buffer,
+			bounds: (start == int.MinValue ? start : start - 1, end));
+	}
+
 	internal sealed class AddressEntryBoundaryIndex
 	{
-		internal LocalEntryIndex? LocalEntries { get; set; }
+		private readonly M68kAssemblyBuffer _buffer;
+		private readonly bool _addendsOnly;
+		private readonly (int Start, int End)? _bounds;
+		private readonly IReadOnlyDictionary<string, int>? _scopeLabels;
+		private AddressEntryBoundaryIndex? _wholeImage;
+		private LocalEntryIndex? _localEntries;
+
+		internal LocalEntryIndex GetLocalEntries() =>
+			_localEntries ??= new LocalEntryIndex(_buffer, _bounds, _scopeLabels);
 		private readonly long[] _destinations;
 		private readonly long[] _spanStarts;
 		private readonly long[] _spanMaximumEnds;
 
-		internal AddressEntryBoundaryIndex(M68kAssemblyBuffer buffer, bool addendsOnly = false)
+		internal AddressEntryBoundaryIndex(M68kAssemblyBuffer buffer, bool addendsOnly = false,
+			(int Start, int End)? bounds = null)
 		{
+			_buffer = buffer;
+			_addendsOnly = addendsOnly;
+			_bounds = bounds;
+			_scopeLabels = bounds is { } labelRange ? buffer.Labels.GetOffsetsInRange(labelRange.Start, labelRange.End) : null;
 			var destinations = new HashSet<long>();
 			var spans = new List<(long Start, long End)>();
 			foreach (var address in buffer.Addresses)
 			{
-				if (address.External || addendsOnly && address.Addend == 0 ||
-					!buffer.Labels.TryGetValue(address.Target, out var target))
-					continue;
+				if (address.External || addendsOnly && address.Addend == 0) continue;
+				// Addend spans may cross the scope from a label outside it.
+				var labels = address.Addend == 0 && _scopeLabels is not null ? _scopeLabels : buffer.Labels;
+				if (!labels.TryGetValue(address.Target, out var target)) continue;
 				var destination = (long)target + address.Addend;
-				destinations.Add(destination);
+				if (bounds is not { } range || destination >= range.Start && destination <= range.End)
+					destinations.Add(destination);
 				if (address.Addend != 0)
 				{
-					spans.Add((Math.Min(target, destination), Math.Max(target, destination)));
+					var start = Math.Min(target, destination);
+					var end = Math.Max(target, destination);
+					if (bounds is not { } spanRange || start <= spanRange.End && end >= spanRange.Start)
+						spans.Add((start, end));
 				}
 			}
 			_destinations = destinations.OrderBy(static destination => destination).ToArray();
@@ -143,6 +170,10 @@ internal sealed partial class M68kPeepholeOptimizer
 
 		internal bool BlocksReplacement(int startOffset, int endOffset)
 		{
+			if (_bounds is { } range && (startOffset < range.Start || endOffset > range.End ||
+				endOffset < range.Start || startOffset > range.End))
+				return (_wholeImage ??= new AddressEntryBoundaryIndex(_buffer, _addendsOnly))
+					.BlocksReplacement(startOffset, endOffset);
 			// Preserve the original open destination range and mixed span
 			// bounds exactly. long arithmetic retains label+addend overflow safety.
 			var destinationIndex = LowerBound(_destinations, (long)startOffset + 1);
@@ -320,7 +351,7 @@ internal sealed partial class M68kPeepholeOptimizer
 				HasInternalLabel(op) || HasInternalLabel(previous) || RisksLoopPadding(op.Offset + 2, 2) ||
 				_assembler.HasReturnAddressInRange(op.Offset, op.Offset + 2) ||
 				_assembler.HasRequestedAlignmentInRange(op.Offset, op.Offset + 2) ||
-				(_addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer))
+				(_addressEntryBoundaryIndex ??= CreateAddressEntryBoundaryIndex())
 					.BlocksReplacement(previous.Offset, op.Offset + 2))
 				continue;
 			candidates.Add(op.Offset);
@@ -366,7 +397,7 @@ internal sealed partial class M68kPeepholeOptimizer
 				// Its end anchor then stays at the shared block boundary.
 				// Never move an entry, call site or return address this way.
 				if (_buffer.HasLabelAt(end - 2) &&
-					((_addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer))
+					((_addressEntryBoundaryIndex ??= CreateAddressEntryBoundaryIndex())
 						.BlocksReplacement(end - 3, end) ||
 					 _buffer.Labels.Any(pair => pair.Value == end - 2 &&
 						 (referenced.Contains(pair.Key) || !IsLocalMethodMarker(pair.Key)))) ||

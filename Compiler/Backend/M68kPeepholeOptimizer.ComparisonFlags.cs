@@ -641,7 +641,7 @@ internal sealed partial class M68kPeepholeOptimizer
         string? generatedMarker = null, bool afterRaise = false)
     {
         int at = op.Offset, end = at + op.Length;
-        var entries = _addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer);
+        var entries = _addressEntryBoundaryIndex ??= CreateAddressEntryBoundaryIndex();
         // The runtime records the PC after a non-returning raise for stack walking.
         // That call has no fallthrough edge. The site itself stays in place.
         if (entries.BlocksReplacement(at - 1, end) || !afterRaise && _assembler.HasReturnAddressInRange(at, end))
@@ -651,7 +651,7 @@ internal sealed partial class M68kPeepholeOptimizer
         // analysis range can arrive with independent register and flag values.
         if (generatedMarker == null && !afterRaise)
         {
-            var localEntries = entries.LocalEntries ??= new LocalEntryIndex(_buffer);
+            var localEntries = entries.GetLocalEntries();
             return localEntries.Allows(at, code, incoming);
         }
 
@@ -676,9 +676,18 @@ internal sealed partial class M68kPeepholeOptimizer
         private readonly HashSet<int> _independentEntries = new();
         private readonly Dictionary<int, List<int>> _branchSources = new();
 
-        internal LocalEntryIndex(M68kAssemblyBuffer buffer)
+        private readonly M68kAssemblyBuffer _buffer;
+        private readonly (int Start, int End)? _bounds;
+        private LocalEntryIndex? _wholeImage;
+
+        internal LocalEntryIndex(M68kAssemblyBuffer buffer,
+            (int Start, int End)? bounds = null, IReadOnlyDictionary<string, int>? scopeLabels = null)
         {
-            foreach (var (name, offset) in buffer.Labels)
+            _buffer = buffer;
+            _bounds = bounds;
+            var labels = scopeLabels ?? (bounds is { } range
+                ? buffer.Labels.GetOffsetsInRange(range.Start, range.End) : buffer.Labels);
+            foreach (var (name, offset) in labels)
             {
                 if (!name.StartsWith("method:", StringComparison.Ordinal) ||
                     !(name.Contains(":IL_", StringComparison.Ordinal) || name.Contains(":BB", StringComparison.Ordinal)))
@@ -691,7 +700,7 @@ internal sealed partial class M68kPeepholeOptimizer
 
             foreach (var branch in buffer.Branches)
             {
-                if (!buffer.Labels.TryGetValue(branch.Target, out var offset)) continue;
+                if (!labels.TryGetValue(branch.Target, out var offset)) continue;
                 if (!_branchSources.TryGetValue(offset, out var sources))
                     _branchSources.Add(offset, sources = new List<int>());
                 sources.Add(branch.OpcodeOffset);
@@ -699,13 +708,15 @@ internal sealed partial class M68kPeepholeOptimizer
 
             void AddIndependentTarget(string target)
             {
-                if (buffer.Labels.TryGetValue(target, out var offset))
+                if (labels.TryGetValue(target, out var offset))
                     _independentEntries.Add(offset);
             }
         }
 
         internal bool Allows(int offset, IReadOnlyList<M68kEmittedInstruction> code, IReadOnlyList<int> incoming)
         {
+            if (_bounds is { } range && (offset < range.Start || offset > range.End))
+                return (_wholeImage ??= new LocalEntryIndex(_buffer)).Allows(offset, code, incoming);
             if (_independentEntries.Contains(offset)) return false;
             if (!_branchSources.TryGetValue(offset, out var sources)) return true;
             foreach (var source in sources)

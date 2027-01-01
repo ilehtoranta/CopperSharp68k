@@ -631,7 +631,7 @@ internal sealed partial class M68kPeepholeOptimizer
         if (!CanFoldOperands(copy, op) && (kind != 0x2000 || copy.Offset + 2 != op.Offset ||
             !PlainOperand(copy) || !PlainOperand(op) || _assembler.HasReturnAddressInRange(copy.Offset + 1, end) ||
             !HasOnlyLocalEntries(op, code, [], generatedMarker: "generated:conv-i8-nonnegative:") ||
-            (_addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer)).BlocksReplacement(copy.Offset, end))) return false;
+            (_addressEntryBoundaryIndex ??= CreateAddressEntryBoundaryIndex()).BlocksReplacement(copy.Offset, end))) return false;
         return ReplaceRegisterSequence(copy.Offset, end, [(op.Opcode & ~7) | (copy.Opcode & 15)], null);
     }
 
@@ -938,7 +938,7 @@ internal sealed partial class M68kPeepholeOptimizer
             !load.IsDecoded || !HasAddressFixup(load) || HasInternalLabel(load) ||
             _assembler.TryGetInstructionEffects(load.Offset, out _)) return false;
         int fix = _buffer.Addresses.FindIndex(a => a.Offset == load.Offset + 2);
-        if (fix < 0 || (_addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer))
+        if (fix < 0 || (_addressEntryBoundaryIndex ??= CreateAddressEntryBoundaryIndex())
             .BlocksReplacement(load.Offset, load.Offset + load.Length)) return false;
         var address = _buffer.Addresses[fix];
         if (address.StoreAddressScratchRegister != null || address.NativeTailRestore) return false;
@@ -1642,7 +1642,7 @@ internal sealed partial class M68kPeepholeOptimizer
         // A single word saved before an aligned 020 loop may merely
         // create a NOP. Leave these to the paired rewrite after selection.
         if (latch >= 0 && RisksLoopPadding(end, 2)) return false;
-        var entries = _addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer);
+        var entries = _addressEntryBoundaryIndex ??= CreateAddressEntryBoundaryIndex();
         if (entries.BlocksReplacement(start, end)) return false;
         for (int n = first + 1; n <= last; n++)
         {

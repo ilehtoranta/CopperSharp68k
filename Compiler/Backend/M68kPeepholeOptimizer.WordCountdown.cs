@@ -477,7 +477,7 @@ internal sealed partial class M68kPeepholeOptimizer
         if (HasNamedEntry(start, exit, back.Target)) return false;
         // Only the original back edge may enter the comparison. Also protect
         // label-plus-addend references spanning any part of the shortened loop.
-        var entries = _addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer);
+        var entries = _addressEntryBoundaryIndex ??= CreateAddressEntryBoundaryIndex();
         return !entries.BlocksReplacement(start, exit) &&
             !_assembler.HasReturnAddressInRange(start + 1, exit) &&
             !_buffer.Branches.Any(b => b != back && Interior(b.Target) &&

@@ -10007,7 +10007,7 @@ internal sealed partial class M68kPeepholeOptimizer : IM68kOptimizerPass
 		{
 			if (!HasLabelAt(at)) return true;
 			if (!_assembler.IsOmittedCatchReturn(at) || RisksLoopPadding(at + 2, 2) ||
-				(_addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer))
+				(_addressEntryBoundaryIndex ??= CreateAddressEntryBoundaryIndex())
 					.BlocksReplacement(at - 1, at + 2)) return false;
 			// Earlier return inlining can have removed the last branch
 			// since the labels for this pass were collected.

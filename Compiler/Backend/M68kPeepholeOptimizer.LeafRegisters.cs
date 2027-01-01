@@ -492,7 +492,7 @@ internal sealed partial class M68kPeepholeOptimizer
             HasNamedEntry(push.Offset, end) || _assembler.HasReturnAddressInRange(push.Offset + 1, end) ||
             !CanFoldAcrossUnreferencedIlLabels(push.Offset, push.Offset + push.Length) ||
             !CanFoldAcrossUnreferencedIlLabels(code[n].Offset, end) ||
-            (_addressEntryBoundaryIndex ??= new AddressEntryBoundaryIndex(_buffer)).BlocksReplacement(push.Offset, end))
+            (_addressEntryBoundaryIndex ??= CreateAddressEntryBoundaryIndex()).BlocksReplacement(push.Offset, end))
             return false;
         // Keep a MOVEM pair around a call in place. Only change the
         // mask after proving the callee never observes the caller's stack.

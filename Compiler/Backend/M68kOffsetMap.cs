@@ -13,8 +13,9 @@ namespace CopperSharp.Compiler.Backend;
 /// </summary>
 internal sealed class M68kOffsetMap : IDictionary<string, int>, IReadOnlyDictionary<string, int>
 {
-	private sealed class Entry(int offset, ulong identity)
+	private sealed class Entry(string name, int offset, ulong identity)
 	{
+		internal readonly string Name = name;
 		internal readonly ulong Identity = identity;
 		// A deterministic mix of insertion identity avoids a skewed tree when
 		// emitted offsets are increasing. Priorities never affect enumeration.
@@ -139,7 +140,7 @@ internal sealed class M68kOffsetMap : IDictionary<string, int>, IReadOnlyDiction
 
 	public void Add(string key, int value)
 	{
-		var entry = new Entry(value, ++_identity);
+		var entry = new Entry(key, value, ++_identity);
 		// Check dictionary errors before changing the index. Keep the original
 		// dictionary's key slots, including its remove/reinsert ordering.
 		_entries.Add(key, entry);
@@ -206,6 +207,24 @@ internal sealed class M68kOffsetMap : IDictionary<string, int>, IReadOnlyDiction
 		if (arrayIndex < 0 || arrayIndex > array.Length) throw new ArgumentOutOfRangeException(nameof(arrayIndex));
 		if (array.Length - arrayIndex < Count) throw new ArgumentException("Insufficient array space.", nameof(array));
 		foreach (var item in this) array[arrayIndex++] = item;
+	}
+
+	// Return every alias at both boundaries. The treap is ordered by its
+	// current, lazily rebased offsets; unrelated labels need not be visited.
+	internal Dictionary<string, int> GetOffsetsInRange(int start, int end)
+	{
+		var result = new Dictionary<string, int>(StringComparer.Ordinal);
+		if (start <= end) Visit(_root);
+		return result;
+
+		void Visit(Entry? entry)
+		{
+			if (entry is null) return;
+			var offset = Position(entry);
+			if (offset >= start) Visit(entry.Left);
+			if (offset >= start && offset <= end) result.Add(entry.Name, offset);
+			if (offset <= end) Visit(entry.Right);
+		}
 	}
 
 	internal bool HasOffset(int offset)
